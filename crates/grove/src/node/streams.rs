@@ -298,12 +298,12 @@ impl Inner {
     async fn try_send_statements(&self, connection: &Connection) -> io::Result<()> {
         let mut early = None;
         if !connection.is_trusted() {
-            early = self.wait_for_approvals(connection).await?;
+            early = self.wait_for_admissions(connection).await?;
         }
         if !connection.trusted().await {
             return Ok(());
         }
-        let mut showed_line = early.is_some();
+        let mut showed_admissions = early.is_some();
         let mut passed = match early {
             Some(passed) => passed,
             None => Passed::open(connection.quic()).await?,
@@ -317,7 +317,7 @@ impl Inner {
             (book.revision(), Holdings::new(book.held(ends)))
         };
         let wanted = self
-            .compare(connection, &holdings, &mut passed, &mut showed_line)
+            .compare(connection, &holdings, &mut passed, &mut showed_admissions)
             .await?;
         let pass = |signed: &Signed| wanted.members || Set::of(signed, ends) == Set::Main;
         let lacking = {
@@ -368,13 +368,13 @@ impl Inner {
         }
     }
 
-    /// Ask the other end for its approvals until they have this node trust it,
+    /// Ask the other end for its admissions until they have this node trust it,
     /// and give this node's own meanwhile if it asks and may have them.
     // spec: MWIR#untrusted-nodes
-    async fn wait_for_approvals(&self, connection: &Connection) -> io::Result<Option<Passed>> {
+    async fn wait_for_admissions(&self, connection: &Connection) -> io::Result<Option<Passed>> {
         let mut ask = connection.quic().open_uni().await?;
         ask.write_all(&encode_kind(kind::HELD_STATEMENTS)).await?;
-        let summary = Holdings::new(std::iter::empty()).summary(Asks::Approvals);
+        let summary = Holdings::new(std::iter::empty()).summary(Asks::Admissions);
         ask.write_all(&summary.encode()).await?;
         let _ = ask.finish();
 
@@ -391,18 +391,22 @@ impl Inner {
             }
         }
         let mut passed = Passed::open(connection.quic()).await?;
-        self.show_line(connection, &mut passed).await?;
+        self.show_admissions(connection, &mut passed).await?;
         Ok(Some(passed))
     }
 
-    /// Send the approvals that have a node trust this one.
+    /// Send the admissions that have a node trust this one.
     // spec: MWIR#untrusted-nodes
-    async fn show_line(&self, connection: &Connection, passed: &mut Passed) -> io::Result<()> {
-        let line = {
+    async fn show_admissions(
+        &self,
+        connection: &Connection,
+        passed: &mut Passed,
+    ) -> io::Result<()> {
+        let admissions = {
             let book = &self.changing.lock().unwrap().book;
-            book.line_of(connection.local())
+            book.admissions_of(connection.local())
         };
-        for signed in &line {
+        for signed in &admissions {
             passed.write(signed).await?;
         }
         Ok(())
@@ -415,7 +419,7 @@ impl Inner {
         connection: &Connection,
         holdings: &Holdings,
         passed: &mut Passed,
-        showed_line: &mut bool,
+        showed_admissions: &mut bool,
     ) -> io::Result<Wanted> {
         let mut compared = connection.compared();
         let gone = || io::Error::from(io::ErrorKind::NotConnected);
@@ -430,11 +434,11 @@ impl Inner {
 
         let theirs = loop {
             let asked = compared.borrow().asked_alone;
-            if asked && !*showed_line {
-                self.show_line(connection, passed).await?;
-                *showed_line = true;
+            if asked && !*showed_admissions {
+                self.show_admissions(connection, passed).await?;
+                *showed_admissions = true;
             }
-            let shown = *showed_line;
+            let shown = *showed_admissions;
             let heard =
                 compared.wait_for(|now| now.summary.is_some() || (now.asked_alone && !shown));
             // One that asked for approvals alone is sent nothing else until it
@@ -452,7 +456,7 @@ impl Inner {
                 Err(_) => break Arc::new(Summary::UNREADABLE),
             }
         };
-        if *showed_line {
+        if *showed_admissions {
             deadline = Instant::now() + COMPARING_LIMIT;
         }
 
@@ -568,7 +572,7 @@ impl Inner {
             item
         };
         let summary = Summary::decode(&next().await.unwrap_or_default());
-        if summary.asks == Asks::Approvals {
+        if summary.asks == Asks::Admissions {
             connection.compare(|compared| compared.asked_alone = true);
             return refuse(stream);
         }

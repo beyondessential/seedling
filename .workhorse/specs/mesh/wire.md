@@ -42,14 +42,6 @@ The opener is the node that opens a connection, and the acceptor is the node tha
 
 A value that names a [stealth secret](connections.md#stealth-secret) without disclosing it.
 
-### Trust statement
-
-A signed statement from which nodes decide whom they trust: an [approval](trust.md#approval), a [distrust entry](trust.md#distrust-entry), a [departure](trust.md#departure) or a [confirmation](#confirmation).
-
-### Confirmation
-
-A signed statement that a host node has applied a [distrust entry](trust.md#distrust-entries) against another host node.
-
 ### Statement ID
 
 A value that names a signed statement by what it says.
@@ -114,11 +106,8 @@ The kinds are:
 | 1 | [mesh key statement](#mesh-key-statements) |
 | 2 | [stealth secret statement](#stealth-secret-statements) |
 | 3 | [announcement](#announcements) |
-| 4 | [approval](#approvals) |
-| 5 | [distrust entry](#distrust-entries) |
-| 6 | [departure](#departures) |
-| 7 | [confirmation](#confirmations) |
-| 8 | [secret ending](#secret-endings) |
+| 4 | [membership statement](#membership-statements) |
+| 5 | [secret ending](#secret-endings) |
 
 A node MUST disregard a signed statement when any of these holds:
 
@@ -128,7 +117,7 @@ A node MUST disregard a signed statement when any of these holds:
 - the public key it is checked with does not have the node ID the statement gives for its signer;
 - the signature does not verify.
 
-A host with [several identities](identity.md#several-identities) MUST sign its approvals, distrust entries, confirmations, stealth secret statements and secret endings with the key of its primary identity, and every other statement with the key of the identity that the statement is about.
+A host with [several identities](identity.md#several-identities) MUST sign its mesh key statements, its announcements and the [departure](trust.md#departure) of an identity with the key of the identity that the statement is about, and every other statement with the key of its primary identity.
 
 A node that passes on a signed statement MUST pass on the bytes it received.
 
@@ -137,7 +126,7 @@ A node that passes on a signed statement MUST pass on the bytes it received.
 
 ### Unknown kinds
 
-A node MUST disregard a signed statement of a kind it does not know, and MUST keep it and pass it on wherever it would a [trust statement](#trust-statement) by the same signer.
+A node MUST disregard a signed statement of a kind it does not know, and MUST keep it and pass it on wherever it would a [membership statement](trust.md#membership-statement) by the same signer.
 A node MUST keep at most 64 statements of a kind it does not know, and MUST discard first those it has held longest.
 
 > [!NOTE]
@@ -240,61 +229,57 @@ Of two announcements, the higher is the one whose first part is higher, or whose
 > [!NOTE]
 > Two rotations made on either side of a partition have the same number, and the secret ID tells which of the two secrets a node holds.
 
-### Approvals
+### Membership statements
 
-An [approval](trust.md#approvals) MUST have these fields as well:
-
-| key | field | type |
-| --- | --- | --- |
-| 4 | the node ID of the approved node | byte string |
-| 5 | whether it is a host node | boolean |
-| 6 | whether it is a signer | boolean |
-| 7 | the node ID of the signer that admitted it | byte string |
-
-A node's [approval of itself](overview.md#node-types) MUST give its own node ID in fields 4 and 7.
-
-### Distrust entries
-
-A [distrust entry](trust.md#distrust-entries) MUST have these fields as well:
+A [membership statement](trust.md#membership-statement) MUST have fields 4 and 5 as well, and MAY have field 6:
 
 | key | field | type |
 | --- | --- | --- |
-| 4 | the node ID of the distrusted node | byte string |
-| 5 | the statement IDs of the distrust entries by that node that are to [stay in force](trust.md#entries-by-a-distrusted-signer) | array of byte strings |
-| 6 | the statement IDs of the approvals by that node that are to [go on counting](trust.md#approvals-by-a-distrusted-signer) | array of byte strings |
-| -1 | the number of the latest announcement by that node that the signer has heard | array of two unsigned integers |
+| 4 | the nodes it admits | array of admissions |
+| 5 | the nodes it removes | array of removals |
+| 6 | the [environment](joining.md#canopy-nodes) of the signer, where the signer is a Canopy node | byte string |
 
-Each of the arrays MUST be empty where the signer of the entry holds none to list.
+Either array MAY be empty.
+An environment MUST be from 1 to 64 bytes long.
 
-Field -1 MUST be given only in an entry signed against a [device not heard from for a year](trust.md#devices-not-heard-from-for-a-year).
-A node MUST disregard an entry that has it while the node holds an [announcement](#announcements) by the distrusted node whose number is higher than the field gives, and MUST judge the entry afresh each time it gains a later announcement by that node.
+An admission is a CBOR map with these fields, of which the third is only for a node that joined by an [invite link](joining.md#admission) that another signer had issued:
+
+| key | field | type |
+| --- | --- | --- |
+| 1 | the node ID of the admitted node | byte string |
+| 2 | its [node type](overview.md#node-type) | unsigned integer |
+| 3 | the node ID of the signer that issued the invite link | byte string |
+
+A removal is a CBOR map with these fields, of which the third is only for a signer that another node removes:
+
+| key | field | type |
+| --- | --- | --- |
+| 1 | the node ID of the removed node | byte string |
+| 2 | its node type, as the node that signs the statement knows it | unsigned integer |
+| 3 | 1 where the signer is [retired](trust.md#retired-and-revoked-signers), or 2 where it is revoked | unsigned integer |
+
+The node types are:
+
+| value | node type |
+| --- | --- |
+| 1 | host signer |
+| 2 | host member |
+| 3 | device signer |
+| 4 | device member |
+
+A membership statement MUST NOT admit or remove the same node twice, admit a node that it removes, or admit the node that signs it.
+A [departure](trust.md#departure) MUST remove the node that signs it, and MUST NOT admit or remove any other.
+
+A node MUST disregard an admission of a type it does not know, and MUST still act on the rest of the statement.
+A node MUST act on a removal whatever type it gives.
+A node MUST take a removed signer as revoked where the removal does not say that it is retired.
+A node MUST apply the rules for [unknown fields](#unknown-fields) to an admission and to a removal as it does to the statement, and MUST disregard the whole statement where either has a field it does not know with a negative key.
+
+Where the admissions that [count](trust.md#trusted-nodes) for a node in one step give it several types, the node MUST take it for a signer if any of them does.
+A node that [takes over](trust.md#taking-over) from a signer MUST go by the type in a removal only where no admission it goes by gives the removed node a type.
 
 > [!NOTE]
-> Naming the entries and approvals by what they say, and not by the node each is about, means that whoever holds a stolen signer's key cannot make a new one later that counts as one already listed.
-
-> [!NOTE]
-> The announcement number limits what the entry means, so it takes a negative key.
-> A node that did not know the field would otherwise go on applying an entry that a later announcement is meant to undo.
-
-### Departures
-
-A [departure](trust.md#departure) MUST have this field as well:
-
-| key | field | type |
-| --- | --- | --- |
-| 4 | the statement IDs of the approvals the departing node has made | array of byte strings |
-
-The array MUST be empty where the departing node has approved no other.
-
-### Confirmations
-
-A confirmation MUST have this field as well:
-
-| key | field | type |
-| --- | --- | --- |
-| 4 | the statement ID of the distrust entry applied | byte string |
-
-A node MUST disregard a confirmation signed by a node it does not trust as a host node.
+> The removal of a phone can reach a host before any admission of it, and the host then has only the removal to tell it from a server, whose removal its own operator would have to confirm.
 
 ### Secret endings
 
@@ -306,17 +291,17 @@ A statement that [ends former stealth secrets](connections.md#rotation) MUST hav
 
 A node MUST disregard a secret ending signed by a node it does not trust as a host signer.
 A node MUST keep one and pass it on while it holds any secret the ending names, and MAY discard it once it holds none.
-A node MUST send secret endings on a [statement stream](#statement-streams) ahead of other kinds, as it does trust statements.
+A node MUST send secret endings on a [statement stream](#statement-streams) ahead of other kinds, as it does membership statements.
 
-### Kept trust statements
+### Kept membership statements
 
-A node MUST disregard, and MUST NOT keep, a trust statement about a mesh other than its own, except one that still counts after a [move](restructuring.md#trust-after-a-move).
-It MUST keep every other trust statement whether or not it trusts the signer, save the approvals that [passing on the lists](trust.md#passing-on-the-lists) lets it discard, and MUST judge afresh which of those it keeps [count](trust.md#trusted-nodes) each time it gains one.
-A node MUST keep at most 1,024 trust statements from signers that it would not trust even if there were no distrust entries, and MUST discard first those it has held longest.
+A node MUST keep a membership statement that [passing on statements](trust.md#passing-on-statements) has it keep whether or not it trusts the signer, and MUST judge afresh which of those it keeps [count](trust.md#trusted-nodes) each time it gains one.
+A node MUST keep at most 1,024 membership statements from signers that it would not trust even if nothing were removed, and MUST discard first those it has held longest.
 
 > [!NOTE]
-> The approval that makes a signer trusted can arrive after the statements that signer has made.
+> The admission that makes a signer trusted can arrive after the statements that signer has made.
 > Without a limit, any node of the mesh could pass on as many statements by made-up signers as it liked.
+> One that is discarded is sent again by the next peer that holds it.
 
 ## Keys derived from a stealth secret
 
@@ -457,7 +442,7 @@ A node MUST abort the handshake unless all of these hold:
 Once the handshake has finished, and before it sends anything else on the connection or acts on anything it receives there, a node MUST check that all of these hold:
 
 - the mesh key each end presented is of the strongest algorithm that both ends' statements accept;
-- the other end is a node this one [trusts](trust.md#trusted-nodes), or the connection is under a stealth secret that is only for an [admission](#admission) or for [stragglers](restructuring.md#stragglers);
+- the other end is a node this one [trusts](trust.md#trusted-nodes), or the connection is under a stealth secret that is only for an [admission](#admission);
 - the counter in the other end's statement is not lower than the highest the node has seen from it.
 
 When only the counter fails, the node MUST send a [counter refusal](#counter-refusals) before it closes the connection, and MUST still act on a counter refusal that it receives there itself.
@@ -475,23 +460,24 @@ A node MUST close a connection it refuses with the [refusal code](#closing-conne
 
 A node whose [connection checks](#connection-checks) fail only because it does not trust the other end MUST do what this table sets out:
 
-| what the node holds | what it does |
+| what has the node not trust the other end | what it does |
 | --- | --- |
-| a [distrust entry](trust.md#distrust-entries) it applies against the other end | sends each such entry on a [statement stream](#statement-streams), and closes the connection once the other end has received them, or 30 seconds after sending them |
-| a [departure](trust.md#departure) by the other end | closes the connection |
-| neither | asks for the other end's approvals, with a [summary](#held-statements) that says so, and waits for them |
+| the other end has [departed](trust.md#departure) | closes the connection |
+| one or more [removals](trust.md#removal) that it goes by | sends each statement that makes one on a [statement stream](#statement-streams), and closes the connection once the other end has received them, or 30 seconds after sending them |
+| the other end is a [device not heard from for a year](trust.md#devices-not-heard-from-for-a-year) | closes the connection |
+| none of these | asks for the other end's admissions, with a [summary](#held-statements) that says so, and waits for them |
 
-Until it trusts the other end, a node that is waiting MUST NOT act on anything from it but approvals and a summary that asks for its own.
-It MUST take its connection checks to have passed as soon as the approvals it holds make it trust the other end.
+Until it trusts the other end, a node that is waiting MUST NOT act on anything from it but membership statements and a summary that asks for its own admissions.
+It MUST take its connection checks to have passed as soon as the statements it holds make it trust the other end.
 It MUST close the connection when that has not happened after 30 seconds, and MAY close it at once where it is already waiting on several others.
 
-A node that is asked for its approvals MUST send, on its statement stream and without waiting for anything more, those it holds of itself and of each signer in the [line above it](trust.md#trust-roots).
+A node that is asked for its admissions MUST send, on its statement stream and without waiting for anything more, each statement it goes by that admits it, that admits the signer of one of these, and so on.
 It MUST send nothing else until the other end opens another held statements stream.
-An acceptor that does not trust the opener MUST NOT send its own approvals until it does.
+An acceptor that does not trust the opener MUST NOT send its own admissions until it does.
 
 > [!NOTE]
 > A node that has just joined meets nodes that have not heard of it, and may be the only one that can reach them.
-> A stranger who has got hold of the stealth secret and connects is shown no approvals, which would name other nodes of the mesh.
+> A stranger who has got hold of the stealth secret and connects is shown no admissions, which would name other nodes of the mesh.
 
 ### Streams
 
@@ -514,9 +500,9 @@ A node MUST open one statement stream to each node it trusts once its [connectio
 After its kind, a statement stream MUST hold any number of CBOR arrays in deterministic encoding, each of the signer's public identity key and then a signed statement.
 The key MUST be a byte string the first time a signer appears on the stream, and null each time after.
 
-A node MUST NOT send a trust statement on the stream until it has the other end's third item of [held statements](#held-statements), or has itself listed no bucket, or 30 seconds have passed since it opened the stream.
+A node MUST NOT send a membership statement on the stream until it has the other end's third item of [held statements](#held-statements), or has itself listed no bucket, or 30 seconds have passed since it opened the stream.
 Until then it MUST NOT send any other statement on the stream either.
-Whenever a node has several statements to send on the stream, it MUST send trust statements ahead of every other kind.
+Whenever a node has several statements to send on the stream, it MUST send membership statements ahead of every other kind.
 
 > [!NOTE]
 > A statement of another kind counts only when its signer is already trusted, and is not sent again on the same connection.
@@ -536,8 +522,8 @@ A node MUST refuse the rest of a stream that it cannot decode, on which one arra
 ### Held statements
 
 Once its [connection checks](#connection-checks) have passed, a node MUST compare with each node it trusts the statements that each holds to pass on, so that each sends the other only what it lacks.
-The statements compared are its trust statements, [stealth secret statements](#stealth-secret-statements), [secret endings](#secret-endings), statements of [unknown kinds](#unknown-kinds), and the latest announcement it holds by each node.
-They are taken in two sets: the member set, which is the approvals of members that are neither end of the connection, and the main set, which is every other.
+The statements compared are its membership statements, [stealth secret statements](#stealth-secret-statements), [secret endings](#secret-endings), statements of [unknown kinds](#unknown-kinds), and the latest announcement it holds by each node.
+They are taken in two sets: the member set, which is the membership statements that remove no node and admit only device members, neither end of the connection among them, and the main set, which is every other.
 
 A statement is in the bucket numbered by the first byte of its statement ID, from 0 to 255.
 The hash of a bucket is the first 16 bytes of the SHA-256 digest of the statement IDs in it, in ascending order and joined, which for an empty bucket is that of no bytes.
@@ -551,8 +537,8 @@ A node MUST open one stream for the comparison, and after the stream's kind MUST
 
 | value | the node asks for |
 | --- | --- |
-| 0 | the other end's own approvals alone, since it [does not trust it yet](#untrusted-nodes) |
-| 1 | the main set alone, since it does not keep the approvals of other members |
+| 0 | the other end's own admissions alone, since it [does not trust it yet](#untrusted-nodes) |
+| 1 | the main set alone, since it is a device node, and need not keep the rest |
 | 2 | both sets |
 
 The hashes of the main set MUST be empty where the first value is 0, and those of the member set where it is 0 or 1.
@@ -563,17 +549,17 @@ A node that asks with 0 MUST send the summary alone, and MUST open another strea
 
 What a node would send the other end is its main set, and its member set as well where the other end asks with 2.
 Of what it would send, a node MUST send first on its [statement stream](#statement-streams) only the statements in the buckets it listed, less those that the other end's third item names.
-Where the other end asks with 1, the node MUST leave out every approval of a member other than that end for as long as the connection is open.
+Where the other end asks with 1, the node MUST leave out every statement of the member set for as long as the connection is open.
 
 A node MUST take a summary that it cannot decode, or whose first value it does not know, as one that asks with 2 and matches no bucket.
 It MUST take a list of buckets that it cannot decode as one that lists them all, and a third item that it cannot decode as one that names nothing.
 It MUST refuse the rest of a stream that is longer than 16,777,216 bytes.
 
 > [!NOTE]
-> An ML-DSA signature is over 3 KB, and a mesh holds up to one approval of each node by each signer and an announcement of each node, so sending everything on each connection would take a poor link minutes.
+> An ML-DSA signature is over 3 KB, and a mesh of many devices holds hundreds of admissions and announcements, so sending everything on each connection would take a poor link minutes.
 > Two nodes that hold the same exchange at most about 8 KB each way, however large the mesh.
 > Where they differ, each lists only the buckets that differ, so the cost follows the difference.
-> A member keeps the approvals of no other member, so the two sets are compared apart, and a member and a signer that agree on the rest find nothing to list.
+> A device need not keep the admissions of other device members, so the two sets are compared apart, and a device and a host that agree on the rest find nothing to list.
 
 ### Retired secrets
 
@@ -642,6 +628,7 @@ A host [redeems a ticket](joining.md#admission) by opening a connection to the n
 On a connection under an invite's stealth secret, the two ends MUST NOT open any other stream but a [counter refusal](#counter-refusals).
 
 Everything on an admission stream after its kind MUST be in deterministic encoding.
+An end MUST refuse a map there that is longer than 1,048,576 bytes.
 An end MUST give an admission up when 30 seconds pass with nothing arriving that it waits for.
 An end that gives an admission up, or that refuses what it receives, MUST change nothing about its own mesh.
 
@@ -652,57 +639,75 @@ The opener MUST send a CBOR map with these fields:
 | key | field | type |
 | --- | --- | --- |
 | 1 | the token | byte string |
-| 2 | the number of nodes the opener [trusts](trust.md#trusted-nodes) in its own mesh, itself among them | unsigned integer |
-| 3 | whether the opener is a host signer in its own mesh | boolean |
+| 2 | the host nodes the opener [trusts](trust.md#trusted-nodes), its host's own [identities](identity.md#several-identities) left out | array of hosts |
+| 3 | the number of device nodes it trusts | unsigned integer |
+| 4 | the [environments](joining.md#canopy-nodes) of the Canopy nodes it trusts | array of byte strings |
 
-The acceptor MUST answer with a CBOR map, whose first field, with the key 1, is an unsigned integer that says what follows:
+A host is a CBOR map with the node ID of a host node, as a byte string with the key 1, and its [description](addresses.md#descriptions) where it has one, as a text string with the key 2.
 
-| value | meaning | what follows |
+The acceptor MUST answer with a CBOR map, whose first field, with the key 1, is an unsigned integer: 1 where it accepts the invite, and 2 where it refuses.
+Where it accepts, the answer MUST have these fields as well:
+
+| key | field | type |
 | --- | --- | --- |
-| 1 | the acceptor admits the opener | the acceptor sends the [admission grant](#admission-grants) |
-| 2 | the acceptor is to join the opener's mesh | the opener sends the admission grant |
-| 3 | refused | nothing |
+| 2 | the host nodes the acceptor trusts, its host's own identities left out | array of hosts |
+| 3 | the number of device nodes it trusts | unsigned integer |
+| 4 | the environments of the Canopy nodes it trusts | array of byte strings |
+| 5 | the [node type](#membership-statements) with which it is to admit the opener | unsigned integer |
 
-Which applies is as [joining two hosts](joining.md#joining-two-hosts) sets out, with each end counting only the nodes it trusts.
-Where the opener's mesh key statement names the acceptor's own mesh, the answer MUST be 1 or 3.
-An acceptor that answers 2 MUST do so only after it has checked the token, and MUST treat the ticket as held for the opener.
-
-A refusal MUST also have the key 2, an unsigned integer that says why:
+Where it refuses, the answer MUST also have the key 6, an unsigned integer that says why:
 
 | value | meaning |
 | --- | --- |
 | 1 | the token is not that of an invite the acceptor can redeem for this node |
-| 2 | both meshes have several nodes, and have to be [merged](restructuring.md) |
-| 3 | the opener is not a host signer, so it cannot admit the acceptor |
-| 4 | the acceptor distrusts the opener, or the opener has [departed](trust.md#departed-node) |
-| 5 | another node of the mesh has the opener's [mesh address](addresses.md#mesh-addresses) |
-| 6 | the acceptor is changing mesh |
+| 2 | the two meshes are of different environments |
+| 3 | the acceptor holds a [removal](joining.md#admission) of the opener by a node it trusts, or the opener has [departed](trust.md#departed-node) |
+| 4 | another node of the mesh has the opener's [mesh address](addresses.md#mesh-addresses) |
+| 5 | the acceptor is itself joining another host, or is leaving its mesh |
 
-An end MUST take a value it does not know, in either table, as a refusal with no reason given.
+An end MUST take a value it does not know, in this table or as the first field, as a refusal with no reason given.
 Both ends MUST treat a field they do not know as [unknown fields](#unknown-fields) sets out, and refuse the map where that section has a statement disregarded.
+
+Two meshes are of different environments where each end gives at least one, and the two do not give the same ones.
+An end trusts no other node, for what follows, where it gives no host node and no device node.
+
+An opener that is to refuse the admission, or that has to ask its operator to [confirm it](joining.md#joining-two-hosts), MUST close the connection when it has the answer.
+Once its operator has confirmed, it MUST present the token again on a new connection, and MUST ask them again where the answer then has a host node that they were not shown.
+
+> [!NOTE]
+> An operator can take longer to decide than a connection stays open, and nothing has been signed by then.
 
 ### Admission grants
 
-The end that admits the other MUST send a CBOR map with these fields:
+An opener that goes on MUST send its own grant, and the acceptor MUST then send its own.
+Neither end MUST act on the other's until it has the whole of it.
+A grant MUST be a CBOR map with these fields, followed by signed statements in the form of a [statement stream](#statement-streams), and then the end of the stream:
 
 | key | field | type |
 | --- | --- | --- |
-| 1 | the mesh ID | byte string |
-| 2 | the number of the mesh's current stealth secret | unsigned integer |
-| 3 | that secret | byte string |
+| 1 | the number of a stealth secret | unsigned integer |
+| 2 | that secret | byte string |
 
-It MUST then send signed statements in the form of a [statement stream](#statement-streams), and finish the stream:
+The opener's grant MUST give the current stealth secret of its mesh, or have neither field where the opener gave no node in its request.
+The acceptor's grant MUST give the stealth secret that [both are to have](joining.md#stealth-secrets-of-two-meshes).
 
-- first the approval it has signed of the node it admits, then the approvals that show its own line of [trust roots](trust.md#trust-roots), ending with the approval of itself by the node that began the mesh or the last it holds;
-- then the rest of the trust statements that the node it admits is to [keep](trust.md#passing-on-the-lists);
-- then the [statement](#stealth-secret-statements) of the current stealth secret, unless its number is 0.
+The statements in each grant MUST be:
 
-The node being admitted MUST act on the grant only once the stream has finished, and only where the first statement is an approval of it as a host node, naming the mesh in the map and signed by the other end.
-It MUST have saved all of it before it stops being in its former mesh.
-Both ends MUST then close the connection with the [code to connect again](#closing-connections), and each MUST connect to the other under the mesh's own stealth secret.
+- in the acceptor's, first the membership statement by which it admits the opener;
+- every other membership statement that the receiving node is to [keep](trust.md#passing-on-statements);
+- where both ends trust other nodes, a [statement](#stealth-secret-statements) of the secret in its grant by a host signer that the sender trusts, which is the sender itself where it is one.
+
+The acceptor MUST have saved its admission of the opener, and the secret both are to have, before it sends its grant.
+The opener MUST refuse a grant that does not start with an admission of it signed by the acceptor, or whose secret is not the one that both are to have.
+The opener MUST sign its own admission of the acceptor once it has the acceptor's grant, and MUST have saved both before it acts on either.
+Where an end already goes by an admission of the other that it has itself signed, it MUST use that one and not sign another.
+
+Both ends MUST then close the connection with the [code to connect again](#closing-connections), and each MUST connect to the other under the stealth secret that both now have.
 
 > [!NOTE]
 > The connection under the mesh's own secret is what [uses the invite up](joining.md#invites), so an admission cut off at any point can be tried again.
+> The opener's admission of the acceptor, and any statement either gained since, reach the other end over that connection.
+> The acceptor has the opener's statements before it signs, since a host that trusted no other node also signs the [removals](joining.md#joining-two-hosts) that the other end has made.
 
 ## Beacon datagrams
 

@@ -10,7 +10,6 @@ Applies to the [Operator Interface](../overview.md#operator-interface) methods b
 
 A node is named by its [node ID](../mesh/identity.md#node-id), in its [text form](../mesh/wire.md#keys-and-identifiers).
 Wherever a request takes a node ID, the server MUST also take the node's [mesh name](../mesh/addresses.md#mesh-names).
-A statement is named by its [statement ID](../mesh/wire.md#statement-id), in its text form.
 Timestamps are [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) strings.
 
 A [node type](../mesh/overview.md#node-type) is one of `host_signer`, `host_member`, `device_signer` and `device_member`.
@@ -27,7 +26,7 @@ A node summary is an object with these members, which every object below that de
 | `node_id` | string | the node's node ID |
 | `mesh_name` | string | the node's mesh name |
 | `description` | string or null | the node's own [description](../mesh/addresses.md#descriptions), `null` where it has none or the host does not know it |
-| `node_type` | string or null | the node's type, `null` where the host holds no approval of it |
+| `node_type` | string or null | the node's type, `null` where the host holds no admission of it |
 | `dormant` | boolean | whether the node is [dormant](../mesh/trust.md#dormant-node) |
 
 ## Refusals
@@ -36,8 +35,8 @@ The server MUST answer every method here, other than `/mesh/status` and `/mesh/p
 While the mesh process [cannot read its keys or state](../mesh/process.md#unreadable-state), the server MUST do the same for every method but `/mesh/status`, `/mesh/discard` and `/mesh/process/replace`.
 The server MUST refuse with `mesh_refused` a request for what the [node type](../mesh/overview.md#node-types) of the host's [primary identity](../mesh/identity.md#primary-identity) does not allow.
 Wherever this spec speaks of a host signer or a host member, it is by the primary identity's type.
-It MUST refuse with `not_found` a node, statement, invite or identity that the host does not hold.
-While the host is [changing mesh](../mesh/joining.md#joining-two-hosts), it MUST refuse with `mesh_refused` every request that would change anything but the host's description.
+It MUST refuse with `not_found` a node, removal, invite or identity that the host does not hold.
+While the host is [leaving its mesh](../mesh/joining.md#leaving), it MUST refuse with `mesh_refused` every request that would change anything but the host's description.
 
 ## Status
 
@@ -47,7 +46,6 @@ While the host is [changing mesh](../mesh/joining.md#joining-two-hosts), it MUST
 | --- | --- | --- |
 | `state` | string | `running`, `unreadable` while the mesh process cannot read its keys or state, or `unavailable` while the runtime cannot reach it |
 | `problem` | string or null | what is wrong, naming the file where one is at fault, `null` while `state` is `running` |
-| `mesh_id` | string or null | the [mesh ID](../mesh/joining.md#mesh-id) |
 | `alone` | boolean or null | whether the host is in a [mesh of one](../mesh/joining.md#mesh-of-one), trusting no other node |
 | `description` | string or null | the host's description |
 | `node_type` | string or null | the node type of the host's primary identity |
@@ -55,6 +53,7 @@ While the host is [changing mesh](../mesh/joining.md#joining-two-hosts), it MUST
 | `addresses` | array or null | each address the host [announces](../mesh/connections.md#finding-peers), with `address`, `learned`, a boolean that is true for a [learned address](../mesh/connections.md#learned-addresses), and `seen_at`, when a learned address was last seen, `null` for the host's own |
 | `names` | array or null | the [DNS names](../mesh/connections.md#finding-peers) an operator gave the host to announce |
 | `secret_behind` | array or null | a node summary of each node not known to hold the current [stealth secret](../mesh/connections.md#rotation), empty where no other secret is accepted |
+| `canopy_nodes` | array or null | a node summary of each [Canopy node](../mesh/joining.md#canopy-nodes) the host trusts, whose description names the environment the mesh is of |
 | `former_secrets` | integer or null | how many former stealth secrets the host still accepts |
 
 Every member but `state`, `problem` and `description` MUST be `null` unless `state` is `running`.
@@ -72,8 +71,8 @@ Each entry is a node summary that also has these members.
 | `route` | string | `direct` while a connection with the node is open, `idle` while none is because the last was closed for being [out of use](../mesh/connections.md#open-connections) and the host has not failed to reach the node since, otherwise `none` |
 | `last_connected_at` | string or null | when a connection with the node was last open, `null` where none has been |
 | `last_heard_at` | string or null | when the host last [heard from](../mesh/trust.md#nodes-not-heard-from) the node, `null` where it has received no announcement by it |
-| `admitted_by` | object or null | a node summary of the signer that [admitted](../mesh/trust.md#approvals) it, `null` for the node that began the mesh |
-| `admitted_by_distrusted` | boolean | whether the host [distrusts](../mesh/trust.md#nodes-let-in-by-a-distrusted-signer) that signer, or one that the line of admissions above it leads through |
+| `admitted_by` | object | a node summary of the node whose [admission](../mesh/trust.md#admission) of it the host goes by, which is the host's own where that is one |
+| `admitted_by_revoked` | boolean | whether a signer that the host has [revoked](../mesh/trust.md#revoking-a-signer) admitted it |
 | `addresses` | array of string | the further addresses an operator of this host has given for it |
 
 ## Setting the description
@@ -122,7 +121,7 @@ The result is `{}`.
 | `addresses` | array of string | no | further addresses to put in the ticket, ahead of those the host [announces](../mesh/joining.md#invites) |
 | `days` | integer | no, default 1 | how many days the ticket [lasts](../mesh/joining.md#invites), from 1 to 30 |
 
-The result is an [invite entry](#listing-invites) that also has `ticket`, the [ticket's text](../mesh/wire.md#tickets), and `may_move`, a boolean that is true where the host is in a mesh of one and [may join the other host's mesh](../mesh/joining.md#joining-two-hosts).
+The result is an [invite entry](#listing-invites) that also has `ticket`, the [ticket's text](../mesh/wire.md#tickets).
 The server MUST NOT return the ticket's text again.
 The server MUST refuse the request with `requirements_invalid` where the ticket would have no address or name in it, and where `days` is outside 1 to 30.
 
@@ -155,121 +154,117 @@ The result is `{}`.
 | member | type | required | meaning |
 | --- | --- | --- | --- |
 | `ticket` | string | yes | the ticket |
-| `admit_as` | string | no, default `host_signer` | the node type to give the other host where it is the one that changes mesh, `host_signer` or `host_member` |
+| `confirmed` | array of string | no | the host nodes, from `hosts` in an earlier result, that the operator has agreed to join |
 
 The result is an object with these members:
 
 | member | type | meaning |
 | --- | --- | --- |
-| `outcome` | string | `joined` where this host changed mesh, `admitted` where the other did, and `renewed` where both were in the same mesh already |
-| `mesh_id` | string | the ID of the mesh both hosts are in |
+| `outcome` | string | the outcome, from the table below |
 | `node` | object | a node summary of the other host |
+| `hosts` | array | a node summary of each host node that the other host trusts and this one did not |
+| `devices` | integer | how many device nodes the other host trusts |
+| `removed` | array | a node summary of each host node that this host [removed because the other had](../mesh/joining.md#joining-two-hosts) |
+
+| `outcome` | meaning |
+| --- | --- |
+| `joined` | the two hosts have admitted each other |
+| `renewed` | they already trusted each other, and this host has the current [stealth secret](../mesh/connections.md#stealth-secrets) |
+| `unconfirmed` | nothing has changed, since both hosts trust other hosts, and `hosts` has one that is not in `confirmed` |
 
 The server MUST answer the request once the join has finished or failed.
+Where `outcome` is `unconfirmed`, a client MUST show its operator the other host, `hosts` and `devices`, and MUST redeem the ticket with those hosts in `confirmed` only once they agree.
+A client MUST show the operator the nodes in `removed`.
 It MUST refuse a ticket it [cannot read](../mesh/wire.md#tickets), or that names one of the host's own identities, with `requirements_invalid`.
 It MUST refuse the request with `mesh_refused` where the other host or this one [refuses the join](../mesh/wire.md#admission-request), and `message` MUST say which host refused and why.
+A host member that trusts any other node MUST refuse to join a host unless the two already trust each other.
 It MUST refuse the request with `mesh_unreachable` where no address in the ticket answers, or the exchange is cut off.
 The `message` of a `mesh_unreachable` refusal MUST name the addresses tried and the port and protocol a firewall has to allow, and MUST say that a ticket which has expired or been used or cancelled gets no answer either.
 
 > [!NOTE]
 > A node [gives no sign of being there](../mesh/connections.md#hiding) to someone whose stealth secret it no longer accepts, so the two cases look the same from here.
+> What a host member admits counts for that host alone, so its mesh would not be joined to the other.
 
 ## Reviewing a removal
 
-`/mesh/distrust/review` returns what follows from [distrusting](../mesh/trust.md#distrust-entries) a node, and changes nothing.
+`/mesh/removals/review` returns what follows from [removing](../mesh/trust.md#removing-a-node) a node from this host, and changes nothing.
 
 | member | type | required | meaning |
 | --- | --- | --- | --- |
-| `node` | string | one of `node` or `statement_id` | a node to distrust |
-| `statement_id` | string | one of `node` or `statement_id` | a distrust entry that is `pending` or `dismissed`, to be [confirmed](#confirming-and-dismissing) |
-| `undo` | array of string | no | the statement IDs, from `entries`, of those that are not to stay in force |
-| `keep` | array of string | no | the nodes, from `let_in`, whose [approval by the node concerned is to go on counting](../mesh/trust.md#approvals-by-a-distrusted-signer) |
-| `approve` | array of string | no | the nodes, from `let_in`, to approve again |
-| `also_distrust` | array of string | no | the nodes, from `let_in`, to distrust as well |
-
-`undo`, `keep`, `approve` and `also_distrust` are the operator's choices, and the result MUST show what would follow with those choices made.
-The server MUST refuse with `requirements_invalid` a choice that names what the result would not hold, one that gives a node in more than one of `keep`, `approve` and `also_distrust`, one that keeps an approval the result shows the entry may not keep, and one that undoes an entry which another entry, whether one the host applies or the one being confirmed, keeps in force.
-The server MUST refuse `keep` with `requirements_invalid` where the request gives `statement_id`, since the signer of that entry chose what it keeps.
+| `node` | string | yes | the node to remove |
+| `reason` | string | for a signer only | `retired` or `revoked`, as the signer is [one or the other](../mesh/trust.md#retired-and-revoked-signers) |
+| `keep` | array of string | no | the nodes, from `admitted`, that are to stay trusted |
+| `undo` | array of string | no | the device nodes, from `removed`, that are not to stay removed |
 
 The result is an object with these members:
 
 | member | type | meaning |
 | --- | --- | --- |
 | `review` | string | a value that stands for the choices made and what this result shows |
-| `node` | object | a node summary of the node concerned |
-| `let_in` | array | each node other than the host's own identities that the node concerned [let in](../mesh/trust.md#nodes-let-in-by-a-distrusted-signer), as a node summary with the members below |
-| `entries` | array | each [distrust entry](../mesh/trust.md#entries-by-a-distrusted-signer) that the host holds by the node concerned or by a node in `also_distrust`, as an object with the members below |
+| `node` | object | a node summary of the node to be removed |
+| `admitted` | array | each node the host trusts that the signer [let in, however many admissions deep](../mesh/trust.md#revoking-a-signer), other than the host's own identities, as a node summary that also has `admitted_by`, a node summary, and `kept`, a boolean |
+| `removed` | array | each device node that the signer removed, or that a signer in `admitted` which is not kept did, as a node summary that also has `removed_by`, a node summary, `undone`, a boolean, and `trusted_after`, whether the host would trust it afterwards |
 
-| member of a `let_in` entry | type | meaning |
-| --- | --- | --- |
-| `trusted_after` | boolean | whether the host would still trust the node |
-| `through` | array | a node summary of each signer whose approval would keep it trusted |
-| `kept` | boolean | whether the entry keeps the approval of it by the node concerned |
-| `may_keep` | boolean | whether that approval may be kept, which it may only where the host holds it and the entry is this operator's to sign |
-| `may_approve` | boolean | whether the host may approve it again |
+Both arrays MUST be empty unless `reason` is `revoked`.
+The server MUST refuse the request with `requirements_invalid` where:
 
-| member of an `entries` entry | type | meaning |
-| --- | --- | --- |
-| `statement_id` | string | the entry's statement ID |
-| `node` | object | a node summary of the node it is against |
-| `signer` | object | a node summary of the node that signed it |
-| `in_force_now` | boolean | whether the host applies it now |
-| `in_force_after` | boolean | whether the host would apply it afterwards |
+- `node` is one of the host's own identities, or a node that the host has already removed or that has [departed](../mesh/trust.md#departure);
+- `reason` is missing for a signer, or is given for a member;
+- `keep` or `undo` names a node that the result would not hold, or is given without `revoked` as the reason.
 
 > [!NOTE]
-> Approving one node again, keeping its approval, or distrusting another, can change whether the nodes it let in are still trusted, so a client asks again as the operator chooses.
-> A second entry against a node the host already distrusts awaits an operator only where it would [bring back into force](../mesh/trust.md#distrust-entries) an entry that is not in force now, or stop an approval counting that counts now, and those are the ones to look at.
+> A device node whose removal is undone stays removed where another signer has removed it too, which is what `trusted_after` shows.
+> Keeping a signer, or not, changes which removals there are to undo, so a client asks again as the operator chooses.
 
-## Distrusting a node
+## Removing a node
 
-`/mesh/distrust/add` signs and applies a [distrust entry](../mesh/trust.md#distrust-entries).
+`/mesh/removals/add` signs and goes by a [removal](../mesh/trust.md#removing-a-node), and is also how an operator confirms another host's [removal of a host node](../mesh/trust.md#removing-a-host-node).
 
 | member | type | required | meaning |
 | --- | --- | --- | --- |
-| `node` | string | yes | the node to distrust |
-| `review` | string | yes | the `review` that [`/mesh/distrust/review`](#reviewing-a-removal) gave for it with the same choices |
-| `undo`, `keep`, `approve`, `also_distrust` | array of string | no | the choices, as the review takes them |
+| `node`, `reason`, `keep`, `undo` | | as for the review | the node and the choices, as the review takes them |
+| `review` | string | yes | the `review` that [`/mesh/removals/review`](#reviewing-a-removal) gave with the same node and choices |
 
-The result is `{ "statement_id": <string> }`.
-The server MUST refuse the request with `requirements_invalid`, changing nothing, where the review with the same choices would now show anything different, and `message` MUST say that it has to be reviewed again.
-The server MUST make every approval and distrust entry the request asks for together with the one against `node`, or none of them.
-It MUST refuse with `requirements_invalid` a request against one of the host's own identities.
+The result is `{}`.
+The server MUST refuse the request with `requirements_invalid`, changing nothing, where the review would refuse the same choices, or would now show anything different.
+Where the review would show something different, `message` MUST say that the removal has to be reviewed again.
+Everything the request asks for MUST be in one [membership statement](../mesh/trust.md#membership-statement).
 
 > [!NOTE]
-> A statement can arrive between the operator looking and deciding, and would otherwise stay in force without ever having been shown.
-> Making everything at once means that a node being kept is trusted throughout, and keeps its connections.
+> A statement can arrive between the operator looking and deciding, and what it did would otherwise be settled without ever having been shown.
+> A node being kept is trusted throughout, and keeps its connections.
 
-## Statements
+## Listing removals
 
-`/mesh/statements/list` takes no parameters and returns an array of the distrust entries the host holds, those awaiting an operator first.
+`/mesh/removals/list` takes no parameters and returns an array of the nodes that have been removed, those awaiting an operator first.
 
 | member | type | meaning |
 | --- | --- | --- |
-| `statement_id` | string | the entry's statement ID |
-| `node` | object | a node summary of the node it is against |
-| `signer` | object | a node summary of the node that signed it |
-| `state` | string | the entry's state, from the table below |
-| `applied_by` | array | for an entry against a host node, a node summary of each host node known to have [applied it](../mesh/trust.md#distrust-entries) |
+| `node` | object | a node summary of the removed node |
+| `state` | string | the state, from the table below |
+| `signers` | array | a node summary of each node whose removal of it the host holds and goes by or [passes on](../mesh/trust.md#removing-a-host-node), the first the host heard of coming first |
+| `reason` | string or null | `retired` or `revoked`, as the first of those removals says, `null` where the node is a member |
+| `keep` | array of string | for a node that is `pending` or `dismissed`, what the first of those removals would have an operator start from as `keep` |
+| `undo` | array of string | for the same, what they would start from as `undo` |
 
 | `state` | meaning |
 | --- | --- |
-| `pending` | it awaits confirmation by an operator of this host |
-| `applied` | the host applies it |
-| `dismissed` | an operator of this host dismissed it |
-| `against_self` | it is against one of this host's own identities |
-| `disregarded` | the host does not apply it, since the host [distrusts its signer](../mesh/trust.md#entries-by-a-distrusted-signer) |
+| `pending` | it is a host node that this host still trusts, and its removal awaits an operator of this host |
+| `dismissed` | the same, but an operator of this host has dismissed it |
+| `removed` | this host goes by the removal |
+| `own` | it is one of this host's own identities, which another host has removed |
 
-The server MUST leave out an entry that the host [disregards](../mesh/trust.md#distrust-entries) because its signer may not make it.
+The server MUST leave out a removal that the host [disregards](../mesh/trust.md#trusted-nodes), and a node that has [departed](../mesh/trust.md#departure).
 
-### Confirming and dismissing
+### Dismissing a removal
 
-`/mesh/statements/confirm` applies an entry whose state is `pending` or `dismissed`.
-It takes `statement_id`, and `review`, `undo`, `approve` and `also_distrust` as `/mesh/distrust/add` does, and the same rules apply to them.
-It does not take `keep`, since the signer of the entry chose which approvals it keeps.
-`/mesh/statements/dismiss` takes `statement_id` and dismisses an entry whose state is `pending`.
+`/mesh/removals/dismiss` takes `node`, and [dismisses](../mesh/trust.md#removing-a-host-node) the removal of a host node whose state is `pending`.
+The result is `{}`.
+The server MUST refuse it with `requirements_invalid` for a node in any other state.
+A node that has been dismissed MUST stay so when further hosts remove it, until an operator [removes it](#removing-a-node).
 
-The result of each is `{}`.
-The server MUST refuse either with `requirements_invalid` for an entry in any other state.
+> [!NOTE]
+> A new server that joins removes the nodes its admitting host had removed, so each would otherwise ask every operator again.
 
 ## Leaving
 
@@ -282,12 +277,12 @@ The result is an object with this member:
 
 The host MUST wait for its peers to receive the departure for no more than 30 seconds before it leaves.
 Where `told` is empty, a client MUST tell the operator that no other host knows the node has left, and that they will go on listing it as one they cannot reach.
-A client MUST NOT suggest [distrusting](#distrusting-a-node) a node because it has left.
+A client MUST NOT suggest [removing](#removing-a-node) a node because it has left.
 
 > [!NOTE]
 > The key that signed the departure is gone once the host has left, so the departure cannot be announced later.
 > One peer is enough, since each passes it on.
-> A node that has left is not a node to be wary of: its approvals [go on counting](../mesh/trust.md#departure), where distrusting it would cut off the nodes it let in, and its host can join again as a new node.
+> The other hosts [take over](../mesh/trust.md#taking-over) from a node that has left, so the nodes it let in stay, and its host can join again as a new node.
 
 The server MUST refuse the request with `requirements_invalid` while the host is in a mesh of one.
 
@@ -319,7 +314,8 @@ The result of `/mesh/identities/add` is `{ "node_id": <string> }`, and of `/mesh
 The result of `/mesh/identities/give-up`, the wait before the identity is discarded, and what a client tells the operator MUST be as for [leaving](#leaving).
 The server MUST refuse with `requirements_invalid` to give up the primary identity, and to add one with a ticket on a host signer or without one on a host member.
 It MUST refuse a ticket given to `/mesh/identities/add` wherever [`/mesh/join`](#joining) would.
-`/mesh/identities/add` MUST refuse a ticket for another mesh with `mesh_refused`, and MUST then keep nothing of the new identity.
+`/mesh/identities/add` MUST refuse with `mesh_refused` a ticket from a host that this one does not already trust and that does not trust this one, and MUST then keep nothing of the new identity.
+Making an identity primary MUST first have it [admit and remove](../mesh/identity.md#several-identities) what the host trusts and has removed.
 
 ## Discarding an unreadable node
 

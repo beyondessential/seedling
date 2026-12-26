@@ -17,18 +17,18 @@ const HASH: usize = 16;
 // spec: MWIR#held-statements
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Asks {
-    /// Its own approvals alone.
-    Approvals,
+    /// Its own admissions alone.
+    Admissions,
     Main,
     Both,
 }
 
 impl Asks {
-    const ALL: [Self; 3] = [Self::Approvals, Self::Main, Self::Both];
+    const ALL: [Self; 3] = [Self::Admissions, Self::Main, Self::Both];
 
     fn number(self) -> u64 {
         match self {
-            Self::Approvals => 0,
+            Self::Admissions => 0,
             Self::Main => 1,
             Self::Both => 2,
         }
@@ -96,7 +96,7 @@ impl Holdings {
         Summary {
             asks,
             hashes: [
-                (asks != Asks::Approvals).then(|| self.hashes(0)),
+                (asks != Asks::Admissions).then(|| self.hashes(0)),
                 (asks == Asks::Both).then(|| self.hashes(1)),
             ],
         }
@@ -182,7 +182,7 @@ fn read_summary(encoded: &[u8]) -> Option<Summary> {
     Some(Summary {
         asks,
         hashes: [
-            hashes(asks != Asks::Approvals)?,
+            hashes(asks != Asks::Admissions)?,
             hashes(asks == Asks::Both)?,
         ],
     })
@@ -275,7 +275,7 @@ mod tests {
     fn a_summary_gives_only_the_hashes_of_what_is_asked_for() {
         let held = holding(&[id(1, 1)], &[id(2, 2)]);
         for (asks, given) in [
-            (Asks::Approvals, [false, false]),
+            (Asks::Admissions, [false, false]),
             (Asks::Main, [true, false]),
             (Asks::Both, [true, true]),
         ] {
@@ -284,7 +284,7 @@ mod tests {
             assert_eq!(Summary::decode(&summary.encode()), summary);
         }
         assert_eq!(
-            held.summary(Asks::Approvals).encode(),
+            held.summary(Asks::Admissions).encode(),
             [0x83, 0, 0x40, 0x40]
         );
     }

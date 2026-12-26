@@ -1,5 +1,5 @@
 use super::*;
-use crate::{address::MeshName, trust::EntryState};
+use crate::address::MeshName;
 
 fn seen(running: &Running, seed: u8) -> Peer {
     let peers = running.node.peers();
@@ -19,7 +19,7 @@ async fn a_peer_shows_how_it_is_reached_and_who_let_it_in() {
     assert_eq!(before.route, Route::None);
     assert_eq!(before.last_connected, None);
     assert_eq!(before.last_heard, None);
-    assert_eq!(before.admitted_by, None, "it began the mesh");
+    assert_eq!(before.admitted_by, Some(id(2)));
 
     let connection = two.reach(&one).await.unwrap();
     settle().await;
@@ -35,62 +35,65 @@ async fn a_peer_shows_how_it_is_reached_and_who_let_it_in() {
 
     let let_in = seen(&two, 3);
     assert_eq!(let_in.admitted_by, Some(id(1)));
-    assert!(!let_in.admitted_by_distrusted);
+    assert!(!let_in.admitted_by_revoked);
     assert!(two.node.peers().iter().all(|peer| peer.node != id(2)));
 }
 
-// spec: MTRU#nodes-let-in-by-a-distrusted-signer
+// spec: MTRU#revoking-a-signer
 #[tokio::test(start_paused = true)]
-async fn a_peer_let_in_by_a_distrusted_signer_is_marked() {
+async fn a_peer_let_in_by_a_revoked_signer_is_marked() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);
-    let mut saved = admitted(&[1], MESH, &mesh.nodes);
-    // The second host let in a fourth, and the third approves it as well.
-    saved.apply(&approval(2, 4, HOST_SIGNER, MESH));
-    saved.apply(&Change::Statement(Signed::by(
-        &identity(3),
-        MESH,
-        Content::Approval(Approval {
-            node: id(4),
-            node_type: HOST_SIGNER,
-            admitted_by: id(2),
-        }),
-    )));
+    let mut saved = admitted(&[1], &mesh.nodes);
+    saved.apply(&Change::Statement(admission(2, 4, HOST_SIGNER)));
     let one = mesh.restored(1, saved);
     assert_eq!(seen(&one, 4).admitted_by, Some(id(2)));
-    assert!(!seen(&one, 4).admitted_by_distrusted);
+    assert!(!seen(&one, 4).admitted_by_revoked);
 
-    one.distrust(2);
+    let choices = Choices {
+        reason: Some(Reason::Revoked),
+        keep: [id(4)].into(),
+        ..Choices::default()
+    };
+    let removed = one.node.remove(id(2), &choices, &Asker::NOBODY, |_| true);
+    removed.unwrap();
     let marked = seen(&one, 4);
-    assert_eq!(marked.admitted_by, Some(id(2)));
-    assert!(marked.admitted_by_distrusted);
-    assert!(!seen(&one, 3).admitted_by_distrusted);
+    assert_eq!(marked.admitted_by, Some(id(1)));
+    assert!(marked.admitted_by_revoked);
+    assert!(!seen(&one, 3).admitted_by_revoked);
 }
 
-// spec: MSHM#statements
+// spec: MSHM#listing-removals
 #[tokio::test(start_paused = true)]
-async fn an_entry_shows_its_state_and_who_applied_it() {
+async fn a_removal_shows_its_state_and_who_made_it() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);
     let (one, two, three) = (mesh.node(1), mesh.node(2), mesh.node(3));
     two.reach(&one).await.unwrap();
     three.reach(&one).await.unwrap();
     settle().await;
 
-    let entry = one.distrust(3);
+    one.remove(3);
     settle().await;
-    let entry_on = |running: &Running| {
-        let entries = running.node.entries();
-        entries.into_iter().find(|held| held.entry == entry)
+    let only = |running: &Running| {
+        let mut removals = running.node.removals();
+        assert_eq!(removals.len(), 1);
+        removals.remove(0)
     };
-    let applied = entry_on(&one).unwrap();
-    assert_eq!(applied.state, EntryState::Applied);
-    assert_eq!((applied.node, applied.signer), (id(3), id(1)));
-    assert_eq!(applied.applied_by, [id(1)]);
-    assert_eq!(entry_on(&two).unwrap().state, EntryState::Pending);
+    let expected = HeldRemoval {
+        node: id(3),
+        state: RemovalState::Removed,
+        signers: vec![id(1)],
+        reason: Some(Reason::Revoked),
+        choices: Choices::default(),
+    };
+    assert_eq!(only(&one), expected);
+    let pending = only(&two);
+    assert_eq!(pending.state, RemovalState::Pending);
+    assert_eq!(pending.choices.reason, Some(Reason::Revoked));
     // It is told why only once it asks to be let back in.
     // spec: MWIR#untrusted-nodes
     let connection = three.reach(&one).await.unwrap();
     assert_eq!(connection.closed().await, End::Refused);
-    assert_eq!(entry_on(&three).unwrap().state, EntryState::AgainstSelf);
+    assert_eq!(only(&three).state, RemovalState::Own);
 }
 
 // spec: MSHM#shared-forms

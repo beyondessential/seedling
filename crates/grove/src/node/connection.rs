@@ -26,7 +26,7 @@ use crate::{
     book::{Book, ConnectionNumber},
     certificate::Shown,
     handshake::{Handshake, Refused},
-    id::{MeshId, NodeId},
+    id::NodeId,
     key::strongest,
     secret::SecretId,
     state::{ReachedAddress, StateError},
@@ -45,10 +45,10 @@ const REFUSAL_LIMIT: Duration = Duration::from_secs(30);
 /// the closing of the connection takes that away.
 const READING_LIMIT: Duration = Duration::from_secs(1);
 
-/// How long to wait for approvals of a node that isn't trusted, and of how many
+/// How long to wait for admissions of a node that isn't trusted, and of how many
 /// at once.
 // spec: MWIR#untrusted-nodes
-pub(super) const APPROVALS_LIMIT: Duration = Duration::from_secs(30);
+pub(super) const ADMISSIONS_LIMIT: Duration = Duration::from_secs(30);
 const MAX_STRANGERS: usize = 64;
 
 /// How a connection stands with the other end.
@@ -65,7 +65,7 @@ pub(super) enum Reception {
 // spec: MWIR#held-statements
 #[derive(Clone, Default)]
 pub(super) struct Compared {
-    /// Whether it asked for this node's own approvals alone.
+    /// Whether it asked for this node's own admissions alone.
     pub(super) asked_alone: bool,
     pub(super) summary: Option<Arc<Summary>>,
     pub(super) listed: Option<Arc<Buckets>>,
@@ -368,22 +368,15 @@ pub(super) struct Shaken {
 
 impl Inner {
     /// What to show and ask of the other end of a connection.
-    pub(super) fn terms(
-        &self,
-        local: NodeId,
-        presenting: MeshId,
-        secret: SecretId,
-        required: Option<MeshId>,
-        node: Option<NodeId>,
-    ) -> Terms {
+    pub(super) fn terms(&self, local: NodeId, secret: SecretId, node: Option<NodeId>) -> Terms {
         let changing = self.changing.lock().unwrap();
         let credentials = changing
             .credentials
-            .get(&(local, presenting))
+            .get(&local)
             .cloned()
             .unwrap_or_default();
         Terms {
-            handshake: Handshake::new(self.accepted.clone(), credentials, required, node),
+            handshake: Handshake::new(self.accepted.clone(), credentials, node),
             local,
             secret,
         }
@@ -468,15 +461,15 @@ impl Inner {
         match standing {
             Standing::Trusted(_) => {}
             // spec: MWIR#untrusted-nodes
-            Standing::Distrusted => {
-                let against = {
+            Standing::Removed => {
+                let removals = {
                     let book = &self.changing.lock().unwrap().book;
-                    let entries = book.assessment().applied_against(peer);
-                    entries
-                        .filter_map(|id| book.signed(id).cloned())
+                    let removals = book.view().removed(peer).iter();
+                    removals
+                        .filter_map(|removed| book.signed(removed.statement).cloned())
                         .collect::<Vec<_>>()
                 };
-                if streams::hand_over(&connection, &against).await {
+                if streams::hand_over(&connection, &removals).await {
                     let _ = timeout(READING_LIMIT, connection.closed()).await;
                 }
                 connection.close_as(Closing::Refused);
@@ -498,7 +491,7 @@ impl Inner {
 
         let opened = Opened(Some(connection.clone()));
         self.carry(&connection);
-        match timeout(APPROVALS_LIMIT, connection.trusted()).await {
+        match timeout(ADMISSIONS_LIMIT, connection.trusted()).await {
             Ok(true) => {
                 self.met(&connection);
                 Ok(opened)
@@ -635,7 +628,6 @@ impl Inner {
         }
         self.silences.lock().unwrap().break_at(address);
         self.use_up(peer);
-        // spec: MTRU#approvals
         self.judged();
         self.announce_if_old();
     }
@@ -678,7 +670,7 @@ impl Inner {
 
     async fn answer(self: &Arc<Self>, arrival: Arrival) -> Result<Option<Connection>, Failure> {
         let secret = arrival.secret().id();
-        let (local, mesh, invite) = {
+        let (local, invite) = {
             let changing = self.changing.lock().unwrap();
             // spec: MWIR#first-packets
             // spec: MIDN#several-identities
@@ -689,36 +681,28 @@ impl Inner {
                 .copied()
                 .find(|node| arrival.is_for(*node))
                 .unwrap_or_else(|| changing.primary().node_id());
-            // spec: MWIR#node-certificates
-            let former = changing
-                .former
-                .iter()
-                .find(|former| former.secret == *arrival.secret());
             let mut invites = changing.book.invites();
             let invite = invites.find(|invite| invite.secret == *arrival.secret());
-            (
-                local,
-                former.map_or(self.mesh, |former| former.mesh),
-                invite.cloned(),
-            )
+            (local, invite.cloned())
         };
         if let Some(invite) = invite {
             self.answer_ticket(arrival, local, invite).await?;
             return Ok(None);
         }
-        let terms = self.terms(local, mesh, secret, Some(mesh), None);
+        let terms = self.terms(local, secret, None);
         let connecting = arrival
             .accept(terms.handshake.server())
             .map_err(|source| Failure::Lost { source })?;
         Ok(Some(self.establish(connecting, terms).await?.take()))
     }
 
-    /// What this node asks of the other end, for how far its lists go.
+    /// What this node asks of the other end, for how much it is to keep.
+    // spec: MTRU#passing-on-statements
     // spec: MWIR#held-statements
     pub(super) fn asks(&self, connection: &Connection) -> Asks {
         if !connection.is_trusted() {
-            Asks::Approvals
-        } else if self.changing.lock().unwrap().has_signer() {
+            Asks::Admissions
+        } else if self.changing.lock().unwrap().is_host() {
             Asks::Both
         } else {
             Asks::Main

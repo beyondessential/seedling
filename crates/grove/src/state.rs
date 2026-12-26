@@ -11,11 +11,11 @@ use std::{
 use snafu::Snafu;
 
 use crate::{
-    id::{InviteId, MeshId, NodeId, StatementId},
+    id::{InviteId, NodeId, StatementId},
     secret::{SecretId, StealthSecret},
-    statement::{AnnouncementNumber, Content, LatestSecret, Signed},
+    statement::{AnnouncementNumber, Content, LatestSecret, Reason, Signed},
     ticket::Token,
-    trust::{Decision, NodeType},
+    trust::NodeType,
 };
 
 #[derive(Debug, Snafu)]
@@ -91,41 +91,35 @@ pub enum Happening {
         invite: Option<InviteId>,
     },
     Joined {
-        mesh: MeshId,
-        previous: MeshId,
+        /// The node that issued the ticket.
         node: NodeId,
+        /// What it admitted this one as.
         node_type: NodeType,
     },
     Left {
-        mesh: MeshId,
+        /// The identity the node has from now on.
+        node: NodeId,
         /// Nothing where the state that named it could not be read.
-        previous: Option<MeshId>,
-        node: NodeId,
+        previous: Option<NodeId>,
     },
-    /// Someone approved again a node that would have stopped being trusted.
-    NodeApproved {
+    NodeRemoved {
         node: NodeId,
-        node_type: NodeType,
+        signer: NodeId,
+        reason: Option<Reason>,
     },
-    NodeDistrusted {
+    /// A device is trusted again, now that nothing by the signer that removed
+    /// it counts any longer.
+    RemovalUndone {
         node: NodeId,
-        entry: StatementId,
         signer: NodeId,
     },
-    EntryUndone {
+    RemovalPending {
         node: NodeId,
-        entry: StatementId,
         signer: NodeId,
+        reason: Option<Reason>,
     },
-    EntryPending {
+    RemovalDismissed {
         node: NodeId,
-        entry: StatementId,
-        signer: NodeId,
-    },
-    EntryDismissed {
-        node: NodeId,
-        entry: StatementId,
-        signer: NodeId,
     },
     SecretRotated,
     FormerSecretsEnded {
@@ -151,8 +145,6 @@ pub enum Change {
     /// The node is no longer in its mesh. Everything it held of that mesh is
     /// forgotten, and only its identities and their counters are kept.
     Cleared,
-    /// The mesh the node is in.
-    Mesh(MeshId),
     /// Every identity the node has, the primary one first. The counters of any
     /// other are forgotten.
     Identities(Vec<NodeId>),
@@ -177,15 +169,9 @@ pub enum Change {
     /// Any other statement, to be kept until it is dropped.
     Statement(Signed),
     Dropped(StatementId),
-    Decided {
-        entry: StatementId,
-        decision: Decision,
-    },
-    /// A node that trust starts from.
-    Root {
-        node: NodeId,
-        node_type: NodeType,
-    },
+    /// An operator would not have this host removed, whoever else removes it.
+    // spec: MSHM#dismissing-a-removal
+    Dismissed(NodeId),
     /// When a node was last heard from, or first heard of.
     Heard {
         node: NodeId,
@@ -241,7 +227,7 @@ pub struct HeldAnnouncement {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Heard {
     /// By how long this node had been running, or when it first held an
-    /// approval of the node where it has never heard from it.
+    /// admission of the node where it has never heard from it.
     pub at: RunningTime,
     /// The time by the clock, for people to read. Nothing where the node has
     /// never been heard from.
@@ -310,7 +296,6 @@ pub struct LearnedAddress {
 /// Everything a node has saved.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Saved {
-    pub mesh: Option<MeshId>,
     pub identities: Vec<NodeId>,
     pub counters: BTreeMap<NodeId, u64>,
     pub seen: BTreeMap<NodeId, Signed>,
@@ -323,8 +308,7 @@ pub struct Saved {
     /// was held.
     pub statements: BTreeMap<StatementId, (u64, Signed)>,
     held_so_far: u64,
-    pub decisions: BTreeMap<StatementId, Decision>,
-    pub roots: BTreeMap<NodeId, NodeType>,
+    pub dismissed: BTreeSet<NodeId>,
     pub heard: BTreeMap<NodeId, Heard>,
     pub ran: RunningTime,
     pub contacts: BTreeMap<NodeId, Contact>,
@@ -340,7 +324,6 @@ impl fmt::Debug for Change {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Cleared => f.write_str("Cleared"),
-            Self::Mesh(mesh) => f.debug_tuple("Mesh").field(mesh).finish(),
             Self::Identities(nodes) => f.debug_tuple("Identities").field(nodes).finish(),
             Self::Counter { identity, counter } => f
                 .debug_struct("Counter")
@@ -359,16 +342,7 @@ impl fmt::Debug for Change {
                 .finish(),
             Self::Statement(signed) => f.debug_tuple("Statement").field(&signed.statement).finish(),
             Self::Dropped(id) => f.debug_tuple("Dropped").field(id).finish(),
-            Self::Decided { entry, decision } => f
-                .debug_struct("Decided")
-                .field("entry", entry)
-                .field("decision", decision)
-                .finish(),
-            Self::Root { node, node_type } => f
-                .debug_struct("Root")
-                .field("node", node)
-                .field("node_type", node_type)
-                .finish(),
+            Self::Dismissed(node) => f.debug_tuple("Dismissed").field(node).finish(),
             Self::Heard { node, heard } => f
                 .debug_struct("Heard")
                 .field("node", node)
@@ -406,7 +380,6 @@ impl fmt::Debug for Invite {
 impl fmt::Debug for Saved {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Saved")
-            .field("mesh", &self.mesh)
             .field("identities", &self.identities)
             .field("counters", &self.counters)
             .field("secrets", &self.secrets)
@@ -456,7 +429,6 @@ impl Saved {
                     ..Self::default()
                 };
             }
-            Change::Mesh(mesh) => self.mesh = Some(mesh),
             Change::Identities(identities) => {
                 self.counters.retain(|node, _| identities.contains(node));
                 self.identities = identities;
@@ -492,13 +464,9 @@ impl Saved {
             }
             Change::Dropped(id) => {
                 self.statements.remove(&id);
-                self.decisions.remove(&id);
             }
-            Change::Decided { entry, decision } => {
-                self.decisions.insert(entry, decision);
-            }
-            Change::Root { node, node_type } => {
-                self.roots.insert(node, node_type);
+            Change::Dismissed(node) => {
+                self.dismissed.insert(node);
             }
             Change::Heard { node, heard } => {
                 self.heard.insert(node, heard);
@@ -560,7 +528,6 @@ mod tests {
         let identity = IdentityKey::from_seed(&[1; 32]);
         let signed = Signed::by(
             &identity,
-            MeshId::from_bytes([5; 16]),
             Content::Secret(SecretStatement {
                 number: 1,
                 secret: secret.clone(),
@@ -607,11 +574,7 @@ mod tests {
                 identity: node,
                 counter: 9,
             },
-            Change::Mesh(MeshId::from_bytes([5; 16])),
-            Change::Root {
-                node,
-                node_type: NodeType::HOST_SIGNER,
-            },
+            Change::Dismissed(NodeId::from_bytes([3; 32])),
             Change::Retired(SecretId::from_bytes([2; 16])),
             Change::Cleared,
         ] {

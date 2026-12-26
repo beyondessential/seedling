@@ -392,11 +392,11 @@ Without it, the CLI MUST send no request that changes anything, and MUST report 
 
 ## Mesh
 
-`mesh status` MUST show the [mesh status](mesh.md#status), and `mesh nodes` MUST [list the nodes](mesh.md#listing-nodes) of the mesh, each with its description, mesh name, node type, route and the node that admitted it, showing an `idle` node with when it was last connected and not as out of reach, marking those let in by a distrusted signer and those that are [dormant](../mesh/trust.md#dormant-node), with when each was last heard from.
-`mesh statements` MUST list the [statements](mesh.md#statements) the host holds, each with its state and signer.
+`mesh status` MUST show the [mesh status](mesh.md#status), and `mesh nodes` MUST [list the nodes](mesh.md#listing-nodes) of the mesh, each with its description, mesh name, node type, route and the node that admitted it, showing an `idle` node with when it was last connected and not as out of reach, marking those admitted by a revoked signer and those that are [dormant](../mesh/trust.md#dormant-node), with when each was last heard from.
+`mesh removals` MUST [list the removals](mesh.md#listing-removals) the host holds, each with its state and signers, and for one awaiting an operator the options that would start from its signer's choices.
 
 `mesh join [<ticket>]` MUST [redeem](mesh.md#joining) the ticket given, or the ticket read from standard input when none is.
-`mesh invite` MUST [issue a ticket](mesh.md#issuing-an-invite), writing the ticket alone to standard output, with `--days` choosing how long it lasts, and when it expires and, where `may_move` is true, that this host may join the other host's mesh, to standard error.
+`mesh invite` MUST [issue a ticket](mesh.md#issuing-an-invite), writing the ticket alone to standard output, with `--days` choosing how long it lasts, and when it expires to standard error.
 
 | command | calls |
 | --- | --- |
@@ -408,11 +408,10 @@ Without it, the CLI MUST send no request that changes anything, and MUST report 
 | `mesh invite [--member] [--address <address>]... [--days <days>]` | `/mesh/invites/issue` |
 | `mesh invites list` | `/mesh/invites/list` |
 | `mesh invites cancel <id>` | `/mesh/invites/cancel` |
-| `mesh join [<ticket>] [--admit-as-member]` | `/mesh/join` |
-| `mesh distrust <node> [--undo <statement>]... [--keep <node>]... [--keep-all] [--approve <node>]... [--also-distrust <node>]...` | `/mesh/distrust/review`, `/mesh/distrust/add` |
-| `mesh statements` | `/mesh/statements/list` |
-| `mesh statements confirm <statement> [--undo <statement>]... [--approve <node>]... [--also-distrust <node>]...` | `/mesh/distrust/review`, `/mesh/statements/confirm` |
-| `mesh statements dismiss <statement>` | `/mesh/statements/dismiss` |
+| `mesh join [<ticket>] [--confirm <node>]...` | `/mesh/join` |
+| `mesh remove <node> [--retired] [--revoked] [--keep <node>]... [--keep-all] [--undo <node>]... [--undo-all]` | `/mesh/removals/review`, `/mesh/removals/add` |
+| `mesh removals` | `/mesh/removals/list` |
+| `mesh removals dismiss <node>` | `/mesh/removals/dismiss` |
 | `mesh leave` | `/mesh/leave` |
 | `mesh rotate-secret` | `/mesh/secret/rotate` |
 | `mesh end-former-secrets` | `/mesh/status`, `/mesh/secret/end-former` |
@@ -422,14 +421,15 @@ Without it, the CLI MUST send no request that changes anything, and MUST report 
 | `mesh discard` | `/mesh/discard` |
 | `mesh replace-process` | `/mesh/process/replace` |
 
-These commands MUST send the request that makes the change only when given `--yes`: `mesh invites cancel`, `mesh distrust`, `mesh statements confirm`, `mesh statements dismiss`, `mesh leave`, `mesh identities give-up`, `mesh discard`, `mesh replace-process` and `mesh end-former-secrets`.
+These commands MUST send the request that makes the change only when given `--yes`: `mesh invites cancel`, `mesh remove`, `mesh removals dismiss`, `mesh leave`, `mesh identities give-up`, `mesh discard`, `mesh replace-process` and `mesh end-former-secrets`.
 Without it, the CLI MUST send no request that changes anything, and MUST report the consequence.
-For `mesh distrust` and `mesh statements confirm`, the CLI MUST ask for the [review](mesh.md#reviewing-a-removal) with the choices given, and MUST report, with or without `--yes`, everything it shows.
-Given `--yes`, they MUST also be given `--review <review>`, the `review` value that the report without `--yes` showed, and MUST pass that value on.
+For `mesh remove`, the CLI MUST ask for the [review](mesh.md#reviewing-a-removal) with the choices given, and MUST report, with or without `--yes`, everything it shows.
+Given `--yes`, it MUST also be given `--review <review>`, the `review` value that the report without `--yes` showed, and MUST pass that value on.
 
 `mesh leave` and `mesh identities give-up` MUST show the peers [told of the departure](mesh.md#leaving), or that none was.
 `mesh end-former-secrets` MUST report, with or without `--yes`, every node not known to hold the current secret and what [ending them](mesh.md#rotating-the-stealth-secret) means for it.
-`--keep-all` MUST keep every approval that `mesh distrust`'s review shows may be kept.
+`--keep-all` MUST keep every node that the review lists as admitted, and `--undo-all` MUST undo every removal it lists.
+Where the other host has hosts that have not been confirmed, `mesh join` MUST list them with how many devices there are, MUST say that nothing has changed, and MUST exit with a failure and the command that would confirm them.
 
 > [!NOTE]
 > Passing the value along ties the change to what the operator read, and not to whatever has arrived since.

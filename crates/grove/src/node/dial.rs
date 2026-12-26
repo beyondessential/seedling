@@ -9,7 +9,7 @@ use tracing::debug;
 
 use super::{
     Event, Inner, Node,
-    connection::{APPROVALS_LIMIT, Connection, Failure, Opened, Reception, Terms},
+    connection::{ADMISSIONS_LIMIT, Connection, Failure, Opened, Reception, Terms},
     lookup::look_up,
 };
 use crate::{
@@ -22,8 +22,8 @@ use crate::{
 const HEAD_START: Duration = Duration::from_secs(2);
 
 /// How long the other end has to show that it takes the connection, which it may
-/// do only once approvals of this node have reached it.
-const WELCOME_LIMIT: Duration = APPROVALS_LIMIT.saturating_add(Duration::from_secs(5));
+/// do only once admissions of this node have reached it.
+const WELCOME_LIMIT: Duration = ADMISSIONS_LIMIT.saturating_add(Duration::from_secs(5));
 
 /// How often to connect again when either end has just recovered its counter.
 pub(super) const ATTEMPTS: u32 = 3;
@@ -142,8 +142,7 @@ impl Inner {
         // spec: MWIR#connection-opening
         // spec: MIDN#several-identities
         let local = self.changing.lock().unwrap().primary().node_id();
-        let mesh = self.mesh;
-        let terms = self.terms(local, mesh, secret.id(), Some(mesh), node);
+        let terms = self.terms(local, secret.id(), node);
         let connecting = self.call(address, secret, node, &terms)?;
         self.establish(connecting, terms).await
     }

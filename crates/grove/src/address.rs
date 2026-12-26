@@ -8,7 +8,7 @@ use std::{
 
 use snafu::{OptionExt, Snafu, ensure};
 
-use crate::id::{MeshId, NodeId};
+use crate::id::NodeId;
 
 /// The UDP port on which a node accepts mesh connections.
 // spec: MCON#port-reservation
@@ -16,7 +16,7 @@ pub const MESH_PORT: u16 = 6374;
 
 /// The bytes that begin every mesh address.
 // spec: MADR#mesh-addresses
-const MESH_PREFIX: [u8; 5] = [0xfd, 0x6d, 0x65, 0x73, 0x68];
+const MESH_PREFIX: [u8; 8] = [0xfd, 0x6d, 0x65, 0x73, 0x68, 0, 0, 0];
 
 /// How many learned addresses, or names, an announcement can give.
 // spec: MWIR#announcements
@@ -25,10 +25,9 @@ pub const MAX_NAMES: usize = 8;
 
 /// The IPv6 address of a node within its mesh.
 // spec: MADR#mesh-addresses
-pub fn mesh_address(mesh: MeshId, node: NodeId) -> Ipv6Addr {
+pub fn mesh_address(node: NodeId) -> Ipv6Addr {
     let mut bytes = [0; 16];
-    bytes[..5].copy_from_slice(&MESH_PREFIX);
-    bytes[5..8].copy_from_slice(&mesh.as_bytes()[..3]);
+    bytes[..8].copy_from_slice(&MESH_PREFIX);
     bytes[8..].copy_from_slice(&node.as_bytes()[..8]);
     bytes.into()
 }
@@ -381,11 +380,9 @@ mod tests {
         assert!(name.is_of(node));
         assert!(!name.is_of(NodeId::from_bytes([0xee; 32])));
 
-        let mut mesh = [0xdd; 16];
-        mesh[..3].copy_from_slice(&[0xab, 0xcd, 0xef]);
         assert_eq!(
-            mesh_address(MeshId::from_bytes(mesh), node),
-            "fd6d:6573:68ab:cdef:7f00:1:3f54:dcc1"
+            mesh_address(node),
+            "fd6d:6573:6800:0:7f00:1:3f54:dcc1"
                 .parse::<Ipv6Addr>()
                 .unwrap()
         );
@@ -453,14 +450,14 @@ mod tests {
             "::ffff:127.0.0.1",
             "[fe80::1]:6374",
             "ff02::1",
-            "fd6d:6573:6812::1",
+            "fd6d:6573:6800:0:1::1",
         ] {
             assert!(
                 matches!(text.parse::<Place>(), Err(ParsePlaceError::Local { .. })),
                 "{text}"
             );
         }
-        assert!("fd6d:6573:6912::1".parse::<Place>().is_ok());
+        assert!("fd6d:6573:6812::1".parse::<Place>().is_ok());
     }
 
     // spec: MWIR#announcements

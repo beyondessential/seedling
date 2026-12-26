@@ -1,18 +1,17 @@
 //! What the two ends of an admission send each other.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    io,
-};
+use std::{collections::BTreeSet, io};
 
+use minicbor::encode::Error;
 use tokio::time::timeout;
 
 use crate::{
-    book::Set,
+    address::Description,
     cbor,
-    id::{MeshId, NodeId},
+    id::NodeId,
     secret::StealthSecret,
-    statement::{Approval, Content, Fields, Invalid, Signed},
+    state::HeldSecret,
+    statement::{Admission, Content, Environment, Fields, Invalid, Signed},
     trust::NodeType,
 };
 
@@ -24,49 +23,136 @@ use super::{
     SILENCE,
 };
 
-/// More than any map here takes, with room for fields added later.
-const MAX_MAP: usize = 65_536;
+/// More than any map here takes but that of a mesh of thousands of hosts.
+const MAX_MAP: usize = 1_048_576;
 
 // spec: MWIR#admission-request
 mod request {
     pub(super) const TOKEN: i64 = 1;
-    pub(super) const NODES: i64 = 2;
-    pub(super) const IS_HOST_SIGNER: i64 = 3;
+}
+
+// spec: MWIR#admission-request
+mod side {
+    pub(super) const HOSTS: i64 = 2;
+    pub(super) const DEVICES: i64 = 3;
+    pub(super) const ENVIRONMENTS: i64 = 4;
+    pub(super) const HOST: i64 = 1;
+    pub(super) const DESCRIPTION: i64 = 2;
 }
 
 // spec: MWIR#admission-request
 mod answer {
     pub(super) const VERDICT: i64 = 1;
-    pub(super) const REASON: i64 = 2;
-    pub(super) const ADMITTED: u64 = 1;
-    pub(super) const JOINS: u64 = 2;
-    pub(super) const REFUSED: u64 = 3;
+    pub(super) const NODE_TYPE: i64 = 5;
+    pub(super) const REASON: i64 = 6;
+    pub(super) const ACCEPTED: u64 = 1;
+    pub(super) const REFUSED: u64 = 2;
 }
 
 // spec: MWIR#admission-grants
 mod grant {
-    pub(super) const MESH: i64 = 1;
-    pub(super) const SECRET_NUMBER: i64 = 2;
-    pub(super) const SECRET: i64 = 3;
+    pub(super) const SECRET_NUMBER: i64 = 1;
+    pub(super) const SECRET: i64 = 2;
+}
+
+/// A host node, as another names it to an operator.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Host {
+    pub node: NodeId,
+    pub description: Option<Description>,
+}
+
+/// Whom one end of an admission trusts, its own identities left out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Side {
+    pub(super) hosts: Vec<Host>,
+    pub(super) devices: u64,
+    pub(super) environments: BTreeSet<Environment>,
+}
+
+type Writer<'a> = minicbor::Encoder<&'a mut Vec<u8>>;
+
+impl Side {
+    pub(super) fn of(changing: &Changing) -> Self {
+        let book = &changing.book;
+        let hosts = book.others().filter(|(_, node_type)| node_type.host);
+        let description = |node| book.announced(node)?.description.clone();
+        Self {
+            hosts: hosts
+                .map(|(node, _)| Host {
+                    node,
+                    description: description(node),
+                })
+                .collect(),
+            devices: book.others().filter(|(_, of)| !of.host).count() as u64,
+            environments: book.view().environments().values().cloned().collect(),
+        }
+    }
+
+    /// Whether this end trusts no other node.
+    // spec: MWIR#admission-request
+    pub(super) fn is_alone(&self) -> bool {
+        self.hosts.is_empty() && self.devices == 0
+    }
+
+    // spec: MWIR#admission-request
+    pub(super) fn is_of_another_environment(&self, other: &Self) -> bool {
+        !self.environments.is_empty()
+            && !other.environments.is_empty()
+            && self.environments != other.environments
+    }
+
+    fn encode(&self, out: &mut Writer<'_>) -> Result<(), Error<std::convert::Infallible>> {
+        out.i64(side::HOSTS)?.array(self.hosts.len() as u64)?;
+        for host in &self.hosts {
+            out.map(1 + u64::from(host.description.is_some()))?;
+            out.i64(side::HOST)?.bytes(host.node.as_bytes())?;
+            if let Some(description) = &host.description {
+                out.i64(side::DESCRIPTION)?.str(description.as_str())?;
+            }
+        }
+        out.i64(side::DEVICES)?.u64(self.devices)?;
+        out.i64(side::ENVIRONMENTS)?
+            .array(self.environments.len() as u64)?;
+        for environment in &self.environments {
+            out.bytes(environment.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    fn read(fields: &Fields<'_>) -> Result<Self, Invalid> {
+        let hosts = fields.maps(side::HOSTS)?.into_iter().map(|host| {
+            if host.is_limited() {
+                return Err(Invalid::Field);
+            }
+            Ok(Host {
+                node: host.node(side::HOST)?,
+                description: host.description(side::DESCRIPTION),
+            })
+        });
+        Ok(Self {
+            hosts: hosts.collect::<Result<_, _>>()?,
+            devices: fields.unsigned(side::DEVICES)?,
+            environments: fields
+                .environments(side::ENVIRONMENTS)?
+                .into_iter()
+                .collect(),
+        })
+    }
 }
 
 /// What the end that opened the connection says of itself.
 pub(crate) struct Request {
     pub(super) token: Vec<u8>,
-    pub(super) nodes: u64,
-    pub(super) is_host_signer: bool,
+    pub(super) side: Side,
 }
 
 impl Request {
     // spec: MWIR#admission-request
     pub(super) fn encode(&self) -> Vec<u8> {
         cbor::encode(|out| {
-            out.map(3)?;
-            out.i64(request::TOKEN)?.bytes(&self.token)?;
-            out.i64(request::NODES)?.u64(self.nodes)?;
-            out.i64(request::IS_HOST_SIGNER)?
-                .bool(self.is_host_signer)?;
-            Ok(())
+            out.map(4)?.i64(request::TOKEN)?.bytes(&self.token)?;
+            self.side.encode(out)
         })
     }
 
@@ -74,41 +160,49 @@ impl Request {
         let fields = known_fields(encoded)?;
         Ok(Self {
             token: fields.bytes(request::TOKEN)?.to_vec(),
-            nodes: fields.unsigned(request::NODES)?,
-            is_host_signer: fields.boolean(request::IS_HOST_SIGNER)?,
+            side: Side::read(&fields)?,
         })
     }
 }
 
 /// Why one node would not have another join it.
 // spec: MWIR#admission-request
+// spec: MSHM#joining
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// The ticket can't be redeemed by this node, or not any longer.
     Ticket,
-    /// Both meshes have several nodes, and have to be merged.
-    BothHaveSeveral,
-    /// The node that redeemed the ticket would have to admit the other, and is
-    /// not a host signer.
-    NotHostSigner,
-    /// One of the two distrusts the other, or knows it to have departed.
-    Distrusted,
+    /// The two meshes are of different environments.
+    // spec: MJN#joining-two-hosts
+    OtherEnvironment,
+    /// One of the two holds a removal of the other, or knows it to have
+    /// departed.
+    Removed,
     /// Another node of the mesh has the same mesh address.
     AddressTaken,
-    /// The node is changing mesh.
-    Moving,
+    /// The node is joining another, or is leaving its mesh.
+    Busy,
+    /// The node that redeems the ticket is a host member that trusts others,
+    /// and whatever it admits counts for itself alone.
+    HostMember,
+    /// The ticket is for a host member, and the node that redeems it trusts
+    /// others.
+    ForHostMember,
+    /// The ticket is for a further identity of a node in the same mesh, and the
+    /// two don't trust each other.
+    NotInMesh,
     /// No reason was given, or none that this version knows.
     Unexplained,
 }
 
 impl Refusal {
-    const NUMBERED: [Self; 6] = [
+    /// Those that the end which issued the ticket gives.
+    const NUMBERED: [Self; 5] = [
         Self::Ticket,
-        Self::BothHaveSeveral,
-        Self::NotHostSigner,
-        Self::Distrusted,
+        Self::OtherEnvironment,
+        Self::Removed,
         Self::AddressTaken,
-        Self::Moving,
+        Self::Busy,
     ];
 
     fn number(self) -> Option<u64> {
@@ -124,28 +218,34 @@ impl Refusal {
 }
 
 /// What the end that issued the ticket makes of the request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Answer {
-    /// It admits the other, and its grant follows.
-    Admitted,
-    /// It is to join the mesh of the other, whose grant follows.
-    Joins,
+    Accepted {
+        side: Side,
+        /// What it is to admit the other end as.
+        node_type: NodeType,
+    },
     Refused(Refusal),
 }
 
 impl Answer {
     // spec: MWIR#admission-request
-    pub(super) fn encode(self) -> Vec<u8> {
-        let (verdict, reason) = match self {
-            Self::Admitted => (answer::ADMITTED, None),
-            Self::Joins => (answer::JOINS, None),
-            Self::Refused(refusal) => (answer::REFUSED, refusal.number()),
-        };
+    pub(super) fn encode(&self) -> Vec<u8> {
         cbor::encode(|out| {
-            out.map(1 + u64::from(reason.is_some()))?;
-            out.i64(answer::VERDICT)?.u64(verdict)?;
-            if let Some(reason) = reason {
-                out.i64(answer::REASON)?.u64(reason)?;
+            match self {
+                Self::Accepted { side, node_type } => {
+                    out.map(5)?.i64(answer::VERDICT)?.u64(answer::ACCEPTED)?;
+                    side.encode(out)?;
+                    out.i64(answer::NODE_TYPE)?.u64(node_type.number())?;
+                }
+                Self::Refused(refusal) => {
+                    let reason = refusal.number();
+                    out.map(1 + u64::from(reason.is_some()))?;
+                    out.i64(answer::VERDICT)?.u64(answer::REFUSED)?;
+                    if let Some(reason) = reason {
+                        out.i64(answer::REASON)?.u64(reason)?;
+                    }
+                }
             }
             Ok(())
         })
@@ -154,8 +254,10 @@ impl Answer {
     pub(crate) fn decode(encoded: &[u8]) -> Result<Self, Invalid> {
         let fields = known_fields(encoded)?;
         Ok(match fields.unsigned(answer::VERDICT)? {
-            answer::ADMITTED => Self::Admitted,
-            answer::JOINS => Self::Joins,
+            answer::ACCEPTED => Self::Accepted {
+                side: Side::read(&fields)?,
+                node_type: fields.node_type(answer::NODE_TYPE)?.ok_or(Invalid::Field)?,
+            },
             // spec: MWIR#admission-request
             _ => {
                 let reason = fields.unsigned(answer::REASON);
@@ -180,206 +282,171 @@ pub(super) async fn read_map(stream: &mut Reader) -> Option<Vec<u8>> {
 }
 
 /// The front of a grant, ahead of its statements.
-pub(crate) struct Head {
-    mesh: MeshId,
-    number: u64,
-    secret: StealthSecret,
-}
+pub(crate) struct Head(Option<(u64, StealthSecret)>);
 
 impl Head {
     // spec: MWIR#admission-grants
     fn encode(&self) -> Vec<u8> {
         cbor::encode(|out| {
-            out.map(3)?;
-            out.i64(grant::MESH)?.bytes(self.mesh.as_bytes())?;
-            out.i64(grant::SECRET_NUMBER)?.u64(self.number)?;
-            out.i64(grant::SECRET)?.bytes(self.secret.as_bytes())?;
+            let Some((number, secret)) = &self.0 else {
+                return out.map(0).map(drop);
+            };
+            out.map(2)?;
+            out.i64(grant::SECRET_NUMBER)?.u64(*number)?;
+            out.i64(grant::SECRET)?.bytes(secret.as_bytes())?;
             Ok(())
         })
     }
 
     pub(crate) fn decode(encoded: &[u8]) -> Result<Self, Invalid> {
         let fields = known_fields(encoded)?;
-        Ok(Self {
-            mesh: MeshId::from_bytes(fields.array(grant::MESH)?),
-            number: fields.unsigned(grant::SECRET_NUMBER)?,
-            secret: StealthSecret::from_bytes(fields.array(grant::SECRET)?),
-        })
+        if !fields.has(grant::SECRET_NUMBER) && !fields.has(grant::SECRET) {
+            return Ok(Self(None));
+        }
+        Ok(Self(Some((
+            fields.unsigned(grant::SECRET_NUMBER)?,
+            StealthSecret::from_bytes(fields.array(grant::SECRET)?),
+        ))))
     }
 }
 
-/// Everything a node needs to be in a mesh.
+/// What one end of an admission gives the other, for each to be in the other's
+/// mesh.
 pub(super) struct Grant {
-    pub(super) mesh: MeshId,
-    pub(super) number: u64,
-    pub(super) secret: StealthSecret,
-    /// The statement of the secret, which the one a mesh begins with has not.
-    pub(super) signed_secret: Option<Signed>,
-    /// The approval of the node being admitted comes first.
+    /// With its statement, where it has to have one.
+    pub(super) secret: Option<HeldSecret>,
     pub(super) statements: Vec<Signed>,
 }
 
 impl Grant {
-    /// What `peer` is to be given to be in this node's mesh, once `local` has
-    /// approved it.
+    /// What `peer` is to be given, with this node's own admission of it at the
+    /// front if there is one.
     // spec: MWIR#admission-grants
-    pub(super) fn to(changing: &Changing, local: NodeId, peer: NodeId) -> Option<Self> {
+    pub(super) fn to(changing: &Changing, peer: NodeId, secret: Option<HeldSecret>) -> Self {
         let book = &changing.book;
-        let approval = book
-            .list()
-            .approvals_by(local)
-            .find(|(_, said)| said.node == peer)
-            .and_then(|(id, _)| book.signed(id))?;
-        let current = book.current_secret()?;
-        // spec: MTRU#passing-on-the-lists
-        let keeps_all = book.standing(peer).trusted()?.signer;
-        let rest = book.passing_between(0, u64::MAX, None);
-        let rest = rest.into_iter().filter(|signed| {
-            signed.statement.unlimited().is_about_trust()
-                && (keeps_all || Set::of(signed, [local, peer]) == Set::Main)
-        });
-
-        let mut sent = BTreeSet::new();
-        let statements = [approval.clone()]
-            .into_iter()
-            .chain(book.line_of(local))
-            .chain(rest)
-            .filter(|signed| sent.insert(signed.id()))
-            .collect();
-        Some(Self {
-            mesh: book.mesh(),
-            number: current.number,
-            secret: current.secret.clone(),
-            signed_secret: current.signed.clone(),
-            statements,
-        })
+        // spec: MTRU#passing-on-statements
+        let mut statements = book.passing_between(0, u64::MAX, None);
+        statements.retain(|signed| signed.statement.is_membership());
+        statements.sort_by_key(|signed| !admits(signed, book.primary(), peer));
+        Self { secret, statements }
     }
 
     pub(super) async fn write(&self, passed: &mut Passed) -> io::Result<()> {
-        let head = Head {
-            mesh: self.mesh,
-            number: self.number,
-            secret: self.secret.clone(),
-        };
+        let secret = self.secret.as_ref();
+        let head = Head(secret.map(|held| (held.number, held.secret.clone())));
         passed.write_raw(&head.encode()).await?;
-        for signed in self.statements.iter().chain(&self.signed_secret) {
+        let signed_secret = secret.and_then(|held| held.signed.as_ref());
+        for signed in self.statements.iter().chain(signed_secret) {
             passed.write(signed).await?;
         }
         passed.finish();
         Ok(())
     }
 
-    /// Read a grant by `peer` to `local`, or nothing where there is any reason
-    /// not to act on it.
+    /// Read a grant, or nothing where there is any reason not to act on it.
+    /// `admitting` gives the two nodes of which the first has to begin by
+    /// admitting the second.
     // spec: MWIR#admission-grants
-    pub(super) async fn read(stream: &mut Reader, peer: NodeId, local: NodeId) -> Option<Self> {
-        let Head {
-            mesh,
+    pub(super) async fn read(stream: &mut Reader, admitting: Option<[NodeId; 2]>) -> Option<Self> {
+        let head = timeout(SILENCE, read_map(stream)).await.ok()??;
+        let Head(secret) = Head::decode(&head).ok()?;
+        let mut secret = secret.map(|(number, secret)| HeldSecret {
             number,
             secret,
-        } = Head::decode(&timeout(SILENCE, read_map(stream)).await.ok()??).ok()?;
+            signed: None,
+        });
 
         let mut signers = Signers::default();
         let mut statements = Vec::new();
-        let mut signed_secret = None;
         while let Some(signed) = timeout(SILENCE, signers.next(stream)).await.ok()?.ok()? {
-            // Whatever can't be made out may come first only by mistake.
-            let Some(signed) = signed else {
-                if statements.is_empty() {
-                    return None;
-                }
-                continue;
-            };
-            if statements.is_empty() && !approves(&signed, mesh, peer, local) {
+            if statements.is_empty()
+                && let Some([by, of]) = admitting
+                && !signed.as_ref().is_some_and(|signed| admits(signed, by, of))
+            {
                 return None;
             }
-            if signed.statement.mesh() != mesh {
-                continue;
-            }
-            match signed.statement.unlimited() {
-                Content::Secret(said) if said.number == number && said.secret == secret => {
-                    signed_secret = Some(signed);
+            let Some(signed) = signed else { continue };
+            match (signed.statement.unlimited(), &mut secret) {
+                (Content::Secret(said), Some(held))
+                    if said.number == held.number && said.secret == held.secret =>
+                {
+                    held.signed = Some(signed);
                 }
-                said if said.is_about_trust() => statements.push(signed),
+                (Content::Membership(_), _) => statements.push(signed),
                 _ => {}
             }
         }
-        // spec: MWIR#stealth-secret-statements
-        let whole = !statements.is_empty() && (number == 0 || signed_secret.is_some());
-        whole.then_some(Self {
-            mesh,
-            number,
-            secret,
-            signed_secret,
-            statements,
-        })
+        let whole = admitting.is_none() || !statements.is_empty();
+        whole.then_some(Self { secret, statements })
     }
 
-    /// What the node was admitted as.
-    pub(super) fn node_type(&self) -> Option<NodeType> {
-        approval_in(self.statements.first()?).map(|said| said.node_type)
-    }
-
-    /// The signers that the node which was admitted is to trust from here on:
-    /// the one that admitted it, the one that admitted that, and so on.
-    // spec: MTRU#trust-roots
-    pub(super) fn line(&self, admitter: NodeId) -> BTreeMap<NodeId, NodeType> {
-        let mut line = BTreeMap::new();
-        let mut next = Some(admitter);
-        while let Some(node) = next.filter(|node| !line.contains_key(node)) {
-            // The one by the signer that let it in says who that was. Others
-            // repeat it.
-            let mut said: Vec<_> = self
-                .statements
-                .iter()
-                .filter_map(|signed| Some((signed.statement.signer(), approval_in(signed)?)))
-                .filter(|(_, said)| said.node == node && said.node_type.signer)
-                .collect();
-            said.sort_by_key(|(signer, said)| *signer != said.admitted_by);
-            let Some((_, said)) = said.first() else { break };
-            line.insert(node, said.node_type);
-            next = Some(said.admitted_by);
-        }
-        line
+    /// What the first statement admits a node as.
+    pub(super) fn admits_as(&self, node: NodeId) -> Option<NodeType> {
+        admission_of(self.statements.first()?, node).map(|said| said.node_type)
     }
 }
 
-fn approval_in(signed: &Signed) -> Option<Approval> {
+fn admission_of(signed: &Signed, node: NodeId) -> Option<Admission> {
     match signed.statement.understood()? {
-        Content::Approval(said) => Some(*said),
+        Content::Membership(said) => said.admits.iter().find(|said| said.node == node).copied(),
         _ => None,
     }
 }
 
-fn approves(signed: &Signed, mesh: MeshId, by: NodeId, of: NodeId) -> bool {
-    signed.statement.mesh() == mesh
-        && signed.statement.signer() == by
-        && approval_in(signed).is_some_and(|said| said.node == of && said.node_type.host)
+fn admits(signed: &Signed, by: NodeId, of: NodeId) -> bool {
+    signed.statement.signer() == by
+        && admission_of(signed, of).is_some_and(|said| said.node_type.host)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn side() -> Side {
+        Side {
+            hosts: vec![
+                Host {
+                    node: NodeId::from_bytes([1; 32]),
+                    description: Some("Central".parse().unwrap()),
+                },
+                Host {
+                    node: NodeId::from_bytes([2; 32]),
+                    description: None,
+                },
+            ],
+            devices: 3,
+            environments: Environment::from_bytes(b"production").into_iter().collect(),
+        }
+    }
+
     // spec: MWIR#admission-request
     #[test]
     fn a_request_and_each_answer_read_back() {
-        let request = Request {
-            token: vec![7; 32],
-            nodes: 3,
-            is_host_signer: true,
-        };
-        let read = Request::decode(&request.encode()).unwrap();
-        assert_eq!(read.token, request.token);
-        assert_eq!((read.nodes, read.is_host_signer), (3, true));
+        for side in [side(), Side::default()] {
+            let request = Request {
+                token: vec![7; 32],
+                side: side.clone(),
+            };
+            let read = Request::decode(&request.encode()).unwrap();
+            assert_eq!((read.token, read.side), (request.token, side));
+        }
 
+        let accepted =
+            [NodeType::HOST_SIGNER, NodeType::HOST_MEMBER].map(|node_type| Answer::Accepted {
+                side: side(),
+                node_type,
+            });
         let refused = Refusal::NUMBERED.into_iter().map(Answer::Refused);
-        for answer in [Answer::Admitted, Answer::Joins].into_iter().chain(refused) {
+        for answer in accepted.into_iter().chain(refused) {
             assert_eq!(Answer::decode(&answer.encode()), Ok(answer));
         }
-        assert_eq!(hex::encode(Answer::Joins.encode()), "a10102");
-        let merge = Answer::Refused(Refusal::BothHaveSeveral);
-        assert_eq!(hex::encode(merge.encode()), "a201030202");
+        let accepted = Answer::Accepted {
+            side: Side::default(),
+            node_type: NodeType::HOST_MEMBER,
+        };
+        assert_eq!(hex::encode(accepted.encode()), "a501010280030004800502");
+        let refused = Answer::Refused(Refusal::OtherEnvironment);
+        assert_eq!(hex::encode(refused.encode()), "a201020602");
     }
 
     // spec: MWIR#admission-request
@@ -389,10 +456,43 @@ mod tests {
         let decode = |text| Answer::decode(&hex::decode(text).unwrap());
         let unexplained = Ok(Answer::Refused(Refusal::Unexplained));
         assert_eq!(decode("a10109"), unexplained, "a verdict not known here");
-        assert_eq!(decode("a201030209"), unexplained, "a reason not known here");
-        assert_eq!(decode("a10103"), unexplained, "no reason");
-        assert_eq!(decode("a201010700"), Ok(Answer::Admitted), "a field more");
-        assert!(decode("a201012000").is_err(), "a limit not known here");
+        assert_eq!(decode("a201020609"), unexplained, "a reason not known here");
+        assert_eq!(decode("a10102"), unexplained, "no reason");
+        let more = decode("a60101028003000480050218c800");
+        assert!(matches!(more, Ok(Answer::Accepted { .. })), "a field more");
+        assert!(decode("a601010280030004800502").is_err());
+        assert!(decode("a201022000").is_err(), "a limit not known here");
         assert!(decode("a0").is_err());
+        assert!(
+            decode("a50101028003000480050a").is_err(),
+            "a type not known here"
+        );
+    }
+
+    // spec: MJN#joining-two-hosts
+    #[test]
+    fn only_two_environments_that_are_both_given_can_differ() {
+        let of = |names: &[&str]| Side {
+            environments: names
+                .iter()
+                .filter_map(|name| Environment::from_bytes(name.as_bytes()))
+                .collect(),
+            ..Side::default()
+        };
+        assert!(of(&["production"]).is_of_another_environment(&of(&["test"])));
+        assert!(of(&["production", "test"]).is_of_another_environment(&of(&["test"])));
+        assert!(!of(&["production"]).is_of_another_environment(&of(&["production"])));
+        assert!(!of(&["production"]).is_of_another_environment(&of(&[])));
+        assert!(!of(&[]).is_of_another_environment(&of(&["test"])));
+    }
+
+    // spec: MWIR#admission-grants
+    #[test]
+    fn a_grant_gives_a_secret_with_its_number_or_neither() {
+        let decode = |text: &str| Head::decode(&hex::decode(text).unwrap());
+        assert!(decode("a0").unwrap().0.is_none());
+        let head = Head(Some((2, StealthSecret::from_bytes([9; 32]))));
+        assert_eq!(Head::decode(&head.encode()).unwrap().0, head.0);
+        assert!(decode("a10102").is_err());
     }
 }

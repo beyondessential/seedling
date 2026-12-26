@@ -3,15 +3,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::*;
 use crate::{
     cbor,
-    id::MeshId,
     key::IdentityKey,
     state::MemoryState,
-    statement::{
-        AnnouncementNumber, Departure, SecretEnding, SecretStatement, Statement, sign_body,
-    },
+    statement::{AnnouncementNumber, SecretEnding, SecretStatement, Statement, sign_body},
 };
-
-const MESH: MeshId = MeshId::from_bytes([5; 16]);
 
 fn identity(byte: u8) -> IdentityKey {
     IdentityKey::from_seed(&[byte; 32])
@@ -22,10 +17,7 @@ fn secret(byte: u8) -> StealthSecret {
 }
 
 fn signed(signer: &IdentityKey, content: Content) -> Signed {
-    Signed {
-        key: signer.public().clone(),
-        statement: Statement::sign(signer, MESH, content),
-    }
+    Signed::by(signer, content)
 }
 
 fn announcement(signer: &IdentityKey, sequence: u64, latest: LatestSecret) -> Signed {
@@ -47,9 +39,8 @@ fn announcement(signer: &IdentityKey, sequence: u64, latest: LatestSecret) -> Si
 
 fn limited_announcement(signer: &IdentityKey, sequence: u64) -> Signed {
     let body = cbor::encode(|out| {
-        out.map(10)?;
+        out.map(9)?;
         out.u8(1)?.u8(3)?;
-        out.u8(2)?.bytes(MESH.as_bytes())?;
         out.u8(3)?.bytes(signer.node_id().as_bytes())?;
         out.u8(4)?.array(2)?.u8(1)?.u64(sequence)?;
         out.u8(5)?.array(0)?;
@@ -68,9 +59,8 @@ fn limited_announcement(signer: &IdentityKey, sequence: u64) -> Signed {
 
 fn limited_secret(signer: &IdentityKey, number: u64) -> Signed {
     let body = cbor::encode(|out| {
-        out.map(6)?;
+        out.map(5)?;
         out.u8(1)?.u8(2)?;
-        out.u8(2)?.bytes(MESH.as_bytes())?;
         out.u8(3)?.bytes(signer.node_id().as_bytes())?;
         out.u8(4)?.u64(number)?;
         out.u8(5)?.bytes(secret(number as u8).as_bytes())?;
@@ -83,34 +73,36 @@ fn limited_secret(signer: &IdentityKey, number: u64) -> Signed {
     }
 }
 
-fn approval(by: u8, of: u8, node_type: NodeType) -> Signed {
-    signed(
-        &identity(by),
-        Content::Approval(Approval {
+fn admission(by: u8, of: u8, node_type: NodeType) -> Signed {
+    let said = Membership {
+        admits: vec![Admission {
             node: identity(of).node_id(),
             node_type,
-            admitted_by: identity(by).node_id(),
-        }),
-    )
+            invited_by: None,
+        }],
+        ..Membership::default()
+    };
+    signed(&identity(by), Content::Membership(said))
 }
 
 /// What a host signer made from seed 100 has once it has admitted others, made
 /// from seeds 1, 2 and on, and it holds no stealth secret yet.
 fn saved(others: u8) -> Saved {
     let mut saved = Saved::default();
-    let (own, node_type) = (identity(100).node_id(), NodeType::HOST_SIGNER);
-    let mut changes = vec![
-        Change::Identities(vec![own]),
-        Change::Mesh(MESH),
-        Change::Root {
-            node: own,
-            node_type,
-        },
-        Change::Statement(approval(100, 100, node_type)),
-    ];
-    changes.extend((1..=others).map(|of| Change::Statement(approval(100, of, node_type))));
-    for change in changes {
-        saved.apply(&change);
+    saved.apply(&Change::Identities(vec![identity(100).node_id()]));
+    for of in 1..=others {
+        saved.apply(&Change::Statement(admission(
+            100,
+            of,
+            NodeType::HOST_SIGNER,
+        )));
+        saved.apply(&Change::Heard {
+            node: identity(of).node_id(),
+            heard: Heard {
+                at: Duration::ZERO,
+                clock: None,
+            },
+        });
     }
     saved
 }
@@ -135,10 +127,14 @@ impl Book {
         self.hold_announcements(vec![signed], None).unwrap()
     }
 
-    /// What is passed on besides approvals.
+    fn hear_of(&mut self, heard: Vec<Signed>) -> Result<bool, StateError> {
+        self.hear(&identity(100), heard, None)
+    }
+
+    /// What is passed on besides membership statements.
     fn passing(&self, to: ConnectionNumber) -> Vec<Signed> {
         let mut passing = self.passing_between(0, u64::MAX, Some(to));
-        passing.retain(|signed| !signed.statement.unlimited().is_about_trust());
+        passing.retain(|signed| !signed.statement.is_membership());
         passing
     }
 }
@@ -313,16 +309,14 @@ fn what_came_by_a_connection_is_not_sent_back_on_it() {
 
 #[test]
 fn state_that_makes_no_sense_is_an_error() {
-    let misplaced = || approval(100, 1, NodeType::HOST_SIGNER);
+    let misplaced = || admission(100, 1, NodeType::HOST_SIGNER);
     let node = identity(1).node_id();
-    let mut begun = Saved::default();
-    begun.identities = vec![node];
     let mut announced = saved(1);
     let held = HeldAnnouncement::after(None, misplaced());
     announced.announcements.insert(node, held);
     let mut seen = saved(1);
     seen.seen.insert(node, misplaced());
-    for unreadable in [Saved::default(), begun, announced, seen] {
+    for unreadable in [Saved::default(), announced, seen] {
         assert!(Book::open(Arc::new(MemoryState::new(unreadable))).is_err());
     }
 }
@@ -364,10 +358,11 @@ fn a_change_that_cannot_be_saved_changes_nothing() {
             .is_err()
     );
     assert!(book.announced(own.node_id()).is_none());
-    let departure = signed(&own, Content::Departure(Departure { approvals: vec![] }));
-    assert!(book.hear(vec![departure.clone()], None).is_err());
+    let departure = Membership::departure(own.node_id(), NodeType::HOST_SIGNER);
+    let departure = signed(&own, Content::Membership(departure));
+    assert!(book.hear_of(vec![departure]).is_err());
     assert_eq!(book.standing(own.node_id()), standing);
-    assert_eq!(book.assessment(), &book.list().assess(&book.standpoint));
+    assert_eq!(book.view(), &book.statements().seen_by(book.primary()));
     assert_eq!(book.revision(), before);
 }
 
@@ -425,7 +420,7 @@ fn an_ending_is_kept_while_it_can_be_of_use() {
     );
 }
 
-// spec: MWIR#kept-trust-statements
+// spec: MWIR#kept-membership-statements
 // spec: MWIR#unknown-kinds
 #[test]
 fn only_so_much_is_kept_of_what_nothing_vouches_for() {
@@ -435,20 +430,23 @@ fn only_so_much_is_kept_of_what_nothing_vouches_for() {
             .map(|node| {
                 let mut of = [9; 32];
                 of[..4].copy_from_slice(&node.to_be_bytes());
-                let content = Content::Approval(Approval {
-                    node: NodeId::from_bytes(of),
-                    node_type: NodeType::DEVICE_MEMBER,
-                    admitted_by: identity(50).node_id(),
-                });
-                signed(&identity(50), content)
+                let said = Membership {
+                    admits: vec![Admission {
+                        node: NodeId::from_bytes(of),
+                        node_type: NodeType::DEVICE_MEMBER,
+                        invited_by: None,
+                    }],
+                    ..Membership::default()
+                };
+                signed(&identity(50), Content::Membership(said))
             })
             .collect()
     };
     let before = book.passing_between(0, u64::MAX, None).len();
     let all = strangers(0..MAX_UNVOUCHED as u32 + 10);
     let (first, rest) = all.split_at(600);
-    assert!(book.hear(first.to_vec(), None).unwrap());
-    assert!(book.hear(rest.to_vec(), None).unwrap());
+    assert!(book.hear_of(first.to_vec()).unwrap());
+    assert!(book.hear_of(rest.to_vec()).unwrap());
     for book in [&book, &Book::open(state.clone()).unwrap()] {
         let passing = book.passing_between(0, u64::MAX, None);
         assert_eq!(passing.len(), before + MAX_UNVOUCHED);
@@ -457,16 +455,15 @@ fn only_so_much_is_kept_of_what_nothing_vouches_for() {
     }
 
     // Once the signer is vouched for, they count and stay.
-    let vouched = approval(100, 50, NodeType::HOST_SIGNER);
-    assert!(book.hear(vec![vouched], None).unwrap());
+    let vouched = admission(100, 50, NodeType::HOST_SIGNER);
+    assert!(book.hear_of(vec![vouched]).unwrap());
     assert_eq!(book.others().count(), 3 + MAX_UNVOUCHED);
-    assert!(book.hear(all[..10].to_vec(), None).unwrap());
+    assert!(book.hear_of(all[..10].to_vec()).unwrap());
     assert!(book.holds(all[9].id()));
 
     let unknown = |number: u8| {
         let body = cbor::encode(|out| {
-            out.map(4)?.u8(1)?.u8(200)?;
-            out.u8(2)?.bytes(MESH.as_bytes())?;
+            out.map(3)?.u8(1)?.u8(200)?;
             out.u8(3)?.bytes(identity(1).node_id().as_bytes())?;
             out.u8(4)?.u8(number).map(drop)
         });
@@ -477,7 +474,7 @@ fn only_so_much_is_kept_of_what_nothing_vouches_for() {
         }
     };
     for number in 0..MAX_UNKNOWN as u8 + 3 {
-        assert!(book.hear(vec![unknown(number)], None).unwrap());
+        assert!(book.hear_of(vec![unknown(number)]).unwrap());
     }
     assert_eq!(book.passing(0).len(), MAX_UNKNOWN);
     assert!(!book.holds(unknown(2).id()) && book.holds(unknown(3).id()));
@@ -498,7 +495,8 @@ async fn a_node_is_dormant_after_thirty_days_of_running_unheard() {
     book.hold(1, 2).unwrap();
 
     tokio::time::sleep(20 * DAY).await;
-    assert!(!book.look_for_dormant().unwrap());
+    book.look_for_dormant();
+    assert!(!book.is_dormant(two.node_id()));
     assert!(book.hear_one(announcement(&one, 1, latest)));
     book.note_running().unwrap();
     // Time that it wasn't running doesn't count.
@@ -507,7 +505,7 @@ async fn a_node_is_dormant_after_thirty_days_of_running_unheard() {
     let mut book = Book::open(state).unwrap();
     assert!(!book.is_dormant(two.node_id()));
     tokio::time::sleep(10 * DAY).await;
-    assert!(book.look_for_dormant().unwrap());
+    book.look_for_dormant();
     assert!(book.is_dormant(two.node_id()) && !book.is_dormant(one.node_id()));
     assert!(book.standing(two.node_id()).trusted().is_some());
 

@@ -1,13 +1,14 @@
 //! What a node knows of its mesh, for the program around it to show.
 
-use std::time::SystemTime;
+use std::{collections::BTreeSet, time::SystemTime};
 
 use super::Node;
 use crate::{
     address::{Description, MeshName},
-    id::{NodeId, StatementId},
+    id::NodeId,
     state::LearnedAddress,
-    trust::{EntryState, NodeType, Standing},
+    statement::Reason,
+    trust::{Choices, NodeType},
 };
 
 /// What is known of any node there has been reason to trust, and of any other
@@ -15,7 +16,7 @@ use crate::{
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct About {
     pub description: Option<Description>,
-    /// Nothing where no approval of it is held.
+    /// Nothing where no admission of it is held.
     pub node_type: Option<NodeType>,
     pub dormant: bool,
 }
@@ -41,22 +42,33 @@ pub struct Peer {
     pub last_connected: Option<SystemTime>,
     pub last_heard: Option<SystemTime>,
     pub admitted_by: Option<NodeId>,
-    /// Whether the node that admitted it is distrusted, or one further up the
-    /// line of admissions is.
-    // spec: MTRU#nodes-let-in-by-a-distrusted-signer
-    pub admitted_by_distrusted: bool,
+    /// Whether a signer that this node has revoked admitted it.
+    // spec: MTRU#revoking-a-signer
+    pub admitted_by_revoked: bool,
 }
 
-/// A distrust entry that this node holds.
-// spec: MSHM#statements
+/// How the removal of a node stands with this one.
+// spec: MSHM#listing-removals
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RemovalState {
+    Pending,
+    Dismissed,
+    Removed,
+    /// It is of one of this node's own identities.
+    Own,
+}
+
+/// A node that has been removed, here or by another host.
+// spec: MSHM#listing-removals
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HeldEntry {
-    pub entry: StatementId,
+pub struct HeldRemoval {
     pub node: NodeId,
-    pub signer: NodeId,
-    pub state: EntryState,
-    /// The host nodes known to have applied it, where it is against a host.
-    pub applied_by: Vec<NodeId>,
+    pub state: RemovalState,
+    /// The first that this node heard of coming first.
+    pub signers: Vec<NodeId>,
+    pub reason: Option<Reason>,
+    /// What an operator who confirms it starts from.
+    pub choices: Choices,
 }
 
 impl Node {
@@ -71,7 +83,7 @@ impl Node {
         };
         About {
             description: said,
-            node_type: book.assessment().known_type(node),
+            node_type: book.view().known_type(node),
             dormant: book.standing(node).trusted().is_some() && book.is_dormant(node),
         }
     }
@@ -80,8 +92,13 @@ impl Node {
     /// somebody went to great lengths.
     pub fn named(&self, name: MeshName) -> Vec<NodeId> {
         let changing = self.inner.changing.lock().unwrap();
-        let known = changing.book.assessment().known().keys();
-        known.copied().filter(|node| name.is_of(*node)).collect()
+        let view = changing.book.view();
+        let mut named: BTreeSet<_> = view
+            .known()
+            .chain(view.all_removed().keys().copied())
+            .collect();
+        named.extend(changing.book.identities());
+        named.into_iter().filter(|node| name.is_of(*node)).collect()
     }
 
     /// Every node this one trusts but its own identities, in order of their
@@ -100,52 +117,67 @@ impl Node {
                 } else {
                     Route::None
                 };
-                let line = changing.line_above(node);
+                let view = book.view();
+                let is_revoked = |signer: &NodeId| {
+                    let removals = view.removed(*signer).iter();
+                    removals.into_iter().any(|removed| {
+                        removed.signer == book.primary()
+                            && removed.removal.reason == Some(Reason::Revoked)
+                    })
+                };
                 Peer {
                     node,
                     node_type,
                     route,
                     last_connected: contact.and_then(|last| last.last_connected),
                     last_heard: book.heard(node).and_then(|heard| heard.clock),
-                    admitted_by: line.first().copied(),
-                    admitted_by_distrusted: line
-                        .iter()
-                        .any(|node| book.standing(*node) == Standing::Distrusted),
+                    admitted_by: view.admitted_by(node),
+                    admitted_by_revoked: book.statements().admitters(node).any(is_revoked),
                 }
             })
             .collect()
     }
 
-    /// Every distrust entry held that its signer may make, those awaiting a
+    /// Every node that has been removed and hasn't left, those awaiting a
     /// decision first.
-    pub fn entries(&self) -> Vec<HeldEntry> {
+    // spec: MSHM#listing-removals
+    pub fn removals(&self) -> Vec<HeldRemoval> {
         let changing = self.inner.changing.lock().unwrap();
-        let assessment = changing.book.assessment();
-        let list = changing.book.list();
-        let is_host = |node: NodeId| assessment.known_type(node).is_some_and(|of| of.host);
-        let mut entries: Vec<_> = assessment
-            .states()
+        let book = &changing.book;
+        let view = book.view();
+        let mut held: Vec<_> = view
+            .unconfirmed()
             .iter()
-            .filter_map(|(id, state)| {
-                let entry = list.entry(*id)?;
-                let applied_by = match is_host(entry.node) {
-                    true => list
-                        .confirmed_by(*id)
-                        .filter(|node| is_host(*node))
-                        .collect(),
-                    false => Vec::new(),
+            .chain(view.all_removed())
+            .filter(|(node, _)| !view.has_departed(**node))
+            .filter_map(|(node, _)| {
+                let mut removals = book.statements().removals_of(view, book.primary(), *node);
+                removals.sort_by_key(|removed| book.held_at(removed));
+                let first = removals.first()?;
+                let state = if book.is_own(*node) {
+                    RemovalState::Own
+                } else if !view.unconfirmed().contains_key(node) {
+                    RemovalState::Removed
+                } else if book.is_dismissed(*node) {
+                    RemovalState::Dismissed
+                } else {
+                    RemovalState::Pending
                 };
-                Some(HeldEntry {
-                    entry: *id,
-                    node: entry.node,
-                    signer: entry.signer,
-                    state: *state,
-                    applied_by,
+                let undecided = matches!(state, RemovalState::Pending | RemovalState::Dismissed);
+                let choices = undecided
+                    .then(|| book.position().starting_choices(*node, first.statement))
+                    .flatten();
+                Some(HeldRemoval {
+                    node: *node,
+                    state,
+                    signers: distinct(removals.iter().map(|removed| removed.signer)),
+                    reason: first.removal.reason,
+                    choices: choices.unwrap_or_default(),
                 })
             })
             .collect();
-        entries.sort_by_key(|held| (held.state != EntryState::Pending, held.entry));
-        entries
+        held.sort_by_key(|removal| (removal.state, removal.node));
+        held
     }
 
     /// Every address that others see this node at.
@@ -153,29 +185,10 @@ impl Node {
         let changing = self.inner.changing.lock().unwrap();
         changing.book.learned().to_vec()
     }
-
-    /// Whether the node is held in its mesh by an admission under way, or is
-    /// in another by now.
-    // spec: MJN#joining-two-hosts
-    pub fn is_moving(&self) -> bool {
-        let changing = self.inner.changing.lock().unwrap();
-        changing.moving.is_some() || changing.book.has_left()
-    }
 }
 
-impl super::Changing {
-    /// Whoever admitted a node, then whoever admitted that one, and so on.
-    fn line_above(&self, node: NodeId) -> Vec<NodeId> {
-        let (list, known) = (self.book.list(), self.book.assessment());
-        let mut line = Vec::new();
-        let mut below = node;
-        while let Some(above) = list.admitted_by(below, known) {
-            if above == node || line.contains(&above) {
-                break;
-            }
-            line.push(above);
-            below = above;
-        }
-        line
-    }
+/// Each of these once, in the same order.
+fn distinct(nodes: impl Iterator<Item = NodeId>) -> Vec<NodeId> {
+    let mut seen = BTreeSet::new();
+    nodes.filter(|node| seen.insert(*node)).collect()
 }

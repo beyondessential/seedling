@@ -39,8 +39,6 @@ impl Offer {
 pub enum InviteError {
     #[snafu(display("this node cannot admit a node of that type"))]
     NotAllowed,
-    #[snafu(display("this node is changing mesh"))]
-    Moving,
     #[snafu(display("an invite lasts from 1 to 30 days"))]
     Lasts,
     #[snafu(display("there is no address or name to put in the ticket"))]
@@ -63,8 +61,6 @@ impl Node {
         );
         let issued = {
             let mut changing = self.inner.changing.lock().unwrap();
-            // spec: MJN#joining-two-hosts
-            ensure!(changing.moving.is_none(), MovingSnafu);
             // spec: MJN#invites
             let allowed = changing
                 .own_type()

@@ -8,23 +8,25 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use rand::{Rng, RngExt};
+use rand::RngExt;
 use snafu::{OptionExt, Snafu};
 use tokio::time::Instant;
 
 use crate::{
     address::MAX_LEARNED,
-    id::{InviteId, MeshId, NodeId, StatementId},
+    id::{InviteId, NodeId, StatementId},
     key::IdentityKey,
     secret::{SecretId, StealthSecret},
     state::{
         Asker, Change, Contact, Happening, Heard, HeldAnnouncement, HeldSecret, Invite,
         LearnedAddress, ReachedAddress, RunningTime, Saved, State, StateError, announcement_number,
     },
-    statement::{Announcement, Approval, Content, LatestSecret, Signed},
+    statement::{
+        Admission, Announcement, Content, LatestSecret, Membership, Reason, Removal, Signed,
+    },
     trust::{
-        Assessment, Choices, Decision, EntryState, NodeType, Plan, Position, ReviewError, Standing,
-        Standpoint, Subject, TrustList,
+        Choices, NodeType, Plan, Position, Removed, ReviewError, Standing, Statements, UNSIGNED,
+        View,
     },
 };
 
@@ -45,8 +47,9 @@ const MAX_UNKNOWN: usize = 64;
 /// those that still do.
 const MAX_ENDINGS: usize = 16;
 
-/// How many trust statements to keep from signers that nothing vouches for.
-// spec: MWIR#kept-trust-statements
+/// How many membership statements to keep from signers that would not be trusted
+/// even if nothing were removed.
+// spec: MWIR#kept-membership-statements
 const MAX_UNVOUCHED: usize = 1024;
 
 /// How long a node goes unheard before it is dormant.
@@ -77,15 +80,23 @@ struct Passing {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Set {
     Main,
-    /// The approvals of members that are neither end.
+    /// The admissions of device members that are neither end.
     Member,
 }
 
 impl Set {
     pub(crate) fn of(signed: &Signed, ends: [NodeId; 2]) -> Self {
         match signed.statement.unlimited() {
-            Content::Approval(said) if !said.node_type.signer && !ends.contains(&said.node) => {
-                Self::Member
+            Content::Membership(said) => {
+                let is_plain = said.removes.is_empty() && !said.admits_others;
+                let is_member = |admission: &Admission| {
+                    admission.node_type == NodeType::DEVICE_MEMBER
+                        && !ends.contains(&admission.node)
+                };
+                match is_plain && said.admits.iter().all(is_member) {
+                    true => Self::Member,
+                    false => Self::Main,
+                }
             }
             _ => Self::Main,
         }
@@ -95,9 +106,8 @@ impl Set {
 pub(crate) struct Book {
     state: Arc<dyn State>,
     saved: Saved,
-    list: TrustList,
-    standpoint: Standpoint,
-    assessment: Assessment,
+    statements: Statements,
+    view: View,
     dormant: BTreeSet<NodeId>,
     /// What is passed on to other nodes, by when it was first held here.
     passing: BTreeMap<u64, Passing>,
@@ -113,40 +123,22 @@ pub(crate) struct Book {
 
 /// What a new mesh of one begins with.
 // spec: MJN#meshes-of-one
-// spec: MESH#node-types
-pub(crate) fn mesh_of_one(identity: &IdentityKey) -> (MeshId, Vec<Change>) {
-    let mut mesh = [0; MeshId::LEN];
-    rand::rng().fill_bytes(&mut mesh);
-    let mesh = MeshId::from_bytes(mesh);
-    let node = identity.node_id();
-    let node_type = NodeType::HOST_SIGNER;
-    let changes = vec![
+pub(crate) fn mesh_of_one(node: NodeId) -> Vec<Change> {
+    vec![
         Change::Cleared,
         Change::Identities(vec![node]),
-        Change::Mesh(mesh),
-        Change::Root { node, node_type },
-        Change::Statement(Signed::by(
-            identity,
-            mesh,
-            Content::Approval(Approval {
-                node,
-                node_type,
-                admitted_by: node,
-            }),
-        )),
         Change::Secret(HeldSecret {
             number: 0,
             secret: StealthSecret::generate(),
             signed: None,
         }),
-    ];
-    (mesh, changes)
+    ]
 }
 
 impl Book {
     pub(crate) fn open(state: Arc<dyn State>) -> Result<Self, StateError> {
         let saved = state.load()?;
-        if saved.mesh.is_none() || saved.identities.is_empty() {
+        if saved.identities.is_empty() {
             return Err(StateError::load("no mesh has been begun"));
         }
         for signed in saved.seen.values() {
@@ -164,18 +156,8 @@ impl Book {
 
         let mut book = Self {
             state,
-            list: TrustList::default(),
-            standpoint: Standpoint {
-                own: saved.identities.iter().copied().collect(),
-                roots: saved.roots.clone(),
-                decisions: saved.decisions.clone(),
-                heard: saved
-                    .announcements
-                    .iter()
-                    .filter_map(|(node, held)| Some((*node, held.number()?)))
-                    .collect(),
-            },
-            assessment: Assessment::default(),
+            statements: Statements::default(),
+            view: View::default(),
             dormant: BTreeSet::new(),
             passing: BTreeMap::new(),
             numbers: HashMap::new(),
@@ -202,14 +184,14 @@ impl Book {
             )
             .collect::<Vec<_>>();
         for signed in statements.chain(others) {
-            book.list_statement(&signed);
+            if let Some(said) = membership(&signed) {
+                book.statements
+                    .insert(signed.id(), signed.statement.signer(), said.clone());
+            }
             book.pass_on(signed, None);
         }
-        book.assessment = book.list.assess(&book.standpoint);
+        book.view = book.statements.seen_by(book.primary());
         book.dormant = book.now_dormant();
-        // Whatever could have been settled between the last change and the end
-        // of the last run is settled now.
-        book.judge(vec![], None, &Asker::NOBODY)?;
         Ok(book)
     }
 
@@ -219,8 +201,10 @@ impl Book {
         self.revision
     }
 
-    pub(crate) fn mesh(&self) -> MeshId {
-        self.saved.mesh.expect("checked when the book was opened")
+    /// The identity that this node judges and signs as.
+    // spec: MIDN#several-identities
+    pub(crate) fn primary(&self) -> NodeId {
+        self.saved.identities[0]
     }
 
     /// Save changes, and only then take them up.
@@ -245,25 +229,34 @@ impl Book {
 
     /// Save the changes by which the node goes into another mesh. Nothing can
     /// be saved through this book any longer.
-    // spec: MWIR#admission-grants
-    // spec: MSHM#listing-invites
+    // spec: MJN#leaving
     pub(crate) fn leave(
         &mut self,
         mut changes: Vec<Change>,
-        used: Option<InviteId>,
         asked_by: &Asker,
     ) -> Result<(), StateError> {
         if self.left {
             return Err(StateError::save("the node has left this mesh"));
         }
-        let cancelled = self.invites().filter(|invite| Some(invite.id) != used);
-        changes.extend(cancelled.map(|invite| Change::Happened {
-            what: Happening::InviteCancelled { invite: invite.id },
-            asked_by: asked_by.clone(),
-        }));
+        changes.extend(self.cancelling(asked_by));
         self.state.save(&changes)?;
         self.left = true;
         Ok(())
+    }
+
+    /// What cancels every invite there is.
+    // spec: MSHM#listing-invites
+    pub(crate) fn cancelling(&self, asked_by: &Asker) -> Vec<Change> {
+        let cancel = |invite: &Invite| {
+            [
+                Change::InviteEnded(invite.id),
+                Change::Happened {
+                    what: Happening::InviteCancelled { invite: invite.id },
+                    asked_by: asked_by.clone(),
+                },
+            ]
+        };
+        self.invites().flat_map(cancel).collect()
     }
 
     pub(crate) fn has_left(&self) -> bool {
@@ -304,34 +297,21 @@ impl Book {
                     self.stop_passing(old.newest.id());
                 }
                 self.pass_on(held.newest.clone(), from);
-                if let Some(number) = held.number() {
-                    self.standpoint.heard.insert(node, number);
-                }
             }
             Change::Statement(signed) => {
-                self.list_statement(signed);
-                self.pass_on(signed.clone(), from);
+                // What this node signs over something a peer has passed on is
+                // news to that peer too.
+                let own = self.saved.identities.contains(&signed.statement.signer());
+                self.pass_on(signed.clone(), from.filter(|_| !own));
             }
-            Change::Dropped(id) => {
-                self.list.remove(*id);
-                self.standpoint.decisions.remove(id);
-                self.stop_passing(*id);
-            }
-            Change::Decided { entry, decision } => {
-                self.standpoint.decisions.insert(*entry, *decision);
-            }
-            Change::Root { node, node_type } => {
-                self.standpoint.roots.insert(*node, *node_type);
-            }
-            Change::Identities(identities) => {
-                self.standpoint.own = identities.iter().copied().collect();
-            }
+            Change::Dropped(id) => self.stop_passing(*id),
             Change::Heard { node, .. } => {
                 self.dormant.remove(node);
             }
             Change::Happened { .. } => return,
             Change::Cleared
-            | Change::Mesh(_)
+            | Change::Identities(_)
+            | Change::Dismissed(_)
             | Change::Counter { .. }
             | Change::Seen(_)
             | Change::Ran(_)
@@ -341,15 +321,6 @@ impl Book {
             | Change::Learned(_) => {}
         }
         self.saved.apply(change);
-    }
-
-    fn list_statement(&mut self, signed: &Signed) {
-        let statement = &signed.statement;
-        // spec: MWIR#unknown-fields
-        if let Some(content) = statement.understood() {
-            self.list
-                .insert(statement.id(), statement.signer(), content);
-        }
     }
 
     fn pass_on(&mut self, signed: Signed, from: Option<ConnectionNumber>) {
@@ -405,8 +376,17 @@ impl Book {
 // spec: MWIR#statement-streams
 // spec: MWIR#secret-endings
 fn goes_first(signed: &Signed) -> bool {
-    let said = signed.statement.unlimited();
-    said.is_about_trust() || matches!(said, Content::SecretEnding(_))
+    signed.statement.is_membership()
+        || matches!(signed.statement.unlimited(), Content::SecretEnding(_))
+}
+
+/// What a statement says of who belongs to the mesh, if it is to be acted on.
+// spec: MWIR#unknown-fields
+fn membership(signed: &Signed) -> Option<&Membership> {
+    match signed.statement.understood()? {
+        Content::Membership(said) => Some(said),
+        _ => None,
+    }
 }
 
 /// Mesh keys.
@@ -640,20 +620,6 @@ impl Book {
         }
     }
 
-    /// Whether announcements by a node are taken in.
-    // spec: MTRU#devices-not-heard-from-for-a-year
-    pub(crate) fn may_announce(&self, node: NodeId) -> bool {
-        match self.standing(node) {
-            Standing::Trusted(_) => true,
-            Standing::Distrusted => self
-                .assessment
-                .applied_against(node)
-                .filter_map(|id| self.list.entry(id))
-                .any(|entry| entry.last_heard.is_some()),
-            Standing::Departed | Standing::Unknown => false,
-        }
-    }
-
     /// Hold announcements, each in place of any earlier one by its signer, and
     /// say whether that changed anything.
     // spec: MCON#finding-peers
@@ -678,11 +644,6 @@ impl Book {
             return Ok(false);
         }
 
-        // spec: MTRU#devices-not-heard-from-for-a-year
-        let lapses = self
-            .list
-            .entries()
-            .any(|(_, entry)| entry.last_heard.is_some() && held.contains_key(&entry.node));
         // spec: MTRU#nodes-not-heard-from
         let heard = Heard {
             at: self.ran(),
@@ -697,11 +658,7 @@ impl Book {
                 ]
             })
             .collect();
-        if lapses {
-            self.judge(changes, from, &Asker::NOBODY)?;
-        } else {
-            self.commit(&changes, from)?;
-        }
+        self.commit(&changes, from)?;
         Ok(true)
     }
 
@@ -725,15 +682,9 @@ impl Book {
             .collect()
     }
 
-    /// Look again at which nodes are dormant, and at what follows from it.
-    pub(crate) fn look_for_dormant(&mut self) -> Result<bool, StateError> {
-        let dormant = self.now_dormant();
-        if dormant == self.dormant {
-            return Ok(false);
-        }
-        self.dormant = dormant;
-        self.judge(vec![], None, &Asker::NOBODY)?;
-        Ok(true)
+    /// Look again at which nodes are dormant.
+    pub(crate) fn look_for_dormant(&mut self) {
+        self.dormant = self.now_dormant();
     }
 
     pub(crate) fn contact(&self, node: NodeId) -> Option<&Contact> {
@@ -782,11 +733,7 @@ impl Book {
     /// still trusted or not.
     // spec: MCON#finding-peers
     pub(crate) fn known_hosts(&self) -> impl Iterator<Item = NodeId> {
-        self.assessment
-            .known()
-            .iter()
-            .filter(|(node, node_type)| node_type.host && !self.standpoint.own.contains(node))
-            .map(|(node, _)| *node)
+        self.view.known_hosts().filter(|node| !self.is_own(*node))
     }
 
     // spec: MCON#learned-addresses
@@ -875,272 +822,338 @@ impl Book {
 /// Trust.
 impl Book {
     pub(crate) fn standing(&self, node: NodeId) -> Standing {
-        self.assessment.standing(node)
+        self.view.standing(node)
     }
 
     /// Every trusted node that isn't this one.
     pub(crate) fn others(&self) -> impl Iterator<Item = (NodeId, NodeType)> {
-        self.assessment
+        self.view
             .trusted()
             .iter()
-            .filter(|(node, _)| !self.standpoint.own.contains(node))
+            .filter(|(node, _)| !self.is_own(**node))
             .map(|(node, node_type)| (*node, *node_type))
     }
 
-    pub(crate) fn assessment(&self) -> &Assessment {
-        &self.assessment
+    pub(crate) fn view(&self) -> &View {
+        &self.view
     }
 
-    pub(crate) fn list(&self) -> &TrustList {
-        &self.list
+    pub(crate) fn statements(&self) -> &Statements {
+        &self.statements
     }
 
     pub(crate) fn identities(&self) -> &[NodeId] {
         &self.saved.identities
     }
 
+    pub(crate) fn is_own(&self, node: NodeId) -> bool {
+        self.saved.identities.contains(&node)
+    }
+
+    /// Whether an operator has dismissed the removal of a host node.
+    pub(crate) fn is_dismissed(&self, node: NodeId) -> bool {
+        self.saved.dismissed.contains(&node)
+    }
+
     pub(crate) fn signed(&self, id: StatementId) -> Option<&Signed> {
         self.saved.statements.get(&id).map(|(_, signed)| signed)
     }
 
-    /// Hold trust statements, and those of kinds not known here, that a peer
-    /// passed on. Whatever follows from them is saved along with them.
-    // spec: MWIR#kept-trust-statements
+    /// Hold membership statements, and those of kinds not known here, that a
+    /// peer passed on. Whatever follows from them is saved along with them.
+    // spec: MWIR#kept-membership-statements
     // spec: MWIR#unknown-kinds
     pub(crate) fn hear(
         &mut self,
+        primary: &IdentityKey,
         heard: Vec<Signed>,
         from: Option<ConnectionNumber>,
     ) -> Result<bool, StateError> {
-        let mut new = BTreeSet::new();
-        let changes: Vec<_> = heard
-            .into_iter()
-            .filter(|signed| signed.statement.mesh() == self.mesh())
-            .filter(|signed| !self.holds(signed.id()) && new.insert(signed.id()))
-            .map(Change::Statement)
-            .collect();
+        let changes = self.new_among(heard);
         if changes.is_empty() {
             return Ok(false);
         }
-        self.judge(changes, from, &Asker::NOBODY)?;
+        let judging = Judging {
+            changes,
+            from,
+            ..Judging::default()
+        };
+        self.judge(primary, judging)?;
         Ok(true)
     }
 
+    /// The changes that hold each of these which isn't held yet.
+    pub(crate) fn new_among(&self, heard: Vec<Signed>) -> Vec<Change> {
+        let mut new = BTreeSet::new();
+        heard
+            .into_iter()
+            .filter(|signed| !self.holds(signed.id()) && new.insert(signed.id()))
+            .map(Change::Statement)
+            .collect()
+    }
+
     /// Save changes along with everything that follows from them for whom this
-    /// node trusts.
+    /// node trusts. `primary` is the identity it is to judge and sign as from
+    /// then on.
     pub(crate) fn judge(
         &mut self,
-        mut changes: Vec<Change>,
-        from: Option<ConnectionNumber>,
-        asked_by: &Asker,
+        primary: &IdentityKey,
+        judging: Judging<'_>,
     ) -> Result<(), StateError> {
-        let mut standpoint = self.standpoint.clone();
-        let mut added = Vec::new();
-        for change in &changes {
-            match change {
-                Change::Statement(signed) => {
-                    if !self.saved.statements.contains_key(&signed.id()) {
-                        added.push(signed.id());
-                        self.list_statement(signed);
-                    }
+        let Judging {
+            mut changes,
+            says,
+            from,
+            asked_by,
+        } = judging;
+        let me = primary.node_id();
+        let mut statements = self.statements.clone();
+        let mut view = match me == self.primary() {
+            true => self.view.clone(),
+            false => statements.seen_by(me),
+        };
+        let heard: Vec<_> = changes
+            .iter()
+            .filter_map(|change| match change {
+                Change::Statement(signed) if !self.holds(signed.id()) => {
+                    let said = membership(signed)?.clone();
+                    Some((signed.id(), signed.statement.signer(), said))
                 }
-                Change::Decided { entry, decision } => {
-                    standpoint.decisions.insert(*entry, *decision);
-                }
-                Change::Root { node, node_type } => {
-                    standpoint.roots.insert(*node, *node_type);
-                }
-                Change::Identities(identities) => {
-                    standpoint.own = identities.iter().copied().collect();
-                }
-                Change::Announcement(held) => {
-                    if let Some(number) = held.number() {
-                        standpoint
-                            .heard
-                            .insert(held.newest.statement.signer(), number);
-                    }
-                }
-                _ => {}
-            }
+                _ => None,
+            })
+            .collect();
+        // spec: MWIR#signed-statements
+        let mut sign = |said: &Membership| {
+            let signed = Signed::by(primary, Content::Membership(said.clone()));
+            let id = signed.id();
+            changes.push(Change::Statement(signed));
+            id
+        };
+        statements.hear(heard, me, &mut view, &mut sign);
+        if let Some(said) = says.filter(|said| !said.is_empty()) {
+            let id = sign(&said);
+            statements.hear([(id, me, said)], me, &mut view, &mut sign);
         }
 
-        let (assessment, settled) =
-            self.list
-                .settle(&mut standpoint, &self.dormant, &self.assessment);
-        changes.extend(
-            settled
-                .new_roots
-                .iter()
-                .map(|(node, node_type)| Change::Root {
-                    node: *node,
-                    node_type: *node_type,
-                }),
-        );
-        changes.extend(settled.accepted.iter().map(|entry| Change::Decided {
-            entry: *entry,
-            decision: Decision::Accepted,
-        }));
         // spec: MTRU#nodes-not-heard-from
         let at = self.ran();
-        let told = |node: &NodeId| {
-            let hears =
-                |change: &Change| matches!(change, Change::Heard { node: of, .. } if of == node);
-            self.saved.heard.contains_key(node) || changes.iter().any(hears)
-        };
-        let first_held: Vec<_> = assessment
+        let first_held: Vec<_> = view
             .known()
-            .keys()
-            .filter(|node| !told(node))
+            .filter(|node| !self.saved.heard.contains_key(node))
             .map(|node| Change::Heard {
-                node: *node,
+                node,
                 heard: Heard { at, clock: None },
             })
             .collect();
         changes.extend(first_held);
-        changes.extend(self.over_limits(&changes, &assessment));
-        changes.extend(self.followed(&assessment, asked_by));
-
-        match self.commit(&changes, from) {
-            Ok(()) => {
-                self.assessment = assessment;
-                Ok(())
-            }
-            Err(error) => {
-                for id in added {
-                    self.list.remove(id);
-                }
-                Err(error)
-            }
+        let dropped = self.over_limits(&changes, &statements, me);
+        for id in &dropped {
+            statements.remove(*id);
         }
+        if !dropped.is_empty() {
+            view = statements.seen_by(me);
+        }
+        changes.extend(dropped.into_iter().map(Change::Dropped));
+        changes.extend(self.followed(&view, me, asked_by));
+
+        self.commit(&changes, from)?;
+        self.statements = statements;
+        self.view = view;
+        Ok(())
     }
 
     /// The statements to let go of, the longest held first.
-    fn over_limits(&self, changes: &[Change], assessment: &Assessment) -> Vec<Change> {
-        let held = self.saved.statements.values();
-        let mut held: Vec<_> = held.map(|(number, signed)| (*number, signed)).collect();
+    fn over_limits(
+        &self,
+        changes: &[Change],
+        statements: &Statements,
+        me: NodeId,
+    ) -> Vec<StatementId> {
+        let mut held: Vec<_> = self.saved.statements.values().collect();
         held.sort_by_key(|(number, _)| *number);
         let new = changes.iter().filter_map(|change| match change {
             Change::Statement(signed) => Some(signed),
             _ => None,
         });
-        let all: Vec<_> = held
-            .into_iter()
-            .map(|(_, signed)| signed)
-            .chain(new)
-            .collect();
+        let all: Vec<_> = held.iter().map(|(_, signed)| signed).chain(new).collect();
         let over = |most: usize, counted: &dyn Fn(&Signed) -> bool| {
             let counted: Vec<_> = all.iter().filter(|signed| counted(signed)).collect();
             let over = counted.len().saturating_sub(most);
-            counted[..over]
-                .iter()
-                .map(|signed| Change::Dropped(signed.id()))
-                .collect::<Vec<_>>()
+            let over = counted[..over].iter().map(|signed| signed.id());
+            over.collect::<Vec<_>>()
         };
         // spec: MWIR#unknown-kinds
         let mut dropped = over(MAX_UNKNOWN, &|signed| {
             *signed.statement.unlimited() == Content::Unknown
         });
-        // spec: MWIR#kept-trust-statements
-        dropped.extend(over(MAX_UNVOUCHED, &|signed| {
-            let signer = signed.statement.signer();
-            signed.statement.unlimited().is_about_trust()
-                && assessment.known_type(signer).is_none()
-                && !self.standpoint.own.contains(&signer)
-        }));
+        // spec: MWIR#kept-membership-statements
+        let memberships = all.iter().filter(|signed| signed.statement.is_membership());
+        if memberships.count() > MAX_UNVOUCHED {
+            let vouched = statements.vouched_for(me);
+            dropped.extend(over(MAX_UNVOUCHED, &|signed| {
+                let signer = signed.statement.signer();
+                signed.statement.is_membership()
+                    && !vouched.contains_key(&signer)
+                    && !self.is_own(signer)
+            }));
+        }
         dropped
+    }
+
+    /// The first of some removals that this node held.
+    // spec: MSHM#listing-removals
+    pub(crate) fn first_held<'a>(&self, removals: &'a [Removed]) -> Option<&'a Removed> {
+        removals.iter().min_by_key(|removed| self.held_at(removed))
+    }
+
+    pub(crate) fn held_at(&self, removed: &Removed) -> u64 {
+        let held = self.saved.statements.get(&removed.statement);
+        held.map_or(u64::MAX, |(number, _)| *number)
     }
 
     /// What people are to be told of, in going from how things stand now to
     /// this.
-    fn followed(&self, after: &Assessment, asked_by: &Asker) -> Vec<Change> {
-        let is_host = self
-            .identities()
-            .iter()
-            .any(|own| after.standing(*own).trusted().is_some_and(|own| own.host));
-        after
-            .states()
-            .iter()
-            .filter_map(|(id, state)| {
-                let before = self.assessment.state(*id);
-                let entry = self.list.entry(*id)?;
-                let (node, entry, signer) = (entry.node, *id, entry.signer);
-                let what = match (before, *state) {
-                    (Some(EntryState::Applied), EntryState::Applied) => return None,
-                    (_, EntryState::Applied) => Happening::NodeDistrusted {
-                        node,
-                        entry,
-                        signer,
-                    },
-                    (Some(EntryState::Applied), EntryState::Disregarded) => {
-                        Happening::EntryUndone {
-                            node,
-                            entry,
-                            signer,
-                        }
-                    }
-                    // spec: MTRU#distrust-entries
-                    (before, EntryState::Pending)
-                        if is_host && before != Some(EntryState::Pending) =>
-                    {
-                        Happening::EntryPending {
-                            node,
-                            entry,
-                            signer,
-                        }
-                    }
-                    _ => return None,
-                };
-                Some(Change::Happened {
-                    what,
-                    asked_by: asked_by.clone(),
-                })
-            })
-            .collect()
+    // spec: EVT#mesh-events
+    fn followed(&self, after: &View, me: NodeId, asked_by: &Asker) -> Vec<Change> {
+        let before = &self.view;
+        let mut happened = Vec::new();
+        for (node, removals) in after.all_removed() {
+            let own = removals.iter().any(|removed| removed.signer == me);
+            if before.removed(*node).is_empty()
+                && (own || before.standing(*node).trusted().is_some())
+                && let Some(first) = self.first_held(removals)
+            {
+                happened.push(Happening::NodeRemoved {
+                    node: *node,
+                    signer: first.signer,
+                    reason: first.removal.reason,
+                });
+            }
+        }
+        for (node, removals) in before.all_removed() {
+            if after.standing(*node).trusted().is_some()
+                && let Some(first) = self.first_held(removals)
+            {
+                happened.push(Happening::RemovalUndone {
+                    node: *node,
+                    signer: first.signer,
+                });
+            }
+        }
+        // spec: MTRU#removing-a-host-node
+        let is_host = after.standing(me).trusted().is_some_and(|own| own.host);
+        for (node, removals) in after.unconfirmed() {
+            let is_new = !before.unconfirmed().contains_key(node);
+            if is_host
+                && is_new
+                && !self.is_own(*node)
+                && !self.is_dismissed(*node)
+                && let Some(first) = self.first_held(removals)
+            {
+                happened.push(Happening::RemovalPending {
+                    node: *node,
+                    signer: first.signer,
+                    reason: first.removal.reason,
+                });
+            }
+        }
+        let tell = |what| Change::Happened {
+            what,
+            asked_by: asked_by.clone(),
+        };
+        happened.into_iter().map(tell).collect()
+    }
+
+    pub(crate) fn dismiss(&mut self, node: NodeId, asked_by: &Asker) -> Result<(), StateError> {
+        let changes = [
+            Change::Dismissed(node),
+            Change::Happened {
+                what: Happening::RemovalDismissed { node },
+                asked_by: asked_by.clone(),
+            },
+        ];
+        self.commit(&changes, None)
     }
 
     // spec: MSHM#reviewing-a-removal
-    pub(crate) fn plan(
-        &self,
-        signer: NodeId,
-        subject: Subject,
-        choices: &Choices,
-    ) -> Result<Plan, ReviewError> {
-        Position {
-            list: &self.list,
-            standpoint: &self.standpoint,
-            dormant: &self.dormant,
-            now: &self.assessment,
-            mesh: self.mesh(),
-            signer,
-        }
-        .plan(subject, choices)
+    pub(crate) fn plan(&self, node: NodeId, choices: &Choices) -> Result<Plan, ReviewError> {
+        self.position().plan(node, choices)
     }
 
-    /// The approvals of a node and of each signer in the line above it, up to
-    /// the one that began the mesh.
-    // spec: MTRU#trust-roots
-    // spec: MWIR#untrusted-nodes
-    pub(crate) fn line_of(&self, node: NodeId) -> Vec<Signed> {
-        let mut line = Vec::new();
-        let mut passed = BTreeSet::new();
-        let mut next = Some(node);
-        while let Some(node) = next.filter(|node| passed.insert(*node)) {
-            let of_it: Vec<_> = self
-                .list
-                .approvals()
-                .filter(|(_, _, said)| said.node == node)
-                .collect();
-            next = of_it
-                .iter()
-                .map(|(_, _, said)| said.admitted_by)
-                .find(|by| *by != node);
-            line.extend(
-                of_it
-                    .iter()
-                    .filter_map(|(id, _, _)| self.signed(*id).cloned()),
-            );
+    pub(crate) fn position(&self) -> Position<'_> {
+        Position {
+            statements: &self.statements,
+            view: &self.view,
+            me: self.primary(),
+            own: self.identities(),
         }
-        line
+    }
+
+    /// The hosts that another node has removed and this one is to remove as well,
+    /// since it trusted no other node before the two admitted each other.
+    /// `heard` is what the other gave, and `says` is this node's admission of
+    /// it.
+    // spec: MJN#joining-two-hosts
+    pub(crate) fn adopted(
+        &self,
+        heard: &[Signed],
+        says: &Membership,
+        from: NodeId,
+    ) -> Vec<Removal> {
+        let mut statements = self.statements.clone();
+        for signed in heard {
+            if let Some(said) = membership(signed) {
+                statements.insert(signed.id(), signed.statement.signer(), said.clone());
+            }
+        }
+        // It isn't signed yet, and so has no ID.
+        statements.insert(UNSIGNED, self.primary(), says.clone());
+        let view = statements.seen_by(self.primary());
+        let mut adopted = BTreeMap::new();
+        for removed in statements.removals_by(from) {
+            let node = removed.removal.node;
+            let node_type = view.type_of(&removed.removal);
+            if node_type.host && node != from && !self.is_own(node) && view.removed(node).is_empty()
+            {
+                let reason = removed.removal.reason.unwrap_or(Reason::Revoked);
+                adopted.entry(node).or_insert(Removal {
+                    node,
+                    node_type,
+                    reason: node_type.signer.then_some(reason),
+                });
+            }
+        }
+        adopted.into_values().collect()
+    }
+
+    /// The statements that have a node trusted here, for a peer that may not
+    /// hold them.
+    // spec: MWIR#untrusted-nodes
+    pub(crate) fn admissions_of(&self, node: NodeId) -> Vec<Signed> {
+        let ids = self.statements.admissions_of(&self.view, node);
+        ids.into_iter()
+            .filter_map(|id| self.signed(id).cloned())
+            .collect()
+    }
+}
+
+/// Changes to go by, and whose they are.
+pub(crate) struct Judging<'a> {
+    pub(crate) changes: Vec<Change>,
+    /// What this node has to say once it goes by all of those.
+    pub(crate) says: Option<Membership>,
+    pub(crate) from: Option<ConnectionNumber>,
+    pub(crate) asked_by: &'a Asker,
+}
+
+impl Default for Judging<'_> {
+    fn default() -> Self {
+        Self {
+            changes: Vec::new(),
+            says: None,
+            from: None,
+            asked_by: &Asker::NOBODY,
+        }
     }
 }
 

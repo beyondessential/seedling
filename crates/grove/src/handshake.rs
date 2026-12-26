@@ -23,7 +23,7 @@ use snafu::Snafu;
 
 use crate::{
     certificate::{self, CertificateError, Shown},
-    id::{MeshId, NodeId},
+    id::NodeId,
     key::{Accepted, Algorithm, strongest},
 };
 
@@ -52,8 +52,6 @@ pub(crate) enum Refused {
     Certificate { source: CertificateError },
     #[snafu(display("its identity key is of an algorithm not accepted here"))]
     IdentityAlgorithm,
-    #[snafu(display("it is in another mesh"))]
-    OtherMesh,
     #[snafu(display("it is {found}, and not the node this connection is for"))]
     OtherNode { found: NodeId },
 }
@@ -70,9 +68,6 @@ struct Learnt {
 pub(crate) struct Handshake {
     accepted: Accepted,
     credentials: Vec<Credential>,
-    /// The mesh the other end has to be in, where the stealth secret is one of
-    /// a mesh this node is or was in.
-    mesh: Option<MeshId>,
     /// The node this connection is meant to reach.
     node: Option<NodeId>,
     learnt: Mutex<Learnt>,
@@ -89,13 +84,11 @@ impl Handshake {
     pub(crate) fn new(
         accepted: Accepted,
         credentials: Vec<Credential>,
-        mesh: Option<MeshId>,
         node: Option<NodeId>,
     ) -> Arc<Self> {
         Arc::new(Self {
             accepted,
             credentials,
-            mesh,
             node,
             learnt: Mutex::default(),
         })
@@ -173,9 +166,6 @@ impl Handshake {
         let shown = certificate::read(certificate)?;
         if !self.accepted.identity.contains(&shown.identity.algorithm()) {
             return Err(Refused::IdentityAlgorithm);
-        }
-        if self.mesh.is_some_and(|mesh| mesh != shown.statement.mesh()) {
-            return Err(Refused::OtherMesh);
         }
         let found = shown.identity.node_id();
         if self.node.is_some_and(|node| node != found) {

@@ -18,6 +18,7 @@
 //! once it ends, so start both again after that.
 
 use std::{
+    collections::BTreeSet,
     env,
     error::Error,
     net::{SocketAddr, UdpSocket},
@@ -43,7 +44,6 @@ struct Machine {
 }
 
 impl Machine {
-    /// Start the node, as itself in whichever mesh it is in now.
     fn start(&self) -> Result<(Node, grove::node::Events), Box<dyn Error>> {
         let config = Config {
             identities: vec![IdentityKey::from_seed(&self.seed)],
@@ -53,9 +53,7 @@ impl Machine {
             networks: vec![],
             finds_hosts: true,
         };
-        let started = Node::start_on(self.socket.try_clone()?, config)?;
-        println!("in the mesh {}", started.0.mesh());
-        Ok(started)
+        Ok(Node::start_on(self.socket.try_clone()?, config)?)
     }
 }
 
@@ -78,8 +76,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     let identity = IdentityKey::from_seed(&machine.seed);
     println!("this node is {}", identity.node_id());
-    begin(&*machine.state, &identity)?;
-    let (mut node, mut events) = machine.start()?;
+    begin(&*machine.state, identity.node_id())?;
+    let (node, mut events) = machine.start()?;
 
     if own.is_some() {
         let offer = Offer {
@@ -92,7 +90,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     } else {
         let ticket: Ticket = other.parse()?;
         let joined = node
-            .redeem(&ticket, NodeType::HOST_SIGNER, &Asker::NOBODY)
+            .redeem(&ticket, &BTreeSet::new(), &Asker::NOBODY)
             .await?;
         println!("{:?} with {}", joined.outcome, joined.node);
     }
@@ -110,10 +108,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 ),
                 Some(Event::IdentityShared(node)) => {
                     println!("another machine is running as {node}");
-                }
-                Some(Event::Moved(_)) => {
-                    node.close().await;
-                    (node, events) = machine.start()?;
                 }
                 None => return Ok(()),
             },

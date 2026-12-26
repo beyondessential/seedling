@@ -6,9 +6,8 @@ use super::*;
 use crate::{
     address::MESH_PORT,
     beacon::{Beacon, QUIC_BIT},
-    state::{Contact, Heard, ReachedAddress},
+    state::{Contact, ReachedAddress},
     testing::Datagram,
-    trust::EntryState,
 };
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -171,24 +170,21 @@ async fn a_server_that_replaced_another_is_found_where_that_one_was() {
 }
 
 // spec: MCON#finding-peers
-// spec: MTRU#distrust-entries
+// spec: MWIR#untrusted-nodes
 #[tokio::test(start_paused = true)]
-async fn a_distrusted_server_found_where_it_always_was_is_still_distrusted() {
+async fn a_removed_server_found_where_it_always_was_is_still_removed() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);
     let old = mesh.node(3);
     let two = mesh.start(knows(mesh.finder(2), [reached(3, address(3), false)]));
-    let entry = two.distrust(3);
+    two.remove(3);
     minutes(3).await;
     assert_eq!(two.reaches(3), 0);
-    let changing = two.node.inner.changing.lock().unwrap();
-    assert_eq!(
-        changing.book.assessment().state(entry),
-        Some(EntryState::Applied)
-    );
-    drop(changing);
-    // It was tried, and heard of the entry against it.
-    assert!(!mesh.network.sent_by(address(3)).is_empty());
-    drop(old);
+    assert_eq!(two.node.standing(id(3)), Standing::Removed);
+    // It was tried, and heard that it has been removed.
+    let [removal] = &old.node.removals()[..] else {
+        panic!("expected one removal");
+    };
+    assert_eq!((removal.node, removal.state), (id(3), RemovalState::Own));
 }
 
 // spec: MCON#beacons

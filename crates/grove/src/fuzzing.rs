@@ -56,11 +56,9 @@ fn signed(data: &[u8]) -> Option<Vec<u8>> {
         return None;
     };
     let body = cbor::encode(|out| {
-        out.map(3 + u64::from(*more))?
+        out.map(2 + u64::from(*more))?
             .u8(1)?
             .u8(*kind)?
-            .u8(2)?
-            .bytes(&[5; 16])?
             .u8(3)?
             .bytes(IDENTITY.node_id().as_bytes())?;
         out.writer_mut().extend_from_slice(fields);
@@ -80,7 +78,7 @@ pub fn statement(data: &[u8]) {
         assert_eq!(statement.signer(), IDENTITY.node_id());
         if statement.understood().is_some() {
             let content = statement.unlimited().clone();
-            let again = Statement::sign(&IDENTITY, statement.mesh(), content.clone());
+            let again = Statement::sign(&IDENTITY, content.clone());
             assert_eq!(*again.unlimited(), content);
             let read = Statement::verify(again.encoded(), IDENTITY.public()).unwrap();
             assert_eq!(*read.unlimited(), content, "what is written reads the same");

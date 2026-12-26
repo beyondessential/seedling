@@ -1,28 +1,26 @@
-//! How the trust lists and what goes with them spread.
+//! How statements spread, and what a node makes of them.
 
 use super::*;
-use crate::{
-    state::Happening,
-    trust::{Decision, EntryState},
-};
+use crate::state::Happening;
 
 impl Running {
     fn standing(&self, seed: u8) -> Standing {
         self.node.standing(id(seed))
     }
 
-    fn state_of(&self, entry: StatementId) -> Option<EntryState> {
-        let changing = self.node.inner.changing.lock().unwrap();
-        changing.book.assessment().state(entry)
+    fn removal(&self, seed: u8) -> Option<RemovalState> {
+        let removals = self.node.removals().into_iter();
+        let mut held = removals.filter(|removal| removal.node == id(seed));
+        held.next().map(|removal| removal.state)
     }
 
-    /// The nodes that `by` has approved, as far as this node knows.
-    fn approved_by(&self, by: u8) -> Vec<NodeId> {
+    /// The nodes that `by` has admitted, as far as this node knows.
+    fn admitted_by(&self, by: u8) -> Vec<NodeId> {
         let changing = self.node.inner.changing.lock().unwrap();
-        let approvals = changing.book.list().approvals_by(id(by));
-        let mut approved: Vec<_> = approvals.map(|(_, said)| said.node).collect();
-        approved.sort();
-        approved
+        let admissions = changing.book.statements().admissions_by(id(by));
+        let mut admitted: Vec<_> = admissions.map(|(_, said)| said.node).collect();
+        admitted.sort();
+        admitted
     }
 
     fn happened(&self) -> Vec<Happening> {
@@ -43,23 +41,15 @@ impl Running {
     }
 }
 
-fn sorted(seeds: &[u8]) -> Vec<NodeId> {
-    let mut nodes: Vec<_> = seeds.iter().copied().map(id).collect();
-    nodes.sort();
-    nodes
-}
-
-const FOUNDER: (u8, NodeType) = (1, HOST_SIGNER);
-
 // spec: MWIR#untrusted-nodes
-// spec: MTRU#trust-roots
+// spec: MTRU#passing-on-statements
 #[tokio::test(start_paused = true)]
 async fn a_host_reaches_one_that_has_never_heard_of_it() {
     // 1 admitted 2 and 3, and only told each of itself. It is switched off.
     for (from, to) in [(2, 3), (3, 2)] {
         let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, DEVICE_MEMBER]);
-        let two = mesh.start(mesh.setup_with(2, &[FOUNDER, (2, HOST_SIGNER)]));
-        let three = mesh.start(mesh.setup_with(3, &[FOUNDER, (3, DEVICE_MEMBER)]));
+        let two = mesh.start(mesh.setup_with(2, &[(2, HOST_SIGNER)]));
+        let three = mesh.start(mesh.setup_with(3, &[(3, DEVICE_MEMBER)]));
         let (from, to) = match from < to {
             true => (&two, &three),
             false => (&three, &two),
@@ -70,42 +60,25 @@ async fn a_host_reaches_one_that_has_never_heard_of_it() {
         assert_eq!(three.standing(2), Standing::Trusted(HOST_SIGNER));
         // spec: MIDN#counters
         assert!(two.state.snapshot().seen.contains_key(&id(3)));
-
-        // spec: MTRU#approvals
-        settle().await;
-        assert_eq!(three.approved_by(2), sorted(&[3]));
-        let approval = two.state.snapshot().statements.into_values();
-        let mut admitted_by = approval.filter_map(|(_, signed)| {
-            match (signed.statement.signer(), signed.statement.unlimited()) {
-                (signer, Content::Approval(said)) if signer == id(2) => Some(said.admitted_by),
-                _ => None,
-            }
-        });
-        assert_eq!(
-            admitted_by.next(),
-            Some(id(1)),
-            "not the one that signed it"
-        );
     }
 }
 
 // spec: MWIR#untrusted-nodes
 #[tokio::test(start_paused = true)]
-async fn an_acceptor_shows_a_stranger_none_of_its_approvals() {
+async fn an_acceptor_shows_a_stranger_none_of_its_admissions() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_MEMBER]);
     let one = mesh.node(1);
     let stranger = mesh.stranger(9);
-    let before = stranger.approved_by(1);
     assert!(stranger.reach(&one).await.is_err());
     settle().await;
-    assert_eq!(stranger.approved_by(1), before);
+    assert_eq!(stranger.admitted_by(1), []);
     assert_eq!(stranger.standing(2), Standing::Unknown);
 }
 
 // spec: MWIR#untrusted-nodes
 #[tokio::test(start_paused = true)]
-async fn nothing_but_approvals_is_taken_from_a_node_not_yet_trusted() {
-    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+async fn nothing_but_membership_statements_is_taken_from_a_node_not_yet_trusted() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);
     let one = mesh.node(1);
     let stranger = mesh.stranger(9);
     let calling = tokio::spawn({
@@ -117,30 +90,24 @@ async fn nothing_but_approvals_is_taken_from_a_node_not_yet_trusted() {
         let changing = stranger.node.inner.changing.lock().unwrap();
         changing.connections.values().next().unwrap().clone()
     };
-    let founder = identity(1);
-    let departure = Statement::sign(
-        &identity(2),
-        MESH,
-        Content::Departure(crate::statement::Departure { approvals: vec![] }),
-    );
-    let vouching = approval(9, 7, HOST_SIGNER, MESH);
-    let Change::Statement(vouching) = vouching else {
-        unreachable!()
-    };
+    let departure = Membership::departure(id(2), HOST_SIGNER);
+    let departure = Statement::sign(&identity(2), Content::Membership(departure));
+    let vouching = admission(9, 7, HOST_SIGNER);
     let key = |seed| identity(seed).public().clone();
     let _stream = send_stream(
         &connection,
         &[
             vec![2],
+            encode_passed(Some(&key(1)), &signed_secret(1, 1)),
             encode_passed(Some(&key(2)), &departure),
-            encode_passed(Some(founder.public()), &signed_secret(1, 1)),
             encode_passed(Some(&key(9)), &vouching.statement),
         ],
     )
     .await;
     settle().await;
-    assert_eq!(one.standing(2), Standing::Trusted(HOST_SIGNER));
     assert_eq!(one.holds(), 1);
+    // Whoever passes it on, it is the word of the node that signed it.
+    assert_eq!(one.standing(2), Standing::Departed);
     let held = one.state.snapshot().statements;
     assert!(held.contains_key(&vouching.id()));
     assert_eq!(one.standing(7), Standing::Unknown);
@@ -148,12 +115,11 @@ async fn nothing_but_approvals_is_taken_from_a_node_not_yet_trusted() {
 }
 
 // spec: MWIR#untrusted-nodes
-// spec: MTRU#distrust-entries
 #[tokio::test(start_paused = true)]
-async fn a_distrusted_node_is_handed_the_entry_against_it() {
+async fn a_removed_node_is_handed_what_removes_it() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
     let (one, two) = (mesh.node(1), mesh.node(2));
-    let entry = one.distrust(2);
+    one.remove(2);
     for from_one in [false, true] {
         let refused = match from_one {
             true => one.reach(&two).await.map(drop),
@@ -162,7 +128,7 @@ async fn a_distrusted_node_is_handed_the_entry_against_it() {
         settle().await;
         assert!(from_one <= refused.is_err());
         assert!(two.node.connections().is_empty());
-        assert_eq!(two.state_of(entry), Some(EntryState::AgainstSelf));
+        assert_eq!(two.removal(2), Some(RemovalState::Own));
     }
 }
 
@@ -178,22 +144,25 @@ async fn nodes_that_hold_the_same_send_each_other_only_summaries() {
         .map(|nth| {
             let mut node = [0xee; 32];
             node[..8].copy_from_slice(&nth.to_be_bytes());
-            let content = Content::Approval(Approval {
-                node: NodeId::from_bytes(node),
-                node_type: DEVICE_MEMBER,
-                admitted_by: id(1),
-            });
-            Change::Statement(Signed::by(&key, MESH, content))
+            let said = Membership {
+                admits: vec![Admission {
+                    node: NodeId::from_bytes(node),
+                    node_type: DEVICE_MEMBER,
+                    invited_by: None,
+                }],
+                ..Membership::default()
+            };
+            Change::Statement(Signed::by(&key, Content::Membership(said)))
         })
         .collect();
     let one = mesh.start(Running::knowing(mesh.setup(1), members));
     let (two, three) = (mesh.node(2), mesh.node(3));
-    // A member is not sent the approvals of other members, and a signer is.
+    // A device is not sent the admissions of other members, and a host is.
     one.reach(&two).await.unwrap();
     one.reach(&three).await.unwrap();
     settle().await;
-    assert_eq!(two.approved_by(1).len(), MEMBERS + 3);
-    assert_eq!(three.approved_by(1).len(), 3);
+    assert_eq!(two.admitted_by(1).len(), MEMBERS + 2);
+    assert_eq!(three.admitted_by(1).len(), 2);
     for connection in one.node.connections() {
         connection.close();
     }
@@ -217,14 +186,11 @@ async fn nodes_that_hold_the_same_send_each_other_only_summaries() {
     }
 
     // One more is all that is sent.
-    let Change::Statement(more) = approval(1, 9, DEVICE_MEMBER, MESH) else {
-        unreachable!()
+    let judging = Judging {
+        changes: vec![Change::Statement(admission(1, 9, DEVICE_MEMBER))],
+        ..Judging::default()
     };
-    let changes = vec![Change::Statement(more)];
-    let judged = {
-        let book = &mut one.node.inner.changing.lock().unwrap().book;
-        book.judge(changes, None, &Asker::NOBODY)
-    };
+    let judged = one.node.inner.changing.lock().unwrap().judge(judging);
     judged.unwrap();
     mesh.network.forget();
     one.reach(&two).await.unwrap();
@@ -244,9 +210,9 @@ async fn nodes_that_hold_the_same_send_each_other_only_summaries() {
 async fn a_node_that_never_says_what_it_holds_is_sent_everything() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);
     let _one = mesh.node(1);
-    let two = mesh.start(mesh.setup_with(2, &[FOUNDER, (2, HOST_SIGNER)]));
+    let two = mesh.start(mesh.setup_with(2, &[(2, HOST_SIGNER)]));
     let inner = &two.node.inner;
-    let terms = inner.terms(two.id(), MESH, first_secret().id(), None, None);
+    let terms = inner.terms(two.id(), first_secret().id(), None);
     let tls = terms.handshake.client();
     let connection = inner
         .transport
@@ -261,64 +227,52 @@ async fn a_node_that_never_says_what_it_holds_is_sent_everything() {
     tokio::time::sleep(Duration::from_secs(20)).await;
     let received = connection.stats().udp_rx.bytes;
     tokio::time::sleep(Duration::from_secs(15)).await;
-    // Three approvals at least, of over 3 KB each.
+    // Two admissions and an announcement at least, of over 3 KB each.
     assert!(connection.stats().udp_rx.bytes > received + 9_000);
 }
 
-// spec: MTRU#distrust-entries
-// spec: MWIR#confirmations
+// spec: MTRU#removing-a-host-node
+// spec: MSHM#dismissing-a-removal
 #[tokio::test(start_paused = true)]
-async fn an_entry_against_a_host_waits_for_each_operator_and_is_confirmed() {
-    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER, DEVICE_MEMBER]);
-    let nodes = [mesh.node(1), mesh.node(2), mesh.node(3), mesh.node(4)];
-    let [one, two, three, four] = &nodes;
+async fn the_removal_of_a_host_waits_for_each_operator() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);
+    let nodes = [mesh.node(1), mesh.node(2), mesh.node(3)];
+    let [one, two, three] = &nodes;
     two.reach(one).await.unwrap();
     three.reach(two).await.unwrap();
-    four.reach(two).await.unwrap();
     settle().await;
 
-    let entry = one.distrust(3);
+    one.remove(3);
     settle().await;
-    for (node, state) in [
-        (one, EntryState::Applied),
-        (two, EntryState::Pending),
-        (three, EntryState::AgainstSelf),
-        // It has the word of 1, which admitted it.
-        (four, EntryState::Applied),
-    ] {
-        assert_eq!(node.state_of(entry), Some(state));
-    }
+    assert_eq!(one.removal(3), Some(RemovalState::Removed));
+    assert_eq!(two.removal(3), Some(RemovalState::Pending));
+    assert_eq!(three.removal(3), Some(RemovalState::Own));
     assert_eq!(three.node.connections().len(), 1, "2 still trusts it");
-    let pending = |what: &Happening| matches!(what, Happening::EntryPending { .. });
-    assert_eq!(
-        two.happened().iter().filter(|what| pending(what)).count(),
-        1
-    );
-    assert!(!four.happened().iter().any(pending));
-
-    two.node.dismiss(entry, &Asker::NOBODY).unwrap();
-    assert_eq!(two.state_of(entry), Some(EntryState::Dismissed));
-    assert!(two.node.dismiss(entry, &Asker::NOBODY).is_err());
-    let asked_by = Asker(Some("an operator".into()));
-    let (subject, choices) = (Subject::Entry(entry), Choices::default());
-    let confirm = |expected| two.node.remove(subject, &choices, &asked_by, |_| expected);
-    assert!(matches!(confirm(false), Err(ChangeError::Outdated)));
-    assert_eq!(two.state_of(entry), Some(EntryState::Dismissed));
-    assert_eq!(confirm(true).unwrap(), entry);
-    settle().await;
-    assert_eq!(two.standing(3), Standing::Distrusted);
-    assert!(three.node.connections().is_empty());
-    let distrusted =
-        two.state.snapshot().happened.into_iter().find(
-            |(what, _)| matches!(what, Happening::NodeDistrusted { node, .. } if *node == id(3)),
-        );
-    assert_eq!(distrusted.unwrap().1, asked_by);
-    for node in [one, two, four] {
-        let changing = node.node.inner.changing.lock().unwrap();
-        let mut confirmed: Vec<_> = changing.book.list().confirmed_by(entry).collect();
-        confirmed.sort();
-        assert_eq!(confirmed, sorted(&[1, 2]));
+    let pending = |what: &Happening| matches!(what, Happening::RemovalPending { .. });
+    for (node, times) in [(two, 1), (three, 0)] {
+        let happened = node.happened();
+        assert_eq!(happened.iter().filter(|what| pending(what)).count(), times);
     }
+
+    two.node.dismiss(id(3), &Asker::NOBODY).unwrap();
+    assert_eq!(two.removal(3), Some(RemovalState::Dismissed));
+    assert!(two.node.dismiss(id(3), &Asker::NOBODY).is_err());
+    let asked_by = Asker(Some("an operator".into()));
+    let choices = two.node.removals()[0].choices.clone();
+    let confirm = |expected| two.node.remove(id(3), &choices, &asked_by, |_| expected);
+    assert!(matches!(confirm(false), Err(ChangeError::Outdated)));
+    assert_eq!(two.removal(3), Some(RemovalState::Dismissed));
+    confirm(true).unwrap();
+    settle().await;
+    assert_eq!(two.standing(3), Standing::Removed);
+    assert!(three.node.connections().is_empty());
+    let happened = two.state.snapshot().happened;
+    let removed = happened
+        .into_iter()
+        .find(|(what, _)| matches!(what, Happening::NodeRemoved { node, .. } if *node == id(3)));
+    assert_eq!(removed.unwrap().1, asked_by);
+    // Each of them removes it only on the word of its own operator.
+    assert_eq!(one.node.removals()[0].signers, [id(1), id(2)]);
 }
 
 // spec: MTRU#departure
@@ -326,30 +280,40 @@ async fn an_entry_against_a_host_waits_for_each_operator_and_is_confirmed() {
 #[tokio::test(start_paused = true)]
 async fn a_node_that_leaves_says_so_and_begins_again() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER, HOST_MEMBER]);
-    let nodes = [mesh.node(1), mesh.node(2), mesh.node(3)];
-    let [one, two, three] = &nodes;
-    two.reach(one).await.unwrap();
-    one.reach(three).await.unwrap();
+    let let_in = Change::Statement(admission(2, 30, DEVICE_MEMBER));
+    let two = mesh.start(Running::knowing(mesh.setup(2), [let_in]));
+    let (one, three) = (mesh.node(1), mesh.node(3));
+    two.reach(&one).await.unwrap();
+    one.reach(&three).await.unwrap();
     settle().await;
+    assert_eq!(three.standing(30), Standing::Trusted(DEVICE_MEMBER));
 
-    let left = two.node.leave(&identity(20), true, &Asker::NOBODY).await;
+    let left = two.node.leave(id(20), true, &Asker::NOBODY).await;
     assert_eq!(left.unwrap().told, Some(vec![id(1)]));
     settle().await;
-    for node in [one, three] {
+    for node in [&one, &three] {
         assert_eq!(node.standing(2), Standing::Departed);
-        // spec: MTRU#departure
-        assert_eq!(node.approved_by(2), sorted(&[1]));
+        // spec: MTRU#taking-over
+        assert_eq!(node.standing(30), Standing::Trusted(DEVICE_MEMBER));
+        assert!(node.admitted_by(node.host).contains(&id(30)));
     }
     assert_eq!(one.node.connections().len(), 1);
 
     let saved = two.state.snapshot();
     assert_eq!(saved.identities, [id(20)]);
-    assert_ne!(saved.mesh, Some(MESH));
-    assert!(saved.announcements.is_empty() && saved.statements.len() == 1);
-    assert!(matches!(
-        saved.happened[..],
-        [(Happening::Left { previous: Some(MESH), node, .. }, _)] if node == id(20)
-    ));
+    assert_eq!(saved.secrets.len(), 1);
+    assert_ne!(saved.secrets[0].secret, first_secret());
+    assert!(saved.announcements.is_empty() && saved.statements.is_empty());
+    assert_eq!(
+        saved.happened,
+        [(
+            Happening::Left {
+                node: id(20),
+                previous: Some(id(2)),
+            },
+            Asker::NOBODY
+        )]
+    );
     let mut setup = mesh.setup(20);
     setup.state = two.state.clone();
     let again = mesh.start(setup);
@@ -357,49 +321,51 @@ async fn a_node_that_leaves_says_so_and_begins_again() {
 
     // With nobody to hear it, it leaves all the same.
     let alone = mesh.node(4);
-    let left = alone.node.leave(&identity(21), true, &Asker::NOBODY).await;
+    let left = alone.node.leave(id(21), true, &Asker::NOBODY).await;
     assert_eq!(left.unwrap().told, Some(vec![]));
 }
 
 // spec: MIDN#several-identities
 #[tokio::test(start_paused = true)]
 async fn an_identity_is_made_primary_or_given_up_with_no_connection_dropped() {
-    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);
     let several = {
         let mut setup = mesh.setup(2);
         setup.seeds = vec![2, 3];
-        setup.state = Arc::new(MemoryState::new(admitted(&[2, 3], MESH, &mesh.nodes)));
-        mesh.start(setup)
+        setup.state = Arc::new(MemoryState::new(admitted(&[2, 3], &mesh.nodes)));
+        let let_in = Change::Statement(admission(2, 30, DEVICE_MEMBER));
+        mesh.start(Running::knowing(setup, [let_in]))
     };
+    several.remove(4);
     let one = mesh.node(1);
     several.reach(&one).await.unwrap();
     one.node.connect(Some(id(3)), &several.at()).await.unwrap();
     settle().await;
     assert_eq!(one.node.connections().len(), 2);
 
+    // It goes on trusting, and not trusting, the same nodes throughout.
+    let unchanged = || {
+        assert_eq!(several.standing(1), Standing::Trusted(HOST_SIGNER));
+        assert_eq!(several.standing(4), Standing::Removed);
+        assert_eq!(several.standing(30), Standing::Trusted(DEVICE_MEMBER));
+    };
     several.node.make_primary(id(3), &Asker::NOBODY).unwrap();
     assert_eq!(several.node.identities(), [id(3), id(2)]);
+    unchanged();
     settle().await;
     assert_eq!(one.node.connections().len(), 2);
-    let connection = several.reach_as_primary(&one).await;
+    let connection = several.reach(&one).await.unwrap();
     assert_eq!(connection.local(), id(3));
 
-    assert!(
-        several
-            .node
-            .give_up(id(3), true, &Asker::NOBODY)
-            .await
-            .is_err()
-    );
-    let left = several
-        .node
-        .give_up(id(2), true, &Asker::NOBODY)
-        .await
-        .unwrap();
+    let give_up = |seed| several.node.give_up(id(seed), true, &Asker::NOBODY);
+    assert!(give_up(3).await.is_err());
+    let left = give_up(2).await.unwrap();
     assert_eq!(left.told, Some(vec![id(1)]));
+    unchanged();
     settle().await;
     assert_eq!(one.standing(2), Standing::Departed);
     assert_eq!(one.standing(3), Standing::Trusted(HOST_SIGNER));
+    assert_eq!(one.standing(30), Standing::Trusted(DEVICE_MEMBER));
     assert!(
         one.node
             .connections()
@@ -407,15 +373,6 @@ async fn an_identity_is_made_primary_or_given_up_with_no_connection_dropped() {
             .all(|open| open.peer() == id(3))
     );
     assert_eq!(several.state.snapshot().identities, [id(3)]);
-}
-
-impl Running {
-    async fn reach_as_primary(&self, other: &Self) -> Connection {
-        self.node
-            .connect(Some(other.id()), &other.at())
-            .await
-            .unwrap()
-    }
 }
 
 // spec: MWIR#closing-connections
@@ -506,45 +463,4 @@ async fn a_connected_node_announces_itself_each_week() {
     assert_eq!(number(), before);
     tokio::time::sleep(3 * TICK).await;
     assert!(number() > before);
-}
-
-// spec: MTRU#devices-not-heard-from-for-a-year
-#[tokio::test(start_paused = true)]
-async fn an_announcement_undoes_an_entry_against_a_forgotten_device() {
-    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, DEVICE_MEMBER]);
-    let forgotten = |counter| {
-        Change::Statement(Signed::by(
-            &identity(2),
-            MESH,
-            Content::Distrust(crate::statement::DistrustEntry {
-                node: id(3),
-                entries_kept: vec![],
-                approvals_kept: vec![],
-                last_heard: Some(AnnouncementNumber {
-                    counter,
-                    sequence: 0,
-                }),
-            }),
-        ))
-    };
-    // 1 has heard nothing of the device, and 2 is connected to it.
-    let one = mesh.start(Running::knowing(mesh.setup(1), [forgotten(0)]));
-    assert_eq!(one.standing(3), Standing::Distrusted);
-    let (two, three) = (mesh.node(2), mesh.node(3));
-    three.reach(&two).await.unwrap();
-    settle().await;
-    one.reach(&two).await.unwrap();
-    settle().await;
-    assert_eq!(one.standing(3), Standing::Trusted(DEVICE_MEMBER));
-    assert_eq!(two.standing(3), Standing::Trusted(DEVICE_MEMBER));
-    let undone = |what: &Happening| matches!(what, Happening::EntryUndone { .. });
-    // It lapsed rather than being undone by a decision against its signer.
-    assert!(!two.happened().iter().any(undone));
-
-    let decided = one.state.snapshot().decisions;
-    assert!(
-        decided
-            .values()
-            .all(|decision| *decision == Decision::Accepted)
-    );
 }

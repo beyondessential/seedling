@@ -1,20 +1,19 @@
 //! Whom a node trusts, and what it does as that changes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use snafu::{OptionExt, Snafu, ensure};
 use tokio::task::JoinSet;
-use tracing::{error, warn};
+use tracing::warn;
 
 use super::{Changing, Connection, Inner, Node, streams};
 use crate::{
-    book::mesh_of_one,
-    id::{NodeId, StatementId},
-    key::IdentityKey,
+    book::{Judging, mesh_of_one},
+    id::NodeId,
     state::{Asker, Change, Happening, StateError},
-    statement::{Approval, Confirmation, Content, Departure, Signed},
+    statement::{Admission, Content, Membership, Removal, Signed},
     transport::Closing,
-    trust::{Choices, Decision, EntryState, Review, ReviewError, Standing, Subject},
+    trust::{Choices, NodeType, Review, ReviewError, Standing},
 };
 
 /// Why a change to whom a node trusts was not made.
@@ -24,10 +23,8 @@ pub enum ChangeError {
     Review { source: ReviewError },
     #[snafu(display("what it comes to has changed since it was looked at"))]
     Outdated,
-    #[snafu(display("there is no distrust entry {entry}"))]
-    UnknownEntry { entry: StatementId },
-    #[snafu(display("{entry} does not await a decision"))]
-    NotPending { entry: StatementId },
+    #[snafu(display("no removal of {node} awaits a decision"))]
+    NotPending { node: NodeId },
     #[snafu(display("{node} is not an identity of this node that it can do without"))]
     NotSpare { node: NodeId },
     #[snafu(display("only a host signer admits an identity of its own"))]
@@ -50,99 +47,51 @@ impl Node {
         self.inner.standing(node)
     }
 
-    /// What would come of distrusting a node, or of confirming an entry against
-    /// one, with these choices made. Nothing changes.
+    /// What would come of removing a node with these choices made. Nothing
+    /// changes.
     // spec: MSHM#reviewing-a-removal
-    pub fn review(&self, subject: Subject, choices: &Choices) -> Result<Review, ReviewError> {
+    pub fn review(&self, node: NodeId, choices: &Choices) -> Result<Review, ReviewError> {
         let changing = self.inner.changing.lock().unwrap();
-        let signer = changing.primary().node_id();
-        Ok(changing.book.plan(signer, subject, choices)?.review)
+        Ok(changing.book.plan(node, choices)?.review)
     }
 
-    /// Make the change that a review was of, unless `is_expected` finds that it
-    /// would come to something else by now. The ID is that of the entry against
-    /// the node concerned.
-    // spec: MSHM#distrusting-a-node
-    // spec: MSHM#confirming-and-dismissing
+    /// Remove a node, unless `is_expected` finds that this would come to
+    /// something else by now than what its review showed.
+    // spec: MSHM#removing-a-node
     pub fn remove(
         &self,
-        subject: Subject,
+        node: NodeId,
         choices: &Choices,
         asked_by: &Asker,
         is_expected: impl FnOnce(&Review) -> bool,
-    ) -> Result<StatementId, ChangeError> {
-        let entry = {
-            let mut changing = self.inner.changing.lock().unwrap();
-            let signer = changing.primary().node_id();
-            let plan = changing.book.plan(signer, subject, choices)?;
-            ensure!(is_expected(&plan.review), OutdatedSnafu);
-
-            let accept = |entry| Change::Decided {
-                entry,
-                decision: Decision::Accepted,
-            };
-            let mut concerned = plan.confirms;
-            let mut changes: Vec<_> = concerned.map(accept).into_iter().collect();
-            for content in plan.contents {
-                let approves = match &content {
-                    Content::Approval(said) => Some(Happening::NodeApproved {
-                        node: said.node,
-                        node_type: said.node_type,
-                    }),
-                    _ => None,
-                };
-                let distrusts = matches!(content, Content::Distrust(_));
-                let signed = changing.sign(content);
-                let id = signed.id();
-                changes.push(Change::Statement(signed));
-                if distrusts {
-                    changes.push(accept(id));
-                    concerned.get_or_insert(id);
-                }
-                changes.extend(approves.map(|what| Change::Happened {
-                    what,
-                    asked_by: asked_by.clone(),
-                }));
-            }
-            changing.book.judge(changes, None, asked_by)?;
-            concerned.expect("a review is of an entry or leads to one")
-        };
-        self.inner.judged();
-        Ok(entry)
-    }
-
-    /// Leave an entry against a host unapplied.
-    // spec: MSHM#confirming-and-dismissing
-    pub fn dismiss(&self, entry: StatementId, asked_by: &Asker) -> Result<(), ChangeError> {
+    ) -> Result<(), ChangeError> {
         {
-            let book = &mut self.inner.changing.lock().unwrap().book;
-            let state = book.assessment().state(entry);
-            ensure!(
-                state.context(UnknownEntrySnafu { entry })? == EntryState::Pending,
-                NotPendingSnafu { entry }
-            );
-            let held = book
-                .list()
-                .entry(entry)
-                .context(UnknownEntrySnafu { entry })?;
-            let what = Happening::EntryDismissed {
-                node: held.node,
-                entry,
-                signer: held.signer,
-            };
-            let changes = vec![
-                Change::Decided {
-                    entry,
-                    decision: Decision::Dismissed,
-                },
-                Change::Happened {
-                    what,
-                    asked_by: asked_by.clone(),
-                },
-            ];
-            book.judge(changes, None, asked_by)?;
+            let mut changing = self.inner.changing.lock().unwrap();
+            let plan = changing.book.plan(node, choices)?;
+            ensure!(is_expected(&plan.review), OutdatedSnafu);
+            changing.judge(Judging {
+                says: Some(plan.said),
+                asked_by,
+                ..Judging::default()
+            })?;
         }
         self.inner.judged();
+        Ok(())
+    }
+
+    /// Go on trusting a host that another has removed, until an operator says
+    /// otherwise.
+    // spec: MSHM#dismissing-a-removal
+    pub fn dismiss(&self, node: NodeId, asked_by: &Asker) -> Result<(), ChangeError> {
+        {
+            let book = &mut self.inner.changing.lock().unwrap().book;
+            let is_pending = book.view().unconfirmed().contains_key(&node)
+                && !book.is_own(node)
+                && !book.is_dismissed(node);
+            ensure!(is_pending, NotPendingSnafu { node });
+            book.dismiss(node, asked_by)?;
+        }
+        self.inner.changed();
         Ok(())
     }
 
@@ -152,7 +101,7 @@ impl Node {
     // spec: MJN#leaving
     pub async fn leave(
         &self,
-        begun: &IdentityKey,
+        begun: NodeId,
         announce: bool,
         asked_by: &Asker,
     ) -> Result<Left, ChangeError> {
@@ -164,21 +113,18 @@ impl Node {
             false => None,
         };
 
-        let (mesh, mut changes) = mesh_of_one(begun);
-        changes.push(Change::Happened {
-            what: Happening::Left {
-                mesh,
-                previous: Some(self.mesh()),
-                node: begun.node_id(),
-            },
-            asked_by: asked_by.clone(),
-        });
-        self.inner
-            .changing
-            .lock()
-            .unwrap()
-            .book
-            .leave(changes, None, asked_by)?;
+        {
+            let book = &mut self.inner.changing.lock().unwrap().book;
+            let mut changes = mesh_of_one(begun);
+            changes.push(Change::Happened {
+                what: Happening::Left {
+                    node: begun,
+                    previous: Some(book.primary()),
+                },
+                asked_by: asked_by.clone(),
+            });
+            book.leave(changes, asked_by)?;
+        }
         self.inner.transport.close(Closing::Again);
         Ok(Left { told })
     }
@@ -220,9 +166,13 @@ impl Node {
                     asked_by: asked_by.clone(),
                 },
             ];
-            changing.book.judge(changes, None, asked_by)?;
+            changing.judge(Judging {
+                changes,
+                asked_by,
+                ..Judging::default()
+            })?;
             changing.identities = kept;
-            changing.credentials.retain(|(held, _), _| *held != node);
+            changing.credentials.remove(&node);
         }
         self.inner.judged();
         Ok(Left { told })
@@ -242,7 +192,12 @@ impl Node {
                 return Ok(());
             }
             identities[..=at].rotate_right(1);
-            let changes = vec![
+            let says = changing.said_by_another(node);
+            // A ticket is redeemed at the identity it names, which signs what
+            // comes of that only while it is the primary one.
+            // spec: MSHM#listing-invites
+            let mut changes = changing.book.cancelling(asked_by);
+            changes.extend([
                 Change::Identities(
                     identities
                         .iter()
@@ -253,8 +208,14 @@ impl Node {
                     what: Happening::PrimaryChanged { node },
                     asked_by: asked_by.clone(),
                 },
-            ];
-            changing.book.judge(changes, None, asked_by)?;
+            ]);
+            let judging = Judging {
+                changes,
+                says: Some(says),
+                asked_by,
+                ..Judging::default()
+            };
+            changing.book.judge(&identities[0], judging)?;
             changing.identities = identities;
         }
         self.inner.judged();
@@ -265,23 +226,11 @@ impl Node {
 impl Inner {
     /// Go on from a change to what this node holds of whom to trust.
     pub(super) fn judged(&self) {
-        loop {
+        {
             let mut changing = self.changing.lock().unwrap();
             let followed: Vec<_> = changing.connections.values().cloned().collect();
             for connection in followed {
                 self.follow(&mut changing, &connection);
-            }
-            let duties = changing.duties();
-            if duties.is_empty() {
-                break;
-            }
-            let changes = duties
-                .into_iter()
-                .map(|content| Change::Statement(changing.sign(content)))
-                .collect();
-            if let Err(error) = changing.book.judge(changes, None, &Asker::NOBODY) {
-                error!("could not sign what this node owes its peers: {error}");
-                break;
             }
         }
         self.changed();
@@ -303,8 +252,8 @@ impl Inner {
                     connection.close_as(Closing::Refused);
                 }
             },
-            // spec: MTRU#distrust-entries
-            Standing::Distrusted | Standing::Departed => connection.close_as(Closing::Refused),
+            // spec: MTRU#trusted-nodes
+            Standing::Removed | Standing::Departed => connection.close_as(Closing::Refused),
             Standing::Unknown if connection.is_trusted() => connection.close_as(Closing::Refused),
             Standing::Unknown => {}
         }
@@ -318,25 +267,23 @@ impl Inner {
     async fn depart(&self, identities: &[NodeId]) -> Result<Vec<NodeId>, StateError> {
         let (departures, peers) = {
             let mut changing = self.changing.lock().unwrap();
-            let mesh = changing.book.mesh();
             let departures: Vec<_> = changing
                 .identities
                 .iter()
                 .filter(|identity| identities.contains(&identity.node_id()))
                 .map(|identity| {
                     let node = identity.node_id();
-                    let approvals = changing.book.list().approvals_by(node);
-                    // What it says of itself is no approval of another.
-                    let approvals = approvals
-                        .filter(|(_, said)| said.node != node)
-                        .map(|(id, _)| id)
-                        .collect();
-                    let departure = Content::Departure(Departure { approvals });
-                    Signed::by(identity, mesh, departure)
+                    let known = changing.book.view().known_type(node);
+                    let departure =
+                        Membership::departure(node, known.unwrap_or(NodeType::HOST_SIGNER));
+                    Signed::by(identity, Content::Membership(departure))
                 })
                 .collect();
             let changes = departures.iter().cloned().map(Change::Statement).collect();
-            changing.book.judge(changes, None, &Asker::NOBODY)?;
+            changing.judge(Judging {
+                changes,
+                ..Judging::default()
+            })?;
             let connections = changing.connections.values();
             let peers: Vec<_> = connections
                 .filter(|connection| connection.is_trusted())
@@ -360,50 +307,38 @@ impl Inner {
 }
 
 impl Changing {
-    /// What this node has to sign by itself, now that things stand as they do.
-    fn duties(&self) -> Vec<Content> {
-        let Some(own_type) = self.own_type() else {
-            return Vec::new();
-        };
-        let assessment = self.book.assessment();
-        let list = self.book.list();
-        let is_own = |node: &NodeId| self.identity(*node).is_some();
-
-        // spec: MTRU#distrust-entries
-        let confirms = assessment
-            .states()
-            .iter()
-            .filter(|(id, state)| {
-                own_type.host
-                    && **state == EntryState::Applied
-                    && list.entry(**id).is_some_and(|entry| {
-                        let against = assessment.known_type(entry.node);
-                        against.is_some_and(|node_type| node_type.host)
-                    })
-                    && !list.confirmed_by(**id).any(|node| is_own(&node))
-            })
-            .map(|(id, _)| Content::Confirmation(Confirmation { entry: *id }));
-
-        // spec: MTRU#approvals
-        let own = self.primary().node_id();
-        let met: BTreeSet<_> = self
-            .connections
-            .values()
-            .filter(|connection| connection.is_trusted() && !connection.is_closed())
-            .map(Connection::peer)
+    /// What another identity of this node has to say before it takes the place
+    /// of the primary one, for the node to go on trusting the same others.
+    // spec: MIDN#several-identities
+    fn said_by_another(&self, node: NodeId) -> Membership {
+        let view = self.book.view();
+        let statements = self.book.statements();
+        let already: BTreeSet<_> = statements
+            .admissions_by(node)
+            .map(|(_, said)| said.node)
             .collect();
-        let approves = met.into_iter().filter_map(|node| {
-            let node_type = self.book.standing(node).trusted()?;
-            let owed = own_type.may_admit(node_type)
-                && !list.approvals_by(own).any(|(_, said)| said.node == node);
-            owed.then(|| {
-                Content::Approval(Approval {
-                    node,
-                    node_type,
-                    admitted_by: list.admitted_by(node, assessment).unwrap_or(node),
-                })
-            })
+        let hosts = view.trusted().iter();
+        let hosts = hosts.filter(|(host, node_type)| {
+            node_type.host && **host != node && !already.contains(*host)
         });
-        confirms.chain(approves).collect()
+        let mut removes: BTreeMap<_, Removal> = BTreeMap::new();
+        for removed in statements.removals_by(self.book.primary()) {
+            let removal = Removal {
+                node_type: view.type_of(&removed.removal),
+                ..removed.removal
+            };
+            removes.entry(removal.node).or_insert(removal);
+        }
+        Membership {
+            admits: hosts
+                .map(|(host, node_type)| Admission {
+                    node: *host,
+                    node_type: *node_type,
+                    invited_by: None,
+                })
+                .collect(),
+            removes: removes.into_values().collect(),
+            ..Membership::default()
+        }
     }
 }

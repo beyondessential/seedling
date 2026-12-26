@@ -60,7 +60,6 @@ Each member in the table below has the same type and meaning in every event type
 | `deployment` | string | a deployment's name |
 | `description` | string | text for an operator to read |
 | `node_id` | string | the [node ID](../mesh/identity.md#node-id) of a [mesh node](../overview.md#mesh-node) |
-| `statement_id` | string | a mesh statement's [statement ID](../mesh/wire.md#statement-id) |
 | `invite_id` | string | an [invite](mesh.md#listing-invites)'s identifier |
 
 A volume target is a [volume reference](volumes.md#volume-reference) with `kind` `"site"` or `"app"`.
@@ -203,15 +202,14 @@ In `PostgresDatabaseMapped`, `restored` is present where the mapping restored a 
 | `type` | members | emitted |
 | --- | --- | --- |
 | `MeshInviteIssued` | `invite_id`, `node_type` (string), `expires_at` (string) | when an operator [issues an invite](mesh.md#issuing-an-invite) |
-| `MeshInviteCancelled` | `invite_id` | when an invite is [cancelled](mesh.md#cancelling-an-invite), by an operator or because the host changed mesh |
+| `MeshInviteCancelled` | `invite_id` | when an invite is [cancelled](mesh.md#cancelling-an-invite), by an operator or because the host [left its mesh](mesh.md#leaving) |
 | `MeshNodeAdmitted` | `node_id`, `node_type` (string), `invite_id` (optional) | when the host [admits](../mesh/joining.md#admission) a node, or an operator adds an [identity](mesh.md#identities) |
-| `MeshJoined` | `mesh_id` (string), `previous_mesh_id` (string), `node_id`, `node_type` (string) | when the host [changes mesh](../mesh/joining.md#joining-two-hosts) by joining another host's |
-| `MeshLeft` | `mesh_id` (string), `previous_mesh_id` (string, optional), `node_id` | when the host [leaves its mesh](mesh.md#leaving), or [discards](mesh.md#discarding-an-unreadable-node) a node it cannot read |
-| `MeshNodeApproved` | `node_id`, `node_type` (string) | when an operator [approves a node again](mesh.md#distrusting-a-node) |
-| `MeshNodeDistrusted` | `node_id`, `statement_id`, `signer` (string) | when the host starts to apply a [distrust entry](../mesh/trust.md#distrust-entries) |
-| `MeshEntryUndone` | `node_id`, `statement_id`, `signer` (string) | when an entry the host applied stops being [in force](../mesh/trust.md#entries-by-a-distrusted-signer) because the host distrusts its signer |
-| `MeshStatementPending` | `node_id`, `statement_id`, `signer` (string) | when an entry comes to [await an operator](../mesh/trust.md#distrust-entries) of the host |
-| `MeshStatementDismissed` | `node_id`, `statement_id`, `signer` (string) | when an operator [dismisses](mesh.md#confirming-and-dismissing) an entry |
+| `MeshJoined` | `node_id`, `node_type` (string) | when the host [joins another](../mesh/joining.md#joining-two-hosts) by redeeming a ticket |
+| `MeshLeft` | `node_id`, `previous_node_id` (string, optional) | when the host [leaves its mesh](mesh.md#leaving), or [discards](mesh.md#discarding-an-unreadable-node) a node it cannot read |
+| `MeshNodeRemoved` | `node_id`, `signer` (string), `reason` (string or null) | when the host starts to go by a [removal](../mesh/trust.md#removal) of a node that it trusted |
+| `MeshRemovalUndone` | `node_id`, `signer` (string) | when the host trusts a device node again because it has [revoked](../mesh/trust.md#revoking-a-signer) the signer that removed it |
+| `MeshRemovalPending` | `node_id`, `signer` (string), `reason` (string or null) | when a removal of a host node comes to [await an operator](../mesh/trust.md#removing-a-host-node) of the host |
+| `MeshRemovalDismissed` | `node_id` | when an operator [dismisses](mesh.md#dismissing-a-removal) one |
 | `MeshDescriptionChanged` | `text` (string or null) | when an operator changes the host's [description](mesh.md#setting-the-description) |
 | `MeshNamesChanged` | `names` (array of string) | when an operator changes the [DNS names](mesh.md#setting-the-names-the-host-announces) the host announces |
 | `MeshPeerAddressesChanged` | `node_id`, `addresses` (array of string) | when an operator changes a [peer's further addresses](mesh.md#setting-a-peers-addresses) |
@@ -221,10 +219,9 @@ In `PostgresDatabaseMapped`, `restored` is present where the mapping restored a 
 | `MeshIdentityGivenUp` | `node_id` | when an operator [gives an identity up](mesh.md#identities) |
 | `MeshProcessReplaced` | `version` (string), `previous_version` (string or null) | when the mesh process is [replaced](../mesh/process.md#versions) by another version |
 
-`node_id` in `MeshJoined` and `MeshLeft` is the host's own node ID in the mesh it is then in, and `node_type` in `MeshJoined` is its type there.
-`previous_mesh_id` is the mesh the host was in before, and is absent from the `MeshLeft` of a host that could not read it.
-`signer` is the node ID of the node that signed the entry.
-A mesh event for something an operator asked for carries that operator as its [actor](#event-objects), and one for something another node did carries none.
+`node_id` in `MeshJoined` is the host whose ticket was redeemed, and `node_type` is the type it admitted this host with.
+`node_id` in `MeshLeft` is the host's new node ID, and `previous_node_id` the one it had, absent for a host that could not read it.
+`reason` is `retired` or `revoked`, and `null` where the removed node was not a signer.
 
 ### Server events
 

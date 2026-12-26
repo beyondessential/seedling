@@ -1,4 +1,4 @@
-//! What nodes, meshes, statements and invites are named by.
+//! What nodes, statements and invites are named by.
 
 use std::{fmt, str::FromStr};
 
@@ -60,13 +60,6 @@ id!(
 
 // spec: MWIR#keys-and-identifiers
 id!(
-    /// Which mesh a mesh is.
-    MeshId,
-    16
-);
-
-// spec: MWIR#keys-and-identifiers
-id!(
     /// Which signed statement a statement is: the SHA-256 digest of its body.
     StatementId,
     32
@@ -118,11 +111,11 @@ mod tests {
     // spec: MWIR#keys-and-identifiers
     #[test]
     fn an_id_reads_back_from_its_text() {
-        let mesh = MeshId::from_bytes(
+        let id = InviteId::from_bytes(
             *b"\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\xab\xcd\xef\xfe\xdc\xba",
         );
-        assert_eq!(mesh.to_string(), "00010203040506070809abcdeffedcba");
-        assert_eq!(mesh.to_string().parse(), Ok(mesh));
+        assert_eq!(id.to_string(), "00010203040506070809abcdeffedcba");
+        assert_eq!(id.to_string().parse(), Ok(id));
     }
 
     // spec: MWIR#keys-and-identifiers
@@ -136,7 +129,7 @@ mod tests {
             "00010203040506070809abcdeffedcbg",
             "00010203040506070809abcdeffedc\u{e9}",
         ] {
-            assert!(text.parse::<MeshId>().is_err(), "{text}");
+            assert!(text.parse::<InviteId>().is_err(), "{text}");
         }
     }
 }
