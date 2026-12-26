@@ -164,6 +164,7 @@ The apps and actors offered MUST be those the event history [holds](../interface
 | Resources | `ResourceStateChanged` and `InstanceHealthChanged` |
 | Site | [site resource events](../interface/events.md#site-resource-events) |
 | Postgres | [Postgres events](../interface/events.md#postgres-events) |
+| Mesh | [mesh events](../interface/events.md#mesh-events) |
 | Sessions | [session events](../interface/events.md#session-events) and the web interface's [web session events](serving.md#session-tracking) |
 | System | [server events](../interface/events.md#server-events) |
 
@@ -185,6 +186,8 @@ The Infrastructure page MUST show each component of the [infrastructure status](
 Where an instance runs another version or image than its component's, the page MUST show the instance's own.
 While a component has more than one instance, the page MUST list each apart, and MUST show which one is serving.
 The page MUST distinguish what the server could not determine from a component that is stopped.
+Where the running [mesh process](../mesh/overview.md#mesh-process) is of another version than the one installed, or uses [libraries replaced since it started](../interface/status.md#infrastructure-status), the page MUST name that version or those libraries.
+In either case the page MUST offer to [replace it](../interface/mesh.md#replacing-the-mesh-process), in the `dangerous` [safety mode](#guarded-controls), and MUST ask the operator to confirm, stating that the connections passing through it can drop.
 It MUST lead to each component's [logs](../interface/logs.md).
 It SHOULD refresh what it shows periodically while it is open.
 

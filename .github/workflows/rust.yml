@@ -144,6 +144,12 @@ jobs:
             echo "AR_aarch64_linux_android=$bin/llvm-ar"
             echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$bin/aarch64-linux-android26-clang"
           } >> "$GITHUB_ENV"
+      # aws-lc's assembly calls ___chkstk_darwin, which iOS has had since 13.0.
+      # The linker otherwise takes the target's own default of iOS 10, where
+      # the symbol does not exist, and the link fails.
+      - name: Target an iOS that has the runtime symbols aws-lc calls
+        if: matrix.target == 'aarch64-apple-ios'
+        run: echo "IPHONEOS_DEPLOYMENT_TARGET=13.0" >> "$GITHUB_ENV"
       # The example is linked, where the library alone would only be compiled.
       - name: Build
         run: cargo build -p grove --example two_machines --target ${{ matrix.target }} --locked

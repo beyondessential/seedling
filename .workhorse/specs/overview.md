@@ -46,6 +46,7 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [RFC 9001](https://www.rfc-editor.org/rfc/rfc9001) | TLS over QUIC, under [TRN](interface/transport.md), [MCON](mesh/connections.md), [MWIR](mesh/wire.md) |
 | [RFC 9221](https://www.rfc-editor.org/rfc/rfc9221) | QUIC datagrams, under [TRN](interface/transport.md), [WIRE](interface/wire.md), [FWD](interface/port-forwards.md), [MSVC](mesh/services.md) |
 | [RFC 9287](https://www.rfc-editor.org/rfc/rfc9287) | the QUIC bit, under [MWIR](mesh/wire.md) |
+| [draft-seemann-quic-address-discovery](https://datatracker.ietf.org/doc/draft-seemann-quic-address-discovery/) | QUIC address discovery, under [MWIR](mesh/wire.md) |
 | [RFC 9846](https://www.rfc-editor.org/rfc/rfc9846) | TLS 1.3, under [TRN](interface/transport.md), [ING](language/ingress.md), [WEB](web/serving.md), [MCON](mesh/connections.md), [MWIR](mesh/wire.md) |
 | [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024) | the X25519MLKEM768 key exchange group, under [TRN](interface/transport.md), [WEB](web/serving.md), [MCON](mesh/connections.md) |
 | [RFC 9147](https://www.rfc-editor.org/rfc/rfc9147) | DTLS 1.3, under [ING](language/ingress.md) |
@@ -71,6 +72,7 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | Canopy's [identity tokens](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/identity-tokens.md) (IDT) | identity tokens, under [META](runtime/metadata-endpoint.md), [POD](language/pod.md) |
 | [FIPS 180-4](https://csrc.nist.gov/pubs/fips/180-4/upd1/final) | SHA-256 and SHA-512, under [TRN](interface/transport.md), [DEFN](interface/definitions.md), [INFRA](runtime/infrastructure.md), [WEB](web/serving.md), [RND](language/random.md), [ENC](language/encoding.md), [MWIR](mesh/wire.md) |
 | [RFC 2104](https://www.rfc-editor.org/rfc/rfc2104) | HMAC, under [RND](language/random.md), [ENC](language/encoding.md) |
+| [NIST SP 800-38D](https://csrc.nist.gov/pubs/sp/800/38/d/final) | AES-GCM, under [MWIR](mesh/wire.md) |
 | [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869) | HKDF, under [MWIR](mesh/wire.md) |
 | [RFC 8439](https://www.rfc-editor.org/rfc/rfc8439) | ChaCha20, under [RND](language/random.md) |
 | [RFC 7693](https://www.rfc-editor.org/rfc/rfc7693) | BLAKE2b, under [ENC](language/encoding.md) |
@@ -83,7 +85,7 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881) | ML-DSA keys in PKIX, under [MWIR](mesh/wire.md) |
 | [RFC 9106](https://www.rfc-editor.org/rfc/rfc9106) | Argon2 password hashes, under [WEB](web/serving.md), [RND](language/random.md) |
 | [PHC string format](https://github.com/P-H-C/phc-string-format/blob/master/phc-sf-spec.md) | password hash encoding, under [WEB](web/serving.md), [RND](language/random.md) |
-| [RFC 4648](https://www.rfc-editor.org/rfc/rfc4648) | base64 and hex encodings, under [DEFN](interface/definitions.md), [TCAN](runtime/tls/canopy.md), [RND](language/random.md), [ENC](language/encoding.md), [CNPY](runtime/canopy.md) |
+| [RFC 4648](https://www.rfc-editor.org/rfc/rfc4648) | base64 and hex encodings, under [DEFN](interface/definitions.md), [TCAN](runtime/tls/canopy.md), [RND](language/random.md), [ENC](language/encoding.md), [CNPY](runtime/canopy.md), [MWIR](mesh/wire.md) |
 | [RFC 1952](https://www.rfc-editor.org/rfc/rfc1952) | gzip, under [DEFN](interface/definitions.md) |
 | [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259) | JSON, under [WIRE](interface/wire.md), [AUD](runtime/audit-log.md), [WEB](web/serving.md), [FMT](language/structured-formats.md) |
 | [RFC 8949](https://www.rfc-editor.org/rfc/rfc8949) | CBOR, under [MWIR](mesh/wire.md) |
@@ -112,7 +114,7 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [RFC 1123](https://www.rfc-editor.org/rfc/rfc1123) | host name labels, under [ING](language/ingress.md) |
 | [RFC 3596](https://www.rfc-editor.org/rfc/rfc3596) | AAAA records, under [SITE](runtime/site-resources.md) |
 | [RFC 8200](https://www.rfc-editor.org/rfc/rfc8200) | the IPv6 hop limit, under [META](runtime/metadata-endpoint.md) |
-| [RFC 4291](https://www.rfc-editor.org/rfc/rfc4291) | IPv6 addressing, under [NAT64](runtime/nat64.md), [SVCM](interface/services.md), [IP](language/ip.md) |
+| [RFC 4291](https://www.rfc-editor.org/rfc/rfc4291) | IPv6 addressing, under [NAT64](runtime/nat64.md), [SVCM](interface/services.md), [IP](language/ip.md), [MWIR](mesh/wire.md) |
 | [RFC 4632](https://www.rfc-editor.org/rfc/rfc4632) | CIDR prefix notation, under [IP](language/ip.md) |
 | [RFC 5952](https://www.rfc-editor.org/rfc/rfc5952) | canonical IPv6 text, under [IP](language/ip.md) |
 | [RFC 4193](https://www.rfc-editor.org/rfc/rfc4193) | unique local IPv6 addresses, under [INFRA](runtime/infrastructure.md) |

@@ -1,0 +1,443 @@
+//! How the mesh is written out for a person to read.
+
+use std::io::{self, Write};
+
+use jiff::Timestamp;
+use seedling_protocol::mesh::{
+    Invite, IssuedInvite, JoinOutcome, JoinResult, LeaveResult, MeshState, Node, NodeSummary,
+    NodeType, Reason, Removal, RemovalState, Review, Route, StatusResult,
+};
+
+use crate::logs::one_line;
+
+const UNDETERMINED: &str = "undetermined";
+
+/// How a node is called: its description where it has one, and always the name
+/// that commands take.
+fn name(node: &NodeSummary) -> String {
+    let mesh_name = one_line(&node.mesh_name);
+    match &node.description {
+        Some(description) => format!("{} ({mesh_name})", one_line(description)),
+        None => mesh_name,
+    }
+}
+
+fn names(nodes: &[NodeSummary]) -> String {
+    let names: Vec<_> = nodes.iter().map(name).collect();
+    names.join(", ")
+}
+
+fn node_type(of: Option<NodeType>) -> String {
+    of.map_or_else(
+        || "unknown type".to_owned(),
+        |of| of.as_str().replace('_', " "),
+    )
+}
+
+fn time(at: Timestamp) -> String {
+    at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+// spec: MSHM#status
+pub(super) fn status(status: &StatusResult, out: &mut impl Write) -> io::Result<()> {
+    let state = match status.state {
+        MeshState::Running => "running",
+        MeshState::Unreadable => "unreadable",
+        MeshState::Unavailable => "unavailable",
+    };
+    writeln!(out, "State           {state}")?;
+    if let Some(problem) = &status.problem {
+        writeln!(out, "Problem         {}", one_line(problem))?;
+    }
+    let none = || "none".to_owned();
+    let description = status.description.as_deref();
+    writeln!(
+        out,
+        "Description     {}",
+        description.map_or_else(none, one_line)
+    )?;
+    if let Some(alone) = status.alone {
+        let alone = match alone {
+            true => "alone, in a mesh of its own",
+            false => "with other nodes",
+        };
+        writeln!(out, "Mesh            {alone}")?;
+    }
+    for identity in status.identities.iter().flatten() {
+        writeln!(
+            out,
+            "Identity        {}  {}  {}{}\n                {}",
+            one_line(&identity.mesh_name),
+            node_type(identity.node_type),
+            one_line(&identity.mesh_address),
+            if identity.primary { "  primary" } else { "" },
+            one_line(&identity.node_id),
+        )?;
+    }
+    for address in status.addresses.iter().flatten() {
+        let seen = match (address.learned, address.seen_at) {
+            (true, Some(at)) => format!("  seen by other nodes, last at {}", time(at)),
+            (true, None) => "  seen by other nodes".to_owned(),
+            (false, _) => String::new(),
+        };
+        writeln!(out, "Address         {}{seen}", one_line(&address.address))?;
+    }
+    for name in status.names.iter().flatten() {
+        writeln!(out, "DNS name        {}", one_line(name))?;
+    }
+    for node in status.canopy_nodes.iter().flatten() {
+        writeln!(out, "Canopy          {}", name(node))?;
+    }
+    if let Some(at) = status.secret_changed_at {
+        writeln!(out, "Stealth secret  changed at {}", time(at))?;
+    }
+    if status.former_secrets.is_some_and(|former| former > 0) {
+        writeln!(
+            out,
+            "                the old one still works, until dropped"
+        )?;
+    }
+    for node in status.secret_behind.iter().flatten() {
+        writeln!(out, "                {} still has the old one", name(node))?;
+    }
+    Ok(())
+}
+
+// spec: CLI#mesh
+pub(super) fn nodes(nodes: &[Node], out: &mut impl Write) -> io::Result<()> {
+    if nodes.is_empty() {
+        return writeln!(out, "This server is in a mesh of its own.");
+    }
+    for node in nodes {
+        let last_connected = node.last_connected_at.map_or_else(
+            || "never connected".to_owned(),
+            |at| format!("last connected {}", time(at)),
+        );
+        let route = match node.route {
+            Route::Direct => "connected".to_owned(),
+            Route::Idle => format!("idle, {last_connected}"),
+            Route::None => format!("unreachable, {last_connected}"),
+        };
+        writeln!(
+            out,
+            "{}  {}  {route}",
+            name(&node.node),
+            node_type(node.node.node_type)
+        )?;
+        let heard = node.last_heard_at.map_or_else(|| "never".to_owned(), time);
+        let dormant = match node.node.dormant {
+            true => ", not heard from in 30 days",
+            false => "",
+        };
+        writeln!(out, "    last heard from {heard}{dormant}")?;
+        let revoked = match node.admitted_by_revoked {
+            true => ", since lost or stolen",
+            false => "",
+        };
+        writeln!(out, "    let in by {}{revoked}", name(&node.admitted_by))?;
+        writeln!(
+            out,
+            "    {}  {}",
+            one_line(&node.mesh_address),
+            one_line(&node.node.node_id)
+        )?;
+        for address in &node.addresses {
+            writeln!(out, "    also tried at {}", one_line(address))?;
+        }
+    }
+    Ok(())
+}
+
+/// The ticket alone on `out`, and when it expires on `err`.
+// spec: CLI#mesh
+pub(super) fn ticket(
+    issued: &IssuedInvite,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> io::Result<()> {
+    writeln!(out, "{}", one_line(&issued.ticket))?;
+    writeln!(
+        err,
+        "Lets in one server as a {}, until {}. Paste it into that server's Mesh page, or give it \
+         to `seedling-ctl mesh join` there. Whoever has it can join.",
+        node_type(Some(issued.invite.node_type)),
+        time(issued.invite.expires_at)
+    )
+}
+
+pub(super) fn invites(invites: &[Invite], out: &mut impl Write) -> io::Result<()> {
+    if invites.is_empty() {
+        return writeln!(out, "No invite is waiting to be used.");
+    }
+    for invite in invites {
+        write!(
+            out,
+            "{}  {}  issued {}  expires {}",
+            one_line(&invite.invite_id),
+            node_type(Some(invite.node_type)),
+            time(invite.issued_at),
+            time(invite.expires_at)
+        )?;
+        match &invite.held_for {
+            Some(node) => writeln!(out, "  being used by {}", name(node))?,
+            None => writeln!(out)?,
+        }
+    }
+    Ok(())
+}
+
+// spec: CLI#mesh
+pub(super) fn joined(joined: &JoinResult, out: &mut impl Write) -> io::Result<()> {
+    let node = name(&joined.node);
+    match joined.outcome {
+        JoinOutcome::Joined => writeln!(out, "This server and {node} have let each other in.")?,
+        JoinOutcome::Renewed => writeln!(
+            out,
+            "This server and {node} already trusted each other. This server has the current \
+             stealth secret."
+        )?,
+        JoinOutcome::Unconfirmed => writeln!(
+            out,
+            "{node} already trusts servers that this server does not. Joining it would have \
+             this server, and those it is with, trust them too."
+        )?,
+    }
+    let trusted = match joined.outcome {
+        JoinOutcome::Unconfirmed => "would come to trust",
+        JoinOutcome::Joined | JoinOutcome::Renewed => "now trusts",
+    };
+    if !joined.hosts.is_empty() {
+        writeln!(out, "This server {trusted}:")?;
+    }
+    for host in &joined.hosts {
+        writeln!(out, "    {}  {}", name(host), one_line(&host.node_id))?;
+    }
+    if joined.devices > 0 {
+        writeln!(out, "Devices in the other mesh: {}", joined.devices)?;
+    }
+    // spec: MSHM#joining
+    if !joined.removed.is_empty() {
+        writeln!(out, "This server has removed these, since {node} had:")?;
+    }
+    for host in &joined.removed {
+        writeln!(out, "    {}  {}", name(host), one_line(&host.node_id))?;
+    }
+    Ok(())
+}
+
+/// The command that agrees to every host in a result. The ticket is left out,
+/// since it lets whoever has it into the mesh.
+// spec: CLI#mesh
+pub(super) fn how_to_confirm(joined: &JoinResult) -> String {
+    let hosts = joined.hosts.iter();
+    let hosts: String = hosts
+        .map(|host| format!(" --confirm {}", one_line(&host.node_id)))
+        .collect();
+    format!("Nothing has changed. To join them, run:\n  seedling-ctl mesh join <ticket>{hosts}")
+}
+
+/// What a removal does to the node. One by a host member counts for that host
+/// alone.
+// spec: UI#mesh
+fn consequence(of: &NodeSummary, by: Option<NodeType>) -> String {
+    let node = name(of);
+    match (by, of.node_type) {
+        (Some(NodeType::HostMember), _) => {
+            format!("This server cuts off {node}, and no other node does.")
+        }
+        (_, Some(NodeType::DeviceSigner | NodeType::DeviceMember)) => {
+            format!("{node} is cut off from the whole mesh. It needs a new invite to come back.")
+        }
+        (_, Some(NodeType::HostSigner | NodeType::HostMember) | None) => format!(
+            "This server cuts off {node} at once. Each other server does once its own operator \
+             confirms. It needs a new invite to come back."
+        ),
+    }
+}
+
+// spec: CLI#mesh
+pub(super) fn review(
+    review: &Review,
+    by: Option<NodeType>,
+    reason: Option<Reason>,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let of = &review.node;
+    writeln!(out, "{}", consequence(of, by))?;
+    // spec: UI#mesh
+    match reason {
+        Some(Reason::Retired) => {
+            writeln!(out, "Replaced or returned: the nodes it let in stay.")?;
+        }
+        Some(Reason::Revoked) => writeln!(
+            out,
+            "Lost or stolen: choose which of the nodes it let in stay, with --keep or --keep-all."
+        )?,
+        None => {}
+    }
+    if !review.admitted.is_empty() {
+        writeln!(out, "Nodes it let in:")?;
+    }
+    for let_in in &review.admitted {
+        let result = match let_in.kept {
+            true => "stays",
+            false => "removed",
+        };
+        let by = match let_in.admitted_by.node_id == of.node_id {
+            true => String::new(),
+            false => format!(", let in by {}", name(&let_in.admitted_by)),
+        };
+        writeln!(
+            out,
+            "    {result}: {}  {}{by}  {}",
+            name(&let_in.node),
+            node_type(let_in.node.node_type),
+            one_line(&let_in.node.node_id)
+        )?;
+    }
+    if !review.removed.is_empty() {
+        writeln!(
+            out,
+            "Devices it removed, to undo with --undo or --undo-all:"
+        )?;
+    }
+    for removed in &review.removed {
+        let result = match (removed.undone, removed.trusted_after) {
+            (true, true) => "comes back",
+            (true, false) => "stays removed, by another node as well",
+            (false, _) => "stays removed",
+        };
+        let by = match removed.removed_by.node_id == of.node_id {
+            true => String::new(),
+            false => format!(", removed by {}", name(&removed.removed_by)),
+        };
+        writeln!(
+            out,
+            "    {result}: {}  {}{by}  {}",
+            name(&removed.node),
+            node_type(removed.node.node_type),
+            one_line(&removed.node.node_id)
+        )?;
+    }
+    Ok(())
+}
+
+// spec: CLI#mesh
+pub(super) fn removals(removals: &[Removal], out: &mut impl Write) -> io::Result<()> {
+    if removals.is_empty() {
+        return writeln!(out, "No node has been removed.");
+    }
+    for removal in removals {
+        let node = name(&removal.node);
+        let has = if removal.signers.len() == 1 {
+            "has"
+        } else {
+            "have"
+        };
+        write!(out, "{} {has} removed {node}", names(&removal.signers))?;
+        // spec: UI#mesh
+        match removal.reason {
+            Some(Reason::Retired) => writeln!(out, ", as replaced or returned.")?,
+            Some(Reason::Revoked) => writeln!(out, ", as lost or stolen.")?,
+            None => writeln!(out, ".")?,
+        }
+        writeln!(
+            out,
+            "    {}  {}",
+            node_type(removal.node.node_type),
+            one_line(&removal.node.node_id)
+        )?;
+        let so = match removal.state {
+            RemovalState::Pending => "This server still trusts it, until you remove it here too.",
+            RemovalState::Dismissed => "You kept it, so this server still trusts it.",
+            RemovalState::Removed => "This server has cut it off.",
+            RemovalState::Own => {
+                "It is this server's own identity, which can come back only as a new node, with a \
+                 new invite."
+            }
+        };
+        writeln!(out, "    {so}")?;
+        if matches!(removal.state, RemovalState::Pending) {
+            writeln!(
+                out,
+                "    To keep it, run: seedling-ctl mesh removals dismiss {}",
+                one_line(&removal.node.node_id)
+            )?;
+        }
+        if matches!(
+            removal.state,
+            RemovalState::Pending | RemovalState::Dismissed
+        ) {
+            writeln!(
+                out,
+                "    To remove it here too, run: seedling-ctl mesh remove {}{}",
+                one_line(&removal.node.node_id),
+                chosen_by(removal)
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// The options that start from what the signer of a removal chose.
+fn chosen_by(removal: &Removal) -> String {
+    let nodes = |option: &str, nodes: &[String]| -> String {
+        let nodes = nodes.iter();
+        nodes
+            .map(|node| format!(" --{option} {}", one_line(node)))
+            .collect()
+    };
+    let reason = removal
+        .reason
+        .map(|reason| format!(" --{}", reason.as_str()));
+    format!(
+        "{}{}{}",
+        reason.unwrap_or_default(),
+        nodes("keep", &removal.keep),
+        nodes("undo", &removal.undo)
+    )
+}
+
+/// Which peers heard that a node is gone.
+// spec: CLI#mesh
+pub(super) fn told(left: &LeaveResult, gone: &str, out: &mut impl Write) -> io::Result<()> {
+    match left.told.as_deref() {
+        // spec: MIDN#shared-identities
+        None => writeln!(
+            out,
+            "No other server was told that {gone}, since another machine uses the same identity."
+        ),
+        // spec: MSHM#leaving
+        Some([]) => writeln!(
+            out,
+            "No other server knows that {gone}, since none could be reached. They will go on \
+             listing it as unreachable."
+        ),
+        Some(peers) => writeln!(out, "Told that {gone}: {}", names(peers)),
+    }
+}
+
+// spec: CLI#mesh
+pub(super) fn behind(status: &StatusResult, out: &mut impl Write) -> io::Result<()> {
+    match status.secret_behind.as_deref() {
+        None => writeln!(
+            out,
+            "Which nodes still have the old stealth secret is {UNDETERMINED}."
+        ),
+        Some([]) => writeln!(
+            out,
+            "Every node is known to have the current stealth secret."
+        ),
+        Some(nodes) => {
+            writeln!(
+                out,
+                "These nodes still have the old stealth secret, as far as this server knows. Any \
+                 that has not received the current one by the time the old one is dropped needs a \
+                 new invite to come back:"
+            )?;
+            nodes
+                .iter()
+                .try_for_each(|node| writeln!(out, "    {}", name(node)))
+        }
+    }
+}

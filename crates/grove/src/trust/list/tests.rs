@@ -1,0 +1,714 @@
+use rand::{RngExt, seq::SliceRandom};
+
+use super::*;
+use crate::trust::{Choices, Dropped, LetIn, Position, Review, ReviewError};
+
+const CENTRAL: NodeId = node(1);
+const FACILITY: NodeId = node(2);
+const CLINIC: NodeId = node(3);
+const PHONE: NodeId = node(4);
+const FRIEND: NodeId = node(5);
+const LAPTOP: NodeId = node(6);
+
+const fn node(byte: u8) -> NodeId {
+    NodeId::from_bytes([byte; 32])
+}
+
+fn statement(number: u64) -> StatementId {
+    let mut id = [0; StatementId::LEN];
+    id[..8].copy_from_slice(&number.to_be_bytes());
+    StatementId::from_bytes(id)
+}
+
+fn admission(node: NodeId, node_type: NodeType) -> Admission {
+    Admission {
+        node,
+        node_type,
+        invited_by: None,
+    }
+}
+
+fn admits(node: NodeId, node_type: NodeType) -> Membership {
+    Membership {
+        admits: vec![admission(node, node_type)],
+        ..Membership::default()
+    }
+}
+
+fn removes(node: NodeId, node_type: NodeType, reason: Option<Reason>) -> Membership {
+    Membership {
+        removes: vec![Removal {
+            node,
+            node_type,
+            reason,
+        }],
+        ..Membership::default()
+    }
+}
+
+type Said = (StatementId, NodeId, Membership);
+
+/// Everything anyone has signed, which each node hears of some of.
+#[derive(Default)]
+struct Mesh(Vec<Said>);
+
+/// One node, and what it holds.
+#[derive(Clone)]
+struct Server {
+    me: NodeId,
+    statements: Statements,
+    view: View,
+}
+
+impl Mesh {
+    /// Hosts that have all admitted one another, and heard so.
+    fn of(hosts: &[NodeId]) -> (Self, Vec<Server>) {
+        let mut mesh = Self::default();
+        for host in hosts {
+            for other in hosts.iter().filter(|other| *other != host) {
+                mesh.sign(*host, admits(*other, NodeType::HOST_SIGNER));
+            }
+        }
+        let mut servers: Vec<_> = hosts.iter().map(|host| Server::new(*host)).collect();
+        for server in &mut servers {
+            mesh.tell(server);
+        }
+        (mesh, servers)
+    }
+
+    fn sign(&mut self, signer: NodeId, said: Membership) -> StatementId {
+        let id = statement(self.0.len() as u64 + 1);
+        self.0.push((id, signer, said));
+        id
+    }
+
+    fn tell_one(&mut self, server: &mut Server, said: Said) {
+        if server.statements.get(said.0).is_some() {
+            return;
+        }
+        let me = server.me;
+        let mut sign = |said: &Membership| self.sign(me, said.clone());
+        server
+            .statements
+            .hear([said], me, &mut server.view, &mut sign);
+    }
+
+    /// Have a server hear everything signed so far, and what it signs in turn.
+    fn tell(&mut self, server: &mut Server) {
+        let mut next = 0;
+        while let Some(said) = self.0.get(next).cloned() {
+            self.tell_one(server, said);
+            next += 1;
+        }
+    }
+
+    /// Have a server's own operator remove a node.
+    fn remove(
+        &mut self,
+        server: &mut Server,
+        node: NodeId,
+        choices: &Choices,
+    ) -> Result<(StatementId, Review), ReviewError> {
+        let plan = server.plan(node, choices)?;
+        let id = self.sign(server.me, plan.said.clone());
+        server.statements.insert(id, server.me, plan.said);
+        server.view = server.statements.seen_by(server.me);
+        Ok((id, plan.review))
+    }
+}
+
+impl Server {
+    fn new(me: NodeId) -> Self {
+        let statements = Statements::default();
+        Self {
+            me,
+            view: statements.seen_by(me),
+            statements,
+        }
+    }
+
+    fn plan(&self, node: NodeId, choices: &Choices) -> Result<crate::trust::Plan, ReviewError> {
+        Position {
+            statements: &self.statements,
+            view: &self.view,
+            me: self.me,
+            own: &[self.me],
+        }
+        .plan(node, choices)
+    }
+
+    fn trusts(&self, node: NodeId) -> bool {
+        self.view.standing(node).trusted().is_some()
+    }
+
+    fn others(&self) -> Vec<NodeId> {
+        let trusted = self.view.trusted.keys().copied();
+        trusted.filter(|node| *node != self.me).collect()
+    }
+}
+
+fn retired() -> Choices {
+    Choices {
+        reason: Some(Reason::Retired),
+        ..Choices::default()
+    }
+}
+
+fn revoked(keep: &[NodeId], undo: &[NodeId]) -> Choices {
+    Choices {
+        reason: Some(Reason::Revoked),
+        keep: keep.iter().copied().collect(),
+        undo: undo.iter().copied().collect(),
+    }
+}
+
+/// The rules as `layers.als` has them, on sets of nodes that are the bits of a
+/// number. Each name is that of the function it is taken from.
+mod model {
+    /// The nodes of each type, and the node that signs, admits and removes.
+    pub(super) struct Nodes {
+        pub(super) hosts: u8,
+        pub(super) signers: u8,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    pub(super) struct Statement {
+        pub(super) by: u8,
+        pub(super) admits: u8,
+        pub(super) removes: u8,
+    }
+
+    fn admits(s: &[Statement]) -> u8 {
+        s.iter().fold(0, |all, x| all | x.admits)
+    }
+
+    fn removes(s: &[Statement]) -> u8 {
+        s.iter().fold(0, |all, x| all | x.removes)
+    }
+
+    fn by(s: &[Statement], who: u8) -> Vec<Statement> {
+        s.iter().filter(|x| x.by & who != 0).copied().collect()
+    }
+
+    fn left(s: &[Statement]) -> u8 {
+        s.iter().fold(0, |all, x| all | (x.by & x.removes))
+    }
+
+    impl Nodes {
+        fn hosts(&self, r: u8, s: &[Statement]) -> u8 {
+            let own_removals = removes(&by(s, r));
+            let mut hosts = r;
+            loop {
+                let words = by(s, hosts & (self.hosts & self.signers | r));
+                let let_in = admits(&words) & self.hosts & !((own_removals | left(s)) & !r);
+                if hosts | let_in == hosts {
+                    return hosts;
+                }
+                hosts |= let_in;
+            }
+        }
+
+        fn words(&self, r: u8, s: &[Statement]) -> Vec<Statement> {
+            by(s, self.hosts(r, s) & (self.hosts & self.signers | r))
+        }
+
+        fn signers(&self, r: u8, s: &[Statement]) -> u8 {
+            let words = self.words(r, s);
+            admits(&words) & !self.hosts & self.signers & !removes(&words) & !left(s)
+        }
+
+        fn members(&self, r: u8, s: &[Statement]) -> u8 {
+            let all_words = by(
+                s,
+                self.hosts(r, s) & (self.hosts & self.signers | r) | self.signers(r, s),
+            );
+            admits(&all_words) & !(self.hosts | self.signers) & !removes(&all_words) & !left(s)
+        }
+
+        pub(super) fn trusted(&self, r: u8, s: &[Statement]) -> u8 {
+            self.hosts(r, s) | self.signers(r, s) | self.members(r, s)
+        }
+    }
+}
+
+// spec: MTRU#trusted-nodes
+#[test]
+fn the_same_nodes_are_trusted_as_in_the_model_in_whatever_order_statements_come() {
+    let mut rng = rand::rng();
+    for _ in 0..20_000 {
+        let nodes = model::Nodes {
+            hosts: rng.random(),
+            signers: rng.random(),
+        };
+        let node_type = |bit: u8| NodeType {
+            host: nodes.hosts & 1 << bit != 0,
+            signer: nodes.signers & 1 << bit != 0,
+        };
+        // Few enough nodes that statements are often about the same ones.
+        let among = rng.random_range(2..=8);
+        let some = |rng: &mut rand::rngs::ThreadRng| {
+            (0..among).fold(0u8, |set, bit| set | u8::from(rng.random_bool(0.25)) << bit)
+        };
+        let mut said: Vec<_> = (0..rng.random_range(0..=8))
+            .map(|_| model::Statement {
+                by: 1 << rng.random_range(0..among),
+                admits: some(&mut rng),
+                removes: some(&mut rng) & some(&mut rng),
+            })
+            .collect();
+
+        for _ in 0..2 {
+            said.shuffle(&mut rng);
+            let mut statements = Statements::default();
+            for (number, said) in said.iter().enumerate() {
+                let bits = |set: u8| (0..8u8).filter(move |bit| set & 1 << bit != 0);
+                statements.insert(
+                    statement(number as u64),
+                    node(said.by.trailing_zeros() as u8),
+                    Membership {
+                        admits: bits(said.admits)
+                            .map(|bit| admission(node(bit), node_type(bit)))
+                            .collect(),
+                        removes: bits(said.removes)
+                            .map(|bit| Removal {
+                                node: node(bit),
+                                node_type: node_type(bit),
+                                reason: None,
+                            })
+                            .collect(),
+                        ..Membership::default()
+                    },
+                );
+            }
+            for me in 0..among {
+                let trusted = statements.seen_by(node(me)).trusted;
+                let trusted = trusted
+                    .keys()
+                    .fold(0u8, |set, node| set | 1 << node.as_bytes()[0]);
+                assert_eq!(
+                    trusted,
+                    nodes.trusted(1 << me, &said),
+                    "as seen by {me}, of hosts {:#b} and signers {:#b}, {said:?}",
+                    nodes.hosts,
+                    nodes.signers,
+                );
+            }
+        }
+    }
+}
+
+/// What the specification in `Spreading.tla` calls `Kept` and `StaysOut`, for
+/// this code and in runs longer than a model checker can follow.
+// spec: MTRU#taking-over
+#[test]
+fn nobody_loses_trust_whom_nobody_meant_to_remove_and_nobody_removed_returns() {
+    let mut rng = rand::rng();
+    let hosts = [CENTRAL, FACILITY, CLINIC];
+    let devices = [
+        (node(11), NodeType::DEVICE_SIGNER),
+        (node(12), NodeType::DEVICE_SIGNER),
+        (node(13), NodeType::DEVICE_MEMBER),
+        (node(14), NodeType::DEVICE_MEMBER),
+        (node(15), NodeType::DEVICE_MEMBER),
+    ];
+    for _ in 0..500 {
+        let (mut mesh, mut servers) = Mesh::of(&hosts);
+        let mut meant = BTreeSet::new();
+        let mut gone = BTreeSet::new();
+        for _ in 0..30 {
+            let before: Vec<_> = servers.iter().map(|server| server.view.clone()).collect();
+            let at = rng.random_range(0..servers.len());
+            let me = servers[at].me;
+            let (device, node_type) = devices[rng.random_range(0..devices.len())];
+            match rng.random_range(0..10) {
+                0..=1 if !gone.contains(&me) && !meant.contains(&device) => {
+                    let phones = [me, node(11), node(12)];
+                    let by = phones[rng.random_range(0..phones.len())];
+                    let may = servers[at].view.standing(by).trusted();
+                    if by != device && may.is_some_and(|by| by.may_admit(node_type)) {
+                        let id = mesh.sign(by, admits(device, node_type));
+                        let said = mesh.0.iter().find(|said| said.0 == id).unwrap().clone();
+                        mesh.tell_one(&mut servers[at], said);
+                    }
+                }
+                2 if !gone.contains(&me) => {
+                    let others = servers[at].others();
+                    let Some(other) = others.get(rng.random_range(0..=others.len())) else {
+                        continue;
+                    };
+                    let signer = servers[at].view.trusted[other].signer;
+                    let choices = if signer {
+                        retired()
+                    } else {
+                        Choices::default()
+                    };
+                    mesh.remove(&mut servers[at], *other, &choices).unwrap();
+                    meant.insert(*other);
+                    gone.insert(*other);
+                }
+                3 if !gone.contains(&me) && rng.random_bool(0.3) => {
+                    let id = mesh.sign(me, Membership::departure(me, NodeType::HOST_SIGNER));
+                    let said = mesh.0.iter().find(|said| said.0 == id).unwrap().clone();
+                    mesh.tell_one(&mut servers[at], said);
+                    meant.insert(me);
+                    gone.insert(me);
+                }
+                _ => {
+                    // From another server, which may be gone.
+                    let from = rng.random_range(0..servers.len());
+                    let held: Vec<_> = mesh
+                        .0
+                        .iter()
+                        .filter(|said| {
+                            servers[from].statements.get(said.0).is_some()
+                                && servers[at].statements.get(said.0).is_none()
+                        })
+                        .cloned()
+                        .collect();
+                    if let Some(said) = held.get(rng.random_range(0..=held.len())) {
+                        mesh.tell_one(&mut servers[at], said.clone());
+                    }
+                }
+            }
+            for (server, before) in servers.iter().zip(&before) {
+                if gone.contains(&server.me) {
+                    continue;
+                }
+                for node in before.trusted.keys() {
+                    assert!(
+                        server.trusts(*node) || meant.contains(node),
+                        "{} lost {node} after {:#?}",
+                        server.me,
+                        mesh.0
+                    );
+                }
+                for node in before.removed.keys() {
+                    assert!(!server.trusts(*node), "{node} came back to {}", server.me);
+                }
+            }
+        }
+    }
+}
+
+// spec: MTRU#trusted-nodes
+#[test]
+fn two_nodes_that_only_admit_each_other_are_not_trusted() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL]);
+    mesh.sign(PHONE, admits(FRIEND, NodeType::DEVICE_SIGNER));
+    mesh.sign(FRIEND, admits(PHONE, NodeType::DEVICE_SIGNER));
+    mesh.tell(&mut servers[0]);
+    assert!(servers[0].others().is_empty());
+}
+
+// spec: MTRU#trusted-nodes
+#[test]
+fn a_device_signer_removes_neither_a_server_nor_another_signer_whatever_it_calls_them() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY]);
+    mesh.sign(CENTRAL, admits(PHONE, NodeType::DEVICE_SIGNER));
+    mesh.sign(CENTRAL, admits(FRIEND, NodeType::DEVICE_SIGNER));
+    mesh.sign(FRIEND, admits(LAPTOP, NodeType::DEVICE_MEMBER));
+    for target in [FACILITY, FRIEND] {
+        for node_type in [NodeType::DEVICE_MEMBER, NodeType::HOST_SIGNER] {
+            mesh.sign(PHONE, removes(target, node_type, Some(Reason::Retired)));
+        }
+    }
+    let server = &mut servers[0];
+    mesh.tell(server);
+    assert!(
+        [FACILITY, FRIEND, LAPTOP]
+            .iter()
+            .all(|node| server.trusts(*node))
+    );
+    assert!(server.view.unconfirmed.is_empty());
+
+    mesh.sign(PHONE, removes(LAPTOP, NodeType::DEVICE_MEMBER, None));
+    mesh.tell(server);
+    assert_eq!(server.view.standing(LAPTOP), Standing::Removed);
+}
+
+// spec: MTRU#removing-a-host-node
+#[test]
+fn a_removal_of_a_server_waits_at_every_other() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY, CLINIC]);
+    let (removal, _) = mesh.remove(&mut servers[0], CLINIC, &retired()).unwrap();
+    assert!(!servers[0].trusts(CLINIC));
+
+    let facility = &mut servers[1];
+    mesh.tell(facility);
+    assert!(facility.trusts(CLINIC));
+    let waiting = &facility.view.unconfirmed[&CLINIC];
+    assert_eq!(waiting[0].statement, removal);
+
+    mesh.remove(facility, CLINIC, &retired()).unwrap();
+    assert!(!facility.trusts(CLINIC) && facility.view.unconfirmed.is_empty());
+
+    // The one being removed is told of it, and nothing is asked of it.
+    let clinic = &mut servers[2];
+    mesh.tell(clinic);
+    assert_eq!(clinic.view.unconfirmed[&CLINIC].len(), 2);
+}
+
+// spec: MTRU#taking-over
+#[test]
+fn a_retired_phones_holder_cuts_nobody_off_and_what_is_signed_later_counts_for_nothing() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY]);
+    mesh.sign(CENTRAL, admits(PHONE, NodeType::DEVICE_SIGNER));
+    mesh.sign(PHONE, admits(LAPTOP, NodeType::DEVICE_MEMBER));
+    mesh.sign(PHONE, admits(FRIEND, NodeType::DEVICE_MEMBER));
+    mesh.sign(PHONE, removes(FRIEND, NodeType::DEVICE_MEMBER, None));
+    // What it had no right to do.
+    mesh.sign(PHONE, admits(CLINIC, NodeType::HOST_SIGNER));
+    mesh.tell(&mut servers[0]);
+    mesh.tell(&mut servers[1]);
+    // Only the other server has heard of this one yet.
+    let tablet = node(7);
+    let late = mesh.sign(PHONE, admits(tablet, NodeType::DEVICE_MEMBER));
+    let late = mesh.0.iter().find(|said| said.0 == late).unwrap().clone();
+    mesh.tell_one(&mut servers[1], late);
+
+    let (removal, _) = mesh.remove(&mut servers[0], PHONE, &retired()).unwrap();
+    let said = servers[0].statements.get(removal).unwrap();
+    assert_eq!(said.admits, [admission(LAPTOP, NodeType::DEVICE_MEMBER)]);
+    assert_eq!(said.removes.len(), 2);
+
+    mesh.tell(&mut servers[1]);
+    mesh.tell(&mut servers[0]);
+    mesh.sign(PHONE, removes(LAPTOP, NodeType::DEVICE_MEMBER, None));
+    mesh.sign(PHONE, admits(node(8), NodeType::DEVICE_MEMBER));
+    for server in &mut servers {
+        mesh.tell(server);
+        assert_eq!(server.view.standing(PHONE), Standing::Removed);
+        assert_eq!(server.view.standing(FRIEND), Standing::Removed);
+        assert!(server.trusts(LAPTOP) && server.trusts(tablet));
+        assert!(!server.trusts(CLINIC) && !server.trusts(node(8)));
+    }
+}
+
+// spec: MTRU#departure
+#[test]
+fn a_server_that_leaves_takes_nobody_with_it_wherever_it_was_let_in_from() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY]);
+    mesh.sign(FACILITY, admits(CLINIC, NodeType::HOST_SIGNER));
+    mesh.sign(FACILITY, admits(PHONE, NodeType::DEVICE_SIGNER));
+    mesh.sign(PHONE, admits(LAPTOP, NodeType::DEVICE_MEMBER));
+    let central = &mut servers[0];
+    mesh.tell(central);
+    mesh.sign(
+        FACILITY,
+        Membership::departure(FACILITY, NodeType::HOST_SIGNER),
+    );
+    mesh.tell(central);
+    assert_eq!(central.view.standing(FACILITY), Standing::Departed);
+    assert_eq!(central.others(), [CLINIC, PHONE, LAPTOP]);
+}
+
+// spec: MTRU#taking-over
+#[test]
+fn a_server_put_back_to_a_snapshot_takes_over_again_once_its_own_word_comes_back() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY]);
+    mesh.sign(FACILITY, admits(CLINIC, NodeType::HOST_SIGNER));
+    let central = &mut servers[0];
+    mesh.tell(central);
+    let mut restored = central.clone();
+    mesh.remove(central, FACILITY, &retired()).unwrap();
+
+    // Something it had not heard of when it was first removed.
+    mesh.sign(FACILITY, admits(PHONE, NodeType::DEVICE_SIGNER));
+    let phone = mesh.0.last().unwrap().clone();
+    mesh.tell_one(&mut restored, phone);
+    assert!(restored.trusts(FACILITY) && restored.trusts(PHONE));
+    mesh.tell(&mut restored);
+    assert_eq!(restored.view.standing(FACILITY), Standing::Removed);
+    assert!(restored.trusts(CLINIC) && restored.trusts(PHONE));
+}
+
+// spec: MTRU#revoking-a-signer
+#[test]
+fn only_what_was_kept_of_a_revoked_signer_counts_and_a_signer_not_kept_goes_with_it() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY]);
+    let tablet = node(7);
+    mesh.sign(CENTRAL, admits(PHONE, NodeType::DEVICE_SIGNER));
+    mesh.sign(FACILITY, admits(FRIEND, NodeType::DEVICE_SIGNER));
+    mesh.sign(FACILITY, admits(CLINIC, NodeType::HOST_SIGNER));
+    mesh.sign(FRIEND, admits(LAPTOP, NodeType::DEVICE_MEMBER));
+    mesh.sign(FRIEND, admits(tablet, NodeType::DEVICE_MEMBER));
+    mesh.sign(FRIEND, removes(tablet, NodeType::DEVICE_MEMBER, None));
+    let central = &mut servers[0];
+    mesh.tell(central);
+
+    let review = central.plan(FACILITY, &revoked(&[], &[])).unwrap().review;
+    let let_in = |node, admitted_by, kept| LetIn {
+        node,
+        admitted_by,
+        kept,
+    };
+    assert_eq!(
+        review.admitted,
+        [
+            let_in(CLINIC, FACILITY, false),
+            let_in(FRIEND, FACILITY, false),
+            let_in(LAPTOP, FRIEND, false),
+        ]
+    );
+    let dropped = |undone| Dropped {
+        node: tablet,
+        removed_by: FRIEND,
+        undone,
+        trusted_after: undone,
+    };
+    assert_eq!(review.removed, [dropped(false)]);
+
+    let keeps_signer = central.plan(FACILITY, &revoked(&[FRIEND], &[])).unwrap();
+    assert!(
+        keeps_signer.review.removed.is_empty(),
+        "it is still gone by"
+    );
+
+    let choices = revoked(&[CLINIC, LAPTOP], &[tablet]);
+    let (id, review) = mesh.remove(central, FACILITY, &choices).unwrap();
+    assert_eq!(review.removed, [dropped(true)]);
+    assert_eq!(central.others(), [CLINIC, PHONE, LAPTOP, tablet]);
+    let removes = &central.statements.get(id).unwrap().removes;
+    let reasons: Vec<_> = removes
+        .iter()
+        .map(|gone| (gone.node, gone.reason))
+        .collect();
+    let both = [FACILITY, FRIEND].map(|node| (node, Some(Reason::Revoked)));
+    assert_eq!(reasons, both);
+
+    // Another host's operator starts from the same choices.
+    let mut other = Server::new(CLINIC);
+    mesh.sign(CLINIC, admits(CENTRAL, NodeType::HOST_SIGNER));
+    for said in mesh.0.clone() {
+        mesh.tell_one(&mut other, said);
+    }
+    let position = Position {
+        statements: &other.statements,
+        view: &other.view,
+        me: CLINIC,
+        own: &[CLINIC],
+    };
+    assert_eq!(
+        position.starting_choices(FACILITY, id),
+        Some(revoked(&[CENTRAL, PHONE, LAPTOP, tablet], &[]))
+    );
+}
+
+// spec: MSHM#listing-removals
+#[test]
+fn an_operator_who_confirms_starts_from_what_the_first_one_chose() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY, CLINIC]);
+    mesh.sign(CLINIC, admits(PHONE, NodeType::DEVICE_SIGNER));
+    mesh.sign(CLINIC, admits(LAPTOP, NodeType::DEVICE_MEMBER));
+    mesh.sign(CLINIC, admits(FRIEND, NodeType::DEVICE_MEMBER));
+    mesh.sign(CLINIC, removes(FRIEND, NodeType::DEVICE_MEMBER, None));
+    for server in &mut servers {
+        mesh.tell(server);
+    }
+    let mut choices = revoked(&[FACILITY, PHONE], &[FRIEND]);
+    let (id, _) = mesh.remove(&mut servers[0], CLINIC, &choices).unwrap();
+    let facility = &mut servers[1];
+    mesh.tell(facility);
+    let position = Position {
+        statements: &facility.statements,
+        view: &facility.view,
+        me: FACILITY,
+        own: &[FACILITY],
+    };
+    // Each host counts among those the other keeps, and never itself.
+    choices.keep = BTreeSet::from([CENTRAL, PHONE]);
+    assert_eq!(position.starting_choices(CLINIC, id), Some(choices));
+}
+
+// spec: MSHM#reviewing-a-removal
+#[test]
+fn a_removal_that_makes_no_sense_is_refused() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY]);
+    mesh.sign(CENTRAL, admits(LAPTOP, NodeType::DEVICE_MEMBER));
+    mesh.sign(CENTRAL, admits(PHONE, NodeType::DEVICE_SIGNER));
+    let central = &mut servers[0];
+    mesh.tell(central);
+    let refused = |central: &Server, node, choices: Choices| {
+        central
+            .plan(node, &choices)
+            .map(|plan| plan.review)
+            .unwrap_err()
+    };
+    let plain = Choices::default;
+    use ReviewError::*;
+    assert_eq!(refused(central, CENTRAL, plain()), Itself { node: CENTRAL });
+    assert_eq!(
+        refused(central, CLINIC, plain()),
+        UnknownNode { node: CLINIC }
+    );
+    assert_eq!(refused(central, PHONE, plain()), NoReason { node: PHONE });
+    assert_eq!(
+        refused(central, LAPTOP, retired()),
+        NeedlessReason { node: LAPTOP }
+    );
+    let keeps_other = revoked(&[LAPTOP], &[]);
+    assert_eq!(
+        refused(central, PHONE, keeps_other),
+        NoSuchChoice { node: LAPTOP }
+    );
+    let undoes_other = revoked(&[], &[LAPTOP]);
+    assert_eq!(
+        refused(central, PHONE, undoes_other),
+        NoSuchChoice { node: LAPTOP }
+    );
+
+    mesh.remove(central, LAPTOP, &plain()).unwrap();
+    assert_eq!(refused(central, LAPTOP, plain()), Gone { node: LAPTOP });
+}
+
+// spec: MWIR#membership-statements
+#[test]
+fn a_node_given_two_types_is_a_signer_and_a_host_before_a_device() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY]);
+    mesh.sign(CENTRAL, admits(CLINIC, NodeType::HOST_MEMBER));
+    mesh.sign(FACILITY, admits(CLINIC, NodeType::HOST_SIGNER));
+    mesh.sign(FACILITY, admits(CLINIC, NodeType::DEVICE_SIGNER));
+    mesh.sign(CLINIC, admits(PHONE, NodeType::DEVICE_SIGNER));
+    mesh.sign(CENTRAL, admits(PHONE, NodeType::DEVICE_MEMBER));
+    mesh.tell(&mut servers[0]);
+    let view = &servers[0].view;
+    assert_eq!(view.trusted[&CLINIC], NodeType::HOST_SIGNER);
+    assert_eq!(view.trusted[&PHONE], NodeType::DEVICE_SIGNER);
+}
+
+// spec: MJN#canopy-nodes
+#[test]
+fn a_mesh_is_of_the_environment_that_a_trusted_host_gives() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL]);
+    let environment = Environment::from_bytes(b"production");
+    let given = |node| Membership {
+        environment: environment.clone(),
+        ..admits(node, NodeType::DEVICE_MEMBER)
+    };
+    mesh.sign(FACILITY, given(LAPTOP));
+    mesh.tell(&mut servers[0]);
+    assert!(servers[0].view.environments.is_empty());
+    mesh.sign(CENTRAL, admits(FACILITY, NodeType::HOST_SIGNER));
+    mesh.tell(&mut servers[0]);
+    let given = &servers[0].view.environments;
+    assert_eq!(given.get(&FACILITY), environment.as_ref());
+}
+
+// spec: MWIR#kept-membership-statements
+#[test]
+fn a_node_is_vouched_for_whether_or_not_it_was_removed() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL]);
+    mesh.sign(CENTRAL, admits(PHONE, NodeType::DEVICE_SIGNER));
+    mesh.sign(
+        CENTRAL,
+        removes(PHONE, NodeType::DEVICE_SIGNER, Some(Reason::Revoked)),
+    );
+    mesh.sign(PHONE, admits(LAPTOP, NodeType::DEVICE_MEMBER));
+    mesh.sign(FRIEND, admits(node(9), NodeType::DEVICE_MEMBER));
+    mesh.tell(&mut servers[0]);
+    let vouched = servers[0].statements.vouched_for(CENTRAL);
+    assert_eq!(
+        vouched.keys().copied().collect::<Vec<_>>(),
+        [CENTRAL, PHONE, LAPTOP]
+    );
+}

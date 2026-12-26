@@ -95,6 +95,9 @@ pub struct OiState {
     // spec: HOST#host-checks
     // spec: STS#host-checks
     pub host: crate::runtime::host::HostReporting,
+    /// The host's place in a mesh.
+    // spec: MESH#mesh-process-lifetime
+    pub mesh: Arc<crate::runtime::mesh::Mesh>,
     /// The metrics store and what is held in memory for sampling.
     // spec: MTR#sampling
     pub metrics: Arc<crate::runtime::metrics::MetricsState>,

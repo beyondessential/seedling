@@ -33,7 +33,7 @@ CARGO_INCREMENTAL=0 \
 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
 RUSTC_WRAPPER="$HOME/bin/sccache" \
 SCCACHE_DIR="$HOME/sccache" \
-    cargo build --locked -p seedling -p seedling-web -p seedling-ctl
+    cargo build --locked -p seedling -p seedling-web -p seedling-ctl -p seedling-mesh
 SCCACHE_DIR="$HOME/sccache" "$HOME/bin/sccache" --show-stats
 SCCACHE_DIR="$HOME/sccache" "$HOME/bin/sccache" --stop-server > /dev/null
 

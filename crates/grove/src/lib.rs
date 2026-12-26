@@ -2,8 +2,10 @@
 //! one another.
 //!
 //! It knows nothing of the program around it, which gives it a socket, an
-//! identity key, somewhere to keep its state and the answer to who is trusted.
+//! identity key and somewhere to keep its state.
 
+pub mod address;
+mod beacon;
 mod book;
 mod cbor;
 mod certificate;
@@ -14,6 +16,7 @@ pub mod node;
 pub mod secret;
 pub mod state;
 pub mod statement;
+pub mod ticket;
 pub mod trust;
 
 #[cfg(fuzzing)]

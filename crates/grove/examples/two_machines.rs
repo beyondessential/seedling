@@ -1,168 +1,132 @@
-//! Connects two machines and rotates their stealth secret, for trying the mesh
-//! on a real network.
+//! Joins two machines into one mesh and rotates its stealth secret, for trying
+//! the mesh on a real network.
 //!
-//! On each machine, name a directory to keep its files in and the address to
-//! listen on. This makes the files and shows the node's ID:
-//!
-//! ```sh
-//! cargo run -p grove --example two_machines -- /tmp/mesh 0.0.0.0:6374
-//! ```
-//!
-//! Copy the `secret` file from one machine to the other. Then run it on both
-//! again with the ID of the other node, and on one of them with its address too:
+//! On one machine, name the address to listen on and the address the other
+//! machine reaches it at. This prints a ticket:
 //!
 //! ```sh
-//! cargo run -p grove --example two_machines -- /tmp/mesh 0.0.0.0:6374 <ID> [<address>]
+//! cargo run -p grove --example two_machines -- 0.0.0.0:6374 192.0.2.1:6374
 //! ```
 //!
-//! Pressing Enter rotates the secret, whatever is on the line. Nothing learnt while running is
-//! kept, so start both again after that.
+//! On the other, give the ticket in place of the second address:
+//!
+//! ```sh
+//! cargo run -p grove --example two_machines -- 0.0.0.0:6374 <ticket>
+//! ```
+//!
+//! Pressing Enter rotates the secret, whatever is on the line. Nothing is kept
+//! once it ends, so start both again after that.
 
 use std::{
+    collections::BTreeSet,
     env,
     error::Error,
-    fs,
-    io::{self, Write},
     net::{SocketAddr, UdpSocket},
-    path::Path,
     sync::Arc,
     time::Duration,
 };
 
 use grove::{
-    id::{MeshId, NodeId},
     key::{IdentityKey, generate_identity_seed},
-    node::{Config, Event, Events, Node},
-    secret::StealthSecret,
-    state::MemoryState,
-    trust::{CannotTell, NodeType, Standing, Trust},
+    node::{Announces, Config, Event, Node, Offer, SystemResolver, begin},
+    state::{Asker, MemoryState},
+    ticket::Ticket,
+    trust::NodeType,
 };
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-const MESH: MeshId = MeshId::from_bytes(*b"example of grove");
-const RETRY: Duration = Duration::from_secs(5);
-
-/// Trusts two nodes, both of them hosts that sign.
-struct Pair([NodeId; 2]);
-
-impl Trust for Pair {
-    fn standing(&self, node: NodeId) -> Result<Standing, CannotTell> {
-        Ok(match self.0.contains(&node) {
-            true => Standing::Trusted(NodeType {
-                host: true,
-                signer: true,
-            }),
-            false => Standing::NotTrusted,
-        })
-    }
-
-    fn trusted(&self) -> Result<Vec<NodeId>, CannotTell> {
-        Ok(self.0.to_vec())
-    }
+/// A node with its state in memory, on one socket for as long as this runs.
+struct Machine {
+    socket: UdpSocket,
+    seed: [u8; 32],
+    state: Arc<MemoryState>,
+    announces: Announces,
 }
 
-/// The key in a file, which is made where there is none.
-fn key_file(path: &Path, new: &[u8; 32]) -> Result<[u8; 32], Box<dyn Error>> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    match options.open(path) {
-        Ok(mut file) => file.write_all(new)?,
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error.into()),
-    }
-    let key = fs::read(path)?;
-    key.try_into()
-        .map_err(|_| format!("{} does not hold 32 bytes", path.display()).into())
-}
-
-async fn keep_connected(node: Node, peer: NodeId, address: SocketAddr) {
-    loop {
-        match node.connect(Some(peer), &[address]).await {
-            Ok(connection) => {
-                println!("connected to {} at {}", connection.peer(), address);
-                connection.closed().await;
-                println!("the connection ended");
-            }
-            Err(error) => println!("could not connect: {error}"),
-        }
-        tokio::time::sleep(RETRY).await;
-    }
-}
-
-async fn show_events(mut events: Events) {
-    while let Some(event) = events.next().await {
-        match event {
-            Event::Connected(connection) => println!(
-                "{} connected from {}",
-                connection.peer(),
-                connection.remote_address()
-            ),
-            Event::IdentityShared(node) => println!("another machine is running as {node}"),
-        }
-    }
-}
-
-async fn show_secrets(node: Node) {
-    let mut shown = Vec::new();
-    loop {
-        let accepted = node.accepted_secrets();
-        if accepted != shown {
-            println!("accepts, the current one first: {accepted:?}");
-            shown = accepted;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+impl Machine {
+    fn start(&self) -> Result<(Node, grove::node::Events), Box<dyn Error>> {
+        let config = Config {
+            identities: vec![IdentityKey::from_seed(&self.seed)],
+            announces: self.announces.clone(),
+            state: self.state.clone(),
+            resolver: Arc::new(SystemResolver),
+            networks: vec![],
+            finds_hosts: true,
+        };
+        Ok(Node::start_on(self.socket.try_clone()?, config)?)
     }
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = env::args().skip(1).collect();
-    let (directory, listen, peer) = match arguments.as_slice() {
-        [directory, listen, peer @ ..] if peer.len() <= 2 => (Path::new(directory), listen, peer),
-        _ => return Err(
-            "give a directory, an address to listen on, and then the other node's ID and address"
-                .into(),
-        ),
+    let [listen, other] = &arguments[..] else {
+        return Err("give an address to listen on, and then a ticket or this machine's own address as others reach it".into());
     };
+    let own: Option<SocketAddr> = other.parse().ok();
 
-    fs::create_dir_all(directory)?;
-    let seed = key_file(&directory.join("identity"), &generate_identity_seed())?;
-    let secret = key_file(
-        &directory.join("secret"),
-        StealthSecret::generate().as_bytes(),
-    )?;
-    let identity = IdentityKey::from_seed(&seed);
-    let this = identity.node_id();
-    println!("this node is {this}");
-    let Some((peer, address)) = peer.split_first() else {
-        return Ok(());
-    };
-    let peer: NodeId = peer.parse()?;
-
-    let (node, events) = Node::start_on(
-        UdpSocket::bind(listen.parse::<SocketAddr>()?)?,
-        Config {
-            mesh: MESH,
-            identities: vec![identity],
-            addresses: Vec::new(),
-            state: Arc::new(MemoryState::default()),
-            trust: Arc::new(Pair([this, peer])),
+    let machine = Machine {
+        socket: UdpSocket::bind(listen.parse::<SocketAddr>()?)?,
+        seed: *generate_identity_seed(),
+        state: Arc::new(MemoryState::default()),
+        announces: Announces {
+            addresses: own.into_iter().collect(),
+            ..Announces::default()
         },
-    )?;
-    node.hold_secret(0, StealthSecret::from_bytes(secret))?;
-    tokio::spawn(show_events(events));
-    tokio::spawn(show_secrets(node.clone()));
-    if let Some(address) = address.first() {
-        tokio::spawn(keep_connected(node.clone(), peer, address.parse()?));
+    };
+    let identity = IdentityKey::from_seed(&machine.seed);
+    println!("this node is {}", identity.node_id());
+    begin(&*machine.state, identity.node_id())?;
+    let (node, mut events) = machine.start()?;
+
+    if own.is_some() {
+        let offer = Offer {
+            node_type: NodeType::HOST_SIGNER,
+            lasts: Offer::SHORTEST,
+            places: vec![],
+        };
+        let (_, ticket) = node.issue_ticket(offer, &Asker::NOBODY)?;
+        println!("{}", *ticket.to_text());
+    } else {
+        let ticket: Ticket = other.parse()?;
+        let joined = node
+            .redeem(&ticket, &BTreeSet::new(), &Asker::NOBODY)
+            .await?;
+        println!("{:?} with {}", joined.outcome, joined.node);
     }
 
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    while lines.next_line().await?.is_some() {
-        match node.rotate_secret() {
-            Ok(secret) => println!("rotated to {secret:?}"),
-            Err(error) => println!("could not rotate: {error}"),
+    let mut looked = tokio::time::interval(Duration::from_millis(200));
+    let mut shown = Vec::new();
+    loop {
+        tokio::select! {
+            event = events.next() => match event {
+                Some(Event::Connected(connection)) => println!(
+                    "connected to {} at {}",
+                    connection.peer(),
+                    connection.remote_address()
+                ),
+                Some(Event::IdentityShared(node)) => {
+                    println!("another machine is running as {node}");
+                }
+                None => return Ok(()),
+            },
+            line = lines.next_line() => {
+                if line?.is_none() {
+                    break;
+                }
+                match node.rotate_secret(&Asker::NOBODY) {
+                    Ok(secret) => println!("rotated to {secret:?}"),
+                    Err(error) => println!("could not rotate: {error}"),
+                }
+            }
+            _ = looked.tick() => {
+                let accepted = node.accepted_secrets();
+                if accepted != shown {
+                    println!("accepts, the current one first: {accepted:?}");
+                    shown = accepted;
+                }
+            }
         }
     }
     node.close().await;

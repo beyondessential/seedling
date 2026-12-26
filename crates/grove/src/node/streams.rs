@@ -1,24 +1,36 @@
 //! What the two ends of a connection say on its streams.
 
-use std::{collections::HashMap, io};
+use std::{
+    collections::{BTreeSet, HashMap},
+    io,
+    sync::Arc,
+    time::Duration,
+};
 
-use noq::{RecvStream, VarInt};
-use tokio::io::BufReader;
+use noq::{RecvStream, SendStream, VarInt};
+use tokio::{
+    io::BufReader,
+    sync::mpsc,
+    time::{Instant, timeout, timeout_at},
+};
 use tracing::{debug, warn};
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
-
 use super::{
-    Inner,
+    End, Inner,
     connection::{Connection, Reception},
+    held::{
+        Asks, Buckets, Holdings, Named, Summary, decode_buckets, decode_named, encode_buckets,
+        is_lacking,
+    },
 };
 use crate::{
+    book::Set,
     cbor,
     id::NodeId,
     key::{PublicKey, Usage},
     secret::SecretId,
     statement::{Signed, Statement, Unverified, decode_passed, encode_passed},
+    transport::Closing,
 };
 
 // spec: MWIR#streams
@@ -26,6 +38,8 @@ mod kind {
     pub(super) const COUNTER_REFUSAL: u64 = 1;
     pub(super) const STATEMENTS: u64 = 2;
     pub(super) const RETIRED_SECRETS: u64 = 3;
+    pub(super) const HELD_STATEMENTS: u64 = 4;
+    pub(super) const ADMISSION: u64 = 5;
 }
 
 // spec: MWIR#counter-refusals
@@ -36,6 +50,23 @@ const MAX_MESSAGE: usize = 65_536;
 const MAX_PASSED: usize = 1_048_576;
 const MAX_SIGNERS: usize = 10_000;
 
+// spec: MWIR#what-is-sent
+const MAX_COMPARED: usize = 16_777_216;
+
+/// How long to wait for the other end to say what it holds, before sending it
+/// everything.
+// spec: MWIR#statement-streams
+const COMPARING_LIMIT: Duration = Duration::from_secs(30);
+
+/// How long to wait for the other end to have received something.
+// spec: MWIR#untrusted-nodes
+// spec: MSHM#leaving
+const RECEIVING_LIMIT: Duration = Duration::from_secs(30);
+
+/// How many statements to take in together, so that they cost one write to disk
+/// between them.
+const BATCH: usize = 256;
+
 /// What a stream is refused with. The other end can make nothing of it.
 const UNREAD: VarInt = VarInt::from_u32(0);
 
@@ -43,7 +74,7 @@ fn encode_kind(kind: u64) -> Vec<u8> {
     cbor::encode(|out| out.u64(kind).map(drop))
 }
 
-type Reader = BufReader<RecvStream>;
+pub(super) type Reader = BufReader<RecvStream>;
 
 /// Read the kind that a stream begins with.
 ///
@@ -76,14 +107,41 @@ pub(super) async fn send_refusal(quic: &noq::Connection, highest: &Statement) ->
     Ok(())
 }
 
-/// The statement in a refusal, on a connection where nothing else is acted on.
-pub(super) async fn receive_refusal(quic: &noq::Connection) -> Option<Vec<u8>> {
-    let stream = quic.accept_uni().await.ok()?;
-    match read_kind(stream).await.ok()? {
-        (Some(kind::COUNTER_REFUSAL), mut stream) => {
-            cbor::read_item(&mut stream, MAX_MESSAGE).await.ok()?
+/// The statement in a refusal, on a connection where no other stream of one
+/// direction is acted on. This never ends where there is none.
+pub(super) async fn receive_refusal(quic: &noq::Connection) -> Vec<u8> {
+    while let Ok(stream) = quic.accept_uni().await {
+        match read_kind(stream).await {
+            Ok((Some(kind::COUNTER_REFUSAL), mut stream)) => {
+                if let Ok(Some(statement)) = cbor::read_item(&mut stream, MAX_MESSAGE).await {
+                    return statement;
+                }
+            }
+            Ok((_, stream)) => refuse(stream),
+            Err(error) => debug!("a stream did not begin: {error}"),
         }
-        _ => None,
+    }
+    std::future::pending().await
+}
+
+// spec: MWIR#admission
+pub(super) async fn open_admission(quic: &noq::Connection) -> io::Result<(Passed, Reader)> {
+    let (mut send, receive) = quic.open_bi().await?;
+    send.write_all(&encode_kind(kind::ADMISSION)).await?;
+    Ok((Passed::on(send), BufReader::new(receive)))
+}
+
+// spec: MWIR#admission
+pub(super) async fn accept_admission(quic: &noq::Connection) -> io::Result<(Passed, Reader)> {
+    loop {
+        let (mut send, receive) = quic.accept_bi().await?;
+        match read_kind(receive).await? {
+            (Some(kind::ADMISSION), receive) => return Ok((Passed::on(send), receive)),
+            (_, receive) => {
+                let _ = send.reset(UNREAD);
+                refuse(receive);
+            }
+        }
     }
 }
 
@@ -146,10 +204,90 @@ impl Signers {
             statement,
         }))
     }
+
+    /// Read the next statement of a stream, or nothing at its end.
+    pub(super) async fn next(&mut self, stream: &mut Reader) -> Result<Option<Heard>, Undecodable> {
+        match cbor::read_item(stream, MAX_PASSED).await {
+            Ok(Some(passed)) => self.read(&passed).map(Some),
+            Ok(None) => Ok(None),
+            Err(_) => Err(Undecodable),
+        }
+    }
+}
+
+/// A statement of a stream, or nothing for one to disregard.
+type Heard = Option<Signed>;
+
+/// A statement stream being written.
+pub(super) struct Passed {
+    stream: SendStream,
+    named: BTreeSet<NodeId>,
+}
+
+impl Passed {
+    // spec: MWIR#statement-streams
+    async fn open(quic: &noq::Connection) -> io::Result<Self> {
+        let mut stream = quic.open_uni().await?;
+        stream.write_all(&encode_kind(kind::STATEMENTS)).await?;
+        Ok(Self::on(stream))
+    }
+
+    fn on(stream: SendStream) -> Self {
+        Self {
+            stream,
+            named: BTreeSet::new(),
+        }
+    }
+
+    pub(super) async fn write_raw(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.stream.write_all(bytes).await?;
+        Ok(())
+    }
+
+    pub(super) fn finish(&mut self) {
+        let _ = self.stream.finish();
+    }
+
+    pub(super) async fn write(&mut self, signed: &Signed) -> io::Result<()> {
+        let first = self.named.insert(signed.statement.signer());
+        let key = first.then_some(&signed.key);
+        let passed = encode_passed(key, &signed.statement);
+        self.stream.write_all(&passed).await?;
+        Ok(())
+    }
+}
+
+/// Send statements by themselves, and say whether the other end received them.
+// spec: MWIR#statement-streams
+pub(super) async fn hand_over(connection: &Connection, statements: &[Signed]) -> bool {
+    let send = async {
+        let mut passed = Passed::open(connection.quic()).await?;
+        for signed in statements {
+            passed.write(signed).await?;
+        }
+        passed.finish();
+        passed.stream.stopped().await.map_err(io::Error::other)
+    };
+    match timeout(RECEIVING_LIMIT, send).await {
+        Ok(Ok(refused)) => refused.is_none(),
+        // It can act on what it receives by refusing this node, ahead of saying
+        // that it has it.
+        Ok(Err(_)) => connection.is_closed() && connection.closed().await == End::Refused,
+        Err(_) => false,
+    }
+}
+
+/// What to pass on over one connection once the two ends have compared.
+struct Wanted {
+    listed: Buckets,
+    named: Arc<Named>,
+    /// Whether the other end keeps the approvals of members.
+    // spec: MWIR#what-is-sent
+    members: bool,
 }
 
 impl Inner {
-    /// Send what this node holds, and then what it comes to hold.
+    /// Send what the other end lacks, and then what this node comes to hold.
     // spec: MWIR#statement-streams
     pub(super) async fn send_statements(&self, connection: &Connection) {
         if let Err(error) = self.try_send_statements(connection).await {
@@ -158,35 +296,63 @@ impl Inner {
     }
 
     async fn try_send_statements(&self, connection: &Connection) -> io::Result<()> {
-        let mut stream = connection.quic().open_uni().await?;
-        stream.write_all(&encode_kind(kind::STATEMENTS)).await?;
+        let mut early = None;
+        if !connection.is_trusted() {
+            early = self.wait_for_admissions(connection).await?;
+        }
+        if !connection.trusted().await {
+            return Ok(());
+        }
+        let mut showed_admissions = early.is_some();
+        let mut passed = match early {
+            Some(passed) => passed,
+            None => Passed::open(connection.quic()).await?,
+        };
 
         let mut changes = self.revision.subscribe();
-        let mut named = BTreeSet::new();
-        let mut sent = 0;
+        changes.borrow_and_update();
+        let ends = connection.ends();
+        let (mut sent, holdings) = {
+            let book = &self.changing.lock().unwrap().book;
+            (book.revision(), Holdings::new(book.held(ends)))
+        };
+        let wanted = self
+            .compare(connection, &holdings, &mut passed, &mut showed_admissions)
+            .await?;
+        let pass = |signed: &Signed| wanted.members || Set::of(signed, ends) == Set::Main;
+        let lacking = {
+            let book = &self.changing.lock().unwrap().book;
+            let mut lacking = book.passing_between(0, sent, Some(connection.number()));
+            lacking.retain(|signed| {
+                let set = Set::of(signed, ends);
+                pass(signed) && is_lacking(set, signed.id(), &wanted.listed, &wanted.named)
+            });
+            lacking
+        };
+        for signed in &lacking {
+            passed.write(signed).await?;
+        }
+        drop(lacking);
+
         let mut told = BTreeSet::new();
         loop {
-            changes.borrow_and_update();
-            let (revision, passing, retired) = {
-                let book = &self.changing.lock().unwrap().book;
+            let (revision, passing, retired, is_signer) = {
+                let changing = self.changing.lock().unwrap();
+                let book = &changing.book;
                 (
                     book.revision(),
-                    book.passing_since(sent, connection.number()),
+                    book.passing_between(sent, u64::MAX, Some(connection.number())),
                     book.retired().clone(),
+                    changing.own_type().is_some_and(|own| own.signer),
                 )
             };
-            for signed in passing {
-                let first = named.insert(signed.statement.signer());
-                let key = first.then_some(&signed.key);
-                stream
-                    .write_all(&encode_passed(key, &signed.statement))
-                    .await?;
+            for signed in passing.iter().filter(|signed| pass(signed)) {
+                passed.write(signed).await?;
             }
             sent = revision;
 
             // spec: MWIR#retired-secrets
-            let to_member = !connection.peer_type().signer;
-            if retired != told && to_member && matches!(self.is_signer(), Ok(true)) {
+            if retired != told && is_signer && !connection.peer_type().signer {
                 let mut stream = connection.quic().open_uni().await?;
                 stream
                     .write_all(&encode_kind(kind::RETIRED_SECRETS))
@@ -200,6 +366,125 @@ impl Inner {
                 return Ok(());
             }
         }
+    }
+
+    /// Ask the other end for its admissions until they have this node trust it,
+    /// and give this node's own meanwhile if it asks and may have them.
+    // spec: MWIR#untrusted-nodes
+    async fn wait_for_admissions(&self, connection: &Connection) -> io::Result<Option<Passed>> {
+        let mut ask = connection.quic().open_uni().await?;
+        ask.write_all(&encode_kind(kind::HELD_STATEMENTS)).await?;
+        let summary = Holdings::new(std::iter::empty()).summary(Asks::Admissions);
+        ask.write_all(&summary.encode()).await?;
+        let _ = ask.finish();
+
+        if !connection.is_opener() {
+            return Ok(None);
+        }
+        let mut compared = connection.compared();
+        tokio::select! {
+            _ = connection.trusted() => return Ok(None),
+            asked = compared.wait_for(|compared| compared.asked_alone) => {
+                if asked.is_err() {
+                    return Ok(None);
+                }
+            }
+        }
+        let mut passed = Passed::open(connection.quic()).await?;
+        self.show_admissions(connection, &mut passed).await?;
+        Ok(Some(passed))
+    }
+
+    /// Send the admissions that have a node trust this one.
+    // spec: MWIR#untrusted-nodes
+    async fn show_admissions(
+        &self,
+        connection: &Connection,
+        passed: &mut Passed,
+    ) -> io::Result<()> {
+        let admissions = {
+            let book = &self.changing.lock().unwrap().book;
+            book.admissions_of(connection.local())
+        };
+        for signed in &admissions {
+            passed.write(signed).await?;
+        }
+        Ok(())
+    }
+
+    /// Find out with the other end what only one of the two holds.
+    // spec: MWIR#held-statements
+    async fn compare(
+        &self,
+        connection: &Connection,
+        holdings: &Holdings,
+        passed: &mut Passed,
+        showed_admissions: &mut bool,
+    ) -> io::Result<Wanted> {
+        let mut compared = connection.compared();
+        let gone = || io::Error::from(io::ErrorKind::NotConnected);
+        let mut deadline = Instant::now() + COMPARING_LIMIT;
+
+        let mut stream = connection.quic().open_uni().await?;
+        stream
+            .write_all(&encode_kind(kind::HELD_STATEMENTS))
+            .await?;
+        let asks = self.asks(connection);
+        stream.write_all(&holdings.summary(asks).encode()).await?;
+
+        let theirs = loop {
+            let asked = compared.borrow().asked_alone;
+            if asked && !*showed_admissions {
+                self.show_admissions(connection, passed).await?;
+                *showed_admissions = true;
+            }
+            let shown = *showed_admissions;
+            let heard =
+                compared.wait_for(|now| now.summary.is_some() || (now.asked_alone && !shown));
+            // One that asked for approvals alone is sent nothing else until it
+            // says what it holds.
+            let heard = match asked {
+                true => Ok(heard.await),
+                false => timeout_at(deadline, heard).await,
+            };
+            match heard {
+                Ok(heard) => {
+                    if let Some(summary) = &heard.map_err(|_| gone())?.summary {
+                        break summary.clone();
+                    }
+                }
+                Err(_) => break Arc::new(Summary::UNREADABLE),
+            }
+        };
+        if *showed_admissions {
+            deadline = Instant::now() + COMPARING_LIMIT;
+        }
+
+        let listed = holdings.differing(asks, &theirs);
+        let members = theirs.asks == Asks::Both;
+        stream.write_all(&encode_buckets(&listed)).await?;
+        let rest = async {
+            let theirs = compared.wait_for(|now| now.listed.is_some()).await;
+            let theirs = theirs.map_err(|_| gone())?.listed.clone();
+            let within = theirs.map(|theirs| holdings.encode_within(&theirs));
+            stream.write_all(&within.unwrap_or_default()).await?;
+            let _ = stream.finish();
+            // spec: MWIR#statement-streams
+            if listed.iter().all(BTreeSet::is_empty) {
+                return Ok(None);
+            }
+            let named = compared.wait_for(|now| now.named.is_some()).await;
+            io::Result::Ok(named.map_err(|_| gone())?.named.clone())
+        };
+        let named = match timeout_at(deadline, rest).await {
+            Ok(named) => named?.unwrap_or_default(),
+            Err(_) => Arc::default(),
+        };
+        Ok(Wanted {
+            listed,
+            named,
+            members,
+        })
     }
 
     pub(super) async fn receive_streams(self: &Arc<Self>, connection: &Connection) {
@@ -221,6 +506,7 @@ impl Inner {
                 Some(_) = streams.join_next() => {}
             }
         }
+        while streams.join_next().await.is_some() {}
     }
 
     async fn receive(self: Arc<Self>, connection: &Connection, stream: RecvStream) {
@@ -239,23 +525,29 @@ impl Inner {
                 {
                     connection.received(Reception::CounterRefused);
                     // The end that opened the connection opens it again.
-                    if connection.quic().side().is_server() {
+                    if !connection.is_opener() {
                         tokio::spawn(
                             self.clone()
                                 .reconnect(connection.peer(), connection.remote_address()),
                         );
                     }
                 }
-                connection.close();
+                connection.close_as(Closing::Refused);
             }
             Some(kind::STATEMENTS) => {
                 connection.received(Reception::Welcome);
                 self.receive_statements(connection, stream).await;
             }
+            Some(kind::HELD_STATEMENTS) => self.receive_held(connection, stream).await,
             Some(kind::RETIRED_SECRETS) => {
-                match cbor::read_item(&mut stream, MAX_MESSAGE).await {
+                let listed = cbor::read_item(&mut stream, MAX_MESSAGE).await;
+                refuse(stream);
+                match listed {
                     Ok(Some(listed)) => {
-                        if let Some(listed) = decode_retired(&listed) {
+                        if let Some(listed) = decode_retired(&listed)
+                            // spec: MWIR#untrusted-nodes
+                            && connection.trusted().await
+                        {
                             self.hear_retired(connection.peer(), &listed);
                         }
                     }
@@ -264,33 +556,79 @@ impl Inner {
                         debug!(peer = %connection.peer(), "disregarded a list of retired secrets: {error}");
                     }
                 }
-                refuse(stream);
             }
             // spec: MWIR#streams
             _ => refuse(stream),
         }
     }
 
-    // spec: MWIR#statement-streams
-    async fn receive_statements(&self, connection: &Connection, mut stream: Reader) {
-        let mut signers = Signers::default();
-        loop {
-            match cbor::read_item(&mut stream, MAX_PASSED).await {
-                Ok(Some(passed)) => match signers.read(&passed) {
-                    Ok(Some(signed)) => self.hear(signed, connection.number()),
-                    Ok(None) => {}
-                    Err(Undecodable) => {
-                        warn!(peer = %connection.peer(), "refused the rest of a statement stream");
-                        break;
-                    }
-                },
-                Ok(None) => return,
-                Err(error) => {
-                    debug!(peer = %connection.peer(), "a statement stream ended: {error}");
-                    break;
-                }
-            }
+    // spec: MWIR#held-statements
+    async fn receive_held(&self, connection: &Connection, mut stream: Reader) {
+        let mut left = MAX_COMPARED;
+        let mut next = async || {
+            let item = cbor::read_item(&mut stream, left).await.ok().flatten();
+            // Whatever follows something that can't be read can't be either.
+            left = item.as_ref().map_or(0, |item| left - item.len());
+            item
+        };
+        let summary = Summary::decode(&next().await.unwrap_or_default());
+        if summary.asks == Asks::Admissions {
+            connection.compare(|compared| compared.asked_alone = true);
+            return refuse(stream);
         }
+        // spec: MWIR#untrusted-nodes
+        if !connection.trusted().await || connection.compared().borrow().summary.is_some() {
+            return refuse(stream);
+        }
+        connection.compare(|compared| compared.summary = Some(Arc::new(summary)));
+        let listed = Arc::new(decode_buckets(next().await.as_deref()));
+        connection.compare(|compared| compared.listed = Some(listed));
+        let named = Arc::new(decode_named(next().await.as_deref()));
+        connection.compare(|compared| compared.named = Some(named));
         refuse(stream);
     }
+
+    // spec: MWIR#statement-streams
+    async fn receive_statements(&self, connection: &Connection, stream: Reader) {
+        let (verified, mut waiting) = mpsc::channel(BATCH);
+        let hear = async {
+            let mut heard = Vec::new();
+            while waiting.recv_many(&mut heard, BATCH).await > 0 {
+                self.hear(std::mem::take(&mut heard), connection);
+            }
+        };
+        tokio::join!(read_statements(connection, stream, verified), hear);
+    }
+}
+
+/// Check each statement of a stream, for the rest to be done with it in
+/// batches.
+async fn read_statements(
+    connection: &Connection,
+    mut stream: Reader,
+    verified: mpsc::Sender<Signed>,
+) {
+    let mut signers = Signers::default();
+    loop {
+        match cbor::read_item(&mut stream, MAX_PASSED).await {
+            Ok(Some(passed)) => match signers.read(&passed) {
+                Ok(Some(signed)) => {
+                    if verified.send(signed).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => {}
+                Err(Undecodable) => {
+                    warn!(peer = %connection.peer(), "refused the rest of a statement stream");
+                    break;
+                }
+            },
+            Ok(None) => return,
+            Err(error) => {
+                debug!(peer = %connection.peer(), "a statement stream ended: {error}");
+                break;
+            }
+        }
+    }
+    refuse(stream);
 }

@@ -12,7 +12,7 @@ fn open_in_memory_succeeds() {
             |r| r.get(0),
         )
         .expect("schema_version should exist");
-    assert_eq!(version, 101);
+    assert_eq!(version, 102);
 }
 
 // spec: HIST#durability
@@ -44,7 +44,7 @@ fn params_table_exists() {
             |r| r.get(0),
         )
         .expect("schema_version should exist");
-    assert_eq!(version, 101);
+    assert_eq!(version, 102);
 }
 
 // spec: APPS#persistence
@@ -1072,6 +1072,8 @@ fn a_write_to_each_table_that_holds_configuration_marks_it_changed() {
         "INSERT INTO tls_certificates
             (hostname, state, key_ciphertext, key_type, created_at, updated_at, origin)
          VALUES ('h', 'csr_pending', x'00', 'p256', 0, 0, 'csr')",
+        "UPDATE mesh_settings SET description = 'd'",
+        "INSERT INTO mesh_peer_addresses (node_id, addresses) VALUES ('n', '[]')",
         "UPDATE params SET value = 'w' WHERE app_name = 'a'",
         "UPDATE registered_apps SET current_generation = 1 WHERE name = 'a'",
         "UPDATE site_ingresses SET hostname = 'g' WHERE name = 'i'",
@@ -1115,6 +1117,7 @@ fn a_write_to_runtime_state_leaves_configuration_unchanged() {
          VALUES ('h', 'active', x'00', 'p256', 0, 0, 'acme_dns')",
         "UPDATE tls_certificates SET note = 'n' WHERE origin = 'acme_dns'",
         "DELETE FROM tls_certificates WHERE origin = 'acme_dns'",
+        "UPDATE mesh_progress SET begun = 1, report_series = 1, report_number = 1",
     ] {
         db.conn
             .execute(write, [])

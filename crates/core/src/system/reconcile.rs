@@ -9198,6 +9198,65 @@ mod tests {
         );
     }
 
+    // spec: MCON#port-reservation
+    // spec: PRX#shared-ports
+    // spec: FLT#ingress-and-service-faults
+    #[test]
+    fn an_ingress_on_the_port_kept_for_the_mesh_is_a_fault_until_it_moves() {
+        let script = |port: u16| {
+            format!(
+                r#"
+                let web = app.service("web").exported().http(80);
+                web.ingress("shop.example.com", {port}).tls(Terminate.Https, Output.Http1);
+                app.deployment("web")
+                    .image("docker.io/library/nginx:1.29")
+                    .http(80, web.route("/"));
+                "#
+            )
+        };
+        let oi = crate::oi::test_support::TestOi::new();
+        oi.call(
+            "/apps/create",
+            serde_json::json!({ "app": "shop", "script": script(6374) }),
+        )
+        .unwrap();
+        oi.install("shop");
+        let mut reconciler = test_reconciler(&oi);
+        let node_prefix = oi.state.node_prefix;
+        let mut evaluate = || {
+            let (apps, dropped) = reconciler.snapshot_all_apps();
+            let site = oi.state.db.call(site_proxy::load).unwrap();
+            let build = phases::compute_proxy_config(
+                &apps,
+                Coverage::of(dropped),
+                Some(&site),
+                &HashMap::new(),
+                &node_prefix,
+                &*reconciler.registry,
+                None,
+                &std::collections::BTreeMap::new(),
+            );
+            reconciler.reconcile_ingress_conflicts(build.conflicts.as_ref().unwrap());
+            format!("{:?}", build.config)
+        };
+        assert!(!evaluate().contains("6374"));
+        assert_eq!(
+            active_kinds(&oi, "shop"),
+            [(
+                "ingress_conflict".to_owned(),
+                "shop.example.com:6374".to_owned()
+            )]
+        );
+
+        oi.call(
+            "/apps/update",
+            serde_json::json!({ "app": "shop", "script": script(8443) }),
+        )
+        .unwrap();
+        assert!(evaluate().contains("8443"));
+        assert!(active_kinds(&oi, "shop").is_empty());
+    }
+
     // spec: FLT#filing-and-clearing
     // spec: ING#claims-across-apps
     // spec: RCN#applying-absolute-state

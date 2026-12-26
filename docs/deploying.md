@@ -50,7 +50,8 @@ running beside Seedling — see [bestool's daemon](#bestools-daemon).
 
 ### What the package installs
 
-- Binaries: `/usr/bin/seedling`, `/usr/bin/seedling-web`, `/usr/bin/seedling-ctl`.
+- Binaries: `/usr/bin/seedling`, `/usr/bin/seedling-web`, `/usr/bin/seedling-ctl`
+  and `/usr/bin/seedling-mesh`, which the daemon runs (see [The mesh](#the-mesh)).
 - Units: `seedling.service` and `seedling-web.service` (both enabled and started
   on install), plus `seedling-web-tailscale-serve.service` (shipped **disabled**;
   enable it to expose the web interface over Tailscale).
@@ -61,7 +62,7 @@ running beside Seedling — see [bestool's daemon](#bestools-daemon).
   authorised with the daemon (see [Host tooling](#host-tooling-bestool)).
 - A drop-in, `/usr/lib/systemd/system/bestool-alertd.service.d/seedling.conf`,
   that stops bestool's daemon starting (see [bestool's daemon](#bestools-daemon)).
-- Three ufw rules, where ufw is installed (see [Host firewall](#host-firewall)).
+- Four ufw rules, where ufw is installed (see [Host firewall](#host-firewall)).
 - Licences: `/usr/share/doc/seedling/copyright`, with the licence of Seedling and
   of every third-party package in it, and the licences of the software it runs
   in its own containers.
@@ -81,6 +82,7 @@ adds these rules on install and on every upgrade, whether or not ufw is enabled:
 | `ufw allow in on sdl-proxy to any port 7892 proto tcp` | certificates for the proxy | apps do not answer over HTTPS unless the proxy already holds their certificate |
 | `ufw allow in on sdl-resolver to any port 53` | DNS for the resolver | containers cannot resolve names outside the host |
 | `ufw allow in on sdp-+ to any port 80 proto tcp` | the metadata endpoint for pods | apps cannot use the metadata endpoint |
+| `ufw allow 6374/udp` | other servers of [the mesh](#the-mesh) | other servers cannot connect to this one |
 
 Each carries a comment beginning `Seedling:`, which `ufw status` shows. Removing
 the package deletes them.
@@ -92,25 +94,107 @@ the package deletes them.
   same traffic, such as `ufw deny in on sdl-resolver to any port 53`. The package
   adds nothing where ufw has a rule for the same traffic, but adds back a rule
   that is only deleted.
-- **With another firewall**, add the equivalent rules to it. All three addresses
-  are IPv6.
+- **With another firewall**, add the equivalent rules to it. The first three are
+  for IPv6 addresses, and the mesh's is for both IPv4 and IPv6.
 - **With `IPV6=no` in `/etc/default/ufw`**, ufw drops all IPv6 but loopback, and
-  these rules have no effect. Set it to `yes`.
+  the first three rules have no effect. Set it to `yes`.
 
-The rules do not open these ports to anyone else. Seedling's own packet rules
-drop connections to them from any other interface, with or without a firewall on
-the host.
+The first three rules do not open those ports to anyone else. Seedling's own
+packet rules drop connections to them from any other interface, with or without a
+firewall on the host.
+
+The rule for the mesh does open its port to the network, on every interface,
+because that is where other servers connect from. Whoever sends to it without the
+mesh's stealth secret gets no answer. To keep the port closed, run
+`ufw deny 6374/udp`, which the package leaves alone.
 
 A site service that runs on the host itself needs a rule of its own, as the
 package cannot know its port. For one on port 5432, that is
 `ufw allow in on sdp-+ to any port 5432 proto tcp`, or `in on sdl-nat64` where
 the site service's endpoint is one of the host's IPv4 addresses.
 
-The daemon checks all three paths from inside a container's network, three times
+The daemon checks the three paths for containers from inside a container's network, three times
 a minute. When one fails three times in a row, it files a
 `runtime_endpoint_unreachable` fault that says which path it is and whether the
 daemon is listening. The fault clears once the path works. Dropped packets show
 as `[UFW BLOCK]` in the kernel log (`journalctl -k`).
+
+### The mesh
+
+Seedling servers can connect to each other directly, as a mesh. Each server
+begins in a mesh of its own, and no traffic flows between two servers until an
+operator joins them. The mesh runs as a process of its own, in the unit
+`seedling-mesh.service`, which the daemon writes and starts.
+
+**The port.** Servers connect to each other over UDP port 6374. The package opens
+it where ufw is in use (see [Host firewall](#host-firewall)). A firewall between
+two servers has to allow it too, in at least one direction. A site behind address
+translation can usually reach out without any change. At a central site behind a
+router or a cloud firewall, forward UDP 6374 to the server, or allow it in the
+security group, so that the other sites can reach it.
+
+**Joining two servers.** On either of the two, choose New invite on the console's
+Mesh page, or run:
+
+```bash
+seedling-ctl mesh invite > ticket
+```
+
+Take the ticket to the other server and paste it into Join with a ticket there, or
+run:
+
+```bash
+seedling-ctl mesh join < ticket
+```
+
+- A ticket lasts a day unless `--days` gives it longer, up to 30, and works once.
+  Whoever holds it can join, so send it the way you would send a password.
+- The ticket carries the addresses the server knows for itself. A server behind
+  address translation does not know its public address until another server has
+  connected to it, so for the first ticket give the public address or DNS name
+  with `--address`.
+- Where both servers are already with others, you are shown any that yours does
+  not trust yet, and asked before anything changes. Agreeing has all of them trust
+  each other.
+- `seedling-ctl mesh invite --member` makes a ticket for a server that cannot let
+  others in.
+
+**DNS names.** A server whose public address changes would be lost to the others.
+Give it a DNS name with `seedling-ctl mesh names central.example.org`, and the
+others look the name up afresh each time they try it.
+
+**Removing a server.** `seedling-ctl mesh remove <node>` first shows what would
+follow. The server is cut off here at once, and at each other server once its own
+operator confirms. Choose `--retired` for a server that was replaced or returned,
+and `--revoked` for one that was lost or stolen, since whoever has it could have
+let others in.
+
+**Backups and rebuilt servers.** The server's identity in the mesh is a key under
+`/var/lib/seedling/mesh`, sealed to the TPM where the [secret key](#secret-key)
+is. It is not in any backup. A server that is rebuilt joins again with a new
+ticket, and the old one is then removed as replaced.
+
+**Upgrades.** Upgrading the package leaves the running mesh process as it is, so
+that connections stay open. The console's Infrastructure page and
+`seedling-ctl infra status` show when the installed version is a newer one, and
+`seedling-ctl mesh replace-process --yes` or the page's Replace control switches
+to it. Connections over the mesh can drop as it does. The mesh process is also
+replaced when the host restarts, and when it is too old for the daemon to direct.
+Where `needrestart` is installed, the package also keeps it from restarting
+`seedling-mesh.service`, through `/etc/needrestart/conf.d/seedling.conf`. It then
+lists the unit among the restarts it has deferred. A security update to a library
+such as libc then reaches the mesh process only once you replace it, so the
+Infrastructure page and `seedling-ctl infra status` name any library that was
+updated since it started.
+
+**A server that missed a new stealth secret.** A server that was away for more
+than 30 days while the secret was rotated, or that was restored from a copy made
+before the rotation, cannot reach the others and is shown as unreachable. Join it
+again with a ticket from another server of its mesh. It stays the same node.
+
+A `mesh_port_blocked` fault names a server that can be reached but whose mesh port
+does not answer, which is nearly always a firewall. The other mesh faults say what
+to do in their descriptions.
 
 ### Secret key
 

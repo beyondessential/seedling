@@ -17,7 +17,7 @@ pub(super) enum InfraCommand {
     Status,
     /// Stream an infrastructure component's logs
     Logs {
-        /// The component: proxy, resolver, nat64, daemon or web
+        /// The component: proxy, resolver, nat64, daemon, web or mesh
         component: String,
         #[arg(short, long)]
         follow: bool,
@@ -62,6 +62,7 @@ fn render(status: &InfraStatus, out: &mut impl Write) -> io::Result<()> {
         ("nat64", &status.nat64),
         ("daemon", &status.daemon),
         ("web", &status.web),
+        ("mesh", &status.mesh),
     ] {
         render_component(name, component, out)?;
     }
@@ -74,7 +75,10 @@ fn render_component(name: &str, component: &Component, out: &mut impl Write) -> 
         "{name:8}  {:12}  {} {}",
         component.state.map_or(UNDETERMINED, |s| s.as_str()),
         one_line(&component.software),
-        one_line(&component.version)
+        component
+            .version
+            .as_deref()
+            .map_or_else(|| UNDETERMINED.to_owned(), one_line)
     )?;
     match &component.image {
         Some(image) => writeln!(out, "  {}", one_line(image))?,
@@ -85,6 +89,9 @@ fn render_component(name: &str, component: &Component, out: &mut impl Write) -> 
     };
     for instance in instances {
         render_instance(component, instance, out)?;
+        if name == "mesh" {
+            render_libraries(instance, out)?;
+        }
     }
     Ok(())
 }
@@ -115,7 +122,7 @@ fn render_instance(
             |t| t.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
         ),
     )?;
-    // The daemon and the web interface run from no image.
+    // Seedling's own programs run from no image.
     if component.image.is_some() {
         write!(
             out,
@@ -127,6 +134,23 @@ fn render_instance(
         )?;
     }
     writeln!(out)
+}
+
+/// The libraries of the mesh process that have been updated beneath it.
+// spec: CLI#infrastructure-status
+fn render_libraries(instance: &Instance, out: &mut impl Write) -> io::Result<()> {
+    match instance.replaced_libraries.as_deref() {
+        None => writeln!(
+            out,
+            "        libraries updated since it started: {UNDETERMINED}"
+        ),
+        Some([]) => Ok(()),
+        Some(libraries) => writeln!(
+            out,
+            "        libraries updated since it started: {}",
+            one_line(&libraries.join(", "))
+        ),
+    }
 }
 
 #[cfg(test)]

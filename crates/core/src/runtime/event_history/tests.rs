@@ -17,7 +17,11 @@ fn event(id: u64, members: Value) -> Entry {
     for (member, value) in members.as_object().unwrap() {
         event[member] = value.clone();
     }
-    (id, Ok(event))
+    Entry {
+        event_id: id,
+        recorded: false,
+        event: Ok(event),
+    }
 }
 
 fn plain(id: u64) -> Entry {
@@ -135,7 +139,10 @@ fn a_failed_write_holds_the_fault_and_the_next_success_marks_the_gap() {
 fn an_event_that_cannot_be_masked_goes_unrecorded_and_leaves_a_gap() {
     let db = db();
     let mut recorder = Recorder::new(&db);
-    let unreadable = |id| (id, Err("cannot read the sensitive values".to_owned()));
+    let unreadable = |id| Entry {
+        event: Err("cannot read the sensitive values".to_owned()),
+        ..plain(id)
+    };
     recorder.record(vec![plain(START), unreadable(START + 10)], &db);
     assert!(fault(&db).unwrap().contains("sensitive values"));
 
@@ -147,6 +154,33 @@ fn an_event_that_cannot_be_masked_goes_unrecorded_and_leaves_a_gap() {
     let events = recorded(&db);
     assert_eq!(ids(&events), [START, START + 29, START + 30, START + 40]);
     assert_eq!(events[1]["skipped"], 2);
+}
+
+// spec: HIST#published-events
+#[test]
+fn an_event_that_was_recorded_before_it_was_published_is_there_once() {
+    let db = db();
+    let mut recorder = Recorder::new(&db);
+    recorder.record(vec![plain(START)], &db);
+    recorder.lagged(1, &db);
+    let event = plain(START + 10).event.unwrap();
+    db.call(move |db| {
+        let row = Row {
+            event_id: START + 10,
+            event,
+        };
+        row.insert(db)
+    })
+    .unwrap();
+
+    let there = Entry {
+        recorded: true,
+        ..plain(START + 10)
+    };
+    recorder.record(vec![there, plain(START + 20)], &db);
+    assert_eq!(fault(&db), None);
+    let events = recorded(&db);
+    assert_eq!(ids(&events), [START, START + 9, START + 10, START + 20]);
 }
 
 // spec: HIST#published-events

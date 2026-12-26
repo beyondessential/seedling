@@ -136,18 +136,12 @@ pub(crate) fn read(certificate: &[u8]) -> Result<Shown, CertificateError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        id::MeshId,
-        key::{Accepted, Algorithm, IdentityKey},
-    };
-
-    const MESH: MeshId = MeshId::from_bytes([5; 16]);
+    use crate::key::{Accepted, Algorithm, IdentityKey};
 
     fn statement(identity: &IdentityKey, key: &MeshKey) -> Statement {
         let accepted = Accepted::default();
         Statement::sign(
             identity,
-            MESH,
             Content::MeshKey(MeshKeyStatement {
                 counter: 9,
                 key: key.public.clone(),

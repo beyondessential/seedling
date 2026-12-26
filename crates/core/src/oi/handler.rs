@@ -80,6 +80,7 @@ mod images;
 mod infra;
 mod ingresses;
 mod key_mgmt;
+mod mesh;
 mod metrics;
 mod params;
 mod postgres;
@@ -170,6 +171,17 @@ fn envelope(result: HandlerResult) -> Vec<u8> {
         }),
     };
     serde_json::to_vec(&response).expect("response serialisation never fails")
+}
+
+/// Answer a mesh management request, which waits on the mesh process and so is
+/// not among those [`dispatch`] answers.
+pub(crate) async fn dispatch_mesh(
+    state: &OiState,
+    method: &str,
+    params: Value,
+    ctx: &RequestCtx,
+) -> Vec<u8> {
+    envelope(mesh::answer(state, method, params, &ctx.events.actor).await)
 }
 
 /// Parse the newline-terminated JSON request from `buf`, dispatch to a handler,

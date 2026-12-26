@@ -12,6 +12,7 @@ pub struct InfraStatus {
     pub nat64: Component,
     pub daemon: Component,
     pub web: Component,
+    pub mesh: Component,
 }
 
 /// One component of a host's infrastructure. A member that cannot be
@@ -21,7 +22,7 @@ pub struct InfraStatus {
 pub struct Component {
     pub state: Option<ComponentState>,
     pub software: String,
-    pub version: String,
+    pub version: Option<String>,
     pub image: Option<String>,
     pub instances: Option<Vec<Instance>>,
 }
@@ -58,6 +59,10 @@ pub struct Instance {
     pub version: Option<String>,
     pub image: Option<String>,
     pub started_at: Option<Timestamp>,
+    /// The file names of the libraries it uses that have been replaced since it
+    /// started, which only the mesh process tells.
+    #[serde(default)]
+    pub replaced_libraries: Option<Vec<String>>,
 }
 
 /// Parameters of `/server/web-listeners`.

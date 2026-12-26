@@ -21,7 +21,7 @@ use super::{
         Delivery,
         session::{forward_port_session, handle_forward_stream},
     },
-    handler::{RequestCtx, dispatch},
+    handler::{RequestCtx, dispatch, dispatch_mesh},
     shells::{open_shell_session, open_volume_shell_session},
     state::OiState,
 };
@@ -611,7 +611,7 @@ async fn handle_bidi_stream(
     let buf = [line, rest].concat();
 
     // spec: WIRE#actor-attribution — extract actor from request or synthesise from client identity.
-    let request = serde_json::from_slice::<serde_json::Value>(&buf).unwrap_or_default();
+    let mut request = serde_json::from_slice::<serde_json::Value>(&buf).unwrap_or_default();
     let actor = match resolve_actor(&state, &conn, &request) {
         Ok(actor) => actor,
         Err(refusal) => {
@@ -625,7 +625,14 @@ async fn handle_bidi_stream(
         connection: conn.stable_id(),
     };
 
-    let response = tokio::task::block_in_place(|| dispatch(&state, &buf, &ctx));
+    // spec: MSHM
+    let response = match maybe_method.as_deref() {
+        Some(method) if method.starts_with("/mesh/") => {
+            let params = request.get_mut("params").map(serde_json::Value::take);
+            dispatch_mesh(&state, method, params.unwrap_or_default(), &ctx).await
+        }
+        _ => tokio::task::block_in_place(|| dispatch(&state, &buf, &ctx)),
+    };
     // spec: STS#web-interface-listeners
     // A request still running when its connection closed may have reported
     // after the close was handled, which would leave the report held for a

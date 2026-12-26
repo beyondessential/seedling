@@ -1,0 +1,443 @@
+//! Keeping a connection open with every other host of the mesh.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
+
+use futures_util::StreamExt;
+use rand::RngExt;
+use tokio::{task::JoinSet, time::Instant};
+use tracing::{debug, error};
+
+use super::{Changing, ConnectError, Event, Inner, Node, beacons::shortened, connection::End};
+use crate::{
+    address::{LocalAddress, MESH_PORT, Place, can_be_announced, canonical},
+    book::ConnectionNumber,
+    id::NodeId,
+    node::Connection,
+    state::StateError,
+};
+
+/// How long to wait after failing to reach a node, at first and at most.
+const FIRST_WAIT: Duration = Duration::from_secs(1);
+const LAST_WAIT: Duration = Duration::from_secs(5 * 60);
+
+/// How long to leave a node alone that has just refused this one.
+const AFTER_REFUSAL: Duration = Duration::from_secs(60);
+
+/// How often to try a node that nobody has heard from for long. Two servers cut
+/// off from each other are each dormant to the other.
+// spec: MTRU#dormant-node
+const DORMANT_WAIT: Duration = Duration::from_secs(60 * 60);
+
+/// How long to go without reaching any host before trying the address of each
+/// host there has ever been for whoever is there now.
+const ANYBODY_AFTER: Duration = Duration::from_secs(30);
+
+/// The most to wait before connecting again to a node that asked for it.
+// spec: MWIR#closing-connections
+const AGAIN_WITHIN: Duration = Duration::from_secs(5);
+
+/// How long two connections with one node are both left open, so that whatever
+/// was on its way over either has arrived.
+const BOTH_FOR: Duration = Duration::from_secs(30);
+
+/// How long a silence is remembered for once nothing more is tried there.
+const SILENCE_KEPT: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// An address where nothing answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unanswered {
+    pub node: NodeId,
+    pub address: SocketAddr,
+    /// How long this node has been trying it for.
+    pub lasting: Duration,
+}
+
+/// Every address where nothing answered, since when, and when last tried.
+#[derive(Default)]
+pub(super) struct Silences(HashMap<SocketAddr, (Instant, Instant)>);
+
+impl Silences {
+    fn note(&mut self, address: SocketAddr) {
+        let now = Instant::now();
+        self.0.retain(|_, (_, last)| last.elapsed() < SILENCE_KEPT);
+        self.0.entry(address).or_insert((now, now)).1 = now;
+    }
+
+    pub(super) fn break_at(&mut self, address: SocketAddr) {
+        self.0.remove(&address);
+    }
+}
+
+/// When to try again, and how long that was put off for.
+struct Seek {
+    at: Instant,
+    wait: Duration,
+    trying: bool,
+}
+
+impl Seek {
+    fn after(delay: Duration) -> Self {
+        Self {
+            at: Instant::now() + delay,
+            wait: FIRST_WAIT,
+            trying: false,
+        }
+    }
+
+    fn is_due(&self) -> bool {
+        !self.trying && self.at <= Instant::now()
+    }
+
+    fn put_off(&mut self, most: Duration) {
+        self.trying = false;
+        self.at = Instant::now() + shortened(self.wait);
+        self.wait = most.min(self.wait * 2);
+    }
+}
+
+/// What a node is looking for.
+#[derive(Default)]
+struct Search {
+    hosts: BTreeMap<NodeId, Seek>,
+    /// For whoever is now where some host has been.
+    anybody: Option<Seek>,
+}
+
+enum Target {
+    Host(NodeId),
+    Anybody,
+}
+
+impl Node {
+    /// Take in a change to the addresses of this machine and the local networks
+    /// it's on. Every connection that still works is kept.
+    // spec: MPRC#network-changes
+    pub fn network_changed(&self, networks: Vec<LocalAddress>) {
+        self.inner.networks.send_replace(networks);
+        self.inner.transport.network_changed();
+    }
+
+    /// Try these places as well for each node, in place of any given before.
+    // spec: MCON#finding-peers
+    pub fn try_also(&self, places: BTreeMap<NodeId, Vec<Place>>) {
+        self.inner.changing.lock().unwrap().given = places;
+        self.inner.stir();
+    }
+
+    /// The addresses that a host announces as its own, isn't known by any name
+    /// for, and has not answered at since this node began to try them. A host
+    /// that is connected, or dormant, has none.
+    // spec: MCON#blocked-port
+    pub fn unanswered(&self) -> Vec<Unanswered> {
+        let changing = self.inner.changing.lock().unwrap();
+        let connected = changing.connected();
+        let silences = self.inner.silences.lock().unwrap();
+        let hosts = changing.book.others().filter(|(node, node_type)| {
+            node_type.host && !connected.contains(node) && !changing.book.is_dormant(*node)
+        });
+        hosts
+            .filter_map(|(node, _)| Some((node, changing.book.announced(node)?)))
+            .flat_map(|(node, said)| said.addresses.iter().map(move |address| (node, *address)))
+            .filter_map(|(node, address)| {
+                let (since, last) = silences.0.get(&address)?;
+                Some(Unanswered {
+                    node,
+                    address,
+                    lasting: *last - *since,
+                })
+            })
+            .collect()
+    }
+}
+
+impl Changing {
+    /// Every node that this one has a connection open with.
+    pub(super) fn connected(&self) -> BTreeSet<NodeId> {
+        let connections = self.connections.values();
+        connections
+            .filter(|connection| connection.is_trusted() && !connection.is_closed())
+            .map(Connection::peer)
+            .collect()
+    }
+
+    /// Everywhere a node could be.
+    // spec: MCON#finding-peers
+    fn places_of(&self, node: NodeId) -> Vec<Place> {
+        let reached = self.book.contact(node).into_iter();
+        let reached = reached.flat_map(|contact| &contact.addresses);
+        let said = self.book.announced(node).into_iter();
+        let announced = said.clone().flat_map(|said| &said.addresses);
+        let learned = said.clone().flat_map(|said| &said.learned);
+        let names = said.flat_map(|said| &said.names).cloned();
+        let mut places: Vec<_> = reached
+            .map(|reached| reached.address)
+            .chain(announced.chain(learned).copied())
+            .map(Place::Address)
+            .chain(names.map(Place::Name))
+            .chain(self.given.get(&node).into_iter().flatten().cloned())
+            .collect();
+        let mut seen = BTreeSet::new();
+        places.retain(|place| seen.insert(place.clone()));
+        places
+    }
+
+    /// The connections that others with the same nodes make needless, and when
+    /// to look again.
+    ///
+    /// Two hosts often connect to each other at the same moment. The one with
+    /// the lower node ID settles it, so that the two don't each close another.
+    // spec: MCON#open-connections
+    fn needless(&self) -> (Vec<Connection>, Option<Instant>) {
+        let mut open: BTreeMap<_, Vec<&Connection>> = BTreeMap::new();
+        for connection in self.connections.values() {
+            let mine = connection.local() < connection.peer();
+            if mine && connection.is_trusted() && !connection.is_closed() {
+                open.entry(connection.ends()).or_default().push(connection);
+            }
+        }
+        let mut needless = Vec::new();
+        let mut again = None;
+        for mut open in open.into_values().filter(|open| open.len() > 1) {
+            open.sort_by_key(|connection| std::cmp::Reverse(connection.opened()));
+            let settled = open[0].opened() + BOTH_FOR;
+            if settled <= Instant::now() {
+                needless.extend(open.drain(1..).cloned());
+            } else {
+                again = Some(again.map_or(settled, |again: Instant| again.min(settled)));
+            }
+        }
+        (needless, again)
+    }
+
+    /// How long to wait before connecting to a node, going by how the last
+    /// connection with it ended.
+    fn delay_for(&mut self, node: NodeId) -> Duration {
+        match self.ended.remove(&node) {
+            Some(End::Again) => rand::rng().random_range(Duration::ZERO..=AGAIN_WITHIN),
+            Some(End::Refused) => shortened(AFTER_REFUSAL),
+            // Two hosts that start or lose each other at the same moment would
+            // otherwise often connect twice.
+            _ => rand::rng().random_range(Duration::ZERO..=FIRST_WAIT),
+        }
+    }
+}
+
+impl Inner {
+    /// Have whatever depends on who is within reach look again.
+    pub(super) fn stir(&self) {
+        self.stirred.send_replace(());
+    }
+
+    /// Keep a connection open with every trusted host that isn't dormant, and
+    /// try the others from time to time.
+    // spec: MCON#open-connections
+    pub(super) async fn find_hosts(self: Arc<Self>) {
+        let mut stirred = self.stirred.subscribe();
+        let mut networks = self.networks.subscribe();
+        let mut search = Search::default();
+        let mut tries = JoinSet::new();
+        loop {
+            stirred.borrow_and_update();
+            let next = self.look(&mut search, &mut tries);
+            tokio::select! {
+                () = tokio::time::sleep_until(next) => {}
+                changed = stirred.changed() => if changed.is_err() {
+                    return;
+                },
+                changed = networks.changed() => match changed {
+                    // Whatever is being tried goes on, and is tried again
+                    // straight after.
+                    Ok(()) => {
+                        let seeks = search.hosts.values_mut().chain(&mut search.anybody);
+                        for seek in seeks {
+                            seek.wait = FIRST_WAIT;
+                            seek.at = Instant::now();
+                        }
+                    }
+                    Err(_) => return,
+                },
+                Some(tried) = tries.join_next() => match tried {
+                    Ok((target, reached)) => self.tried(&mut search, target, reached),
+                    Err(error) => debug!("an attempt to find a host did not finish: {error}"),
+                },
+            }
+        }
+    }
+
+    /// Start what is due, and say when more could be.
+    fn look(
+        self: &Arc<Self>,
+        search: &mut Search,
+        tries: &mut JoinSet<(Target, Result<Connection, ConnectError>)>,
+    ) -> Instant {
+        let mut changing = self.changing.lock().unwrap();
+        let (needless, mut next) = changing.needless();
+        for connection in needless {
+            connection.close();
+        }
+
+        let connected = changing.connected();
+        let hosts: Vec<_> = changing
+            .book
+            .others()
+            .filter(|(_, node_type)| node_type.host)
+            .map(|(node, _)| node)
+            .collect();
+        let reaches_none = !hosts.iter().any(|node| connected.contains(node));
+        let sought: BTreeSet<_> = hosts
+            .into_iter()
+            .filter(|node| !connected.contains(node))
+            .filter(|node| !changing.book.contact(*node).is_some_and(|last| last.idle))
+            .collect();
+        search
+            .hosts
+            .retain(|node, seek| seek.trying || sought.contains(node));
+        for node in &sought {
+            if !search.hosts.contains_key(node) {
+                let delay = changing.delay_for(*node);
+                search.hosts.insert(*node, Seek::after(delay));
+            }
+            let seek = search.hosts.get_mut(node).expect("just put there");
+            if seek.wait > LAST_WAIT && !changing.book.is_dormant(*node) {
+                *seek = Seek {
+                    trying: seek.trying,
+                    ..Seek::after(FIRST_WAIT)
+                };
+            }
+            if seek.is_due() {
+                seek.trying = true;
+                let (inner, node) = (self.clone(), *node);
+                let places = changing.places_of(node);
+                tries.spawn(async move {
+                    let reached = inner.connect(Some(node), &places).await;
+                    (Target::Host(node), reached)
+                });
+            }
+        }
+
+        // spec: MCON#finding-peers
+        if sought.is_empty() || !reaches_none {
+            search.anybody.take_if(|seek| !seek.trying);
+        } else {
+            let anybody = search.anybody.get_or_insert_with(|| Seek {
+                wait: ANYBODY_AFTER,
+                ..Seek::after(shortened(ANYBODY_AFTER))
+            });
+            if anybody.is_due() {
+                anybody.trying = true;
+                let known = changing.book.known_hosts();
+                let places: BTreeSet<_> = known.flat_map(|node| changing.places_of(node)).collect();
+                let places: Vec<_> = places.into_iter().collect();
+                let inner = self.clone();
+                tries.spawn(async move { (Target::Anybody, inner.connect(None, &places).await) });
+            }
+        }
+
+        let seeks = search.hosts.values().chain(&search.anybody);
+        for seek in seeks.filter(|seek| !seek.trying) {
+            next = Some(next.map_or(seek.at, |next| next.min(seek.at)));
+        }
+        next.unwrap_or_else(|| Instant::now() + DORMANT_WAIT)
+    }
+
+    fn tried(
+        self: &Arc<Self>,
+        search: &mut Search,
+        target: Target,
+        reached: Result<Connection, ConnectError>,
+    ) {
+        let (seek, most) = match target {
+            Target::Host(node) => {
+                let seek = search.hosts.get_mut(&node);
+                match self.changing.lock().unwrap().book.is_dormant(node) {
+                    true => (seek, DORMANT_WAIT),
+                    false => (seek, LAST_WAIT),
+                }
+            }
+            Target::Anybody => (search.anybody.as_mut(), DORMANT_WAIT),
+        };
+        if let Some(seek) = seek {
+            if matches!(target, Target::Host(_)) && most == DORMANT_WAIT {
+                seek.wait = most;
+            }
+            seek.put_off(most);
+        }
+        match reached {
+            Ok(connection) => {
+                let inner = self.clone();
+                tokio::spawn(async move { inner.tell(Event::Connected(connection)).await });
+            }
+            Err(error) => debug!("could not reach a host: {error}"),
+        }
+    }
+
+    /// Note that nothing answered at these addresses.
+    // spec: MCON#blocked-port
+    pub(super) fn note_silence(&self, addresses: impl IntoIterator<Item = SocketAddr>) {
+        let mut silences = self.silences.lock().unwrap();
+        for address in addresses {
+            silences.note(address);
+        }
+    }
+
+    /// Learn where the other end of a connection sees this node, for as long as
+    /// the connection is open.
+    // spec: MCON#learned-addresses
+    // spec: MWIR#address-reports
+    pub(super) async fn learn_from(&self, connection: &Connection) {
+        if !connection.trusted().await || !connection.peer_type().host {
+            return;
+        }
+        let mut observed = connection.quic().observed_external_addr();
+        while let Some(address) = observed.next().await {
+            let ip = canonical(address).ip();
+            self.see(|seen| seen.insert(connection.number(), ip) != Some(ip));
+        }
+    }
+
+    /// Take in a change to where others see this node now.
+    // spec: MCON#learned-addresses
+    pub(super) fn see(&self, change: impl FnOnce(&mut HashMap<ConnectionNumber, IpAddr>) -> bool) {
+        let announced = {
+            let mut changing = self.changing.lock().unwrap();
+            if !change(&mut changing.seen_at) {
+                return;
+            }
+            changing.learn().and_then(|changed| match changed {
+                true => self.announce(&mut changing).map(|()| true),
+                false => Ok(false),
+            })
+        };
+        match announced {
+            Ok(true) => self.changed(),
+            Ok(false) => {}
+            Err(error) => error!("could not take in where this node is seen: {error}"),
+        }
+    }
+}
+
+impl Changing {
+    fn learn(&mut self) -> Result<bool, super::NodeError> {
+        let own: BTreeSet<_> = self
+            .announces
+            .addresses
+            .iter()
+            .map(|address| address.ip())
+            .collect();
+        // spec: MWIR#announcements
+        let seen: BTreeSet<_> = self
+            .seen_at
+            .values()
+            .filter(|ip| can_be_announced(**ip) && !own.contains(ip))
+            .map(|ip| SocketAddr::new(*ip, MESH_PORT))
+            .collect();
+        let seen: Vec<_> = seen.into_iter().collect();
+        let changed: Result<bool, StateError> = self.book.see_at(&seen);
+        Ok(changed?)
+    }
+}

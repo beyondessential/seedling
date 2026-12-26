@@ -29,6 +29,14 @@ fn status() -> InfraStatus {
               "image": null, "started_at": "2026-12-01T00:00:00Z" },
         ])),
         "web": seedling("disconnected", json!([])),
+        "mesh": {
+            "state": "running", "software": "Seedling", "version": null, "image": null,
+            "instances": [
+                { "name": null, "serving": true, "version": "0.25.0",
+                  "image": null, "started_at": "2026-12-01T00:00:00Z",
+                  "replaced_libraries": ["libc.so.6", "libgcc_s.so.1"] },
+            ],
+        },
     }))
     .unwrap()
 }
@@ -50,8 +58,25 @@ nat64     inactive      Tayga 0.9.6  example.com/tayga
 daemon    running       Seedling 0.26.0
     instance  version 0.26.0  serving  started 2026-12-01T00:00:00Z
 web       disconnected  Seedling 0.26.0
+mesh      running       Seedling undetermined
+    instance  version 0.25.0  serving  started 2026-12-01T00:00:00Z
+        libraries updated since it started: libc.so.6, libgcc_s.so.1
 "
     );
+}
+
+// spec: CLI#infrastructure-status
+#[test]
+fn libraries_that_cannot_be_told_are_not_shown_as_up_to_date() {
+    let shown = |libraries| {
+        let mut status = status();
+        status.mesh.instances.as_mut().unwrap()[0].replaced_libraries = libraries;
+        let mut out = Vec::new();
+        render(&status, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    assert!(shown(None).contains("updated since it started: undetermined"));
+    assert!(!shown(Some(vec![])).contains("libraries"));
 }
 
 // spec: CLI#infrastructure-status
@@ -59,20 +84,21 @@ web       disconnected  Seedling 0.26.0
 fn what_the_server_says_cannot_drive_the_terminal() {
     let mut status = status();
     status.web.software = "Seed\u{1b}[2Jling".to_owned();
-    status.web.version = "0.26.0\nproxy     running".to_owned();
+    status.web.version = Some("0.26.0\nproxy     running".to_owned());
     status.web.instances = Some(vec![Instance {
         name: Some("one\u{7}two".to_owned()),
         serving: Some(true),
         version: None,
         image: Some("example.com/web\u{1b}]0;x\u{7}".to_owned()),
         started_at: None,
+        replaced_libraries: None,
     }]);
     status.web.image = Some("example.com/web\u{1b}[31m".to_owned());
     let mut out = Vec::new();
     render(&status, &mut out).unwrap();
     let shown = String::from_utf8(out).unwrap();
     assert!(
-        shown.ends_with(
+        shown.contains(
             "\
 web       disconnected  Seed\\u{1b}[2Jling 0.26.0\\nproxy     running  example.com/web\\u{1b}[31m
     one\\u{7}two  version undetermined  serving  started undetermined  image example.com/web\\u{1b}]0;x\\u{7}

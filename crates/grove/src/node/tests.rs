@@ -1,80 +1,28 @@
-use std::collections::BTreeMap;
-
 use rustls::crypto::aws_lc_rs::kx_group;
 
 use super::*;
 use crate::{
+    address::Place,
     cbor,
     handshake::Handshake,
     key::Algorithm,
-    state::{MemoryState, Saved},
-    statement::{encode_passed, sign_body},
+    state::{Change, Heard, MemoryState, Saved},
+    statement::{Admission, Membership, Reason, encode_passed, sign_body},
     testing::{Fate, Network},
+    trust::Choices,
 };
 
-const MESH: MeshId = MeshId::from_bytes([5; 16]);
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
-const HOST_SIGNER: NodeType = NodeType {
-    host: true,
-    signer: true,
-};
-const HOST_MEMBER: NodeType = NodeType {
-    host: true,
-    signer: false,
-};
-const DEVICE_SIGNER: NodeType = NodeType {
-    host: false,
-    signer: true,
-};
-const DEVICE_MEMBER: NodeType = NodeType {
-    host: false,
-    signer: false,
-};
+mod finding;
+mod joining;
+mod lists;
+mod viewing;
 
-/// A stand-in for a node's trust list.
-#[derive(Default)]
-struct Roster {
-    trusted: Mutex<BTreeMap<NodeId, NodeType>>,
-    unreadable: Mutex<bool>,
-}
-
-impl Roster {
-    fn trust(&self, node: NodeId, node_type: NodeType) {
-        self.trusted.lock().unwrap().insert(node, node_type);
-    }
-
-    fn distrust(&self, node: NodeId) {
-        self.trusted.lock().unwrap().remove(&node);
-    }
-
-    fn unreadable(&self, unreadable: bool) {
-        *self.unreadable.lock().unwrap() = unreadable;
-    }
-
-    fn readable(&self) -> Result<(), CannotTell> {
-        match *self.unreadable.lock().unwrap() {
-            true => Err(CannotTell),
-            false => Ok(()),
-        }
-    }
-}
-
-impl Trust for Roster {
-    fn standing(&self, node: NodeId) -> Result<Standing, CannotTell> {
-        self.readable()?;
-        let trusted = self.trusted.lock().unwrap();
-        Ok(trusted
-            .get(&node)
-            .map_or(Standing::NotTrusted, |node_type| {
-                Standing::Trusted(*node_type)
-            }))
-    }
-
-    fn trusted(&self) -> Result<Vec<NodeId>, CannotTell> {
-        self.readable()?;
-        Ok(self.trusted.lock().unwrap().keys().copied().collect())
-    }
-}
+const HOST_SIGNER: NodeType = NodeType::HOST_SIGNER;
+const HOST_MEMBER: NodeType = NodeType::HOST_MEMBER;
+const DEVICE_SIGNER: NodeType = NodeType::DEVICE_SIGNER;
+const DEVICE_MEMBER: NodeType = NodeType::DEVICE_MEMBER;
 
 fn identity(seed: u8) -> IdentityKey {
     IdentityKey::from_seed(&[seed; 32])
@@ -92,14 +40,85 @@ fn first_secret() -> StealthSecret {
     StealthSecret::from_bytes([3; 32])
 }
 
+fn admission(by: u8, of: u8, node_type: NodeType) -> Signed {
+    let said = Membership {
+        admits: vec![Admission {
+            node: id(of),
+            node_type,
+            invited_by: None,
+        }],
+        ..Membership::default()
+    };
+    Signed::by(&identity(by), Content::Membership(said))
+}
+
+/// The state of a node that the one made from seed 1 has admitted along with
+/// these others, and that has admitted it in turn.
+fn admitted(seeds: &[u8], nodes: &[(u8, NodeType)]) -> Saved {
+    let mut saved = Saved::default();
+    let mut changes = vec![
+        Change::Identities(seeds.iter().copied().map(id).collect()),
+        Change::Secret(HeldSecret {
+            number: 0,
+            secret: first_secret(),
+            signed: None,
+        }),
+    ];
+    let own = seeds.iter().map(|seed| (*seed, 1, HOST_SIGNER));
+    let by_first = nodes.iter().map(|(of, node_type)| (1, *of, *node_type));
+    for (by, of, node_type) in own.chain(by_first) {
+        if by != of {
+            changes.push(Change::Statement(admission(by, of, node_type)));
+        }
+    }
+    changes.extend(nodes.iter().map(|(seed, _)| Change::Heard {
+        node: id(*seed),
+        heard: Heard {
+            at: Duration::ZERO,
+            clock: None,
+        },
+    }));
+    for change in changes {
+        saved.apply(&change);
+    }
+    saved
+}
+
 /// How to start a node in a test.
 struct Setup {
     seeds: Vec<u8>,
     host: u8,
-    mesh: MeshId,
     accepted: Accepted,
     state: Arc<MemoryState>,
-    trust: Arc<Roster>,
+    networks: Vec<LocalAddress>,
+    finds_hosts: bool,
+    names: Vec<NamedPort>,
+    resolver: Arc<dyn Resolver>,
+}
+
+/// A stand-in for DNS, which finds only what it is given.
+#[derive(Default)]
+struct Names(Mutex<HashMap<String, Vec<SocketAddr>>>);
+
+impl Names {
+    fn point(&self, name: &str, at: impl Into<Vec<SocketAddr>>) {
+        self.0.lock().unwrap().insert(name.into(), at.into());
+    }
+}
+
+impl Resolver for Names {
+    fn look_up(&self, name: &NamedPort) -> Looking {
+        let names = self.0.lock().unwrap();
+        let found = names.get(name.name.as_str()).cloned().unwrap_or_default();
+        Box::pin(async move { found })
+    }
+}
+
+fn name(text: &str) -> NamedPort {
+    match text.parse() {
+        Ok(Place::Name(name)) => name,
+        other => panic!("{text} is no name: {other:?}"),
+    }
 }
 
 struct Running {
@@ -115,7 +134,7 @@ impl Running {
     }
 
     fn id(&self) -> NodeId {
-        self.node.identities().next().unwrap()
+        self.node.identities()[0]
     }
 
     async fn reach(&self, other: &Self) -> Result<Connection, ConnectError> {
@@ -133,61 +152,81 @@ impl Running {
         std::iter::from_fn(|| self.events.0.try_recv().ok()).collect()
     }
 
+    /// Remove another node, with an operator asking for it.
+    fn remove(&self, seed: u8) {
+        let known = self.node.standing(id(seed)).trusted().unwrap();
+        let choices = Choices {
+            reason: known.signer.then_some(Reason::Revoked),
+            ..Choices::default()
+        };
+        self.node
+            .remove(id(seed), &choices, &Asker::NOBODY, |_| true)
+            .unwrap();
+    }
+
     fn holds(&self) -> usize {
         self.node.accepted_secrets().len()
     }
 
     fn counter(&self) -> u64 {
+        let node = self.id();
         let changing = self.node.inner.changing.lock().unwrap();
-        changing.book.counter(self.id())
+        changing.book.counter(node)
     }
 }
 
-/// Nodes with a network between them and a trust list in common.
+/// Nodes with a network between them, who have all been told of each other.
 struct Mesh {
     network: Network,
-    trust: Arc<Roster>,
+    nodes: Vec<(u8, NodeType)>,
 }
 
 impl Mesh {
     /// A network, and the node types of the nodes made from seeds 1, 2 and on.
     fn new(node_types: &[NodeType]) -> Self {
-        let trust = Arc::new(Roster::default());
-        for (seed, node_type) in (1..).zip(node_types) {
-            trust.trust(id(seed), *node_type);
-        }
         Self {
             network: Network::new(),
-            trust,
+            nodes: (1..).zip(node_types.iter().copied()).collect(),
         }
     }
 
     fn setup(&self, seed: u8) -> Setup {
-        let mut saved = Saved::default();
-        saved.apply(&crate::state::Change::Secret(crate::state::SavedSecret {
-            number: 0,
-            secret: first_secret(),
-            signed: None,
-        }));
+        self.setup_with(seed, &self.nodes)
+    }
+
+    /// A node that has been told only of these.
+    fn setup_with(&self, seed: u8, nodes: &[(u8, NodeType)]) -> Setup {
         Setup {
             seeds: vec![seed],
             host: seed,
-            mesh: MESH,
             accepted: Accepted::default(),
-            state: Arc::new(MemoryState::new(saved)),
-            trust: self.trust.clone(),
+            state: Arc::new(MemoryState::new(admitted(&[seed], nodes))),
+            networks: vec![],
+            finds_hosts: false,
+            names: vec![],
+            resolver: Arc::new(SystemResolver),
         }
+    }
+
+    /// A node that has admitted the first of these, and that nobody has admitted.
+    fn stranger(&self, seed: u8) -> Running {
+        self.start(self.setup_with(seed, &[]))
     }
 
     fn start(&self, setup: Setup) -> Running {
         let (node, events) = Node::start_accepting(
             self.network.socket(address(setup.host)),
             Config {
-                mesh: setup.mesh,
                 identities: setup.seeds.into_iter().map(identity).collect(),
-                addresses: vec![address(setup.host)],
+                announces: Announces {
+                    addresses: vec![address(setup.host)],
+                    names: setup.names,
+                    ..Announces::default()
+                },
                 state: setup.state.clone(),
-                trust: setup.trust,
+                resolver: setup.resolver,
+                networks: setup.networks,
+                finds_hosts: setup.finds_hosts,
             },
             setup.accepted,
         )
@@ -250,7 +289,7 @@ async fn two_nodes_that_trust_each_other_connect() {
     tokio::time::sleep(Duration::from_secs(600)).await;
     assert!(!connection.is_closed(), "a quiet connection stays open");
     connection.close();
-    other_end.closed().await;
+    assert_eq!(other_end.closed().await, End::OutOfUse);
     settle().await;
     assert_eq!(one.node.connections().len(), 0);
 }
@@ -261,12 +300,7 @@ async fn two_nodes_that_trust_each_other_connect() {
 async fn holding_the_secret_is_not_being_trusted() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
     let mut one = mesh.node(1);
-    let stranger = {
-        let mut setup = mesh.setup(9);
-        setup.trust = Arc::new(Roster::default());
-        setup.trust.trust(id(1), HOST_SIGNER);
-        mesh.start(setup)
-    };
+    let stranger = mesh.stranger(9);
 
     let refused = stranger.reach(&one).await.unwrap_err();
     assert!(matches!(refused, ConnectError::RefusedByPeer), "{refused}");
@@ -280,43 +314,16 @@ async fn holding_the_secret_is_not_being_trusted() {
     assert!(!one.state.snapshot().seen.contains_key(&stranger.id()));
 }
 
-// spec: MWIR#connection-checks
-#[tokio::test(start_paused = true)]
-async fn a_node_is_refused_while_trust_cannot_be_told() {
-    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
-    let one = mesh.node(1);
-    let two = {
-        let mut setup = mesh.setup(2);
-        setup.trust = Arc::new(Roster::default());
-        setup.trust.trust(id(1), HOST_SIGNER);
-        mesh.start(setup)
-    };
-    let connection = two.reach(&one).await.unwrap();
-
-    mesh.trust.unreadable(true);
-    assert!(one.node.trust_changed().is_err());
-    settle().await;
-    assert!(!connection.is_closed(), "nothing said it was distrusted");
-    let refused = one.reach(&two).await.unwrap_err();
-    assert!(matches!(refused, ConnectError::CannotTell { .. }));
-    let refused = two.reach(&one).await.unwrap_err();
-    assert!(matches!(refused, ConnectError::RefusedByPeer), "{refused}");
-
-    mesh.trust.unreadable(false);
-    assert!(two.reach(&one).await.is_ok());
-}
-
 // spec: MTRU#trusted-nodes
 #[tokio::test(start_paused = true)]
 async fn a_connection_ends_when_its_node_is_no_longer_trusted() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);
     let (one, two, three) = (mesh.node(1), mesh.node(2), mesh.node(3));
-    let distrusted = two.reach(&one).await.unwrap();
+    let removed = two.reach(&one).await.unwrap();
     let kept = three.reach(&one).await.unwrap();
 
-    mesh.trust.distrust(two.id());
-    one.node.trust_changed().unwrap();
-    distrusted.closed().await;
+    one.remove(2);
+    assert_eq!(removed.closed().await, End::Refused);
     settle().await;
     assert!(!kept.is_closed());
 }
@@ -343,76 +350,6 @@ async fn only_the_node_that_was_meant_is_taken() {
     assert_eq!(three.connected().await.peer(), one.id());
 }
 
-// spec: MWIR#handshake-checks
-#[tokio::test(start_paused = true)]
-async fn a_node_of_another_mesh_is_refused() {
-    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
-    let mut one = mesh.node(1);
-    let elsewhere = {
-        let mut setup = mesh.setup(2);
-        setup.mesh = MeshId::from_bytes([6; 16]);
-        mesh.start(setup)
-    };
-    assert!(elsewhere.reach(&one).await.is_err());
-    assert!(one.reach(&elsewhere).await.is_err());
-    settle().await;
-    assert!(one.told().is_empty());
-}
-
-// spec: MCON#stealth-secrets
-// spec: MWIR#handshake-checks
-#[tokio::test(start_paused = true)]
-async fn a_node_that_has_not_joined_connects_under_an_invite_and_answers_nobody() {
-    let mesh = Mesh::new(&[HOST_SIGNER, DEVICE_MEMBER]);
-    let mut signer = mesh.node(1);
-    let device = {
-        let mut setup = mesh.setup(2);
-        setup.mesh = MeshId::from_bytes([6; 16]);
-        setup.state = Arc::default();
-        mesh.start(setup)
-    };
-    let refused = device.reach(&signer).await.unwrap_err();
-    assert!(matches!(refused, ConnectError::NoSecret));
-    mesh.network.forget();
-    let refused = signer.reach(&device).await.unwrap_err();
-    assert!(matches!(refused, ConnectError::NoAnswer), "{refused}");
-    assert_eq!(mesh.network.sent_by(address(2)), []);
-
-    let invite = StealthSecret::generate();
-    let (to, at) = (Some(signer.id()), signer.at());
-    let under_invite = || device.node.connect_under(invite.clone(), to, &at);
-    assert!(under_invite().await.is_err());
-    signer.node.accept_besides(invite.clone(), None).unwrap();
-    let connection = under_invite().await.unwrap();
-    assert_eq!(connection.opened_under(), invite.id());
-    signer.node.stop_accepting(invite.id());
-    assert!(under_invite().await.is_err());
-    assert_eq!(signer.connected().await.peer(), device.id());
-}
-
-// spec: MWIR#node-certificates
-#[tokio::test(start_paused = true)]
-async fn a_straggler_of_a_mesh_that_was_left_sees_that_mesh() {
-    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
-    let straggler = mesh.node(1);
-    let moved = {
-        let mut setup = mesh.setup(2);
-        setup.mesh = MeshId::from_bytes([6; 16]);
-        setup.state = Arc::default();
-        mesh.start(setup)
-    };
-    moved
-        .node
-        .hold_secret(0, StealthSecret::generate())
-        .unwrap();
-    assert!(straggler.reach(&moved).await.is_err());
-    moved
-        .node
-        .accept_besides(first_secret(), Some(MESH))
-        .unwrap();
-    assert!(straggler.reach(&moved).await.is_ok());
-}
-
 // spec: MIDN#several-identities
 // spec: MWIR#first-packets
 #[tokio::test(start_paused = true)]
@@ -420,7 +357,8 @@ async fn a_host_answers_as_each_of_its_identities_and_calls_as_its_primary() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);
     let mut several = {
         let mut setup = mesh.setup(1);
-        setup.seeds = vec![1, 2];
+        setup.seeds = vec![2, 1];
+        setup.state = Arc::new(MemoryState::new(admitted(&[1, 2], &mesh.nodes)));
         mesh.start(setup)
     };
     let mut other = mesh.node(3);
@@ -535,7 +473,7 @@ async fn open_with(
     tls: impl FnOnce(&Arc<Handshake>) -> rustls::ClientConfig,
 ) -> Result<noq::Connection, noq::ConnectionError> {
     let inner = &from.node.inner;
-    let terms = inner.terms(from.id(), inner.mesh, first_secret().id(), None, None);
+    let terms = inner.terms(from.id(), first_secret().id(), None);
     let connection = inner
         .transport
         .connect(
@@ -592,8 +530,9 @@ async fn a_handshake_that_lacks_something_is_broken_off() {
         // A certificate is there for anyone to copy who has connected to its
         // node, and the key isn't.
         let mut tls = handshake.client();
+        let id = one.id();
         let changing = one.node.inner.changing.lock().unwrap();
-        let theirs = changing.credentials[&(one.id(), MESH)][0].certified.clone();
+        let theirs = changing.credentials[&id][0].certified.clone();
         let own = changing.credentials.values().next().unwrap()[0].algorithm;
         drop(changing);
         tls.client_auth_cert_resolver = Arc::new(Borrowed(Arc::new(CertifiedKey::new(
@@ -717,7 +656,6 @@ async fn two_nodes_restored_together_recover() {
     let ahead = |seed: u8| {
         let statement = Statement::sign(
             &identity(seed),
-            MESH,
             Content::MeshKey(MeshKeyStatement {
                 counter: 1 << 24,
                 key: MeshKey::generate(Algorithm::EcdsaP384).public,
@@ -726,7 +664,7 @@ async fn two_nodes_restored_together_recover() {
             }),
         );
         let key = identity(seed).public().clone();
-        Signed { key, statement }.encode()
+        Signed { key, statement }
     };
     let mut first = mesh.setup(1).state.snapshot();
     first.seen.insert(id(2), ahead(2));
@@ -775,7 +713,7 @@ async fn a_claim_about_a_counter_that_is_not_signed_by_the_node_is_disregarded()
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
     let one = mesh.node(1);
     let before = one.counter();
-    let claim = |seed: u8, content| Statement::sign(&identity(seed), MESH, content);
+    let claim = |seed: u8, content| Statement::sign(&identity(seed), content);
     let mesh_key = |counter| {
         Content::MeshKey(MeshKeyStatement {
             counter,
@@ -804,12 +742,10 @@ async fn mesh_keys_are_replaced_without_anyone_asking() {
     let connection = one.reach(&two).await.unwrap();
     let counters = [one.counter(), two.counter()];
 
-    // Time passes a day at a time, so that the connection is kept open.
-    let day = Duration::from_secs(24 * 60 * 60);
     connection.close();
-    tokio::time::sleep(6 * day).await;
+    tokio::time::sleep(6 * DAY).await;
     assert_eq!(counters, [one.counter(), two.counter()]);
-    tokio::time::sleep(40 * day).await;
+    tokio::time::sleep(40 * DAY).await;
     assert!(one.counter() > counters[0]);
     assert!(two.counter() > counters[1]);
     one.reach(&two).await.unwrap();
@@ -824,11 +760,9 @@ async fn mesh_keys_are_replaced_at_each_start() {
     one.reach(&two).await.unwrap();
     let saved = one.state.snapshot();
     let key = |node: &Running| {
+        let id = node.id();
         let changing = node.node.inner.changing.lock().unwrap();
-        changing.credentials[&(node.id(), MESH)][0]
-            .certified
-            .cert
-            .clone()
+        changing.credentials[&id][0].certified.cert.clone()
     };
     let before = key(&one);
     let again = mesh.restored(1, saved);
@@ -846,13 +780,13 @@ async fn a_rotation_reaches_every_node_and_the_former_secret_is_retired() {
     let first = one.reach(&two).await.unwrap();
     let second = three.reach(&two).await.unwrap();
     settle().await;
-    assert_eq!(one.node.nodes_behind().unwrap(), [id(4)]);
+    assert_eq!(one.node.nodes_behind(), [id(4)]);
 
-    let new = one.node.rotate_secret().unwrap();
+    let new = one.node.rotate_secret(&Asker::NOBODY).unwrap();
     settle().await;
     for node in [&one, &two, &three] {
         assert_eq!(node.node.accepted_secrets(), [new, first_secret().id()]);
-        assert_eq!(node.node.nodes_behind().unwrap(), [id(4)]);
+        assert_eq!(node.node.nodes_behind(), [id(4)]);
     }
     assert!(!first.is_closed() && !second.is_closed());
 
@@ -862,7 +796,7 @@ async fn a_rotation_reaches_every_node_and_the_former_secret_is_retired() {
     let last = one.reach(&four).await.unwrap();
     assert_eq!(last.opened_under(), first_secret().id());
     settle().await;
-    assert!(one.node.nodes_behind().unwrap().is_empty());
+    assert!(one.node.nodes_behind().is_empty());
 
     // The members have a signer to tell them, and 3 is not connected to one.
     for node in [&one, &two, &four] {
@@ -891,10 +825,9 @@ async fn a_node_that_was_away_returns_by_itself() {
     let saved = two.state.snapshot();
     two.node.close().await;
 
-    let met = one.counter();
-    let new = one.node.rotate_secret().unwrap();
-    tokio::time::sleep(Duration::from_secs(200 * 24 * 60 * 60)).await;
-    assert!(one.counter() > met);
+    let new = one.node.rotate_secret(&Asker::NOBODY).unwrap();
+    tokio::time::sleep(20 * DAY).await;
+    one.node.inner.renew_mesh_keys().unwrap();
     assert_eq!(one.node.accepted_secrets(), [new, first_secret().id()]);
 
     let two = mesh.restored(2, saved);
@@ -912,14 +845,13 @@ async fn a_former_secret_is_kept_while_a_node_may_need_it() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_MEMBER, DEVICE_MEMBER]);
     let (one, two) = (mesh.node(1), mesh.node(2));
     one.reach(&two).await.unwrap();
-    one.node.rotate_secret().unwrap();
-    tokio::time::sleep(Duration::from_secs(24 * 60 * 60)).await;
+    one.node.rotate_secret(&Asker::NOBODY).unwrap();
+    tokio::time::sleep(DAY).await;
     assert_eq!(one.holds(), 2);
-    assert_eq!(one.node.nodes_behind().unwrap(), [id(3)]);
+    assert_eq!(one.node.nodes_behind(), [id(3)]);
 
-    // A lost phone is given up on by distrusting it.
-    mesh.trust.distrust(id(3));
-    one.node.trust_changed().unwrap();
+    // A lost phone is given up on by removing it.
+    one.remove(3);
     settle().await;
     assert_eq!(one.holds(), 1);
     assert_eq!(two.holds(), 1);
@@ -933,17 +865,17 @@ async fn only_a_host_signer_rotates() {
     nodes[1].reach(&nodes[0]).await.unwrap();
     nodes[2].reach(&nodes[0]).await.unwrap();
     for node in &nodes[1..] {
-        let refused = node.node.rotate_secret().unwrap_err();
+        let refused = node.node.rotate_secret(&Asker::NOBODY).unwrap_err();
         assert!(matches!(refused, NodeError::NotHostSigner));
         // One that signs a statement regardless is not heeded.
         let content = Content::Secret(SecretStatement {
             number: 1,
             secret: StealthSecret::generate(),
         });
-        let signer = &node.node.inner.identities[0];
+        let signer = &node.node.inner.changing.lock().unwrap().primary().clone();
         let signed = Signed {
             key: signer.public().clone(),
-            statement: Statement::sign(signer, MESH, content),
+            statement: Statement::sign(signer, content),
         };
         let inner = &node.node.inner;
         let mut changing = inner.changing.lock().unwrap();
@@ -960,8 +892,8 @@ async fn only_a_host_signer_rotates() {
 async fn two_rotations_on_either_side_of_a_partition_are_settled_alike() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
     let (one, two) = (mesh.node(1), mesh.node(2));
-    one.node.rotate_secret().unwrap();
-    two.node.rotate_secret().unwrap();
+    one.node.rotate_secret(&Asker::NOBODY).unwrap();
+    two.node.rotate_secret(&Asker::NOBODY).unwrap();
     assert_ne!(one.node.accepted_secrets(), two.node.accepted_secrets());
 
     let connection = one.reach(&two).await.unwrap();
@@ -995,7 +927,7 @@ async fn a_transfer_goes_on_through_a_rotation() {
     });
     for n in 0..200u8 {
         if n == 50 {
-            one.node.rotate_secret().unwrap();
+            one.node.rotate_secret(&Asker::NOBODY).unwrap();
         }
         let received = other_end.quic().read_datagram().await.unwrap();
         assert_eq!(received[..], [n; 1000]);
@@ -1014,42 +946,29 @@ async fn addresses_reach_nodes_that_are_not_connected() {
     one.reach(&two).await.unwrap();
     three.reach(&two).await.unwrap();
     settle().await;
-    assert_eq!(three.node.announced_addresses(one.id()), [address(1)]);
+    assert_eq!(
+        three.node.announced(one.id()).unwrap().addresses,
+        [address(1)]
+    );
 
     let public: SocketAddr = "203.0.113.9:6374".parse().unwrap();
-    one.node.set_addresses(vec![public]).unwrap();
+    one.node
+        .announce(Announces {
+            addresses: vec![public],
+            ..Announces::default()
+        })
+        .unwrap();
     settle().await;
-    assert_eq!(three.node.announced_addresses(one.id()), [public]);
+    assert_eq!(three.node.announced(one.id()).unwrap().addresses, [public]);
 
     // A node started again has a higher counter to announce with.
     let again = mesh.restored(1, one.state.snapshot());
     again.reach(&two).await.unwrap();
     settle().await;
-    assert_eq!(three.node.announced_addresses(one.id()), [address(1)]);
-}
-
-// spec: MWIR#announcements
-#[test]
-fn an_address_that_means_nothing_elsewhere_is_not_announced() {
-    let addresses = |text: &[&str]| text.iter().map(|text| text.parse().unwrap()).collect();
-    let kept: Vec<SocketAddr> = addresses(&[
-        "192.168.1.4:6374",
-        "[fd00::1]:6374",
-        "[2001:db8::1]:6374",
-        "[fd6d:6573:6900::1]:6374",
-    ]);
-    let left_out: Vec<SocketAddr> = addresses(&[
-        "127.0.0.1:6374",
-        "[::1]:6374",
-        "169.254.3.4:6374",
-        "[fe80::1]:6374",
-        "[fd6d:6573:68ab::1]:6374",
-        "0.0.0.0:6374",
-        "[::]:6374",
-        "[::ffff:127.0.0.1]:6374",
-        "[::ffff:192.168.1.4]:6374",
-    ]);
-    assert_eq!(announceable([kept.clone(), left_out].concat()), kept);
+    assert_eq!(
+        three.node.announced(one.id()).unwrap().addresses,
+        [address(1)]
+    );
 }
 
 /// Open a statement stream beside the ones the node opens itself.
@@ -1064,7 +983,6 @@ async fn send_stream(connection: &Connection, parts: &[Vec<u8>]) -> noq::SendStr
 fn signed_secret(seed: u8, number: u64) -> Statement {
     Statement::sign(
         &identity(seed),
-        MESH,
         Content::Secret(SecretStatement {
             number,
             secret: StealthSecret::generate(),
@@ -1089,19 +1007,10 @@ async fn one_bad_statement_does_not_stop_the_rest() {
         out.writer_mut().extend_from_slice(&altered);
         Ok(())
     });
-    let elsewhere = Statement::sign(
-        &identity(2),
-        MeshId::from_bytes([6; 16]),
-        Content::Secret(SecretStatement {
-            number: 9,
-            secret: StealthSecret::generate(),
-        }),
-    );
     let unknown = sign_body(
         &identity(2),
         &cbor::encode(|out| {
-            out.map(3)?.u8(1)?.u8(200)?;
-            out.u8(2)?.bytes(MESH.as_bytes())?;
+            out.map(2)?.u8(1)?.u8(200)?;
             out.u8(3)?.bytes(id(2).as_bytes())?;
             Ok(())
         }),
@@ -1120,7 +1029,6 @@ async fn one_bad_statement_does_not_stop_the_rest() {
             unknown,
             altered,
             not_a_statement,
-            encode_passed(None, &elsewhere),
             encode_passed(None, &good),
         ],
     )
@@ -1198,7 +1106,13 @@ async fn a_list_of_retired_secrets_counts_only_from_a_signer_to_a_member() {
         let mut current = StealthSecret::generate();
         for number in 1..=2 {
             current = StealthSecret::generate();
-            to.node.hold_secret(number, current.clone()).unwrap();
+            let held = HeldSecret {
+                number,
+                secret: current.clone(),
+                signed: None,
+            };
+            let mut changing = to.node.inner.changing.lock().unwrap();
+            changing.book.hold_secret(held, None, None).unwrap();
         }
         assert_eq!(to.holds(), 3);
         let unknown = StealthSecret::generate().id();
@@ -1213,18 +1127,17 @@ async fn a_list_of_retired_secrets_counts_only_from_a_signer_to_a_member() {
 // spec: MCON#hiding
 // spec: MWIR#packets
 #[tokio::test(start_paused = true)]
-async fn nothing_outside_encryption_names_a_node_or_mesh() {
+async fn nothing_outside_encryption_names_a_node() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
     let (one, two) = (mesh.node(1), mesh.node(2));
     one.reach(&two).await.unwrap().close();
     two.reach(&one).await.unwrap();
-    one.node.rotate_secret().unwrap();
+    one.node.rotate_secret(&Asker::NOBODY).unwrap();
     settle().await;
 
     let names: Vec<Vec<u8>> = vec![
         id(1).as_bytes().to_vec(),
         id(2).as_bytes().to_vec(),
-        MESH.as_bytes().to_vec(),
         first_secret().as_bytes().to_vec(),
         first_secret().id().as_bytes().to_vec(),
         b"bes.grove".to_vec(),
@@ -1274,23 +1187,21 @@ async fn a_node_stops_when_it_is_dropped() {
 // spec: MCON#rotation
 #[tokio::test]
 async fn two_nodes_connect_over_udp() {
-    let trust = Arc::new(Roster::default());
     let start = |seed| {
-        trust.trust(id(seed), HOST_SIGNER);
         let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        let (node, events) = Node::start_on(
+        let nodes = [(1, HOST_SIGNER), (2, HOST_SIGNER)];
+        Node::start_on(
             socket,
             Config {
-                mesh: MESH,
                 identities: vec![identity(seed)],
-                addresses: Vec::new(),
-                state: Arc::new(MemoryState::default()),
-                trust: trust.clone(),
+                announces: Announces::default(),
+                state: Arc::new(MemoryState::new(admitted(&[seed], &nodes))),
+                resolver: Arc::new(SystemResolver),
+                networks: vec![],
+                finds_hosts: false,
             },
         )
-        .unwrap();
-        node.hold_secret(0, first_secret()).unwrap();
-        (node, events)
+        .unwrap()
     };
     let ((one, _), (two, _)) = (start(1), start(2));
     let connection = two
@@ -1299,7 +1210,7 @@ async fn two_nodes_connect_over_udp() {
         .unwrap();
     assert_eq!(connection.peer(), id(1));
 
-    let secret = one.rotate_secret().unwrap();
+    let secret = one.rotate_secret(&Asker::NOBODY).unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
         while [&one, &two].map(Node::accepted_secrets) != [[secret], [secret]] {
             tokio::time::sleep(Duration::from_millis(10)).await;

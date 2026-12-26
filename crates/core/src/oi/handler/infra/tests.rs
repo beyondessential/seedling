@@ -5,7 +5,7 @@ use seedling_protocol::{
 use serde_json::{Value, json};
 
 use super::*;
-use crate::oi::test_support::TestOi;
+use crate::{oi::test_support::TestOi, runtime::mesh::MeshProcess};
 
 fn read(oi: &TestOi) -> InfraStatus {
     serde_json::from_value(oi.block_on(status(&oi.state)).unwrap()).unwrap()
@@ -57,7 +57,7 @@ fn a_running_proxy_is_given_with_what_it_runs() {
     };
     assert_eq!(instance.name.as_deref(), Some(CADDY_GREEN));
     assert_eq!(instance.serving, Some(true));
-    assert_eq!(instance.version, Some(proxy.version));
+    assert_eq!(instance.version, proxy.version);
     assert_eq!(instance.image, proxy.image);
     assert!(instance.started_at.is_some());
 }
@@ -81,7 +81,7 @@ fn an_upgrading_proxy_has_both_instances_and_one_serving() {
     assert_eq!(of(CADDY_BLUE).version.as_deref(), Some("2.10.0"));
     assert_eq!(of(CADDY_BLUE).image.as_deref(), Some(old));
     assert_eq!(of(CADDY_GREEN).serving, Some(false));
-    assert_eq!(of(CADDY_GREEN).version, Some(proxy.version));
+    assert_eq!(of(CADDY_GREEN).version, proxy.version);
 }
 
 // spec: STS#infrastructure-status
@@ -164,7 +164,7 @@ fn the_daemon_is_given_as_this_build() {
     let oi = TestOi::new();
     let daemon = read(&oi).daemon;
     assert_eq!(daemon.state, Some(ComponentState::Running));
-    assert_eq!(daemon.version, SEEDLING_VERSION);
+    assert_eq!(daemon.version.as_deref(), Some(SEEDLING_VERSION));
     assert_eq!(daemon.image, None);
     let instances = daemon.instances.unwrap();
     assert_eq!(instances.len(), 1);
@@ -233,4 +233,55 @@ fn a_version_is_read_only_from_an_image_that_says_one() {
     ] {
         assert_eq!(PROXY.version_in(&image).as_deref(), version, "{image}");
     }
+}
+
+// spec: STS#infrastructure-status
+// spec: MPRC#versions
+#[test]
+fn the_mesh_process_is_given_as_it_runs_and_as_it_is_installed() {
+    let oi = TestOi::new();
+    let stopped = read(&oi).mesh;
+    assert_eq!(stopped.state, Some(ComponentState::Stopped));
+    assert_eq!(stopped.instances, Some(vec![]));
+
+    let oi = TestOi::with_mesh();
+    oi.mesh_process.change(|so| so.installed.0 = "9.9.9".into());
+    let mesh = read(&oi).mesh;
+    assert_eq!(mesh.state, Some(ComponentState::Running));
+    assert_eq!(mesh.version.as_deref(), Some("9.9.9"));
+    let [instance] = &mesh.instances.unwrap()[..] else {
+        panic!("one instance runs");
+    };
+    let running = oi.state.mesh.running().unwrap();
+    assert_eq!(instance.version.as_ref(), Some(&running.version));
+    assert_eq!(instance.started_at, Some(running.started_at));
+}
+
+// spec: MESH#mesh-process-lifetime
+#[test]
+fn a_library_replaced_beneath_the_mesh_process_is_named() {
+    let oi = TestOi::with_mesh();
+    let replaced = || {
+        let instances = read(&oi).mesh.instances.unwrap();
+        instances[0].replaced_libraries.clone()
+    };
+    assert_eq!(replaced(), Some(vec![]));
+    for said in [Some(vec!["libc.so.6".to_owned()]), None] {
+        oi.mesh_process.change(|so| {
+            so.running.as_mut().unwrap().replaced_libraries = said.clone();
+        });
+        assert_eq!(replaced(), said);
+    }
+}
+
+// spec: STS#infrastructure-status
+#[test]
+fn a_mesh_process_that_runs_and_cannot_be_reached_is_not_stopped() {
+    let oi = TestOi::new();
+    oi.block_on(oi.mesh_process.start()).unwrap();
+    let mesh = read(&oi).mesh;
+    assert_eq!(mesh.state, Some(ComponentState::Running));
+    let instances = mesh.instances.unwrap();
+    assert_eq!(instances.len(), 1);
+    assert_eq!((&instances[0].version, instances[0].serving), (&None, None));
 }

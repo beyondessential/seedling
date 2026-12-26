@@ -1,0 +1,123 @@
+use super::*;
+use crate::address::MeshName;
+
+fn seen(running: &Running, seed: u8) -> Peer {
+    let peers = running.node.peers();
+    peers
+        .into_iter()
+        .find(|peer| peer.node == id(seed))
+        .unwrap()
+}
+
+// spec: MSHM#listing-nodes
+#[tokio::test(start_paused = true)]
+async fn a_peer_shows_how_it_is_reached_and_who_let_it_in() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, DEVICE_MEMBER]);
+    let (one, two) = (mesh.node(1), mesh.node(2));
+
+    let before = seen(&two, 1);
+    assert_eq!(before.route, Route::None);
+    assert_eq!(before.last_connected, None);
+    assert_eq!(before.last_heard, None);
+    assert_eq!(before.admitted_by, id(2));
+
+    let connection = two.reach(&one).await.unwrap();
+    settle().await;
+    let open = seen(&two, 1);
+    assert_eq!(open.route, Route::Direct);
+    assert!(open.last_heard.is_some());
+
+    connection.close();
+    settle().await;
+    let idle = seen(&two, 1);
+    assert_eq!(idle.route, Route::Idle);
+    assert!(idle.last_connected.is_some());
+
+    let let_in = seen(&two, 3);
+    assert_eq!(let_in.admitted_by, id(1));
+    assert!(!let_in.admitted_by_revoked);
+    assert!(two.node.peers().iter().all(|peer| peer.node != id(2)));
+}
+
+// spec: MTRU#revoking-a-signer
+#[tokio::test(start_paused = true)]
+async fn a_peer_let_in_by_a_revoked_signer_is_marked() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);
+    let mut saved = admitted(&[1], &mesh.nodes);
+    saved.apply(&Change::Statement(admission(2, 4, HOST_SIGNER)));
+    let one = mesh.restored(1, saved);
+    assert_eq!(seen(&one, 4).admitted_by, id(2));
+    assert!(!seen(&one, 4).admitted_by_revoked);
+
+    let choices = Choices {
+        reason: Some(Reason::Revoked),
+        keep: [id(4)].into(),
+        ..Choices::default()
+    };
+    let removed = one.node.remove(id(2), &choices, &Asker::NOBODY, |_| true);
+    removed.unwrap();
+    let marked = seen(&one, 4);
+    assert_eq!(marked.admitted_by, id(1));
+    assert!(marked.admitted_by_revoked);
+    assert!(!seen(&one, 3).admitted_by_revoked);
+}
+
+// spec: MSHM#listing-removals
+#[tokio::test(start_paused = true)]
+async fn a_removal_shows_its_state_and_who_made_it() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);
+    let (one, two, three) = (mesh.node(1), mesh.node(2), mesh.node(3));
+    two.reach(&one).await.unwrap();
+    three.reach(&one).await.unwrap();
+    settle().await;
+
+    one.remove(3);
+    settle().await;
+    let only = |running: &Running| {
+        let mut removals = running.node.removals();
+        assert_eq!(removals.len(), 1);
+        removals.remove(0)
+    };
+    let expected = HeldRemoval {
+        node: id(3),
+        state: RemovalState::Removed,
+        signers: vec![id(1)],
+        reason: Some(Reason::Revoked),
+        choices: Choices::default(),
+    };
+    assert_eq!(only(&one), expected);
+    let pending = only(&two);
+    assert_eq!(pending.state, RemovalState::Pending);
+    assert_eq!(pending.choices.reason, Some(Reason::Revoked));
+    // It is told why only once it asks to be let back in.
+    // spec: MWIR#untrusted-nodes
+    let connection = three.reach(&one).await.unwrap();
+    assert_eq!(connection.closed().await, End::Refused);
+    assert_eq!(only(&three).state, RemovalState::Own);
+}
+
+// spec: MSHM#shared-forms
+#[tokio::test(start_paused = true)]
+async fn a_node_is_found_by_its_name_and_described() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_MEMBER]);
+    let (one, two) = (mesh.node(1), mesh.node(2));
+    assert_eq!(one.node.about(id(2)).description, None);
+    two.node
+        .announce(Announces {
+            description: Some("Kiribati central".parse().unwrap()),
+            ..Announces::default()
+        })
+        .unwrap();
+    two.reach(&one).await.unwrap();
+    settle().await;
+
+    assert_eq!(one.node.named(MeshName::of(id(2))), [id(2)]);
+    assert_eq!(one.node.named(MeshName::of(id(9))), []);
+    for running in [&one, &two] {
+        let about = running.node.about(id(2));
+        assert_eq!(about.description.unwrap().as_str(), "Kiribati central");
+        assert_eq!(about.node_type, Some(HOST_MEMBER));
+        assert!(!about.dormant);
+    }
+    assert_eq!(one.node.about(id(9)), About::default());
+}

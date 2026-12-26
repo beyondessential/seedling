@@ -9,7 +9,7 @@
 //! side effects are faked.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     path::PathBuf,
     sync::{
@@ -834,6 +834,7 @@ pub struct StubProcessManager {
 struct UnitState_ {
     units: BTreeMap<String, UnitRecord>,
     persistent_units: BTreeMap<String, String>,
+    enabled_units: BTreeSet<String>,
     /// The standings provided for so far, by app. Overwritten on each sync,
     /// so the map always holds the standings last applied.
     groups: BTreeMap<AppName, AppStandings>,
@@ -1067,15 +1068,18 @@ impl ProcessManager for StubProcessManager {
         &'a self,
         name: &'a str,
         content: &'a str,
-    ) -> BoxFuture<'a, Result<(), BoxError>> {
+    ) -> BoxFuture<'a, Result<bool, BoxError>> {
         async move {
-            self.state
-                .lock()
-                .persistent_units
-                .insert(name.to_owned(), content.to_owned());
-            Ok(())
+            let mut state = self.state.lock();
+            let units = &mut state.persistent_units;
+            let former = units.insert(name.to_owned(), content.to_owned());
+            Ok(former.as_deref() != Some(content))
         }
         .boxed()
+    }
+
+    fn enable_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, BoxError>> {
+        async move { Ok(self.state.lock().enabled_units.insert(name.to_owned())) }.boxed()
     }
 
     fn remove_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
@@ -1105,6 +1109,10 @@ impl ProcessManager for StubProcessManager {
             Ok(())
         }
         .boxed()
+    }
+
+    fn restart_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
+        self.start_unit(name)
     }
 }
 

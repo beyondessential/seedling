@@ -1,0 +1,242 @@
+use clap::Parser;
+use seedling_protocol::mesh::{NodeSummary, RemovalState};
+
+use super::*;
+
+#[derive(Parser)]
+struct TestCli {
+    #[command(subcommand)]
+    command: MeshCommand,
+}
+
+fn parses(args: &str) -> bool {
+    TestCli::try_parse_from(["t"].into_iter().chain(args.split_whitespace())).is_ok()
+}
+
+fn node(id: &str, description: Option<&str>) -> NodeSummary {
+    NodeSummary {
+        node_id: id.into(),
+        mesh_name: format!("{id}.mesh.internal"),
+        description: description.map(str::to_owned),
+        node_type: Some(NodeType::HostSigner),
+        dormant: false,
+    }
+}
+
+fn written(show: impl FnOnce(&mut Vec<u8>) -> io::Result<()>) -> String {
+    let mut out = Vec::new();
+    show(&mut out).unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+// spec: CLI#mesh
+#[test]
+fn a_removal_is_made_only_with_the_review_it_was_agreed_from() {
+    assert!(parses("remove n --revoked --keep a --keep b --undo c"));
+    assert!(parses("remove n --retired --keep-all --undo-all"));
+    assert!(parses("remove n --yes --review r"));
+    assert!(!parses("remove n --yes"));
+    assert!(!parses("remove n --retired --revoked"));
+    assert!(!parses("remove n --revoked --keep a --keep-all"));
+}
+
+#[test]
+fn a_description_is_given_or_taken_away() {
+    assert!(parses("describe Clinic"));
+    assert!(parses("describe --clear"));
+    assert!(!parses("describe"));
+    assert!(!parses("describe Clinic --clear"));
+}
+
+// spec: CLI#mesh
+#[test]
+fn a_ticket_goes_alone_to_standard_output() {
+    let issued: IssuedInvite = serde_json::from_value(json!({
+        "invite_id": "i", "node_type": "host_member", "held_for": null,
+        "issued_at": "2026-12-26T00:00:00Z", "expires_at": "2026-12-27T00:00:00Z",
+        "ticket": "seedling-ticket-1.abc",
+    }))
+    .unwrap();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    show::ticket(&issued, &mut out, &mut err).unwrap();
+    assert_eq!(out, b"seedling-ticket-1.abc\n");
+    let err = String::from_utf8(err).unwrap();
+    assert!(err.contains("2026-12-27T00:00:00Z") && err.contains("host member"));
+    assert!(!err.contains("abc"));
+}
+
+fn entry(route: &str, change: Value) -> Node {
+    let mut entry = json!({
+        "node_id": "n", "mesh_name": "n.mesh.internal", "description": "Clinic",
+        "node_type": "host_signer", "dormant": false, "mesh_address": "fd6d:6573:6800::1",
+        "route": route, "last_connected_at": "2026-12-25T10:00:00Z",
+        "last_heard_at": "2026-12-26T00:00:00Z",
+        "admitted_by": node("c", Some("Central")), "admitted_by_revoked": false,
+        "addresses": ["clinic.example"],
+    });
+    let changes = change.as_object().unwrap().clone();
+    entry.as_object_mut().unwrap().extend(changes);
+    serde_json::from_value(entry).unwrap()
+}
+
+// spec: CLI#mesh
+#[test]
+fn a_node_that_is_idle_is_not_shown_as_out_of_reach() {
+    let shown = |node| written(|out| show::nodes(&[node], out));
+    assert_eq!(
+        shown(entry("idle", json!({}))),
+        "\
+Clinic (n.mesh.internal)  host signer  idle, last connected 2026-12-25T10:00:00Z
+    last heard from 2026-12-26T00:00:00Z
+    let in by Central (c.mesh.internal)
+    fd6d:6573:6800::1  n
+    also tried at clinic.example
+"
+    );
+    let gone = shown(entry(
+        "none",
+        json!({"dormant": true, "admitted_by_revoked": true, "last_connected_at": null}),
+    ));
+    for said in ["unreachable, never connected", "30 days", "lost or stolen"] {
+        assert!(gone.contains(said), "{gone}");
+    }
+}
+
+// spec: CLI#mesh
+#[test]
+fn a_removal_awaiting_an_operator_comes_with_the_command_that_confirms_it() {
+    let removal = |state| Removal {
+        node: node("old", None),
+        state,
+        signers: vec![node("c", Some("Central"))],
+        reason: Some(Reason::Revoked),
+        keep: vec!["a".into(), "b".into()],
+        undo: vec!["d".into()],
+    };
+    let shown = written(|out| show::removals(&[removal(RemovalState::Pending)], out));
+    assert_eq!(
+        shown,
+        "\
+Central (c.mesh.internal) has removed old.mesh.internal, as lost or stolen.
+    host signer  old
+    This server still trusts it, until you remove it here too.
+    To keep it, run: seedling-ctl mesh removals dismiss old
+    To remove it here too, run: seedling-ctl mesh remove old --revoked --keep a --keep b --undo d
+"
+    );
+    let shown = written(|out| show::removals(&[removal(RemovalState::Removed)], out));
+    assert!(!shown.contains("run:"), "{shown}");
+}
+
+// spec: CLI#mesh
+#[test]
+fn a_review_shows_what_becomes_of_everything_in_it() {
+    let review: Review = serde_json::from_value({
+        let of = |id: &str, more: Value| {
+            let mut of = serde_json::to_value(node(id, None)).unwrap();
+            let more = more.as_object().unwrap().clone();
+            of.as_object_mut().unwrap().extend(more);
+            of
+        };
+        let signer = node("s", Some("Stolen"));
+        json!({
+            "review": "r", "node": signer,
+            "admitted": [
+                of("a", json!({"admitted_by": signer, "kept": true})),
+                of("b", json!({"admitted_by": node("a", None), "kept": false})),
+            ],
+            "removed": [
+                of("c", json!({"removed_by": signer, "undone": true, "trusted_after": true})),
+                of("d", json!({"removed_by": signer, "undone": true, "trusted_after": false})),
+                of("e", json!({"removed_by": signer, "undone": false, "trusted_after": false})),
+            ],
+        })
+    })
+    .unwrap();
+    assert_eq!(
+        written(|out| {
+            let by = Some(NodeType::HostSigner);
+            show::review(&review, by, Some(Reason::Revoked), out)
+        }),
+        "\
+This server cuts off Stolen (s.mesh.internal) at once. \
+Each other server does once its own operator confirms. It needs a new invite to come back.
+Lost or stolen: choose which of the nodes it let in stay, with --keep or --keep-all.
+Nodes it let in:
+    stays: a.mesh.internal  host signer  a
+    removed: b.mesh.internal  host signer, let in by a.mesh.internal  b
+Devices it removed, to undo with --undo or --undo-all:
+    comes back: c.mesh.internal  host signer  c
+    stays removed, by another node as well: d.mesh.internal  host signer  d
+    stays removed: e.mesh.internal  host signer  e
+"
+    );
+}
+
+// spec: UI#mesh
+#[test]
+fn what_a_removal_does_depends_on_who_removes_what() {
+    let shown = |of: NodeType, by| {
+        let review = Review {
+            review: "r".into(),
+            node: NodeSummary {
+                node_type: Some(of),
+                ..node("n", None)
+            },
+            admitted: vec![],
+            removed: vec![],
+        };
+        written(|out| show::review(&review, Some(by), None, out))
+    };
+    let device = shown(NodeType::DeviceMember, NodeType::HostSigner);
+    assert!(device.contains("from the whole mesh"), "{device}");
+    let host = shown(NodeType::HostMember, NodeType::HostSigner);
+    assert!(host.contains("its own operator confirms"), "{host}");
+    let alone = shown(NodeType::HostSigner, NodeType::HostMember);
+    assert!(alone.contains("no other node does"), "{alone}");
+}
+
+// spec: CLI#mesh
+#[test]
+fn hosts_to_agree_to_are_listed_with_how_to_agree() {
+    let joined = JoinResult {
+        outcome: JoinOutcome::Unconfirmed,
+        node: node("c", Some("Central")),
+        hosts: vec![node("c", Some("Central")), node("far", None)],
+        devices: 3,
+        removed: vec![],
+    };
+    let shown = written(|out| show::joined(&joined, out));
+    // A server coming back to its own mesh is asked too, so nothing is said of
+    // two meshes becoming one.
+    assert!(!shown.contains("one mesh"), "{shown}");
+    for said in ["would come to trust", "far.mesh.internal", "other mesh: 3"] {
+        assert!(shown.contains(said), "{shown}");
+    }
+    let how = show::how_to_confirm(&joined);
+    assert!(how.contains("Nothing has changed"));
+    assert!(how.contains("mesh join <ticket> --confirm c --confirm far"));
+}
+
+// spec: CLI#mesh
+#[test]
+fn leaving_says_who_heard() {
+    let told = |told| {
+        let left = LeaveResult { told };
+        written(|out| show::told(&left, "this server has left", out))
+    };
+    assert!(told(Some(vec![node("c", None)])).contains("c.mesh.internal"));
+    assert!(told(Some(vec![])).contains("unreachable"));
+    assert!(told(None).contains("another machine"));
+}
+
+#[test]
+fn what_a_node_says_of_itself_cannot_drive_the_terminal() {
+    let shown = written(|out| {
+        show::nodes(
+            &[entry("direct", json!({"description": "a\u{1b}[2J\nb"}))],
+            out,
+        )
+    });
+    assert!(shown.starts_with("a\\u{1b}[2J\\nb ("), "{shown}");
+}

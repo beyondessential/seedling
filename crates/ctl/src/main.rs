@@ -20,8 +20,10 @@ mod forward;
 mod host;
 mod infra;
 mod ingresses;
+mod input;
 mod known_hosts;
 mod logs;
+mod mesh;
 mod metrics;
 mod op;
 mod postgres;
@@ -104,7 +106,13 @@ enum Command {
         #[command(subcommand)]
         command: op::DnsCommand,
     },
-    /// The proxy, resolver, NAT64 translator, daemon and web interface
+    /// The mesh this host is in: its nodes, invites and removals, and joining
+    /// and leaving it
+    Mesh {
+        #[command(subcommand)]
+        command: mesh::MeshCommand,
+    },
+    /// The proxy, resolver, NAT64 translator, daemon, web interface and mesh
     Infra {
         #[command(subcommand)]
         command: infra::InfraCommand,
@@ -449,6 +457,7 @@ async fn main() {
         Command::Proxy { command } => op::dispatch_proxy(&client, command).await,
         Command::Dns { command } => op::dispatch_dns(&client, command).await,
         Command::Infra { command } => exit_on_error(infra::dispatch(&client, command).await),
+        Command::Mesh { command } => exit_on_error(mesh::dispatch(&client, command).await),
         Command::Shells { command } => op::dispatch_shells(&client, command).await,
         Command::Forwards { command } => op::dispatch_forwards(&client, command).await,
         Command::Registries { command } => op::dispatch_registries(&client, command).await,
@@ -515,6 +524,12 @@ pub(crate) async fn request<T: serde::de::DeserializeOwned>(
         .await
         .map_err(|e| e.to_string())?;
     serde_json::from_value(value).map_err(|e| format!("unreadable answer from the server: {e}"))
+}
+
+/// Say why nothing was done, and exit as having failed.
+fn refuse(notice: &str) -> ! {
+    eprintln!("{notice}");
+    std::process::exit(1);
 }
 
 fn exit_on_error(result: Result<(), String>) {

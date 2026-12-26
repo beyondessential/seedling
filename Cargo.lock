@@ -2579,7 +2579,9 @@ name = "grove"
 version = "0.26.1"
 dependencies = [
  "aws-lc-rs",
+ "base64 0.23.1",
  "bytes",
+ "futures-util",
  "hex",
  "minicbor",
  "noq",
@@ -5819,6 +5821,34 @@ dependencies = [
  "tracing",
  "tss-esapi",
  "zbus",
+]
+
+[[package]]
+name = "seedling-mesh"
+version = "0.26.1"
+dependencies = [
+ "clap",
+ "grove",
+ "ipnet",
+ "jiff 1.1.1",
+ "lloggs",
+ "noq",
+ "rand 0.10.4",
+ "rusqlite",
+ "secrecy",
+ "seedling-core",
+ "seedling-licences",
+ "seedling-linux",
+ "seedling-protocol",
+ "serde",
+ "serde_json",
+ "sha2",
+ "snafu",
+ "socket2",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "zeroize",
 ]
 
 [[package]]

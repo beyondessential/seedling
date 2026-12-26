@@ -72,6 +72,7 @@ impl Row {
         let event_id = next.event_id - 1;
         let mut event = serde_json::to_value(PublishedEvent {
             event_id,
+            recorded: false,
             event: OiEvent::events_dropped(skipped),
         })
         .expect("EventsDropped serialises");
@@ -153,8 +154,25 @@ struct Recorder {
     fault_may_be_active: bool,
 }
 
-/// An event to record, or why it cannot be.
-type Entry = (u64, Result<Value, String>);
+/// An event to record.
+struct Entry {
+    event_id: u64,
+    /// Whether it's in the event history already.
+    recorded: bool,
+    /// The event, or why it cannot be recorded.
+    event: Result<Value, String>,
+}
+
+/// Put one event in the event history, for whoever has to have it there before
+/// it's published.
+// spec: HIST#published-events
+pub fn insert(db: &Db, event: &PublishedEvent) -> Result<(), String> {
+    let row = Row {
+        event_id: event.event_id,
+        event: serde_json::to_value(event).map_err(|e| e.to_string())?,
+    };
+    row.insert(db)
+}
 
 impl Recorder {
     fn fault_key() -> faults::FaultKey {
@@ -194,14 +212,21 @@ impl Recorder {
         let mut missed = before;
         let mut why = None;
         let mut rows = Vec::with_capacity(entries.len());
-        for (event_id, entry) in entries {
-            match entry {
+        for Entry {
+            event_id,
+            recorded,
+            event,
+        } in entries
+        {
+            match event {
                 Ok(event) => {
                     let row = Row { event_id, event };
                     if missed != Missed::None {
                         rows.push(Row::gap(&row, missed.known()));
                     }
-                    rows.push(row);
+                    if !recorded {
+                        rows.push(row);
+                    }
                     missed = Missed::None;
                 }
                 Err(e) => {
@@ -300,12 +325,17 @@ pub fn spawn_recorder(
                 }
                 Err(RecvError::Closed) => break,
             };
+            let mut entry = |published: &PublishedEvent| Entry {
+                event_id: published.event_id,
+                recorded: published.recorded,
+                event: entry(published),
+            };
             // Whatever else has arrived goes in the same transaction.
-            let mut entries = vec![(first.event_id, entry(&first))];
+            let mut entries = vec![entry(&first)];
             let mut dropped = None;
             while entries.len() < RECORD_BATCH {
                 match rx.try_recv_published() {
-                    Ok(event) => entries.push((event.event_id, entry(&event))),
+                    Ok(event) => entries.push(entry(&event)),
                     Err(TryRecvError::Lagged(n)) => {
                         dropped = Some(n);
                         break;

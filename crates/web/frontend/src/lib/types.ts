@@ -555,7 +555,7 @@ export interface EventFilters {
   actors: { kind: string; id: string; display: string | null }[];
 }
 
-export type InfraComponentKey = "proxy" | "resolver" | "nat64" | "daemon" | "web";
+export type InfraComponentKey = "proxy" | "resolver" | "nat64" | "daemon" | "web" | "mesh";
 
 export interface InfraInstance {
   name: string | null;
@@ -563,19 +563,121 @@ export interface InfraInstance {
   version: string | null;
   image: string | null;
   started_at: string | null;
+  /** The libraries the mesh process uses that were updated since it started.
+   *  `null` where that's unknown, and for every other component. */
+  replaced_libraries: string[] | null;
 }
 
 /** A `null` member is one the daemon could not determine. */
 export interface InfraComponent {
   state: "running" | "upgrading" | "stopped" | "inactive" | "disconnected" | null;
   software: string;
-  version: string;
+  version: string | null;
   image: string | null;
   instances: InfraInstance[] | null;
 }
 
 /** `/infra/status`. */
 export type InfraStatus = Record<InfraComponentKey, InfraComponent>;
+
+export type MeshNodeType = "host_signer" | "host_member" | "device_signer" | "device_member";
+
+/** A node of the mesh, as every mesh method names one. */
+export interface MeshNodeSummary {
+  node_id: string;
+  mesh_name: string;
+  description: string | null;
+  node_type: MeshNodeType | null;
+  dormant: boolean;
+}
+
+export interface MeshIdentity {
+  node_id: string;
+  mesh_name: string;
+  mesh_address: string;
+  node_type: MeshNodeType | null;
+  primary: boolean;
+}
+
+/** `/mesh/status`. Everything but the first three is `null` unless the state
+ *  is `running`. */
+export interface MeshStatus {
+  state: "running" | "unreadable" | "unavailable";
+  problem: string | null;
+  description: string | null;
+  alone: boolean | null;
+  node_type: MeshNodeType | null;
+  identities: MeshIdentity[] | null;
+  addresses: { address: string; learned: boolean; seen_at: string | null }[] | null;
+  names: string[] | null;
+  secret_behind: MeshNodeSummary[] | null;
+  canopy_nodes: MeshNodeSummary[] | null;
+  former_secrets: number | null;
+  secret_changed_at: string | null;
+}
+
+/** An entry of `/mesh/nodes/list`. */
+export interface MeshNode extends MeshNodeSummary {
+  mesh_address: string;
+  route: "direct" | "idle" | "none";
+  last_connected_at: string | null;
+  last_heard_at: string | null;
+  admitted_by: MeshNodeSummary;
+  admitted_by_revoked: boolean;
+  addresses: string[];
+}
+
+export interface MeshInvite {
+  invite_id: string;
+  node_type: MeshNodeType;
+  issued_at: string;
+  expires_at: string;
+  held_for: MeshNodeSummary | null;
+}
+
+/** `/mesh/invites/issue`, the only answer that carries the ticket. */
+export interface MeshIssuedInvite extends MeshInvite {
+  ticket: string;
+}
+
+/** `/mesh/join`. */
+export interface MeshJoinResult {
+  outcome: "joined" | "renewed" | "unconfirmed";
+  node: MeshNodeSummary;
+  hosts: MeshNodeSummary[];
+  devices: number;
+  removed: MeshNodeSummary[];
+}
+
+export type MeshRemovalReason = "retired" | "revoked";
+
+/** An entry of `/mesh/removals/list`. */
+export interface MeshRemoval {
+  node: MeshNodeSummary;
+  state: "pending" | "dismissed" | "removed" | "own";
+  signers: MeshNodeSummary[];
+  reason: MeshRemovalReason | null;
+  keep: string[];
+  undo: string[];
+}
+
+/** `/mesh/removals/review`. */
+export interface MeshReview {
+  review: string;
+  node: MeshNodeSummary;
+  admitted: (MeshNodeSummary & { admitted_by: MeshNodeSummary; kept: boolean })[];
+  removed: (MeshNodeSummary & {
+    removed_by: MeshNodeSummary;
+    undone: boolean;
+    trusted_after: boolean;
+  })[];
+}
+
+/** `/mesh/leave` and `/mesh/identities/give-up`: the peers that were told, or
+ *  `null` where none is to be. */
+export interface MeshLeaveResult {
+  told: MeshNodeSummary[] | null;
+}
 
 export interface Actor {
   kind?: string;
