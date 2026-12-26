@@ -670,12 +670,9 @@ pub struct Reconciler {
     last_renewal_ratios: std::collections::BTreeMap<String, f64>,
     /// The listeners the proxy and the rules last took. `None` until the
     /// configuration last given to the proxy has been read back.
-    // spec: PRX#http-service-serving
-    // spec: INFRA#service-translation
     listener_ledger: Option<listeners::Ledger>,
     /// The proxy's address when it was last up, which the routes of HTTP
     /// services keep while it is not.
-    // spec: INFRA#service-translation
     last_proxy_v6: Option<Ipv6Addr>,
     /// Counter of consecutive resolver inline-health-check failures, owned
     /// by the reconciler so [`resolver::ensure_resolver_running`] can
@@ -2105,6 +2102,9 @@ impl Reconciler {
             }
         };
 
+        // spec: INFRA#service-translation
+        // Where an HTTP service's traffic goes, which the routes hold until
+        // the proxy is up again.
         if let Some(addrs) = &caddy_addrs {
             self.last_proxy_v6 = Some(addrs.v6);
         }

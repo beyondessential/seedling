@@ -37,7 +37,6 @@ pub struct ServiceDef {
     /// A pod of the current action binds this service with `tcp` or `udp`.
     /// A static service's bindings are checked once its definition has
     /// evaluated, and are not recorded here.
-    // spec: HTTP#http-service-traffic
     pub raw_bound: bool,
     pub exported: Option<ExportOptions>,
     // spec: BSL#descriptions
