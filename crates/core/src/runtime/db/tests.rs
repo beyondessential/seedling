@@ -215,7 +215,8 @@ fn reconstruction_reads_each_parameters_latest_change_through_an_index() {
 fn what_was_recorded_of_a_backup_type_carries_over_to_its_source() {
     use crate::runtime::backups::{OwnType, store};
 
-    let db = Db::open_in_memory_before("20261226140428-backup-sources").expect("open before the migration");
+    let db = Db::open_in_memory_before("20261226140428-backup-sources")
+        .expect("open before the migration");
     db.conn
         .execute_batch(
             "INSERT INTO backup_types
