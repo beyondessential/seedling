@@ -329,6 +329,27 @@ async fn what_cannot_be_read_is_named_and_says_nothing_of_the_rest() {
     until("both clear", || held(&db).is_empty()).await;
 }
 
+/// A process an operator or the package manager put in the place of another
+/// answers on its own socket, so nothing breaks to say the first one has gone.
+// spec: MPRC#versions
+#[tokio::test(start_paused = true)]
+async fn one_replaced_from_outside_is_followed_in_the_first_one_s_place() {
+    let (db, process) = (db(), Arc::new(StubMesh::default()));
+    let daemon = Daemon::start(&db, &process);
+    until("it is up", || daemon.mesh.running().is_ok()).await;
+    let first = daemon.mesh.running().unwrap();
+
+    process.change(|so| so.installed.0 = "9.9.9".into());
+    MeshProcess::replace(&*process).await.unwrap();
+    until("the one in its place is followed", || {
+        daemon
+            .mesh
+            .running()
+            .is_ok_and(|now| now.version == "9.9.9" && now.started_at != first.started_at)
+    })
+    .await;
+}
+
 // spec: MPRC#versions
 #[tokio::test(start_paused = true)]
 async fn only_one_that_cannot_be_directed_is_replaced_unasked() {

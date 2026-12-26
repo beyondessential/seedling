@@ -46,7 +46,8 @@ pub mod stub;
 #[cfg(test)]
 mod tests;
 
-/// How long a mesh process that was started a moment ago has to answer.
+/// How long a mesh process has to answer that it is there, whether it has just
+/// been started or has been running all along.
 const TO_START: Duration = Duration::from_secs(10);
 
 /// How often to try one that has yet to answer.
@@ -298,8 +299,19 @@ impl Mesh {
             taken: self.read(store::taken)?,
             seen: None,
         };
+        let directing = hello.started_at;
         let mut hello = Some(hello);
         loop {
+            // spec: MPRC#versions
+            // One put in the place of another answers on its own socket as any
+            // other would, so nothing but this tells the daemon that the one it
+            // was directing has gone.
+            if hello.is_none() {
+                let answering = self.ask_for::<Hello>(HELLO, &(), TO_START).await;
+                if answering.map_err(|e| e.to_string())?.started_at != directing {
+                    return Err("another mesh process has taken its place".into());
+                }
+            }
             // spec: MPRC#direction
             self.tell().await?;
             let watched = self.ask_for::<Watched>(WATCH, &watching, WATCH_FOR + GRACE);
