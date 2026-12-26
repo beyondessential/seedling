@@ -84,3 +84,17 @@ Both critics found the same critical independently, by reading `db.rs` rather th
 Not paused, though the class has now appeared in all three rounds. The design was already reworked once, by the person, and what is left has one correct answer both critics reached independently with no trade-off to weigh. The reason the class kept returning is that the rule was written as a list of refusal grounds, and such a list is never complete. It is now stated positively: the version set must equal the legacy set exactly before the transition records anything, which is provable because the legacy runner has just applied everything missing, so the only possible discrepancy is an extra row.
 
 The second critical: the removal release's flag day does not expire, because the data directory survives reinstall and `seedling.db` is neither backed up nor restorable by tool, so a pre-transition database can arrive years later with a remedy that needs an old package nothing promises to keep. The bar is measurable after all: Canopy status reports already carry `seedlingVersion` for every enrolled host.
+
+## Direction reversed after round 3
+
+The person pointed out that the order file fails the card twice: every pair of migration branches conflicts by design, and the filenames stop showing the order. Both critics and the convergence critique had treated the conflict as acceptable because the array conflicts today, without weighing that this is the complaint.
+
+The person agreed to timestamped filenames with no order file (2026-12-27). It is direction A without its release fence, which was that draft's own addition. In its place, a CI test builds both orders and fails only when the schemas differ, as reylo does without its lockfile.
+
+This replaces the ledger's calls on the frame (q3), the separate order file, and the terms built on them. The person's other calls stand: own runner, refusal keyed on unknown migrations, the one-off baseline, the two-release switchover, the `migrations` table.
+
+Dropped with the old model: the prefix check, the stored hash and its warning, separate applying and checking opens, the compatibility fence, the status command, the restart delay. The working doc is rewritten short.
+
+Checked while rewriting, against in-memory databases built from the numbered files' SQL: a new database holds rows in five tables besides SQLite's own; an older release replaying onto a converted database fails at `v07` and rolls back; adding two columns in either order gives different stored SQL, so the comparison has to ignore column order.
+
+The remaining critique rounds are dropped, as the person agreed.
