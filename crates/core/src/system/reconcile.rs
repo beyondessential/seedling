@@ -1124,6 +1124,13 @@ impl Reconciler {
                 AppPhase::NotInstalled if !entry.has_dynamic_slots() => continue,
                 AppPhase::NotInstalled => {}
             }
+            // spec: RCN#desired-state
+            // An evaluation that stopped part-way says nothing of what the app
+            // declares after it, nor all of what it was declaring.
+            if phase == AppPhase::Installed && entry.provisional {
+                skipped += 1;
+                continue;
+            }
             // Read before the progress is held, as it reads the progress
             // itself. A snapshot that went unsteady since is rechecked before
             // the GC sweeps by it.
@@ -6070,6 +6077,39 @@ mod tests {
             "a determined fact is due to re-evaluate the installed apps"
         );
         assert!(!reconciler.take_host_facts_changed());
+    }
+
+    // spec: RCN#desired-state
+    // spec: RCN#applying-absolute-state
+    #[test]
+    fn an_installed_app_whose_stored_definition_stops_evaluating_is_held_as_it_runs() {
+        let oi = crate::oi::test_support::TestOi::with_app("demo");
+        oi.install("demo");
+        let demo = AppName::new("demo").unwrap();
+        // What an upgrade does to a definition it no longer accepts.
+        let restart = |script: &str| {
+            let (app, error) = crate::runtime::apps::evaluate_script(
+                &demo,
+                script,
+                &Default::default(),
+                &crate::ScriptLimits::default(),
+            );
+            let mut registry = oi.state.registry.write();
+            let entry = registry.get_mut("demo").unwrap();
+            entry.app = app;
+            entry.provisional = error.is_some();
+            entry.script_error = error.map(|e| (e, jiff::Timestamp::now()));
+        };
+        let reconciler = test_reconciler(&oi);
+
+        restart(r#"app.deployment("web").image("docker.io/library/nginx:1.29"); gone();"#);
+        let (apps, held) = reconciler.snapshot_all_apps();
+        assert!(apps.is_empty(), "the partial declarations are not acted on");
+        assert_eq!(held, 1, "and its absent contributions are not a withdrawal");
+
+        restart(r#"app.deployment("web").image("docker.io/library/nginx:1.29");"#);
+        let (apps, held) = reconciler.snapshot_all_apps();
+        assert_eq!((apps.len(), held), (1, 0));
     }
 
     // spec: CTL#resource-stop
