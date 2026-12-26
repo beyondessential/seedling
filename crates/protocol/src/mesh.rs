@@ -33,10 +33,6 @@ impl NodeType {
             Self::DeviceMember => "device_member",
         }
     }
-
-    fn host_signer() -> Self {
-        Self::HostSigner
-    }
 }
 
 /// What every object that describes a node carries.
@@ -183,17 +179,11 @@ pub struct AddressesParams {
 
 // spec: MSHM#issuing-an-invite
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct IssueInviteParams {
-    #[serde(default = "NodeType::host_signer")]
     pub node_type: NodeType,
-    #[serde(default)]
     pub addresses: Vec<String>,
-    #[serde(default = "one_day")]
     pub days: u32,
-}
-
-fn one_day() -> u32 {
-    1
 }
 
 impl Default for IssueInviteParams {
@@ -201,7 +191,7 @@ impl Default for IssueInviteParams {
         Self {
             node_type: NodeType::HostSigner,
             addresses: Vec::new(),
-            days: one_day(),
+            days: 1,
         }
     }
 }
