@@ -202,8 +202,13 @@ fn needs_yes(yes: bool, consequence: &str) {
     }
 }
 
-fn params(of: impl Serialize) -> Result<Value, String> {
-    serde_json::to_value(of).map_err(|e| e.to_string())
+/// Make a request whose answer says only that it was done.
+async fn send(client: &OiClient, method: &str, params: impl Serialize) -> Result<(), String> {
+    request::<Value>(client, method, params).await.map(drop)
+}
+
+async fn status(client: &OiClient) -> Result<StatusResult, String> {
+    request(client, "/mesh/status", json!({})).await
 }
 
 fn shown(result: io::Result<()>) -> Result<(), String> {
@@ -214,49 +219,43 @@ fn shown(result: io::Result<()>) -> Result<(), String> {
 pub(super) async fn dispatch(client: &OiClient, command: MeshCommand) -> Result<(), String> {
     let out = &mut io::stdout();
     match command {
-        MeshCommand::Status => {
-            let status: StatusResult = request(client, "/mesh/status", json!({})).await?;
-            shown(show::status(&status, out))
-        }
+        MeshCommand::Status => shown(show::status(&status(client).await?, out)),
         MeshCommand::Nodes => {
             let nodes: Vec<Node> = request(client, "/mesh/nodes/list", json!({})).await?;
             shown(show::nodes(&nodes, out))
         }
         MeshCommand::Describe { description, .. } => {
-            let description = params(DescribeParams { description })?;
-            request::<Value>(client, "/mesh/describe", description).await?;
-            Ok(())
+            send(client, "/mesh/describe", DescribeParams { description }).await
         }
         MeshCommand::Addresses { node, addresses } => {
-            let addresses = params(AddressesParams { node, addresses })?;
-            request::<Value>(client, "/mesh/nodes/addresses", addresses).await?;
-            Ok(())
+            send(
+                client,
+                "/mesh/nodes/addresses",
+                AddressesParams { node, addresses },
+            )
+            .await
         }
-        MeshCommand::Names { names } => {
-            let names = params(NamesParams { names })?;
-            request::<Value>(client, "/mesh/names", names).await?;
-            Ok(())
-        }
+        MeshCommand::Names { names } => send(client, "/mesh/names", NamesParams { names }).await,
         MeshCommand::Invite {
             member,
             addresses,
             days,
         } => {
-            let invite = params(IssueInviteParams {
+            let invite = IssueInviteParams {
                 node_type: match member {
                     true => NodeType::HostMember,
                     false => NodeType::HostSigner,
                 },
                 addresses,
                 days,
-            })?;
+            };
             let issued: IssuedInvite = request(client, "/mesh/invites/issue", invite).await?;
             shown(show::ticket(&issued, out, &mut io::stderr()))
         }
         MeshCommand::Invites { command } => invites(client, command).await,
         MeshCommand::Join { ticket, confirmed } => {
             let ticket = TicketText(given_or_stdin(ticket, "ticket").await?);
-            let join = params(JoinParams { ticket, confirmed })?;
+            let join = JoinParams { ticket, confirmed };
             let joined: JoinResult = request(client, "/mesh/join", join).await?;
             shown(show::joined(&joined, out))?;
             match joined.outcome {
@@ -280,9 +279,7 @@ pub(super) async fn dispatch(client: &OiClient, command: MeshCommand) -> Result<
                     one_line(&node)
                 ),
             );
-            let dismissed = params(DismissParams { node })?;
-            request::<Value>(client, "/mesh/removals/dismiss", dismissed).await?;
-            Ok(())
+            send(client, "/mesh/removals/dismiss", DismissParams { node }).await
         }
         MeshCommand::Leave { yes } => {
             needs_yes(
@@ -293,13 +290,9 @@ pub(super) async fn dispatch(client: &OiClient, command: MeshCommand) -> Result<
             let left: LeaveResult = request(client, "/mesh/leave", json!({})).await?;
             shown(show::told(&left, "this server has left", out))
         }
-        MeshCommand::RotateSecret => {
-            request::<Value>(client, "/mesh/secret/rotate", json!({})).await?;
-            Ok(())
-        }
+        MeshCommand::RotateSecret => send(client, "/mesh/secret/rotate", json!({})).await,
         MeshCommand::EndFormerSecrets { yes } => {
-            let status: StatusResult = request(client, "/mesh/status", json!({})).await?;
-            shown(show::behind(&status, out))?;
+            shown(show::behind(&status(client).await?, out))?;
             needs_yes(
                 yes,
                 "The old stealth secret will stop working on every server.",
@@ -316,8 +309,7 @@ pub(super) async fn dispatch(client: &OiClient, command: MeshCommand) -> Result<
                 "This server will discard the mesh keys and state it cannot read, and begin a \
                  mesh of its own as a new node. It needs a new invite to come back to the others.",
             );
-            request::<Value>(client, "/mesh/discard", json!({})).await?;
-            Ok(())
+            send(client, "/mesh/discard", json!({})).await
         }
         MeshCommand::ReplaceProcess { yes } => {
             needs_yes(
@@ -341,9 +333,8 @@ async fn invites(client: &OiClient, command: InvitesCommand) -> Result<(), Strin
         }
         InvitesCommand::Cancel { id, yes } => {
             needs_yes(yes, "The invite's ticket will no longer let anyone in.");
-            let cancelled = params(CancelInviteParams { invite_id: id })?;
-            request::<Value>(client, "/mesh/invites/cancel", cancelled).await?;
-            Ok(())
+            let cancelled = CancelInviteParams { invite_id: id };
+            send(client, "/mesh/invites/cancel", cancelled).await
         }
     }
 }
@@ -351,24 +342,23 @@ async fn invites(client: &OiClient, command: InvitesCommand) -> Result<(), Strin
 async fn identities(client: &OiClient, command: IdentitiesCommand) -> Result<(), String> {
     match command {
         IdentitiesCommand::Add { ticket } => {
-            let added = params(AddIdentityParams {
+            let added = AddIdentityParams {
                 ticket: ticket.map(TicketText),
-            })?;
+            };
             let added: IdentityRef = request(client, "/mesh/identities/add", added).await?;
             println!("{}", one_line(&added.node_id));
             Ok(())
         }
         IdentitiesCommand::MakePrimary { node } => {
-            let identity = params(IdentityRef { node_id: node })?;
-            request::<Value>(client, "/mesh/identities/make-primary", identity).await?;
-            Ok(())
+            let identity = IdentityRef { node_id: node };
+            send(client, "/mesh/identities/make-primary", identity).await
         }
         IdentitiesCommand::GiveUp { node, yes } => {
             needs_yes(
                 yes,
                 "The identity's key will be discarded, and nothing can use the identity again.",
             );
-            let identity = params(IdentityRef { node_id: node })?;
+            let identity = IdentityRef { node_id: node };
             let left: LeaveResult = request(client, "/mesh/identities/give-up", identity).await?;
             shown(show::told(
                 &left,
@@ -402,7 +392,7 @@ async fn remove(client: &OiClient, args: RemoveArgs) -> Result<(), String> {
         choices: Choices { reason, keep, undo },
     };
     let ask = async |removal: &RemovalParams| -> Result<Review, String> {
-        request(client, "/mesh/removals/review", params(removal)?).await
+        request(client, "/mesh/removals/review", removal).await
     };
     let mut now = ask(&removal).await?;
     if keep_all {
@@ -416,8 +406,7 @@ async fn remove(client: &OiClient, args: RemoveArgs) -> Result<(), String> {
         removal.choices.undo = nodes.cloned().collect();
         now = ask(&removal).await?;
     }
-    let status: StatusResult = request(client, "/mesh/status", json!({})).await?;
-    let by = status.node_type;
+    let by = status(client).await?.node_type;
     shown(show::review(&now, by, reason, &mut io::stdout()))?;
     let Some(review) = review.filter(|_| yes) else {
         refuse(&format!(
@@ -425,9 +414,12 @@ async fn remove(client: &OiClient, args: RemoveArgs) -> Result<(), String> {
             one_line(&now.review)
         ));
     };
-    let made = params(RemoveParams { removal, review })?;
-    request::<Value>(client, "/mesh/removals/add", made).await?;
-    Ok(())
+    send(
+        client,
+        "/mesh/removals/add",
+        RemoveParams { removal, review },
+    )
+    .await
 }
 
 #[cfg(test)]

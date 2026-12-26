@@ -517,8 +517,9 @@ async fn main() {
 pub(crate) async fn request<T: serde::de::DeserializeOwned>(
     client: &OiClient,
     method: &str,
-    params: serde_json::Value,
+    params: impl serde::Serialize,
 ) -> Result<T, String> {
+    let params = serde_json::to_value(params).map_err(|e| e.to_string())?;
     let value = client
         .request(method, params)
         .await
