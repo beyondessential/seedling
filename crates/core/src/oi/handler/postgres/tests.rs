@@ -575,6 +575,232 @@ fn a_deleted_cluster_is_gone_and_its_data_held_under_its_key() {
     created(&oi);
 }
 
+/// Map `shop`'s database `orders` to the cluster `main`, with another of its
+/// databases held there.
+fn mapped_and_held(oi: &TestOi) {
+    oi.call(
+        "/apps/create",
+        json!({ "app": "shop", "script": r#"app.postgres("orders");"# }),
+    )
+    .unwrap();
+    oi.call(
+        "/postgres/databases/map",
+        json!({ "app": "shop", "database": "orders", "cluster": "main" }),
+    )
+    .unwrap();
+    oi.state.db.call(|db| {
+        db.conn
+            .execute_batch(
+                "INSERT INTO postgres_held_databases VALUES \
+                 ('6f0d8e4a-1c2b-4f6e-9a3d-0123456789ab', 'clinic', 'records', 'main', \
+                  'clinic_records_held_1', 'clinic_records', 'uninstall', NULL, 'held', \
+                  '2026-12-20T00:00:00Z')",
+            )
+            .unwrap();
+    });
+}
+
+fn mappings(oi: &TestOi) -> usize {
+    oi.state
+        .db
+        .call(|db| crate::runtime::postgres::mappings::list(db).unwrap().len())
+}
+
+fn held_databases(oi: &TestOi) -> usize {
+    oi.call("/postgres/held/list", json!({}))
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .len()
+}
+
+// spec: PGM#deleting-a-cluster
+// spec: PGCL#cluster-deletion
+#[test]
+fn a_cluster_deleted_with_its_mappings_takes_them_and_its_held_databases_with_it() {
+    let oi = TestOi::new();
+    created(&oi);
+    mapped_and_held(&oi);
+    let mut events = oi.state.event_tx.subscribe();
+    assert_eq!(listed(&oi)[0]["held_databases"], 1);
+
+    let (code, message) = oi
+        .call("/postgres/clusters/delete", json!({ "name": "main" }))
+        .unwrap_err();
+    assert_eq!(code, "requirements_invalid");
+    assert!(message.contains("shop/orders"), "{message}");
+
+    let teardown = tear_down_when_asked(&oi);
+    let result = oi
+        .call(
+            "/postgres/clusters/delete",
+            json!({ "name": "main", "unmap": true }),
+        )
+        .unwrap();
+    teardown.join().unwrap();
+
+    assert_eq!(
+        result["unmapped"],
+        json!([{ "app": "shop", "database": "orders" }])
+    );
+    assert!(listed(&oi).is_empty());
+    assert_eq!(mappings(&oi), 0);
+    assert_eq!(held_databases(&oi), 0);
+    let volumes = oi.call("/volumes/held/list", json!({})).unwrap();
+    let reason = volumes[0]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("clinic/records as clinic_records_held_1")
+            && reason.contains("shop/orders"),
+        "{reason}"
+    );
+    let unmapped: Vec<Value> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter(|e| matches!(e, OiEvent::PostgresDatabaseUnmapped { .. }))
+        .map(|e| serde_json::to_value(e).unwrap())
+        .collect();
+    assert_eq!(unmapped.len(), 1);
+    assert_eq!(unmapped[0]["app"], "shop");
+    assert!(unmapped[0].get("held_database_id").is_none());
+}
+
+// spec: PGCL#cluster-deletion
+#[test]
+fn a_cluster_with_held_databases_and_no_mappings_is_deleted_without_asking_for_them() {
+    let oi = TestOi::new();
+    created(&oi);
+    mapped_and_held(&oi);
+    oi.state.db.call(|db| {
+        crate::runtime::postgres::mappings::remove(db, &"shop".parse().unwrap(), "orders").unwrap()
+    });
+    let teardown = tear_down_when_asked(&oi);
+
+    let result = oi
+        .call("/postgres/clusters/delete", json!({ "name": "main" }))
+        .unwrap();
+    teardown.join().unwrap();
+
+    assert_eq!(result["unmapped"], json!([]));
+    assert_eq!(held_databases(&oi), 0);
+    let volumes = oi.call("/volumes/held/list", json!({})).unwrap();
+    let reason = volumes[0]["reason"].as_str().unwrap();
+    assert!(reason.contains("clinic/records"), "{reason}");
+}
+
+// spec: PGM#deleting-a-cluster
+#[test]
+fn a_deletion_with_mappings_whose_data_cannot_be_held_keeps_the_cluster_and_them() {
+    let oi = TestOi::new();
+    created(&oi);
+    mapped_and_held(&oi);
+    // Nothing can be held while a file stands where held volumes are kept.
+    let held_dir = oi
+        .state
+        .driver
+        .volume_store
+        .volumes_dir()
+        .parent()
+        .unwrap()
+        .join("held-volumes");
+    let _ = std::fs::remove_dir_all(&held_dir);
+    std::fs::write(&held_dir, "").unwrap();
+    let teardown = tear_down_when_asked(&oi);
+
+    let (code, _) = oi
+        .call(
+            "/postgres/clusters/delete",
+            json!({ "name": "main", "unmap": true }),
+        )
+        .unwrap_err();
+    teardown.join().unwrap();
+
+    assert_eq!(code, "internal");
+    assert_eq!(listed(&oi).len(), 1);
+    assert_eq!(mappings(&oi), 1);
+    assert_eq!(held_databases(&oi), 1);
+}
+
+// spec: PGCL#cluster-deletion
+// spec: PGM#deleting-a-cluster
+#[cfg(unix)]
+#[test]
+fn a_cluster_is_deleted_with_its_mappings_only_once_known_not_to_run() {
+    let Some(server) = crate::runtime::postgres::testing::Server::start() else {
+        eprintln!("no PostgreSQL server is installed; skipping");
+        return;
+    };
+    let oi = TestOi::new();
+    created(&oi);
+    mapped_and_held(&oi);
+    let sockets = oi
+        .state
+        .driver
+        .volume_store
+        .postgres_socket_dir(&PostgresClusterName::new("main").unwrap());
+    let refused = || {
+        let (code, message) = oi
+            .call(
+                "/postgres/clusters/delete",
+                json!({ "name": "main", "unmap": true }),
+            )
+            .unwrap_err();
+        assert_eq!(code, "requirements_invalid");
+        assert_eq!(mappings(&oi), 1);
+        assert_eq!(held_databases(&oi), 1);
+        message
+    };
+
+    std::fs::remove_dir_all(&sockets).unwrap();
+    std::os::unix::fs::symlink(server.sockets(), &sockets).unwrap();
+    assert!(refused().contains("is running"));
+
+    // Something at the socket's path that is no socket: whether the cluster
+    // accepts connections cannot be told.
+    std::fs::remove_file(&sockets).unwrap();
+    std::fs::write(&sockets, "").unwrap();
+    assert!(refused().contains("is unknown"));
+}
+
+// spec: PGCL#cluster-deletion
+#[test]
+fn a_mapping_asked_for_while_its_cluster_is_deleted_is_refused_once_it_is_gone() {
+    let oi = Arc::new(TestOi::new());
+    created(&oi);
+    mapped_and_held(&oi);
+    oi.call(
+        "/apps/create",
+        json!({ "app": "late", "script": r#"app.postgres("orders");"# }),
+    )
+    .unwrap();
+    let deleting = {
+        let oi = Arc::clone(&oi);
+        std::thread::spawn(move || {
+            oi.call(
+                "/postgres/clusters/delete",
+                json!({ "name": "main", "unmap": true }),
+            )
+        })
+    };
+    let phase = Arc::clone(&oi.state.registry.read().get(KEY).unwrap().phase);
+    while *phase.lock() != AppPhase::Uninstalling {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mapping = {
+        let oi = Arc::clone(&oi);
+        std::thread::spawn(move || {
+            oi.call(
+                "/postgres/databases/map",
+                json!({ "app": "late", "database": "orders", "cluster": "main" }),
+            )
+        })
+    };
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!mapping.is_finished(), "it waits for the deletion");
+    *phase.lock() = AppPhase::NotInstalled;
+
+    assert_eq!(deleting.join().unwrap().unwrap()["deleted"], true);
+    assert_eq!(mapping.join().unwrap().unwrap_err().0, "not_found");
+    assert_eq!(mappings(&oi), 0);
+}
+
 // spec: PGM#requests
 #[test]
 fn deleting_or_restarting_an_unknown_cluster_is_not_found() {
@@ -948,38 +1174,13 @@ fn a_probe_that_does_not_finish_in_time_is_internal_and_its_container_removed() 
 
 // spec: PGCL#cluster-deletion
 #[test]
-fn the_cluster_locks_kept_are_those_in_use() {
+fn a_request_for_a_missing_cluster_is_refused_before_a_lock_is_made_for_it() {
     let oi = TestOi::new();
-    // A request for a cluster that does not exist is refused before any lock
-    // is taken for it.
-    for name in ["gone-one", "gone-two", "gone-three"] {
-        let (code, _) = oi
-            .call("/postgres/clusters/restart", json!({ "name": name }))
-            .unwrap_err();
-        assert_eq!(code, "not_found");
-    }
-    assert!(oi.state.postgres_clusters.lock().is_empty());
-
-    for name in ["gone-one", "gone-two", "gone-three"] {
-        drop(
-            oi.state
-                .postgres_cluster_lock(&PostgresClusterName::new(name).unwrap()),
-        );
-    }
-    // Only the lock last taken is left, and it goes with the next.
-    assert_eq!(oi.state.postgres_clusters.lock().len(), 1);
-
-    // A lock somebody holds is kept, and is the one the next caller meets.
-    let main = PostgresClusterName::new("main").unwrap();
-    let held = oi.state.postgres_cluster_lock(&main);
-    let _held = held.lock();
-    let other = oi
-        .state
-        .postgres_cluster_lock(&PostgresClusterName::new("other").unwrap());
-    assert_eq!(oi.state.postgres_clusters.lock().len(), 2);
-    drop(other);
-    assert!(Arc::ptr_eq(&held, &oi.state.postgres_cluster_lock(&main)));
-    assert!(held.try_lock().is_none());
+    let (code, _) = oi
+        .call("/postgres/clusters/restart", json!({ "name": "gone" }))
+        .unwrap_err();
+    assert_eq!(code, "not_found");
+    assert_eq!(oi.state.driver.postgres_databases.cluster_locks(), 0);
 }
 
 fn settings(oi: &TestOi, params: Value) -> Result<Value, (String, String)> {
@@ -1004,6 +1205,89 @@ fn a_listed_cluster_gives_its_connections_and_nothing_awaiting_a_restart() {
         count,
         u64::from(crate::runtime::postgres::tuning::KEPT_CONNECTIONS)
     );
+}
+
+/// A cluster that answers awaits a restart while the container running it has
+/// another shared memory limit than its part gives it.
+// spec: PGCL#applying-settings
+// spec: PGM#listing-clusters
+#[cfg(unix)]
+#[test]
+fn a_running_cluster_awaits_a_restart_while_its_shared_memory_limit_is_another() {
+    let Some(server) = crate::runtime::postgres::testing::Server::start() else {
+        eprintln!("no PostgreSQL server is installed; skipping");
+        return;
+    };
+    let (oi, containers) = with_containers();
+    created(&oi);
+    let name = PostgresClusterName::new("main").unwrap();
+    let sockets = oi.state.driver.volume_store.postgres_socket_dir(&name);
+    std::fs::remove_dir_all(&sockets).unwrap();
+    std::os::unix::fs::symlink(server.sockets(), &sockets).unwrap();
+    let waits = || {
+        let main = listed(&oi).remove(0);
+        assert_eq!(main["state"], "running");
+        (
+            main["awaiting_restart"].clone(),
+            main["awaiting_restart_known"].clone(),
+        )
+    };
+    let limit = || {
+        let inputs = oi
+            .state
+            .db
+            .call(crate::runtime::postgres::tuner::Inputs::read)
+            .unwrap();
+        super::tuning::tuned(&inputs).unwrap()[&name]
+            .shared_memory
+            .get()
+    };
+    // What the settings and the extensions say is read and reported whether
+    // or not the limit can be, so an unread limit leaves them standing.
+    let unread = (
+        json!({ "settings": [], "extensions": [], "shared_memory": Value::Null }),
+        json!(true),
+    );
+    let nothing = (Value::Null, json!(true));
+    let shared_memory = (
+        json!({ "settings": [], "extensions": [], "shared_memory": true }),
+        json!(true),
+    );
+
+    // It answers, yet no container is found to be running it.
+    assert_eq!(waits(), unread);
+
+    // Started before it had a limit of its own.
+    let instance = deployment_instance(&oi);
+    running(&containers, &instance, None);
+    assert_eq!(waits(), shared_memory);
+    // spec: PGM#overriding-settings
+    let answer = settings(&oi, json!({ "name": "main", "unset": ["work_mem"] })).unwrap();
+    assert_eq!(answer["awaiting_restart"], shared_memory.0);
+    assert_eq!(answer["awaiting_restart_known"], true);
+
+    containers.set_shm_size(&instance.display_name, Some(limit()));
+    assert_eq!(waits(), nothing);
+
+    // Another cluster takes from its part.
+    let before = limit();
+    create(&oi, json!({ "name": "other", "base_image": IMAGE })).unwrap();
+    assert!(limit() < before);
+    assert_eq!(waits(), shared_memory);
+
+    // A size that cannot be read is not a size that matches.
+    containers.set_shm_size(&instance.display_name, None);
+    assert_eq!(waits(), unread);
+
+    // Nor is a cluster two containers run, as one draining beside its
+    // replacement leaves it.
+    containers.set_shm_size(&instance.display_name, Some(limit()));
+    let draining = ResourceInstance {
+        display_name: format!("{}-replaced", instance.display_name),
+        ..instance.clone()
+    };
+    running(&containers, &draining, None);
+    assert_eq!(waits(), unread);
 }
 
 // spec: PGM#overriding-settings

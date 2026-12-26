@@ -421,8 +421,8 @@ mod tests {
 
     // spec: INFRA#pod-networks
     // The slot is the prefix's own, whatever the instance's identity: static
-    // Jobs share a nil id and were given one prefix between them when it was
-    // derived from it.
+    // Jobs once shared a nil id, and were given one prefix between them when
+    // it was derived from it.
     #[test]
     fn the_slot_alone_decides_the_prefix() {
         let prefix = test_prefix();

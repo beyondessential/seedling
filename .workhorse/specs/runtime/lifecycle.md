@@ -55,7 +55,7 @@ The lifecycle states of a deployment or job instance have these meanings.
 
 | state | meaning |
 | --- | --- |
-| `Scheduled` | The container's image pull has started, or the container has been created. |
+| `Scheduled` | The runtime has started the instance and the host has accepted it, the container's image pull has started, or the container has been created. |
 | `Running` | The container's process is executing. |
 | `Ready` | The container is running and, if it declares a [healthcheck](../language/deployment.md#health-checks), the healthcheck is passing. |
 | `Terminated` | The container's process has exited, with an exit code. |
@@ -66,6 +66,21 @@ A container with a declared healthcheck MUST stay `Running` until a passing heal
 
 A `Ready` container observed unhealthy MUST return to `Running`.
 A later healthy observation MUST return it to `Ready`.
+
+### Runs
+
+A run of a deployment or job instance is one execution of its container.
+An instance's latest run begins at the later of the last start the runtime [recorded](observation.md#recording) for it and the last observation of its container running, or at the first observation of its container having exited where neither is on record.
+An instance with none of these on record has not run.
+
+The runtime MUST decide how an instance's latest run ended only from the observations recorded since that run began.
+The runtime MUST NOT report an outcome for an instance that has not run.
+
+Between a start and the first observation of the container it sets up, the instance MUST stay `Scheduled` while its container is missing, until the supervisor also reports that its unit has ended.
+
+> [!NOTE]
+> The iteration that starts an instance observes it missing beforehand, and a later one can find it missing still, while the supervisor sets its container up.
+> Neither absence is the end of a run.
 
 ## Services
 

@@ -39,7 +39,7 @@ Every event a method below emits carries the request's [actor](wire.md#actor-att
 | `priority` | string | the cluster's app priority |
 | `overrides` | object | the operator's setting overrides, keyed by setting name |
 | `connections` | object | the cluster's [connections](../runtime/postgres/clusters.md#computed-settings): `capacity`, how many it can sustain, `count`, its connection count, and `minimum`, the sum of the connection minimums of the Postgres databases mapped to it |
-| `awaiting_restart` | object or null | what waits for the cluster to [restart](../runtime/postgres/clusters.md#applying-settings), with the members `settings` and `extensions`, each an array of names; `null` where nothing waits |
+| `awaiting_restart` | object or null | what waits for the cluster to [restart](../runtime/postgres/clusters.md#applying-settings), with the members `settings` and `extensions`, each an array of names, and `shared_memory`, `true` where a change to its shared memory limit does, `false` where it does not and `null` where the server cannot tell; `null` where nothing waits |
 | `awaiting_restart_known` | boolean | `false` where the runtime cannot tell what waits for a restart, in which case `awaiting_restart` is `null` |
 | `extensions` | array of string | the extension images the cluster runs, by extension name |
 | `databases` | integer | how many apps' Postgres databases are mapped to the cluster |
@@ -143,10 +143,12 @@ The result is `{ "run_id": <string> }`, once the run has started, and the server
 | member | type | required | meaning |
 | --- | --- | --- | --- |
 | `name` | string | yes | the cluster's name |
+| `unmap` | boolean | no, default `false` | when `true`, the cluster is deleted with the mappings that name it |
 
-The server MUST reject the request with `requirements_invalid` while a Postgres database is mapped to the cluster, and its `message` MUST name each such database's app and name.
+Without `unmap`, the server MUST reject the request with `requirements_invalid` while a Postgres database is mapped to the cluster, and its `message` MUST name each such database's app and name.
+With `unmap`, the server MUST reject the request with `requirements_invalid` unless the runtime has determined that the cluster is not running.
 If the cluster's data cannot be held, the server MUST answer with `internal`.
-On success the result is `{ "deleted": true, "held_id": <string> }`, giving the held volume holding the cluster's data, and the server MUST emit a `PostgresClusterDeleted` event.
+On success the result is `{ "deleted": true, "held_id": <string>, "unmapped": [{ "app": <string>, "database": <string> }] }`, giving the held volume holding the cluster's data and each Postgres database whose mapping was removed, and the server MUST emit a `PostgresClusterDeleted` event.
 
 ## Postgres budget
 

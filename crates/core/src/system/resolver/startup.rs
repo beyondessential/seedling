@@ -571,6 +571,7 @@ mod tests {
             spec_hash: spec_hash.map(str::to_owned),
             version: None,
             id_range: Some(RANGE),
+            shm_size: None,
         }
     }
 

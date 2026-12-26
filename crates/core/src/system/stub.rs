@@ -59,6 +59,8 @@ struct RunArgv {
     labels: BTreeMap<String, String>,
     /// The `--network` the container joins.
     network: Option<String>,
+    /// The `--shm-size` the container is given, in bytes.
+    shm_size: Option<u64>,
     image: Option<String>,
 }
 
@@ -85,6 +87,7 @@ impl RunArgv {
             match flag {
                 "--name" => parsed.name = Some(value),
                 "--network" => parsed.network = Some(value),
+                "--shm-size" => parsed.shm_size = value.parse().ok(),
                 "--label" => {
                     let (key, value) = value.split_once('=').unwrap_or((&value, ""));
                     parsed.labels.insert(key.to_owned(), value.to_owned());
@@ -95,6 +98,9 @@ impl RunArgv {
         parsed
     }
 }
+
+/// The shared memory size podman gives a container started without one.
+const DEFAULT_SHM_SIZE: u64 = 64 * 1024 * 1024;
 
 /// The spec a stub container records: what the stub tracks of one, with the
 /// rest left empty.
@@ -117,6 +123,7 @@ fn recorded_spec(
         hosts: vec![],
         dns_servers: vec![],
         memory: None,
+        shm_size: None,
         cpus: None,
         extra_caps: vec![],
         writable_rootfs: false,
@@ -186,6 +193,9 @@ struct StubContainer {
     pid: u32,
     state: ContainerStatus,
     image_id: String,
+    /// The shared memory size inspecting the container reports, or none for
+    /// one whose size cannot be read.
+    shm_size: Option<u64>,
 }
 
 struct StubNetwork {
@@ -384,8 +394,24 @@ impl StubContainerRuntime {
                 pid,
                 state: ContainerStatus::Running,
                 image_id,
+                shm_size: Some(DEFAULT_SHM_SIZE),
             },
         );
+    }
+
+    /// Have inspecting the container `name` report `size` as its shared memory
+    /// size, or report none.
+    ///
+    /// Only where the test that calls it runs: it needs a PostgreSQL server
+    /// reached over a unix socket.
+    #[cfg(all(test, unix))]
+    pub(crate) fn set_shm_size(&self, name: &str, size: Option<u64>) {
+        self.state
+            .lock()
+            .containers
+            .get_mut(name)
+            .expect("the container exists")
+            .shm_size = size;
     }
 
     fn next_pid(state: &mut ContainerState_) -> u32 {
@@ -463,6 +489,7 @@ impl ContainerRuntime for StubContainerRuntime {
                     .labels
                     .get(ID_RANGE_LABEL)
                     .and_then(|v| v.parse().ok()),
+                shm_size: c.shm_size,
             }))
         }
         .boxed()
@@ -816,6 +843,7 @@ impl ContainerRuntime for StubContainerRuntime {
                             pid,
                             state: ContainerStatus::Running,
                             image_id,
+                            shm_size: Some(DEFAULT_SHM_SIZE),
                         },
                     );
                 }
@@ -955,6 +983,7 @@ impl ProcessManager for StubProcessManager {
                         pid,
                         state: ContainerStatus::Running,
                         image_id,
+                        shm_size: Some(run.shm_size.unwrap_or(DEFAULT_SHM_SIZE)),
                     },
                 );
             }
@@ -1001,10 +1030,10 @@ impl ProcessManager for StubProcessManager {
 
     fn stop_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
         async move {
-            if let Some(u) = self.state.lock().units.get_mut(name) {
-                self.remove_container_of(u);
-                u.state = ActiveState::Inactive;
-                u.sub = "dead".to_owned();
+            // systemd unloads a unit once it has stopped, so it is neither
+            // listed nor has a state from then on.
+            if let Some(u) = self.state.lock().units.remove(name) {
+                self.remove_container_of(&u);
             }
             Ok(())
         }
@@ -1013,14 +1042,14 @@ impl ProcessManager for StubProcessManager {
 
     fn reset_failed_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
         async move {
-            if let Some(u) = self.state.lock().units.get_mut(name)
-                && u.state == ActiveState::Failed
+            // A failed unit stays loaded until its failure is cleared, which
+            // leaves it inactive and so unloads it.
+            let mut s = self.state.lock();
+            if s.units
+                .get(name)
+                .is_some_and(|u| u.state == ActiveState::Failed)
             {
-                u.state = ActiveState::Inactive;
-                u.sub = "dead".to_owned();
-                // `systemctl reset-failed` zeroes NRestarts along with the
-                // failed state.
-                u.restarts = 0;
+                s.units.remove(name);
             }
             Ok(())
         }
@@ -2204,11 +2233,13 @@ mod image_argv_tests {
             labels.clone(),
         );
         spec.id_range = Some(524288);
+        spec.shm_size = std::num::NonZeroU64::new(1 << 30);
         spec.command = vec!["--name".to_owned(), "elsewhere".to_owned()];
 
         let run = RunArgv::parse(&crate::system::translate::container::podman_args(&spec));
         assert_eq!(run.name.as_deref(), Some("app-web-1"));
         assert_eq!(run.network.as_deref(), Some("seedling-app-web-1"));
+        assert_eq!(run.shm_size, Some(1 << 30));
         labels.insert(super::ID_RANGE_LABEL.to_owned(), "524288".to_owned());
         assert_eq!(run.labels, labels);
         assert_eq!(run.image.as_deref(), Some("docker.io/library/nginx:1.29"));
