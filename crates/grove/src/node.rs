@@ -24,13 +24,13 @@ use tracing::{debug, error};
 
 use crate::{
     address::{Description, LocalAddress, NamedPort, Place, announceable},
-    book::{Book, BookError, ConnectionNumber, Judging, mesh_of_one},
+    book::{Book, BookError, ConnectionNumber, Judging, mesh_after, mesh_of_one},
     certificate,
     handshake::Credential,
     id::NodeId,
     key::{Accepted, IdentityKey, MeshKey},
     secret::{SecretId, StealthSecret},
-    state::{Asker, Change, Happening, HeldSecret, State, StateError},
+    state::{Asker, HeldSecret, State, StateError},
     statement::{
         Announcement, AnnouncementNumber, Content, MeshKeyStatement, SecretEnding, SecretStatement,
         Signed, Statement,
@@ -119,13 +119,7 @@ pub fn begin(state: &dyn State, node: NodeId) -> Result<(), StateError> {
 /// saying that somebody asked for it.
 // spec: MPRC#unreadable-state
 pub fn begin_again(state: &dyn State, node: NodeId, asked_by: &Asker) -> Result<(), StateError> {
-    let mut changes = mesh_of_one(node);
-    let previous = None;
-    changes.push(Change::happened(
-        Happening::Left { node, previous },
-        asked_by,
-    ));
-    state.save(&changes)
+    state.save(&mesh_after(None, node, asked_by))
 }
 
 #[derive(Debug, Snafu)]

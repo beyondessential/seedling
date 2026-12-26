@@ -8,7 +8,7 @@ use tracing::warn;
 
 use super::{Changing, Connection, Inner, Node, streams};
 use crate::{
-    book::{Judging, mesh_of_one},
+    book::Judging,
     id::NodeId,
     state::{Asker, Change, Happening, StateError},
     statement::{Admission, Content, Membership, Removal, Signed},
@@ -115,13 +115,7 @@ impl Node {
 
         {
             let book = &mut self.inner.changing.lock().unwrap().book;
-            let mut changes = mesh_of_one(begun);
-            let left = Happening::Left {
-                node: begun,
-                previous: Some(book.primary()),
-            };
-            changes.push(Change::happened(left, asked_by));
-            book.leave(changes, asked_by)?;
+            book.leave(begun, asked_by)?;
         }
         self.inner.transport.close(Closing::Again);
         Ok(Left { told })

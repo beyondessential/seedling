@@ -135,6 +135,15 @@ pub(crate) fn mesh_of_one(node: NodeId) -> Vec<Change> {
     ]
 }
 
+/// What it begins with where the node leaves another mesh for it, in which it was
+/// `previous`.
+pub(crate) fn mesh_after(previous: Option<NodeId>, node: NodeId, asked_by: &Asker) -> Vec<Change> {
+    let left = Happening::Left { node, previous };
+    let mut changes = mesh_of_one(node);
+    changes.push(Change::happened(left, asked_by));
+    changes
+}
+
 impl Book {
     pub(crate) fn open(state: Arc<dyn State>) -> Result<Self, StateError> {
         let saved = state.load()?;
@@ -227,17 +236,14 @@ impl Book {
         Ok(())
     }
 
-    /// Save the changes by which the node goes into another mesh. Nothing can
-    /// be saved through this book any longer.
+    /// Go into a new mesh of one as `begun`. Nothing can be saved through this
+    /// book any longer.
     // spec: MJN#leaving
-    pub(crate) fn leave(
-        &mut self,
-        mut changes: Vec<Change>,
-        asked_by: &Asker,
-    ) -> Result<(), StateError> {
+    pub(crate) fn leave(&mut self, begun: NodeId, asked_by: &Asker) -> Result<(), StateError> {
         if self.left {
             return Err(StateError::save("the node has left this mesh"));
         }
+        let mut changes = mesh_after(Some(self.primary()), begun, asked_by);
         changes.extend(self.cancelling(asked_by));
         self.state.save(&changes)?;
         self.left = true;
