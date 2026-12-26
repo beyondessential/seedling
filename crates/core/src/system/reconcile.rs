@@ -78,7 +78,7 @@ const INFRA_ENSURE_TIMEOUT: Duration = Duration::from_secs(10);
 /// them the mount and service translations of apps that have nothing to do
 /// with the proxy. Well under the tick budget, so an apply that hangs costs
 /// one tick's rules rather than the tick itself.
-// spec: INFRA#service-translation
+// spec: PRX#proxy-lifecycle
 const PROXY_APPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What one tick may spend on having the NAT64 translator set up.
@@ -2550,7 +2550,7 @@ impl Reconciler {
     // spec: FLT#host-faults
     async fn serve_nothing(&mut self) -> Option<Vec<crate::system::types::ServiceListener>> {
         let nothing = crate::system::types::ProxyConfig::default();
-        if let Err(e) = self.driver.proxy.apply_config(&nothing).await {
+        if let Err(e) = bounded_proxy_apply(&*self.driver.proxy, &nothing).await {
             error!(error = ?e, "the proxy would not take a configuration serving nothing");
             self.file_system_fault(
                 "proxy_failed",
@@ -4110,17 +4110,26 @@ async fn apply_proxy_plane(
     if !coverage.is_complete() {
         return None;
     }
-    // An apply that does not finish is one that did not happen, and is
-    // reported as the failure it is: the proxy serves what it served before,
-    // and the rules that would send traffic to a listener of this
-    // configuration are withheld by the ledger as for any other failure.
+    Some(bounded_proxy_apply(proxy, config).await)
+}
+
+/// Give the proxy `config`, bounded by [`PROXY_APPLY_TIMEOUT`].
+///
+/// An apply that does not finish is reported as the failure it is: the proxy
+/// serves what it served before, and the rules that would send traffic to a
+/// listener of this configuration are withheld by the ledger as for any other
+/// failure.
+async fn bounded_proxy_apply(
+    proxy: &dyn super::NetworkProxy,
+    config: &crate::system::types::ProxyConfig,
+) -> Result<(), super::BoxError> {
     match tokio::time::timeout(PROXY_APPLY_TIMEOUT, proxy.apply_config(config)).await {
-        Ok(result) => Some(result),
-        Err(_) => Some(Err(format!(
+        Ok(result) => result,
+        Err(_) => Err(format!(
             "the proxy did not take its configuration within {}s",
             PROXY_APPLY_TIMEOUT.as_secs()
         )
-        .into())),
+        .into()),
     }
 }
 
@@ -4311,7 +4320,7 @@ mod tests {
         }
     }
 
-    // spec: INFRA#service-translation
+    // spec: PRX#proxy-lifecycle
     // spec: FLT#host-faults
     // The rules wait on the proxy's apply, so an admin call that hangs would
     // hold back every translation on the host. The apply is bounded, and an
@@ -9246,6 +9255,7 @@ mod tests {
         routes: parking_lot::Mutex<Vec<Vec<crate::system::types::ServiceRoute>>>,
         proxy_applies: std::sync::atomic::AtomicUsize,
         refuse_proxy: std::sync::atomic::AtomicBool,
+        hang_proxy: std::sync::atomic::AtomicBool,
     }
 
     impl crate::system::DataPlane for RecordingPlanes {
@@ -9317,7 +9327,11 @@ mod tests {
             self.proxy_applies
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let refused = self.refuse_proxy.load(std::sync::atomic::Ordering::SeqCst);
+            let hangs = self.hang_proxy.load(std::sync::atomic::Ordering::SeqCst);
             Box::pin(async move {
+                if hangs {
+                    std::future::pending::<()>().await;
+                }
                 match refused {
                     true => Err("refused".into()),
                     false => Ok(()),
@@ -10241,9 +10255,25 @@ mod tests {
                 .any(|(kind, _)| kind == "proxy_failed")
         );
 
+        // spec: PRX#proxy-lifecycle
+        // One that never answers is one that would not take it.
         planes.refuse_proxy.store(false, SeqCst);
+        planes.hang_proxy.store(true, SeqCst);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let resumed = reconciler.resume_listener_ledger(&caddy::ProxyServing::FromBefore);
+                tokio::time::timeout(Duration::from_secs(60), resumed).await
+            })
+            .expect("the apply is bounded");
+        assert!(reconciler.listener_ledger.is_none());
+
+        planes.hang_proxy.store(false, SeqCst);
         oi.block_on(reconciler.resume_listener_ledger(&caddy::ProxyServing::FromBefore));
-        assert_eq!(planes.proxy_applies.load(SeqCst), 2);
+        assert_eq!(planes.proxy_applies.load(SeqCst), 3);
         assert!(
             !reconciler
                 .listener_ledger

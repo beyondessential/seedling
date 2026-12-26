@@ -394,6 +394,9 @@ The runtime MUST stop the proxy when no app is installed.
 
 On an iteration that fails to bring the proxy up, or does not finish doing so, the runtime MUST file a [`caddy_failed`](faults.md#host-faults) fault, and MUST clear it as that fault's row specifies.
 
+The runtime MUST bound how long it waits for the proxy to take a configuration.
+It MUST take an apply that does not finish within that bound to have [failed](faults.md#host-faults).
+
 ## Proxy image
 
 The proxy image the runtime runs MUST accept, in full, every configuration the runtime can emit.

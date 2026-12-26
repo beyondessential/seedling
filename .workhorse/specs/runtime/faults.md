@@ -267,7 +267,7 @@ The runtime MUST file and clear the faults below against `_system`, with an empt
 | `packet_filter_failed` | applying the host's packet-filtering rules fails | the rules are next applied | condition |
 | `metadata_endpoint_failed` | the runtime cannot serve the [metadata endpoint](infrastructure.md#metadata-endpoint-addressing) | the runtime next serves it | condition |
 | `runtime_endpoint_unreachable` | three consecutive [checks](infrastructure.md#runtime-endpoint-checks) of a [runtime endpoint](infrastructure.md#runtime-endpoint) fail; the subject is the endpoint | a check of the endpoint succeeds, or the endpoint is no longer in use | condition |
-| `proxy_failed` | applying the proxy configuration fails, the configuration the proxy took cannot be recorded, or what an already running proxy serves cannot be established and it will not take a configuration serving nothing | a proxy configuration is next applied and recorded | condition |
+| `proxy_failed` | applying the proxy configuration fails or does not finish in time, the configuration the proxy took cannot be recorded, or what an already running proxy serves cannot be established and it will not take a configuration serving nothing | a proxy configuration is next applied and recorded | condition |
 | `tailscale_unreachable` | the Tailscale discovery provider has failed 5 consecutive polls | a poll succeeds | condition |
 | `postgres_catalog_fetch_failed` | 5 consecutive fetches of the published [image catalog](postgres/clusters.md#host-catalog) fail | a fetch succeeds | condition |
 | `reconciler_panic` | an iteration of the reconciliation loop panics | an operator clears it | event |
