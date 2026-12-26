@@ -4,10 +4,10 @@
 //! connections open. The daemon directs it over a Unix socket.
 
 pub mod files;
-pub mod forms;
-pub mod libraries;
+mod forms;
+mod libraries;
 pub mod networks;
 pub mod port;
-pub mod probe;
+mod probe;
 pub mod process;
-pub mod store;
+mod store;

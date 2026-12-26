@@ -55,9 +55,9 @@ const TO_LEAVE: Duration = Duration::from_secs(30);
 const SHARED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// A node and where it keeps its state.
-pub struct Live {
-    pub store: Arc<Unlocked>,
-    pub node: Node,
+struct Live {
+    store: Arc<Unlocked>,
+    node: Node,
 }
 
 /// How this process is getting on.
