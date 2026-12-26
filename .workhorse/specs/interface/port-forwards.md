@@ -89,7 +89,7 @@ The server MUST report each of the following by a status message:
 ## TCP tunnelling
 
 A client carries each TCP connection through a TCP forward on its own [forward data stream](wire.md#port-forward-data).
-When the server accepts a forward data stream, it MUST open a TCP connection to the service's address at the forward's port and relay bytes between the two.
+When the server accepts a forward data stream, it MUST open a TCP connection to the service's address, at the service's [port](../language/service.md#service-ports), and relay bytes between the two.
 The server MUST deliver to the service every byte that follows the stream's [opening line](wire.md#opening-line).
 The client MUST relay each local connection it accepts to its own forward data stream in the same way, so that both ends of the tunnel behave alike.
 
@@ -108,7 +108,7 @@ If a forward data stream opens while the server's [stream limit](wire.md#stream-
 ## UDP tunnelling
 
 A client carries each UDP datagram through a UDP forward as a [forward datagram](wire.md#port-forward-data), prefixed with the forward's key.
-The server MUST forward each datagram's payload to the service's address at the forward's port, and MUST send each datagram the service returns to the client with the same key prefix.
+The server MUST forward each datagram's payload to the service's address, at the service's [port](../language/service.md#service-ports), and MUST send each datagram the service returns to the client with the same key prefix.
 The server MUST discard a datagram shorter than two bytes, and a datagram whose key no UDP forward on the connection holds.
 
 `max_udp_payload` MUST be the server's maximum datagram size toward the client, less the two bytes of the key, at the time of the request.
@@ -137,11 +137,11 @@ A port forward remains active until one of the following occurs:
 - an operator stops the forward with [`/forwards/stop`](#stopping-a-forward);
 - the connection is lost;
 - the app leaves `Installed`;
-- a new [resource graph](../overview.md#resource-graph) takes effect for the app that no longer declares the forward's service, or its port for the forward's `proto`.
+- a new [resource graph](../overview.md#resource-graph) takes effect for the app in which the forward's service is not declared, does not carry the forward's `proto`, or has a different [port](../language/service.md#service-ports).
 
 When an app leaves `Installed`, the server MUST end every forward of that app.
-When a new resource graph takes effect for an app, the server MUST end every forward of that app whose service or port the graph no longer declares, and MUST leave the app's other forwards active.
-A forward MUST NOT outlive a resource graph change that removes its port, including a change that takes effect while the forward is being established, in which case the request MUST be rejected with `not_found`.
+When a new resource graph takes effect for an app, the server MUST end every forward of that app that the graph ends for one of these reasons, and MUST leave the app's other forwards active.
+A forward MUST NOT outlive such a change of resource graph, including one that takes effect while the forward is being established, in which case the request MUST be rejected with `not_found`.
 
 When a forward ends, the server MUST close all of its tunnelled connections, finish its sending side of the control stream, and stop relaying its datagrams.
 
