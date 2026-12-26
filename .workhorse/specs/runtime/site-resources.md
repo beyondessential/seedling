@@ -126,7 +126,7 @@ Each endpoint has these members:
 
 The `(service_port, protocol)` pairs across a site service's endpoints are the ports the site service exposes.
 The runtime MUST distribute traffic for a site service's `(service_port, protocol)` across the `(remote_host, remote_port)` of every endpoint with that pair, as for any [service with several backends](../language/service.md#routing).
-An external service mapped to a site service that exposes none of the external service's ports has no target, as for an [unmapped external service](../language/service.md#external-services).
+An external service mapped to a site service that exposes no endpoint at the external service's port has no target, as for an [unmapped external service](../language/service.md#external-services).
 
 ### Endpoint addressing
 
@@ -212,7 +212,7 @@ Deleting a site ingress MUST delete its attachments.
 | `tailscale` | obtained from the discovery provider's own certificate facility; valid only on a site ingress discovered by the [Tailscale discovery provider](#tailscale-discovery) |
 | `none` | none; no attachment terminates TLS |
 
-An `http` or `http2` attachment on a site ingress whose mode is `none` is a [plaintext ingress](proxy.md#plaintext-ingresses).
+An `http` attachment on a site ingress whose mode is `none` is a [plaintext ingress](proxy.md#plaintext-ingresses).
 
 ### Attachments
 
@@ -230,18 +230,17 @@ An attachment's protocol is one of:
 | `tcp` | TCP connections, passed through without TLS termination | the TCP stream as it arrived |
 | `udp` | UDP datagrams, passed through without DTLS termination | the datagrams as they arrived |
 | `http` | HTTP, over TLS unless the site ingress's mode is `none` | plaintext HTTP/1.1 |
-| `http2` | HTTP, over TLS unless the site ingress's mode is `none` | cleartext HTTP/2 |
 
-The runtime MUST serve a redirect target only on an `http` or `http2` attachment.
+The runtime MUST serve a redirect target only on an `http` attachment.
 
-An `http` or `http2` forward target's requests are routed to the target service as for any HTTP-terminating ingress, as [route emission](proxy.md#route-emission) specifies.
-A `tcp` or `udp` forward target's traffic reaches one service port of the target service, its forwarded port.
-The forwarded port MUST be the service port of the first binding of the target service that a pod of the target app makes.
-The runtime MUST look for that binding in the app's Deployments and then its Jobs, each in ascending byte order of name.
-Within a pod, the runtime MUST take the pod's [port bindings](../language/pod.md#port-bindings) of the attachment's transport, in the order the script made them, before the pod's HTTP route bindings.
-A `udp` attachment's transport is UDP, and every other attachment's is TCP.
-The runtime MUST NOT take an HTTP route binding for a `udp` attachment.
-The runtime MUST leave out of the proxy configuration a forward attachment whose target service no pod of the target app binds.
+An `http` forward target's requests are routed to the target service as for any HTTP-terminating ingress, as [route emission](proxy.md#route-emission) specifies.
+A `tcp` or `udp` forward target's traffic is delivered to the target service, and through its routes where a `tcp` attachment's target is an [HTTP service](../language/http-service.md#http-service), as for an app's [ingress](../language/ingress.md#declaration).
+
+The runtime MUST leave out of the proxy configuration a forward attachment that any of these describes:
+
+- no pod of the target app binds its target service;
+- its protocol is `http` and its target service is not an HTTP service;
+- its protocol is `udp` and its target service is an HTTP service.
 
 Where a redirect target keeps the request's path and query, the runtime MUST answer with a `Location` of the configured URL with any trailing `/` removed, followed by the request-target as it arrived, without decoding or normalising it, as for a [redirect route](proxy.md#redirect-routes).
 Where it does not, the runtime MUST answer with a `Location` of the configured URL as given.

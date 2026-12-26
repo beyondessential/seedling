@@ -10,7 +10,7 @@ Applies to services: network endpoints that an [app](../overview.md#app) declare
 
 ### Service port
 
-A port of a service at which a client connects to the service.
+The one port at which clients connect to a service.
 
 ### External service
 
@@ -18,25 +18,58 @@ A service an app declares by name and whose endpoint an operator supplies.
 
 ## Declaration
 
-`app.service(name: string)` MUST return a `Service` [builder](overview.md#builder) for the named service.
-Anonymous services are specified in [APP](app.md#anonymous-resources).
+A script declares a service with these methods, each returning a `Service` [builder](overview.md#builder):
+
+| method | declares | its service port |
+| --- | --- | --- |
+| `app.service(name: string, port: number)` | the named service | `port` |
+| `app.service(name: string)` | the named service | [assigned](#assigned-ports) |
+| `app.service(port: number)` | an [anonymous](app.md#anonymous-resources) service | `port` |
+| `app.service()` | an anonymous service | assigned |
+
+`port` follows the [port rules](overview.md#ports).
 
 ## Service ports
 
-`service.port(port: number)` is an [instance method](overview.md#instance-method) that MUST return a `ServicePort` for the service port numbered `port`.
-`port` follows the [port rules](overview.md#ports).
+A service MUST have exactly one service port, fixed by the first call that names the service.
+A later call that names the service without a port MUST return it with the port it has.
+A later call that gives a port other than the one the service has MUST throw, in the [action context](app.md#action-context) as well.
 
-A service port's number is the port at which a client connects to the service.
-A [pod binding](pod.md#port-bindings) MAY attach it to a pod port with a different number.
+`service.port()` MUST return the number of the service port, in the static context and the action context alike.
+
+A [pod binding](pod.md#port-bindings) attaches the service port to a pod port, whose number MAY differ.
+The service port carries both TCP and UDP, unless the service is an [HTTP service](http-service.md#http-service).
+
+> [!NOTE]
+> Software that listens on several ports has a service for each.
+> A pod reaches everything it mounts at one hostname, so it sees no difference.
+
+### Assigned ports
+
+The runtime MUST assign a service port to every service whose script gives it none.
+An assigned port MUST be from 49152 to 65535, and MUST differ from every other port assigned to a service of the same app.
+
+The runtime MUST record the port it assigns to a named service before the definition that declares the service takes effect.
+Every later evaluation for the app MUST give that service the same port, for as long as the app is registered, including after a definition that does not declare the service.
+An anonymous service's assigned port MUST stay the same for the lifetime of the service, including when its lifecycle operation is resumed.
+An evaluation whose definition does not take effect, such as a [definition check](../interface/client.md#definition-checks), MAY assign any port in the range.
+
+> [!NOTE]
+> A service that only an ingress reaches needs no port in its script.
+> A script that mounts a service with an assigned port reads the number with `port()` to tell the pod where to connect, so a number that changed would restart the pod.
 
 ## Routing
 
-The runtime MUST deliver TCP and UDP traffic for a service port to a target bound to that port, where the traffic reaches the service through a [mount](pod.md#service-mounts), an [ingress](ingress.md#declaration), or from the host, as [host infrastructure](../runtime/infrastructure.md#service-translation) admits it.
-If a service port has no target, the runtime MUST drop or reject traffic addressed to it.
-While the app's [desired state](../runtime/reconciliation.md#desired-state) holds a service `Unscheduled`, none of its ports has a target.
-Where a service port has several targets, the runtime MUST distribute traffic among them round-robin.
+Traffic reaches a service through a [mount](pod.md#service-mounts), an [ingress](ingress.md#declaration), or from the host, as [host infrastructure](../runtime/infrastructure.md#service-translation) admits it.
 
-The runtime MUST distribute HTTP traffic that reaches a service through an [ingress](ingress.md#declaration) under the [balancing policy](http-service.md#balancing) of the route the traffic reaches.
+The runtime MUST serve TCP traffic for an [HTTP service](http-service.md#http-service) through the service's routes, as [HTTP service traffic](http-service.md#http-service-traffic) specifies.
+These rules apply to the traffic of every other service:
+
+- The runtime MUST deliver the traffic to a target bound to the service for the traffic's protocol, TCP or UDP.
+- If the service has no target for that protocol, the runtime MUST drop or reject the traffic.
+- Where the service has several targets for that protocol, the runtime MUST distribute traffic among them round-robin.
+
+While the app's [desired state](../runtime/reconciliation.md#desired-state) holds a service `Unscheduled`, it has no target.
 
 ## Export
 
@@ -50,19 +83,31 @@ The runtime MUST list each exported service to operators, with its export descri
 
 ## External services
 
-`app.external_service(name: string)` MUST return an `ExternalService` for the named external service.
+`app.external_service(name: string, port: number)` MUST declare the named external service with the service port `port`, and return an `ExternalService` for it.
+`port` follows the [port rules](overview.md#ports).
+In the static context, `app.external_service(name: string)` MUST throw unless an earlier call declared the external service.
+A later call that gives a port other than the one the external service has MUST throw.
+
 An `ExternalService` MUST offer the methods `port` and `description`, with the meanings they have on a `Service`.
-A script MAY [mount](pod.md#service-mounts) an external service's ports as for any service.
+A script MAY [mount](pod.md#service-mounts) an external service as it does any service.
 Binding a pod to an external service throws, as [port bindings](pod.md#port-bindings) specifies.
 
 > [!NOTE]
-> An external service takes no [HTTP service](http-service.md) view, so no routes, redirects or proxy settings.
-> Its traffic reaches the mapped endpoint through a mount, which passes connections through without an HTTP proxy in the path, and no ingress can be declared on it, so there is nothing such settings could act on.
+> An external service cannot be made an [HTTP service](http-service.md), so it takes no routes, redirects or proxy settings.
+> What it reaches is the operator's to choose, and the declaring app cannot tell whether it speaks HTTP.
+> Where it is mapped to another app's service, that service's own routes and settings apply.
 
-The runtime MUST route traffic for an external service to the endpoint an operator has mapped to it.
+The port of an external service is the one its app connects to, and is the script's to choose.
+The runtime MUST route traffic for an external service to the service an operator has mapped to it:
+
+| mapped to | the traffic reaches |
+| --- | --- |
+| another app's service | that service, whatever its own port number |
+| a [site service](../runtime/site-resources.md#site-services) | the site service's endpoints whose service port has the external service's port number |
+
 An external service with no mapping has no target.
 Changes to the mapping are specified in [external service mappings](../runtime/site-resources.md#external-mappings).
 
-In the [action context](app.md#action-context), `app.external_service(name)` MUST return a reference to the static external service of that name, and MUST throw if there is none, as for every [named resource](app.md#named-resources).
+In the action context, `app.external_service(name)` MUST return a reference to the static external service of that name, and MUST throw if there is none, as for every [named resource](app.md#named-resources).
 The reference is immutable like every static resource, so `description` MUST throw on it.
 The external services an app declares are therefore exactly those its static context declares.

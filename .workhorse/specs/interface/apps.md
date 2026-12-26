@@ -210,13 +210,13 @@ Whenever an instance's `health` changes, the runtime MUST emit an `InstanceHealt
 
 | kind | members |
 | --- | --- |
-| `service` | `http` (boolean), `exported` (boolean), `export_description` (string or null), `description` (string or null), and the [proxy settings](#proxy-settings) `balance` and `routes` |
-| `ingress` | `service` (string), `hostname` (string), `port` (integer), `tls` (boolean), `dtls` (boolean), `http_terminate` (`"http1"`, `"http2"` or null), `redirect` (`{ "port": <integer>, "code": <integer> }` or null), `description` (string or null) |
+| `service` | `port` (integer, the [service port](../language/service.md#service-ports), given or assigned), `http` (boolean), `exported` (boolean), `export_description` (string or null), `description` (string or null), and the [proxy settings](#proxy-settings) `balance` and `routes` |
+| `ingress` | `service` (string), `hostname` (string), `port` (integer), `tls` (boolean), `dtls` (boolean), `http_terminate` (`"http1"` or null), `redirect` (`{ "port": <integer>, "code": <integer> }` or null), `description` (string or null) |
 | `deployment` | `container`, `pod`, `scale` (`{ "low": <integer>, "high": <integer> }`), `on_update` (`"rolling"` or `"replace"`), `on_terminate` (`"recreate"`), `priority` (string), `description` (string or null) |
 | `job` | `container`, `pod`, `deadline` (seconds, or null), `description` (string or null) |
 | `volume` | `readonly` (boolean), `tmpfs` (boolean), `owner` (`{ "uid": <integer>, "gid": <integer> }`, the volume's [owner](../language/volume.md#ownership)), `writes` (object of path to contents, or to `null` for a [redacted](#redacted-values) write), `exported` (boolean), `export_description` (string or null), `description` (string or null) |
 | `external_volume` | `description` (string or null) |
-| `external_service` | `description` (string or null) |
+| `external_service` | `port` (integer), `description` (string or null) |
 | `postgres_database` | `min_major` (integer), `connections` (`{ "min": <integer>, "max": <integer> }`, the [connection bounds](../language/postgres.md#builder-methods) it takes, declared or default), `port` (integer), `extensions` (array of strings), `roles` (array of strings, the additional roles' declared names), `description` (string or null) |
 
 A `container` object has these members.
@@ -240,7 +240,7 @@ A `container` object has these members.
 
 `on_exit` MUST be `"default"` when the definition sets no [exit strategy](../language/container.md#exit-strategy) for the container.
 
-A `pod` object has the members `service_mounts`, each `"<service>:<port>"`; `postgres_mounts`, each `"<database>:<port>"`; `http_bindings`, each `"<pod port> -> <service> <prefix>"`; and `tcp_bindings` and `udp_bindings`, each `"<pod port> -> <service>:<port>"`.
+A `pod` object has the members `service_mounts`, each `"<service>:<port>"`; `postgres_mounts`, each `"<database>:<port>"`; `http_bindings`, each `"<pod port> -> <service> <prefix>"`; and `tcp_bindings` and `udp_bindings`, each `"<pod port> -> <service>"`.
 Each is an array of strings in ascending order.
 
 ### Redacted values
@@ -274,7 +274,7 @@ A service that declares no route MUST report one route with the prefix `/`, so t
 | `headers` | object | `request` and `response`, each with `replace` and `add` (objects of header name to array of values) and `remove` (array of header names) |
 | `redirect` | object or null | `null` for a route proxied to a pod; otherwise `to` (string) and `code` (integer), describing a [route redirect](../language/http-service.md#route-redirects) |
 
-A route is `served` when a pod binds its prefix, when it is a redirect, or when no pod binds any prefix of the service.
+A route is `served` when a pod binds its prefix, or when it is a redirect.
 
 `shared` MUST be true when the rate limit was declared on the service, so that the route counts against a budget common to every route inheriting it.
 

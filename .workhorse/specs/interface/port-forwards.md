@@ -4,7 +4,7 @@ id: FWD
 
 # Port forwards
 
-Applies to port forwards, through which an operator's client reaches a port of an [app](../overview.md#app)'s service over the [Operator Interface](../overview.md#operator-interface) connection.
+Applies to port forwards, through which an operator's client reaches an [app](../overview.md#app)'s service over the [Operator Interface](../overview.md#operator-interface) connection.
 
 ## Borrowed terms
 
@@ -19,7 +19,7 @@ Applies to port forwards, through which an operator's client reaches a port of a
 
 ### Port forward
 
-A relay the server runs between a client and one port of an app's service, for as long as the request that created it stays open.
+A relay the server runs between a client and an app's service, for as long as the request that created it stays open.
 
 ### Control stream
 
@@ -37,15 +37,14 @@ A client requests a [port forward](#port-forward) by sending `/forwards/start` o
 | --- | --- | --- | --- |
 | `app` | string | yes | the app's name |
 | `service` | string | yes | the name of a service the app's definition declares |
-| `port` | integer, 0 to 65535 | yes | a port of that service, as `service.port()` names it |
 | `proto` | string | yes | `"tcp"` or `"udp"` |
 
-A service port is declared for `tcp` when a pod in the app attaches to it with [`pod.tcp()`](../language/pod.md#port-bindings) or [`pod.http()`](../language/pod.md#port-bindings), and for `udp` when a pod attaches to it with [`pod.udp()`](../language/pod.md#port-bindings).
+A service carries `tcp` when a pod in the app binds it with [`pod.tcp()`](../language/pod.md#port-bindings) or [`pod.http()`](../language/pod.md#port-bindings), and `udp` when a pod binds it with [`pod.udp()`](../language/pod.md#port-bindings).
 
 The server MUST reject a `proto` other than `"tcp"` or `"udp"` with `requirements_invalid`.
 The server MUST reject a request naming an app that is not registered with `not_found`.
 The server MUST reject the request with `not_installed` unless the app's [install phase](../overview.md#install-phase) is `Installed`.
-The server MUST reject a request naming a service the app does not declare, or a port the service does not declare for `proto`, with `not_found`.
+The server MUST reject a request naming a service the app does not declare, or one that does not carry `proto`, with `not_found`.
 For a UDP forward, the server MUST open its relay toward the service before it responds, and MUST reject the request with `internal` if it cannot.
 A rejected request MUST create no forward.
 
@@ -167,7 +166,7 @@ Without `app` the server MUST list every active forward on the host.
 | `forward_id` | string | the forward's identifier |
 | `app` | string | the app the forward reaches |
 | `service` | string | the service the forward reaches |
-| `port` | integer | the service port the forward reaches |
+| `port` | integer | the service's [port](../language/service.md#service-ports) |
 | `proto` | string | `"tcp"` or `"udp"` |
 | `opened_at` | string | when the forward was established, as an [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) timestamp |
 | `actor` | object | the [actor](wire.md#actor-attribution) the opening request is attributed to |
@@ -188,4 +187,4 @@ A stopped forward MUST end as [forward lifetime](#forward-lifetime) specifies.
 
 ## Concurrency
 
-The server MUST allow several port forwards to be active at once, including several to the same service port.
+The server MUST allow several port forwards to be active at once, including several to the same service.

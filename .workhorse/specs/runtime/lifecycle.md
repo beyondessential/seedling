@@ -89,27 +89,32 @@ The lifecycle states of a service instance have these meanings.
 | state | meaning |
 | --- | --- |
 | `Scheduled` | The service's network plumbing exists. |
-| `Ready` | Each of the service's ports has at least one backend in its [routing pool](#routing-pool), and traffic can be routed. |
+| `Ready` | At least one of the service's [routing pools](#routing-pool) holds a backend, and traffic can be routed. |
 | `Terminated` | The service's network plumbing has been torn down. |
 | `Unscheduled` | The service's network plumbing has been cleaned up. |
 
-A `Ready` service any of whose routing pools becomes empty MUST return to `Scheduled`.
-A later observation of a backend in every one of its routing pools MUST return it to `Ready`.
+A `Ready` service whose routing pools have all become empty MUST return to `Scheduled`.
+A later observation of a backend in any of them MUST return it to `Ready`.
+
+> [!NOTE]
+> A route bound only by a Job has a backend only while the Job runs, so waiting on every pool would leave such a service short of `Ready`.
 
 ## Routing pool
 
-A service's routing pool for one of its ports is the set of running backends that receive that port's traffic.
+A routing pool is the set of running backends that receive one kind of a service's traffic.
+An [HTTP service](../language/http-service.md#http-service) has a routing pool for each route a pod binds, of the pods that bind the route.
+Any other service has one for each of TCP and UDP that a pod binds it for, of the pods that bind it for that protocol.
 
 While the app's [desired state](reconciliation.md#desired-state) holds the service `Unscheduled`, each of its pools MUST be empty.
 The runtime MUST compose each pool of any other service from the backends running at the time, as follows.
-If at least one running backend is currently observed healthy, the pool MUST hold exactly the running backends currently observed healthy.
-Otherwise, the pool MUST hold every running backend, and the runtime MUST file a [`service_degraded`](faults.md#ingress-and-service-faults) fault.
+If at least one of the running backends that belong to the pool is currently observed healthy, the pool MUST hold exactly those currently observed healthy.
+Otherwise, the pool MUST hold every running backend that belongs to it, and, where there is one, the runtime MUST file a [`service_degraded`](faults.md#ingress-and-service-faults) fault.
 
 A backend with no declared healthcheck MUST count as healthy while it is running.
 A backend whose declared healthcheck has not yet passed, such as one in its start period, MUST count as not healthy.
 
 > [!NOTE]
-> The pool prefers healthy backends and falls back to any running backend, so a service that is not stopped and has a running backend always has a backend to send traffic to.
+> The pool prefers healthy backends and falls back to any running backend, so a pool of a service that is not stopped always has a backend to send traffic to while one is running.
 
 ## Ingresses
 

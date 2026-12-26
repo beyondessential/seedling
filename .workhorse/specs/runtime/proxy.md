@@ -4,7 +4,7 @@ id: PRX
 
 # Proxy
 
-Applies to the proxy through which the [runtime](../overview.md#runtime) serves ingress traffic, the HTTP routes the runtime configures on it, and the proxy's own lifecycle on a [host](../overview.md#host).
+Applies to the proxy through which the [runtime](../overview.md#runtime) serves ingress traffic and the [HTTP services](../language/http-service.md#http-service) of apps, the HTTP routes the runtime configures on it, and the proxy's own lifecycle on a [host](../overview.md#host).
 
 ## Borrowed terms
 
@@ -15,6 +15,7 @@ Applies to the proxy through which the [runtime](../overview.md#runtime) serves 
 | content coding | An encoding applied to a representation, named by `Content-Encoding`, [RFC 9110 §8.4](https://www.rfc-editor.org/rfc/rfc9110#section-8.4). |
 | persistent connection | An HTTP/1.1 connection reused for successive requests, [RFC 9112 §9.3](https://www.rfc-editor.org/rfc/rfc9112#section-9.3). |
 | connection-specific field | A header field describing the connection rather than the message, such as `Connection` or `Keep-Alive`, [RFC 9110 §7.6.1](https://www.rfc-editor.org/rfc/rfc9110#section-7.6.1). |
+| upgraded connection | A connection whose protocol has been switched away from HTTP at the client's request, as WebSocket does, [RFC 9110 §7.8](https://www.rfc-editor.org/rfc/rfc9110#section-7.8). |
 | QUIC | The UDP-based transport that carries HTTP/3, [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000). |
 | redirect | An HTTP response with a 3xx status code, [RFC 9110 §15.4](https://www.rfc-editor.org/rfc/rfc9110#section-15.4). |
 | SNI | The TLS Server Name Indication extension, [RFC 6066 §3](https://www.rfc-editor.org/rfc/rfc6066#section-3). |
@@ -26,7 +27,7 @@ Applies to the proxy through which the [runtime](../overview.md#runtime) serves 
 
 ### Proxied route
 
-A route on an ingress that forwards each request it claims to one of its upstreams.
+A route that forwards each request it claims to one of its upstreams.
 
 ### Redirect route
 
@@ -36,9 +37,9 @@ A route that answers each request it claims with a redirect, declared on an [HTT
 
 A backend address, with its port, to which a proxied route forwards requests.
 
-### Fallback route
+### Direct request
 
-The proxied route at `/` through which a service is served when no pod binds any of its prefixes.
+A request that reaches an [HTTP service](../language/http-service.md#http-service) through a [mount](../language/pod.md#service-mounts) or from the host, rather than through an ingress.
 
 ### Normalised path
 
@@ -51,7 +52,7 @@ A request path with duplicate `/` separators collapsed, dot segments removed as 
 The runtime MUST serve an ingress on the port it was declared on and on no other.
 The runtime MUST route a request to an ingress's target only when the request arrives on that ingress's port, whatever hostname the request names.
 
-The runtime MUST route a request only when its `Host` header names the ingress's hostname with no port, or with the port the request arrived on.
+The runtime MUST route a request at an HTTP-terminating ingress only when its `Host` header names the ingress's hostname with no port, or with the port the request arrived on.
 
 > [!NOTE]
 > The proxy labels its per-host metrics with the header as sent.
@@ -89,7 +90,7 @@ The proxy MUST refuse a TLS handshake that carries no SNI, or whose SNI names no
 ### Plaintext ingresses
 
 An ingress that terminates HTTP without terminating TLS is a plaintext ingress.
-A plaintext ingress is an `http` or `http2` [attachment](site-resources.md#attachments) on a site ingress whose TLS provisioning mode is `none`.
+A plaintext ingress is an `http` [attachment](site-resources.md#attachments) on a site ingress whose TLS provisioning mode is `none`.
 An app's ingress terminates HTTP only together with TLS, as [termination](../language/ingress.md#termination) specifies.
 
 The runtime MUST serve a plaintext ingress as HTTP without TLS on its port, routing matching requests to the ingress's target.
@@ -143,30 +144,44 @@ Before sending a session's datagrams to a client's changed address, the proxy MU
 > A client moving between networks keeps its session rather than handshaking again, and the service sees no change.
 > Confirming the new address keeps a party that rewrites a datagram's source from aiming the session's traffic at someone else.
 
+## HTTP service serving
+
+The proxy MUST serve every [HTTP service](../language/http-service.md#http-service) that an app contributing to [absolute state](reconciliation.md#applying-absolute-state) declares.
+Traffic for an HTTP service reaches the proxy in these ways:
+
+| the traffic arrives | the proxy receives it by |
+| --- | --- |
+| from the host | [service translation](infrastructure.md#service-translation) |
+| through a mount | [mount translation](infrastructure.md#mount-endpoint-addressing) |
+| at an ingress on the service, or at an `http` or `tcp` [attachment](site-resources.md#attachments) | serving the ingress itself |
+
+An HTTP service MUST NOT be reachable from a pod or from the network in any other way.
+
+> [!NOTE]
+> A pod that does not mount the service is therefore refused, though the proxy serves other traffic at the same address.
+
+Serving an HTTP service MUST NOT take a port that an ingress claims, nor keep an ingress from being served on any port.
+While the runtime cannot have the proxy serve an HTTP service for want of a means to tell its traffic apart, it MUST file an [`http_service_unserved`](faults.md#ingress-and-service-faults) fault.
+
 ## Route emission
 
-The runtime MUST emit routes for every HTTP-terminating [ingress](../language/ingress.md) that is not [stopped](../language/ingress.md#stopped-ingresses), whether declared by an app or attached as a [site ingress](site-resources.md#attachments), from the service the ingress fronts.
-The routes MUST be the same whichever kind of ingress fronts the service.
+The runtime MUST emit routes for every [HTTP service](../language/http-service.md#http-service).
+It MUST serve them to direct requests, and at every [ingress](../language/ingress.md) on the service that is not [stopped](../language/ingress.md#stopped-ingresses), whether declared by an app or attached as a [site ingress](site-resources.md#attachments).
+The routes MUST be the same whichever way a request arrives.
 Each route's settings MUST be resolved against the app that declares the service.
 
 For each prefix that a [pod binding](../language/pod.md#port-bindings) on any pod of the declaring app binds to the service, the runtime MUST emit one proxied route at that prefix, however many pods bind it.
-Its upstreams MUST be the addresses of the running instances of every pod binding the prefix, each at the pod port of that pod's binding.
-A prefix none of whose binding pods has a running instance MUST still be emitted, with no upstreams.
-While the declaring app's [desired state](reconciliation.md#desired-state) holds the service `Unscheduled`, every proxied route at a bound prefix MUST have no upstreams.
-
-If no pod binds any prefix of the service, the runtime MUST emit a fallback route.
-Its single upstream MUST be the service's address, through the service's [routing pool](lifecycle.md#routing-pool), at the [Service Port](../language/service.md#service-ports) on which the service is viewed as an [HTTP service](../language/http-service.md#declaration).
-Where the service is viewed as an HTTP service on several Service Ports, the fallback route's upstream MUST be at the lowest-numbered of them.
-Where the service is not viewed as an HTTP service on any Service Port, the fallback route's upstream MUST be at the ingress's own port.
+Its upstreams MUST be the backends in the route's [routing pool](lifecycle.md#routing-pool), each at the pod port of that pod's binding.
+A prefix whose routing pool is empty MUST still be emitted, with no upstreams.
 
 The runtime MUST emit each redirect route the service declares, whether or not any pod binds a prefix of the service.
-A redirect route MUST NOT displace the fallback route.
 
 ## Route selection
 
-The proxy MUST serve each request on an ingress by exactly one route: the route with the longest prefix among those that claim the request.
+The proxy MUST serve each request for a service by the route with the longest prefix among those that claim the request, and by no other.
 A route that claims a request MUST answer it, whether or not it has upstreams.
 A proxied route with no upstreams MUST answer with status 503 (Service Unavailable), [RFC 9110 §15.6.4](https://www.rfc-editor.org/rfc/rfc9110#section-15.6.4).
+The proxy MUST answer a request that no route claims with status 404 (Not Found), [RFC 9110 §15.5.5](https://www.rfc-editor.org/rfc/rfc9110#section-15.5.5).
 
 A proxied route MUST claim every request whose normalised path begins with its prefix.
 A redirect route MUST claim a request whose normalised path equals its prefix or begins with its prefix followed by `/`.
@@ -209,7 +224,7 @@ Compression, balancing and rate limiting MUST apply to proxied routes only.
 Request header operations MUST apply to proxied routes only.
 Response header operations MUST apply to proxied routes and redirect routes.
 
-The proxy MUST NOT apply compression, balancing, rate limiting or header operations to the response of an ingress redirect or of a site ingress redirect attachment, or to non-HTTP forwarding.
+The proxy MUST NOT apply compression, balancing, rate limiting or header operations to the response of an ingress redirect or of a site ingress redirect attachment, or to traffic it forwards other than by a route.
 
 ## Compression
 
@@ -231,7 +246,6 @@ A response carrying an error status MUST be returned to the client as it stands.
 > [!NOTE]
 > A request that never connected cannot have been acted on, so retrying it is safe for any method.
 > Retrying on another upstream lets a request arriving while an instance shuts down during a [rolling update](update-strategies.md#rolling-updates) reach a surviving instance.
-> On a fallback route, with its single upstream, the policy has no effect but the try duration and interval still do.
 
 The proxy MUST NOT remove an upstream from a route's pool on the strength of its own health checks.
 The upstreams a route is given MUST be the only judgement of which backends are eligible.
@@ -248,7 +262,7 @@ A route whose resolved limit is absent MUST NOT be rate limited.
 
 A limit declared on a route MUST be one budget for that route.
 A limit declared on a service and inherited by several of its routes MUST be one budget shared by those routes.
-A budget MUST NOT be divided by the hostname, port, ingress or site ingress a request arrived through.
+A budget MUST NOT be divided by the way a request arrived, whether by hostname, port, ingress, site ingress, mount or from the host.
 
 A client MUST be identified by the address the proxy [attributes the request to](#forwarding-fields).
 All IPv6 addresses within one /64 MUST be counted as one client.
@@ -256,6 +270,7 @@ Each IPv4 address MUST be counted as one client.
 
 > [!NOTE]
 > A party holds its whole IPv6 /64, so counting its addresses separately would give it one budget per address and the limit would not bind it.
+> Each pod network is a /64 of its own, so each instance that mounts a service is one client, and the host is another.
 
 The proxy MUST allow each client the limit's `max_events` requests within any sliding window of the limit's `window`.
 It MUST answer a request beyond that with status 429 ([RFC 6585 §4](https://www.rfc-editor.org/rfc/rfc6585#section-4)) and a `Retry-After` field ([RFC 9110 §10.2.3](https://www.rfc-editor.org/rfc/rfc9110#section-10.2.3)) indicating when the client may retry.
@@ -269,28 +284,34 @@ A request MUST be counted only against the budget of the route that serves it, a
 ## Forwarding fields
 
 The proxy MUST attribute each request to the address of the peer of the connection the request arrived on.
+For a request through an ingress, that peer is the ingress's client, whatever the ingress's [termination](../language/ingress.md#termination).
+For a [direct request](#direct-request), it is the pod that mounts the service, or the host.
 The proxy MUST NOT take the address a request is attributed to from any field the request carries.
 
-Every proxied route MUST set these fields on each request it forwards, replacing any the request carried:
+The forwarding fields are `X-Real-IP` and the fields of this table, which gives the value the proxy sets for each:
 
 | field | value |
 | --- | --- |
 | `X-Forwarded-For` | the address the request is attributed to |
-| `X-Forwarded-Proto` | `https` for a request that arrived over TLS or QUIC, and `http` otherwise |
+| `X-Forwarded-Proto` | `https` for a request whose client connected over TLS or QUIC, and `http` otherwise |
 | `X-Forwarded-Host` | the authority the client sent: the request's `:authority` on HTTP/2 and HTTP/3 where it carries one, and its `Host` otherwise |
-| `X-Forwarded-Port` | the port the request arrived on |
+| `X-Forwarded-Port` | the ingress's port for a request through an ingress, and the service's own port for a direct request |
 | `Forwarded` | a single element whose `for`, `proto` and `host` parameters carry the values of `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` |
 
+On each request that arrived through an ingress, a proxied route MUST set the fields of the table, replacing any the request carried, and MUST remove any `X-Real-IP` field.
+On each direct request that carries none of the forwarding fields, a proxied route MUST set the fields of the table.
+On each direct request that carries any of the forwarding fields, a proxied route MUST forward every one the request carried with the value it carried, and MUST NOT set or add to any of them.
+
 In `Forwarded`, an IPv6 address in `for` MUST be enclosed in brackets, and a parameter value that is not a token MUST be written as a quoted string, as [RFC 7239 §4 and §6](https://www.rfc-editor.org/rfc/rfc7239#section-4) require.
-Every proxied route MUST remove any `X-Real-IP` field from each request it forwards.
 A proxied route MUST set these fields before applying its request [header operations](#header-operations), so that an operation the app declares on one of them prevails.
 
 > [!NOTE]
-> The proxy trusts nothing in front of it, so a value a client wrote into a field the proxy sets or removes never reaches a pod.
-> A pod that trusts these fields from addresses within [`PROXY_SOURCE_SUBNETS`](../language/constants.md#host-constants), and from nowhere else, learns the client's address from the proxy alone.
-> `X-Real-IP` is removed so that a value a client wrote cannot pass for one the proxy set.
-> A proxied route serves only its own [hostname](../language/ingress.md#hostnames), which holds no double quote or backslash, so a client cannot close the quoted `host` value and add `Forwarded` parameters of its own.
-> An ingress that does not terminate HTTP carries no forwarding fields, so its pods see the proxy's address and not the client's.
+> A value that a client of an ingress wrote into a forwarding field never reaches a pod.
+> A pod that mounts a service may be forwarding a request for a client of its own, so what it says of that client is kept, and kept whole, as fields from two hops would contradict each other.
+> A pod that trusts these fields from addresses within [`PROXY_SOURCE_SUBNETS`](../language/constants.md#host-constants), and from nowhere else, therefore learns an ingress client's address from the proxy alone, but also believes any address named by a pod that mounts its service, one of another app included.
+> A pod that does not trust every pod mounting its service cannot base access on the client's address.
+> Rate limits are unaffected, as a request is counted against the peer it is attributed to.
+> Traffic for a service that is not an HTTP service carries no forwarding fields, so a pod reached there through an ingress sees the proxy's address and not the client's.
 
 ## Header operations
 
@@ -315,7 +336,7 @@ A route's proxy settings MUST come only from the app's definition.
 
 ## Persistent connections
 
-The proxy MUST keep an HTTP/1.1 connection to an ingress persistent, serving successive requests on it rather than closing it after each exchange.
+The proxy MUST keep an HTTP/1.1 connection to an ingress or an HTTP service persistent, serving successive requests on it rather than closing it after each exchange.
 The proxy MUST hold an idle HTTP/1.1 connection open long enough for a client to reuse it.
 It SHOULD hold one open for at least five minutes.
 
@@ -324,6 +345,12 @@ The proxy MUST NOT add connection-specific fields to responses to keep a connect
 > [!NOTE]
 > Connection-specific fields make a response malformed on HTTP/2 ([RFC 9113 §8.2.2](https://www.rfc-editor.org/rfc/rfc9113#section-8.2.2)) and HTTP/3 ([RFC 9114 §4.2](https://www.rfc-editor.org/rfc/rfc9114#section-4.2)).
 > An app [cannot declare them](../language/http-service.md#header-operations) as header operations, and needs no declaration for persistence.
+
+The proxy MUST NOT close an [upgraded connection](#borrowed-terms) because a proxy configuration is applied, until at least a day after that configuration was applied.
+Replacing the proxy in an [upgrade](#proxy-upgrades) MAY close them.
+
+> [!NOTE]
+> A configuration is applied whenever anything on the host changes, so without this rule installing one app would cut the WebSocket connections of all the others, those between pods included.
 
 ## Proxy addresses
 

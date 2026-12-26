@@ -171,6 +171,7 @@ The result of `/services/exported/list` MUST hold only exported services.
 | --- | --- | --- |
 | `app` | string | the name of the app declaring the service |
 | `service_name` | string | the service's name |
+| `port` | integer | the service's [port](../language/service.md#service-ports), given or assigned |
 | `http` | boolean | whether the service is an [HTTP service](../language/http-service.md#http-service) |
 | `exported` | boolean | whether the service is exported; present in `/services/app/list` only |
 | `description` | string | the service's export description; absent where the service is not exported or was exported with none |
@@ -258,6 +259,7 @@ Its result is an array with one record for each external service in the current 
 | --- | --- | --- |
 | `app` | string | the name of the app declaring the external service |
 | `name` | string | the external service's name |
+| `port` | integer | the port the app connects to it on |
 | `description` | string | the external service's [description](../language/overview.md#descriptions); absent where it has none |
 
 The method emits no event and records no audit entry.

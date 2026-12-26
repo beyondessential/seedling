@@ -107,7 +107,7 @@ The Seedling metrics describe what Seedling runs for the host as a whole rather 
 | `seedling_active_operations` | gauge | | the number of [lifecycle operations](../overview.md#lifecycle-operation) in progress |
 | `seedling_reconcile_iterations_total` | counter | | iterations of the [reconciliation loop](reconciliation.md#reconciliation-loop) completed |
 | `seedling_reconcile_seconds_total` | counter | | time spent in iterations of the reconciliation loop |
-| `seedling_proxy_requests_total` | counter | `class` | every request the [proxy](proxy.md) has answered, by status class as for `ingress_requests_total`, requests for no known hostname included |
+| `seedling_proxy_requests_total` | counter | `class` | every request the [proxy](proxy.md) has answered, by status class as for `ingress_requests_total`, requests for no known hostname and [direct requests](proxy.md#direct-request) to HTTP services included |
 | `seedling_proxy_received_bytes_total` | counter | | bytes of request bodies the proxy has received |
 | `seedling_proxy_sent_bytes_total` | counter | | bytes of response bodies the proxy has sent |
 | `seedling_dns_queries_total` | counter | `rcode` | queries the [resolver](resolver.md) has answered, by response code: `NOERROR`, `NXDOMAIN`, `SERVFAIL`, `REFUSED`, or `other` |

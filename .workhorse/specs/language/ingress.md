@@ -18,7 +18,7 @@ Applies to the BSL `Ingress` type, through which an app exposes one of its servi
 | DTLS 1.3 | as defined by [RFC 9147](https://www.rfc-editor.org/rfc/rfc9147) |
 | HTTPS | HTTP over TLS, as defined by [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110) §4.2.2 |
 | HTTP/1.1 | as defined by [RFC 9112](https://www.rfc-editor.org/rfc/rfc9112) |
-| HTTP/2 | as defined by [RFC 9113](https://www.rfc-editor.org/rfc/rfc9113); in cleartext, started with prior knowledge as in §3.3 |
+| HTTP/2 | as defined by [RFC 9113](https://www.rfc-editor.org/rfc/rfc9113) |
 | HTTP/3 | as defined by [RFC 9114](https://www.rfc-editor.org/rfc/rfc9114) |
 | label | one dot-separated component of a domain name, as defined by [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035) §2.3.1 and [RFC 1123](https://www.rfc-editor.org/rfc/rfc1123) §2.1 |
 
@@ -41,8 +41,11 @@ A `port` MUST be validated as a [port number](overview.md#ports).
 `ingress` called on an anonymous Service MUST throw, and MUST declare no ingress.
 A Service MAY have any number of ingresses.
 
-Where an ingress's [termination](#termination) is `Terminate.Tls` or `Terminate.Dtls`, or it declares none, the runtime MUST deliver traffic arriving at the ingress's hostname and port to the ingress's Service, at the same port number.
-The runtime MUST deliver traffic arriving at an ingress whose termination is `Terminate.Https` through the Service's routes, as [route emission](../runtime/proxy.md#route-emission) specifies.
+The runtime MUST deliver traffic arriving at an ingress's hostname and port to the ingress's Service, whatever the Service's own [port](service.md#service-ports).
+Where the Service is an [HTTP service](http-service.md#http-service), the runtime MUST serve the traffic through the Service's routes, whatever the ingress's [termination](#termination).
+
+> [!NOTE]
+> An ingress on port 8080 and another on port 443 of one Service both reach it at the one port it has.
 
 `ingress.service()` returns the Service the ingress was declared on.
 
@@ -92,18 +95,21 @@ The ingress's identity, the proxy's configuration and the name a certificate is 
 ## Termination
 
 `ingress.tls(terminate: Terminate, output: Output)` declares the protocol the ingress terminates and the protocol it hands to its Service.
-Exactly four pairings are valid:
+Exactly three pairings are valid:
 
 | `terminate` | `output` | the ingress accepts | the Service receives |
 | --- | --- | --- | --- |
 | `Terminate.Tls` | `Output.Tcp` | TLS over TCP | the plaintext TCP stream inside the TLS session |
 | `Terminate.Dtls` | `Output.Udp` | DTLS over UDP | the plaintext datagrams inside the DTLS session, as [DTLS-terminating ingresses](../runtime/proxy.md#dtls-terminating-ingresses) specifies |
 | `Terminate.Https` | `Output.Http1` | HTTP/1.1 and HTTP/2 over TLS on TCP, and HTTP/3 on UDP | plaintext HTTP/1.1 |
-| `Terminate.Https` | `Output.Http2` | HTTP/1.1 and HTTP/2 over TLS on TCP, and HTTP/3 on UDP | cleartext HTTP/2 |
 
 Any other pairing MUST throw.
-The error MUST name the pairing supplied and the four valid pairings.
+The error MUST name the pairing supplied and the three valid pairings.
 A second `tls()` call MUST replace the first.
+
+A definition in which an ingress's termination is `Terminate.Https` and, once the definition has evaluated, its Service is not an [HTTP service](http-service.md#http-service), MUST fail to evaluate, with an error naming the ingress and the Service.
+The order in which the script declares the ingress and makes the Service an HTTP service MUST NOT matter.
+`Terminate.Dtls` on an HTTP service fails the definition too, as [HTTP service traffic](http-service.md#http-service-traffic) specifies.
 
 An ingress terminating TLS or HTTPS MUST accept both TLS 1.2 and TLS 1.3 on TCP.
 An ingress terminating DTLS MUST accept both DTLS 1.2 and DTLS 1.3.
@@ -133,7 +139,6 @@ An ingress on which `tls()` is never called MUST forward TCP connections to its 
 | `Tcp` | plaintext TCP |
 | `Udp` | plaintext UDP datagrams |
 | `Http1` | plaintext HTTP/1.1 |
-| `Http2` | cleartext HTTP/2 |
 
 ## Redirect to HTTPS
 

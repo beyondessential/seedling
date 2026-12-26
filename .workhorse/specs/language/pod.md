@@ -22,11 +22,11 @@ Every method in this spec is a [builder method](overview.md#builder-method) avai
 
 ## Service mounts
 
-`pod.mount(svc: ServicePort)` makes the [Service Port](service.md#service-ports) `svc` reachable from inside the pod.
-The runtime MUST make a mounted Service Port reachable at the hostname `localmount`, on the Service Port's port number, as [pod service mounts](../runtime/infrastructure.md#mount-endpoint-addressing) specifies.
-Mounting a Service Port whose port number matches a Service Port the pod already mounts MUST throw, and MUST leave the earlier mount as it was.
+`pod.mount(svc: Service)`, `pod.mount(svc: HttpService)` and `pod.mount(svc: ExternalService)` make the service reachable from inside the pod.
+The runtime MUST make a mounted service reachable at the hostname `localmount`, on the service's [port](service.md#service-ports), as [pod service mounts](../runtime/infrastructure.md#mount-endpoint-addressing) specifies.
+Mounting a service whose port number matches that of a service the pod already mounts MUST throw, and MUST leave the earlier mount as it was.
 
-`pod.mount(db: PostgresDatabase)` mounts a Postgres database the same way, as [PGDB](postgres.md#mounting) specifies, and a Postgres database's port and a Service Port's port number are matched against each other.
+`pod.mount(db: PostgresDatabase)` mounts a Postgres database the same way, as [PGDB](postgres.md#mounting) specifies, and a Postgres database's port and a service's port number are matched against each other.
 
 ## Identity tokens
 
@@ -66,15 +66,14 @@ A script binds a port of the pod to a service with these methods, where `port` i
 | --- | --- | --- |
 | `pod.http(port: number, svc: HttpServiceRoute)` | the [route](http-service.md#routes) `svc` | |
 | `pod.http(port: number, svc: HttpService)` | the route `/` of `svc` | `http(port, svc.route("/"))` |
-| `pod.tcp(port: number, svc: ServicePort)` | the Service Port `svc`, for TCP | |
-| `pod.tcp(port: number, svc: Service)` | port `port` of `svc`, for TCP | `tcp(port, svc.port(port))` |
-| `pod.udp(port: number, svc: ServicePort)` | the Service Port `svc`, for UDP | |
-| `pod.udp(port: number, svc: Service)` | port `port` of `svc`, for UDP | `udp(port, svc.port(port))` |
+| `pod.tcp(port: number, svc: Service)` | the Service `svc`, for TCP | |
+| `pod.udp(port: number, svc: Service)` | the Service `svc`, for UDP | |
 
-The runtime MUST route traffic of the bound protocol arriving at the route or Service Port to `port` on the pod, and its replies back.
+The runtime MUST route traffic of the bound protocol arriving at the route or Service to `port` on the pod, and its replies back.
 
 Binding a pod to a route declared as a redirect throws, as [redirect route constraints](http-service.md#redirect-route-constraints) specifies.
-Binding a pod to a Service Port of an [external service](service.md#external-services) MUST throw.
+Binding a pod to an [external service](service.md#external-services) MUST throw.
+Binding a pod to an [HTTP service](http-service.md#http-service) with `pod.tcp` or `pod.udp` fails the definition, as [HTTP service traffic](http-service.md#http-service-traffic) specifies.
 
 > [!NOTE]
 > The endpoint an operator maps is an external service's only target, so no pod of the app can become a backend the operator does not see.

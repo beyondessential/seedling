@@ -4,12 +4,13 @@ id: HTTP
 
 # HTTP services
 
-Applies to the HTTP view of a service in BSL: its routes, route redirects, and the proxy settings a script declares on them.
+Applies to services that carry HTTP in BSL: their routes, route redirects, and the proxy settings a script declares on them.
 
 ## Borrowed terms
 
 | term | meaning |
 | --- | --- |
+| HTTP/1.1 | as defined by [RFC 9112](https://www.rfc-editor.org/rfc/rfc9112) |
 | field name | the name of an HTTP header field, a `token` as defined by [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110) §5.1 and §5.6.2 |
 | field value | the value of an HTTP header field, as defined by RFC 9110 §5.5 |
 | content coding | a transformation applied to a representation, as defined by RFC 9110 §8.4.1 |
@@ -21,7 +22,7 @@ Applies to the HTTP view of a service in BSL: its routes, route redirects, and t
 
 ### HTTP service
 
-A view of a [service](service.md#declaration) through which HTTP traffic on one of its ports is routed by URL prefix.
+A [service](service.md#declaration) that a script has declared to carry HTTP, and whose requests are routed by URL prefix.
 
 ### Route
 
@@ -33,17 +34,34 @@ The compression, balancing, rate-limiting and header settings declared on a serv
 
 ## Declaration
 
-A script obtains an HTTP service with `service.http()` or `service.http(port: number)` on a Service.
-Either method returns an `HttpService`.
-The `port` is the [Service Port](service.md#service-ports) on which the HTTP service is reached, and defaults to 80.
-A `port` MUST be validated as a [port number](overview.md#ports).
+`service.http()` declares that a Service is an HTTP service, and returns an `HttpService`.
+It takes no port, as the Service [has one](service.md#service-ports).
+Calling `http` again on the same Service MUST return an equivalent `HttpService`.
 
 An `HttpService` is a view of its Service and not a resource of its own.
 Settings declared through an `HttpService` MUST be recorded on the Service it views.
 
-`httpService.port(port: number)` returns the `ServicePort` of the viewed Service at `port`, as `service.port(port)` does.
+`httpService.port()` MUST return the number of the viewed Service's port, as `service.port()` does.
 
 `httpService.ingress(hostname: string, port: number)` MUST declare an [ingress](ingress.md) on the viewed Service, exactly as `service.ingress(hostname, port)` does.
+
+## HTTP service traffic
+
+The runtime MUST serve every TCP connection to an HTTP service as plaintext HTTP/1.1, answering each request by the route that [route selection](../runtime/proxy.md#route-selection) chooses, with the route's resolved proxy settings.
+It MUST do so whichever way the connection reaches the service: through an [ingress](ingress.md#declaration), a [mount](pod.md#service-mounts) or an [external service mapping](../runtime/site-resources.md#external-mappings), or from the host.
+It MUST do so whatever host the request names.
+
+An HTTP service carries nothing else.
+Evaluation of the definition MUST fail once the definition has evaluated, with an error naming the Service and the pod or ingress, where either of these holds:
+
+- a pod binds an HTTP service with [`pod.tcp` or `pod.udp`](pod.md#port-bindings);
+- an ingress whose [termination](ingress.md#termination) is `Terminate.Dtls` is declared on an HTTP service.
+
+The order in which the script makes the Service an HTTP service and declares the binding or ingress MUST NOT matter, nor whether any pod binds a route of the Service.
+In the action context, a call that binds a pod to an HTTP service with `pod.tcp` or `pod.udp` MUST throw, and so MUST an `http` call on a Service that a pod already binds so.
+
+> [!NOTE]
+> A protocol other than HTTP/1.1, cleartext HTTP/2 and TLS among them, belongs on a service that is not an HTTP service.
 
 ## Routes
 
@@ -51,8 +69,7 @@ Settings declared through an `HttpService` MUST be recorded on the Service it vi
 A `prefix` that is empty or does not begin with `/` MUST throw.
 A `prefix` containing `{`, or an ASCII control character other than horizontal tab, MUST throw.
 
-A Service's routes MUST be shared by every `HttpService` that views it, whatever port each names.
-`svc.http(80).route("/a")` and `svc.http(8080).route("/a")` MUST name the same route, with the same proxy settings.
+A Service's routes MUST be shared by every `HttpService` that views it.
 
 A prefix MUST be normalised by removing every trailing `/`, and a prefix that is empty after that is `/`.
 Two spellings with the same normalised form MUST name the same route.
@@ -65,9 +82,6 @@ The runtime MUST pass a request to a pod with its path unchanged, including the 
 
 > [!NOTE]
 > `GET /api/books` served through `route("/api")` reaches the pod as `GET /api/books`.
-
-Where no pod binds a route of a Service, the runtime serves the Service through a [fallback route](../runtime/proxy.md#route-emission) at `/`.
-That fallback route MUST take the proxy settings declared on `route("/")`, as any route takes its own.
 
 ## Route redirects
 

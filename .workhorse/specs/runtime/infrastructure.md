@@ -155,11 +155,17 @@ The runtime MUST resolve the hostname `localmount` to the mount endpoint in ever
 > [!NOTE]
 > The mount endpoint is reached through translation, so no network interface needs to carry the address.
 
-The runtime MUST translate traffic from a pod's network prefix to the mount endpoint, at a port the pod mounts, directly to the address and pod-side port of a backend of the mounted service.
+The runtime MUST translate traffic from a pod's network prefix to the mount endpoint, at the port of a service the pod mounts, to the destination below, whether the mounted service is the app's own or one an external service is mapped to:
+
+| the traffic | destination |
+| --- | --- |
+| TCP, to an [HTTP service](../language/http-service.md#http-service) | the [proxy](proxy.md#http-service-serving), which serves that service |
+| any other | the address and pod-side port of a backend of the mounted service |
+
 The translation MUST NOT pass through the service's own address.
 The runtime MUST scope each translation to the mounting pod's network prefix.
 Several pods MAY mount services at the same port, each reaching its own mounted service.
-Where a mounted service has several backends, the runtime MUST distribute new connections across them.
+Where translation is to a backend and the mounted service has several, the runtime MUST distribute new connections across them.
 
 The runtime MUST translate traffic from a pod to the mount endpoint, at the port of a Postgres database it mounts, to the cluster the database is mapped to, scoped to the mounting pod's network prefix.
 The runtime MUST NOT let a pod reach a cluster other than through such a translation.
@@ -191,16 +197,27 @@ A service's address MUST differ from every address the runtime reserves for its 
 
 ## Service translation
 
-The runtime MUST translate traffic addressed to a service's address and declared service port to the address and pod-side port of one of the service's backends.
+The runtime MUST translate traffic addressed to a service's address and port to the destination below:
+
+| the traffic | destination |
+| --- | --- |
+| TCP, to an [HTTP service](../language/http-service.md#http-service) | the [proxy](proxy.md#http-service-serving), which serves that service |
+| any other | the address and pod-side port of one of the service's backends |
+
 The translation MUST apply to traffic arriving from the [proxy network](proxy.md#proxy-addresses) and to traffic originating on the host.
 The runtime MUST NOT translate traffic addressed to a service's address that arrives from anywhere else.
-Where a service has several backends, the runtime MUST distribute new connections across them.
+Where translation is to a backend and the service has several, the runtime MUST distribute new connections across them.
+TCP traffic from the host to an HTTP service MUST reach the proxy whether or not the service has a backend.
 
 > [!NOTE]
 > A pod reaches a service through the mount endpoint, never through the service's address.
 
 The runtime MUST apply the service translation, mount translation and [ingress redirection](#ingress-redirection) rules together, as one atomic replacement of the rules it last applied.
 These rules are [absolute state](reconciliation.md#absolute-state).
+
+The runtime MUST NOT apply rules that translate traffic to the proxy for an HTTP service until the proxy serves that service.
+An iteration in which the proxy does not come to serve every HTTP service the rules name MUST withhold them, as for an app whose contribution it cannot compute when [applying absolute state](reconciliation.md#applying-absolute-state).
+The runtime MUST keep the proxy serving an HTTP service for as long as the rules it last applied translate traffic to it.
 
 ## Ingress redirection
 
@@ -211,7 +228,7 @@ The ingress ports and their protocols are:
 | --- | --- | --- |
 | an app's [ingress](../language/ingress.md) | the port it declares | UDP for an ingress that terminates DTLS; TCP, and UDP as well, for one that terminates HTTPS; TCP otherwise |
 | an app ingress's [HTTP redirect](../language/ingress.md#redirect-to-https) | the port the redirect names | TCP |
-| a [site ingress attachment](site-resources.md#attachments) | the attachment's port | UDP for a `udp` attachment; otherwise TCP, and UDP as well for an `http` or `http2` attachment on a site ingress that terminates TLS |
+| a [site ingress attachment](site-resources.md#attachments) | the attachment's port | UDP for a `udp` attachment; otherwise TCP, and UDP as well for an `http` attachment on a site ingress that terminates TLS |
 
 The runtime MUST redirect a port for a protocol only where the proxy serves a [claim](proxy.md#shared-ports) on that port and protocol.
 An ingress, redirect or site ingress attachment that is left out of the proxy configuration, whether for a [conflict](../language/ingress.md#claims-across-apps), because the ingress is [stopped](../language/ingress.md#stopped-ingresses) or because the attachment's target cannot be resolved, MUST NOT cause its port to be redirected.
@@ -239,8 +256,10 @@ The runtime MUST drop forwarded packets addressed to the host prefix, except:
 - TCP and UDP packets from within the host prefix, addressed to the [resolver address](resolver.md#resolver-addresses) at port 53.
 
 The runtime MUST NOT translate the source address of a packet arriving from the proxy network and forwarded to a pod network.
+The runtime MUST NOT translate the source address of a packet arriving from a pod network that mount translation sends to the proxy.
 
 > [!NOTE]
+> The proxy tells the pods that mount a service apart by their source addresses, to [attribute their requests](proxy.md#forwarding-fields).
 > A pod tells the proxy's connections apart from others by their source address, as [`PROXY_SOURCE_SUBNETS`](../language/constants.md#host-constants) gives it.
 
 The runtime MUST NOT forward a packet from one pod network to another unless it belongs to a connection whose destination [mount translation](#mount-endpoint-addressing) rewrote, or is related to one.
