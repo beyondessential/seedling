@@ -445,6 +445,23 @@ mod tests {
             node_type: NodeType::HOST_MEMBER,
         };
         assert_eq!(hex::encode(accepted.encode()), "a501010280030004800502");
+        let accepted = Answer::Accepted {
+            side: side(),
+            node_type: NodeType::HOST_SIGNER,
+        };
+        let node = |byte: &str| format!("015820{}", byte.repeat(32));
+        assert_eq!(
+            hex::encode(accepted.encode()),
+            [
+                "a501010282",
+                &format!("a2{}026743656e7472616c", node("01")),
+                &format!("a1{}", node("02")),
+                "0303",
+                "04814a70726f64756374696f6e",
+                "0501",
+            ]
+            .concat()
+        );
         let refused = Answer::Refused(Refusal::OtherEnvironment);
         assert_eq!(hex::encode(refused.encode()), "a201020602");
     }

@@ -274,12 +274,13 @@ mod tests {
     #[test]
     fn a_summary_gives_only_the_hashes_of_what_is_asked_for() {
         let held = holding(&[id(1, 1)], &[id(2, 2)]);
-        for (asks, given) in [
-            (Asks::Admissions, [false, false]),
-            (Asks::Main, [true, false]),
-            (Asks::Both, [true, true]),
+        for (asks, number, given) in [
+            (Asks::Admissions, 0, [false, false]),
+            (Asks::Main, 1, [true, false]),
+            (Asks::Both, 2, [true, true]),
         ] {
             let summary = held.summary(asks);
+            assert_eq!(summary.encode()[..2], [0x83, number]);
             assert_eq!(summary.hashes.each_ref().map(Option::is_some), given);
             assert_eq!(Summary::decode(&summary.encode()), summary);
         }

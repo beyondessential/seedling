@@ -387,14 +387,21 @@ async fn a_node_that_stops_asks_its_peers_to_connect_again() {
 
 // spec: MWIR#closing-connections
 #[tokio::test(start_paused = true)]
-async fn a_connection_closed_for_no_known_reason_is_lost() {
+async fn a_connection_says_by_its_code_how_it_ended() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
     let (one, two) = (mesh.node(1), mesh.node(2));
     let mut one = one;
-    for code in [0u32, 4, 1000] {
+    for (code, end) in [
+        (1u32, End::Refused),
+        (2, End::OutOfUse),
+        (3, End::Again),
+        (0, End::Lost),
+        (4, End::Lost),
+        (1000, End::Lost),
+    ] {
         let connection = two.reach(&one).await.unwrap();
         one.connected().await.quic().close(code.into(), b"");
-        assert_eq!(connection.closed().await, End::Lost);
+        assert_eq!(connection.closed().await, end);
     }
 }
 

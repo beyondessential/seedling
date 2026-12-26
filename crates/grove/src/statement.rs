@@ -977,6 +977,29 @@ mod tests {
         }
     }
 
+    // The ID of each is the hash of everything it says. That of a mesh key is
+    // left out, being another each time.
+    // spec: MWIR#signed-statements
+    // spec: MWIR#statement-id
+    #[test]
+    fn what_is_said_is_written_in_the_same_bytes_as_ever() {
+        let identity = identity();
+        let said = contents().into_iter().skip(1);
+        let ids: Vec<_> = said
+            .map(|content| Statement::sign(&identity, content).id().to_string())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "feb9eaecee95a2fe5719646d6300dcb018b19a59d27c4fbc39952fddd05ef764",
+                "97b96b7aefefb94a5ec6afdf03b0b523cd8868e5b62982b0a99f459ba02a1b6f",
+                "3b23aff9f3355ed9181ff0397624a0515d65e5f52419f9308c8483498f962a49",
+                "8cbe47fcf17ac3514a5e0fc290faaad7753afb28f0ef20a30d49f5ec7f6c23c8",
+                "37ddfbf0aa1e1e9879842a3f310d2746c186841207689fb6c9ed35ab237d75fd",
+            ]
+        );
+    }
+
     // spec: MWIR#signed-statements
     #[test]
     fn a_statement_altered_anywhere_is_disregarded() {
