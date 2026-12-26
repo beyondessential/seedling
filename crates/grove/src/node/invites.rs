@@ -147,19 +147,23 @@ impl Changing {
 impl Inner {
     /// Forget the invites that have expired.
     pub(super) fn drop_expired(&self) {
-        let dropped = {
+        self.forget_invites("has expired", |invite| !invite.is_live());
+    }
+
+    /// Forget each invite that something `has_happened` to.
+    pub(super) fn forget_invites(&self, what: &str, has_happened: impl Fn(&Invite) -> bool) {
+        let forgotten = {
             let book = &mut self.changing.lock().unwrap().book;
-            let expired: Vec<_> = book
-                .invites()
-                .filter(|invite| !invite.is_live())
-                .map(|invite| invite.id)
-                .collect();
-            expired
-                .into_iter()
+            let over = book.invites().filter(|invite| has_happened(invite));
+            let over: Vec<_> = over.map(|invite| invite.id).collect();
+            if over.is_empty() {
+                return;
+            }
+            over.into_iter()
                 .try_for_each(|id| book.end_invite(id, None).map(drop))
         };
-        if let Err(error) = dropped {
-            error!("could not forget an invite that has expired: {error}");
+        if let Err(error) = forgotten {
+            error!("could not forget an invite that {what}: {error}");
         }
         self.changed();
     }

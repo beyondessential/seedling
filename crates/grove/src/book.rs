@@ -253,13 +253,9 @@ impl Book {
     /// What cancels every invite there is.
     // spec: MSHM#listing-invites
     pub(crate) fn cancelling(&self, asked_by: &Asker) -> Vec<Change> {
-        let cancel = |invite: &Invite| {
-            [
-                Change::InviteEnded(invite.id),
-                Change::happened(Happening::InviteCancelled { invite: invite.id }, asked_by),
-            ]
-        };
-        self.invites().flat_map(cancel).collect()
+        self.invites()
+            .flat_map(|invite| ending(invite.id, Some(asked_by)))
+            .collect()
     }
 
     pub(crate) fn has_left(&self) -> bool {
@@ -797,7 +793,7 @@ impl Book {
         self.commit(&changes, None)
     }
 
-    /// Forget an invite, which was cancelled where someone asked for it.
+    /// Forget an invite, and say whether there was one.
     pub(crate) fn end_invite(
         &mut self,
         id: InviteId,
@@ -806,14 +802,16 @@ impl Book {
         if self.invite(id).is_none() {
             return Ok(false);
         }
-        let mut changes = vec![Change::InviteEnded(id)];
-        changes.extend(
-            cancelled
-                .map(|asker| Change::happened(Happening::InviteCancelled { invite: id }, asker)),
-        );
-        self.commit(&changes, None)?;
+        self.commit(&ending(id, cancelled), None)?;
         Ok(true)
     }
+}
+
+/// What forgets an invite, which was cancelled where someone asked for it.
+fn ending(id: InviteId, cancelled: Option<&Asker>) -> Vec<Change> {
+    let told = Happening::InviteCancelled { invite: id };
+    let told = cancelled.map(|asker| Change::happened(told, asker));
+    [Change::InviteEnded(id)].into_iter().chain(told).collect()
 }
 
 /// Trust.

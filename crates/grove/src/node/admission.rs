@@ -710,25 +710,9 @@ impl Inner {
     /// own secret.
     // spec: MJN#invites
     pub(super) fn use_up(&self, peer: NodeId) {
-        let used = {
-            let book = &mut self.changing.lock().unwrap().book;
-            let used: Vec<_> = book
-                .invites()
-                .filter(|invite| invite.held_for == Some(peer))
-                .map(|invite| invite.id)
-                .collect();
-            if used.is_empty() {
-                return;
-            }
-            used.into_iter()
-                .try_for_each(|id| book.end_invite(id, None).map(drop))
-        };
-        if let Err(error) = used {
-            // It stays held for the same node, and is used up when that node
-            // next connects.
-            error!("could not forget an invite that has been used: {error}");
-        }
-        self.changed();
+        // Where that fails it stays held for the same node, and is used up when
+        // that node next connects.
+        self.forget_invites("has been used", |invite| invite.held_for == Some(peer));
     }
 }
 
