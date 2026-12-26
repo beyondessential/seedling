@@ -316,6 +316,7 @@ impl TestOi {
                 audit_log: data_dir.path().join("logs").join("audit.log"),
             },
             journal_staging,
+            Arc::clone(&engine.driver.volume_store),
             Arc::clone(&backup_runner) as _,
             Arc::new(jiff::Timestamp::now),
         );

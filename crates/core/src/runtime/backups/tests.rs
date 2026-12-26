@@ -1,5 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
+use futures_util::FutureExt as _;
 use jiff::{SignedDuration, Timestamp};
 use parking_lot::Mutex;
 use seedling_protocol::{
@@ -12,13 +13,18 @@ use super::{
     runner::testing::{FakeRunner, Starting},
     *,
 };
-use crate::runtime::{
-    canopy::{
-        link::testing::{EMPTY_STATUS, FakeCanopy, FakeEnroller, registration},
-        seedling_app,
+use crate::{
+    runtime::{
+        canopy::{
+            link::testing::{EMPTY_STATUS, FakeCanopy, FakeEnroller, registration},
+            seedling_app,
+        },
+        faults,
     },
-    faults,
+    system::stub::StubVolumeStorage,
 };
+
+mod apps;
 
 const SERVER: &str = "6f8a2b1c-0000-4000-8000-000000000000";
 const OTHER: &str = "7deb2793-0425-427e-8a19-7213946fa9be";
@@ -41,6 +47,7 @@ struct Harness {
     runner: Arc<FakeRunner>,
     backups: Arc<Backups>,
     journal: Arc<JournalStaging>,
+    volumes: Arc<VolumeStore>,
     events: EventSender,
     now: Arc<Mutex<Timestamp>>,
     paths: Paths,
@@ -49,6 +56,11 @@ struct Harness {
 
 impl Harness {
     async fn new() -> Self {
+        Self::storing(StubVolumeStorage::default(), "").await
+    }
+
+    /// A host that keeps volumes in `storage`, at `within` its data directory.
+    async fn storing(storage: StubVolumeStorage, within: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths {
             staging: dir.path().join("staging"),
@@ -105,8 +117,10 @@ impl Harness {
                 Arc::new(move || *now.lock())
             },
         );
+        let volumes =
+            Arc::new(VolumeStore::new(&dir.path().join(within), Arc::new(storage)).unwrap());
         let backups = Self::backups_over(
-            &db, &link, &cipher, &events, &paths, &journal, &runner, &now,
+            &db, &link, &cipher, &events, &paths, &journal, &volumes, &runner, &now,
         );
         Self {
             db,
@@ -117,6 +131,7 @@ impl Harness {
             runner,
             backups,
             journal,
+            volumes,
             events,
             now,
             paths,
@@ -147,6 +162,7 @@ impl Harness {
         events: &EventSender,
         paths: &Paths,
         journal: &Arc<JournalStaging>,
+        volumes: &Arc<VolumeStore>,
         runner: &Arc<FakeRunner>,
         now: &Arc<Mutex<Timestamp>>,
     ) -> Arc<Backups> {
@@ -158,6 +174,7 @@ impl Harness {
             events.clone(),
             paths.clone(),
             Arc::clone(journal),
+            Arc::clone(volumes),
             Arc::clone(runner) as _,
             Arc::new(move || *now.lock()),
         )
@@ -173,6 +190,7 @@ impl Harness {
             &self.events,
             &self.paths,
             &self.journal,
+            &self.volumes,
             &self.runner,
             &self.now,
         )
@@ -229,7 +247,7 @@ impl Harness {
 
     /// Canopy asks for `types`, and the runs started end.
     async fn ask(&self, types: &[&str]) {
-        let listed: Vec<String> = types.iter().map(|t| (*t).to_owned()).collect();
+        let listed: Vec<_> = types.iter().map(|t| named(t)).collect();
         self.backups.host_reported(&self.session(), &listed);
         self.idle().await;
     }
@@ -266,6 +284,20 @@ impl Harness {
     }
 }
 
+/// The source of no instance Canopy names by its type alone.
+fn named(backup_type: &str) -> BackupSourceRef {
+    BackupSourceRef::builder()
+        .type_(backup_type.to_owned())
+        .build()
+}
+
+/// Let every task that can get on do so, without the paused clock moving.
+async fn settled() {
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+}
+
 fn failing(why: &str) -> Result<runner::Snapshot, String> {
     Err(why.to_owned())
 }
@@ -278,7 +310,10 @@ async fn both_types_are_registered_once_the_host_is_enrolled() {
     let sent = h.requests("/backup-capabilities");
     assert_eq!(
         sent,
-        [json!({ "types": ["seedling-config", "seedling-logs"] })]
+        [json!({
+            "types": [],
+            "sources": [{ "type": "seedling-config" }, { "type": "seedling-logs" }],
+        })]
     );
 
     h.backups.tick().await;
@@ -340,6 +375,31 @@ async fn a_registration_that_is_refused_is_tried_again_until_it_is_accepted() {
     );
 }
 
+// spec: BKP#registration
+#[tokio::test(start_paused = true)]
+async fn a_host_enrolled_again_registers_without_waiting_for_the_last_enrolments_pause() {
+    let h = Harness::enrolled().await;
+    h.answers.lock().capabilities = 500;
+    h.backups.tick().await;
+    h.backups.tick().await;
+    assert_eq!(h.requests("/backup-capabilities").len(), 1, "it is waiting");
+
+    h.link.unenrol().await.unwrap();
+    h.backups.tick().await;
+    h.enrol(OTHER).await;
+    h.backups.tick().await;
+    assert_eq!(h.requests("/backup-capabilities").len(), 2);
+    h.backups.tick().await;
+    assert_eq!(h.requests("/backup-capabilities").len(), 2, "it is waiting");
+
+    // With nothing having looked while the host held no registration, and one
+    // for the same server as the last.
+    h.answers.lock().capabilities = 200;
+    h.enrol(OTHER).await;
+    h.backups.tick().await;
+    assert_eq!(h.requests("/backup-capabilities").len(), 3);
+}
+
 // spec: BKP#starting-a-run
 #[tokio::test(start_paused = true)]
 async fn a_listed_own_type_starts_one_run_and_another_type_is_ignored() {
@@ -348,7 +408,7 @@ async fn a_listed_own_type_starts_one_run_and_another_type_is_ignored() {
 
     let started = h.runner.started();
     assert_eq!(started.len(), 1);
-    assert_eq!(started[0].backup_type, "seedling-logs");
+    assert_eq!(started[0].source.backup_type(), "seedling-logs");
     assert_eq!(started[0].server_id, SERVER);
     assert_eq!(started[0].device_id, format!("device-of-{SERVER}"));
     assert_eq!(
@@ -370,18 +430,15 @@ async fn each_run_has_an_identifier_of_its_own() {
 
 // spec: BKP#starting-a-run
 #[tokio::test(start_paused = true)]
-async fn a_type_runs_one_run_at_a_time_and_the_other_type_can_run_alongside() {
+async fn a_type_has_one_run_at_a_time_and_another_types_waits_its_turn() {
     let h = Harness::enrolled().await;
-    h.runner.holding().with_progress(Progress {
-        bytes_uploaded: Some(10),
-        bytes_estimated: None,
-    });
+    h.runner
+        .holding()
+        .printing(" | 1 hashing, 0 hashed (20 B), 0 cached (0 B), uploaded 10 B, estimating...");
     let session = h.session();
-    h.backups
-        .host_reported(&session, &["seedling-logs".to_owned()]);
+    h.backups.host_reported(&session, &[named("seedling-logs")]);
     h.runner.held().await;
-    h.backups
-        .host_reported(&session, &["seedling-logs".to_owned()]);
+    h.backups.host_reported(&session, &[named("seedling-logs")]);
     tokio::task::yield_now().await;
     assert_eq!(
         h.runner.started().len(),
@@ -390,9 +447,16 @@ async fn a_type_runs_one_run_at_a_time_and_the_other_type_can_run_alongside() {
     );
 
     h.backups
-        .host_reported(&session, &["seedling-config".to_owned()]);
-    h.runner.held().await;
-    assert_eq!(h.runner.started().len(), 2);
+        .host_reported(&session, &[named("seedling-config")]);
+    settled().await;
+    let waiting = |ty| h.status(ty).running.map(|run| run.waiting);
+    assert_eq!(waiting(OwnType::Config), Some(true));
+    assert_eq!(waiting(OwnType::Logs), Some(false));
+    assert_eq!(
+        h.runner.started().len(),
+        1,
+        "nothing is fetched for a run before its turn"
+    );
 
     let running = h
         .status(OwnType::Logs)
@@ -408,9 +472,243 @@ async fn a_type_runs_one_run_at_a_time_and_the_other_type_can_run_alongside() {
     );
 
     h.runner.release();
+    h.runner.held().await;
+    assert_eq!(h.runner.started().len(), 2);
+    assert_eq!(waiting(OwnType::Config), Some(false));
     h.runner.release();
     h.idle().await;
     assert!(h.status(OwnType::Logs).running.is_none());
+}
+
+// spec: BKPM#status
+// spec: MTR#seedling-metrics
+#[tokio::test(start_paused = true)]
+async fn a_run_that_waited_is_timed_from_when_its_turn_came() {
+    let h = Harness::enrolled().await;
+    let started_at = || h.status(OwnType::Config).running.unwrap().started_at;
+    h.runner.holding();
+    h.backups.run_now("seedling-logs", None, None).unwrap();
+    h.runner.held().await;
+    let asked = *h.now.lock();
+    h.backups.run_now("seedling-config", None, None).unwrap();
+    h.advance(20 * MINUTE).await;
+    settled().await;
+    assert_eq!(started_at(), asked, "it is waiting still");
+
+    h.runner.release();
+    h.runner.held().await;
+    let turn = *h.now.lock();
+    assert_eq!(started_at(), turn);
+    h.advance(3 * MINUTE).await;
+    assert_eq!(started_at(), turn);
+    h.runner.release();
+    h.idle().await;
+
+    assert_eq!(h.status(OwnType::Config).last_run.unwrap().started_at, turn);
+    let figures = h.backups.figures();
+    let config = figures.iter().find(|f| f.source == OwnType::Config.into());
+    assert_eq!(config.unwrap().last_duration, Some(180.0));
+}
+
+/// A progress line of kopia's that has hashed `hashed`.
+fn line(hashed: &str) -> String {
+    format!(" / 1 hashing, 0 hashed ({hashed}), 0 cached (0 B), uploaded 0 B, estimating...")
+}
+
+// spec: BKP#stalled-runs
+#[tokio::test(start_paused = true)]
+async fn a_run_that_gets_no_further_for_an_hour_fails_and_the_next_has_its_turn() {
+    for printed in [None, Some(line("5 MB"))] {
+        let h = Harness::enrolled().await;
+        h.runner.holding();
+        h.backups.run_now("seedling-logs", None, None).unwrap();
+        h.runner.held().await;
+        h.backups.run_now("seedling-config", None, None).unwrap();
+        if let Some(line) = &printed {
+            h.runner.print(line);
+        }
+        settled().await;
+        for _ in 0..59 {
+            h.advance(MINUTE).await;
+            // As kopia does whether or not it has got any further.
+            if let Some(line) = &printed {
+                h.runner.print(line);
+            }
+            settled().await;
+        }
+        assert!(
+            h.status(OwnType::Logs).running.is_some(),
+            "not within the hour"
+        );
+        h.advance(MINUTE).await;
+        h.until("the run was not ended within the hour", || {
+            h.status(OwnType::Logs).last_run.is_some()
+        })
+        .await;
+        h.runner.held().await;
+
+        let status = h.status(OwnType::Logs);
+        let last = status.last_run.expect("the stalled run ended");
+        assert_eq!(last.outcome, Outcome::Failure);
+        let error = last.error.unwrap();
+        assert!(error.contains("stopped making progress"), "{error}");
+        assert!(status.retry_after.is_some());
+        assert_eq!(h.faults().len(), 1);
+        h.until("Canopy did not hear of it", || {
+            h.requests("/backup-report").len() == 1
+        })
+        .await;
+        let report = &h.requests("/backup-report")[0];
+        assert_eq!(report["outcome"], "failure");
+        assert_eq!(report["error"], error);
+
+        h.advance(59 * MINUTE).await;
+        settled().await;
+        h.runner.release();
+        h.idle().await;
+        assert_eq!(
+            h.status(OwnType::Config).last_run.unwrap().outcome,
+            Outcome::Success,
+            "the wait for its turn did not count"
+        );
+    }
+}
+
+// spec: BKP#stalled-runs
+#[tokio::test(start_paused = true)]
+async fn an_upload_that_gets_on_at_all_within_each_hour_is_not_stalled() {
+    let h = Harness::enrolled().await;
+    h.runner.holding();
+    h.backups.run_now("seedling-logs", None, None).unwrap();
+    h.runner.held().await;
+    let tail = "estimated 5 TB (24.0%) 90h0m0s left";
+    for line in [
+        "2 hashing, 0 hashed (1 KB), 0 cached (0 B), uploaded 0 B, estimating...",
+        "2 hashing, 1 hashed (1 KB), 0 cached (0 B), uploaded 0 B, estimating...",
+        "2 hashing, 1 hashed (1 KB), 1 cached (0 B), uploaded 0 B, estimating...",
+        "2 hashing, 1 hashed (1 KB), 1 cached (1 B), uploaded 0 B, estimating...",
+        "2 hashing, 1 hashed (1 KB), 1 cached (1 B), uploaded 1 B, estimating...",
+        &format!("2 hashing, 1 hashed (1.2 TB), 1 cached (1 B), uploaded 1 TB, {tail}"),
+        &format!(
+            "2 hashing, 1 hashed (1.2 TB), 1 cached (1 B), uploaded 1 TB, {}",
+            tail.replace("24.0", "24.1")
+        ),
+    ] {
+        h.advance(50 * MINUTE).await;
+        h.runner.print(&format!(" - {line}"));
+        settled().await;
+        assert!(h.status(OwnType::Logs).running.is_some(), "before {line}");
+    }
+    h.advance(50 * MINUTE).await;
+    settled().await;
+    assert!(h.status(OwnType::Logs).running.is_some());
+    h.runner.release();
+    h.idle().await;
+    assert_eq!(
+        h.status(OwnType::Logs).last_run.unwrap().outcome,
+        Outcome::Success
+    );
+}
+
+// spec: BKP#stalled-runs
+#[tokio::test(start_paused = true)]
+async fn a_line_that_only_starts_a_file_or_guesses_again_at_the_time_left_is_no_progress() {
+    let h = Harness::enrolled().await;
+    h.runner.holding();
+    h.backups.run_now("seedling-logs", None, None).unwrap();
+    h.runner.held().await;
+    let counters = "0 hashed (1 MB), 0 cached (0 B), uploaded 1 MB, estimated 5 GB (24.0%)";
+    for minute in 0..70 {
+        h.runner.print(&format!(
+            " - {} hashing, {counters} {minute}m left",
+            minute % 2
+        ));
+        settled().await;
+        h.advance(MINUTE).await;
+    }
+    h.idle().await;
+    assert_eq!(
+        h.status(OwnType::Logs).last_run.unwrap().outcome,
+        Outcome::Failure
+    );
+}
+
+// spec: BKP#starting-a-run
+#[tokio::test]
+async fn turns_come_in_the_order_they_were_asked_for_whichever_run_gets_going_first() {
+    let turn = Arc::new(Semaphore::new(1));
+    let (first, waits) = run::queue_for(&turn);
+    assert!(!waits);
+    let (mut second, waits) = run::queue_for(&turn);
+    assert!(waits);
+    let (mut third, _) = run::queue_for(&turn);
+    let (given_up, _) = run::queue_for(&turn);
+    let (mut last, _) = run::queue_for(&turn);
+    drop(given_up);
+
+    assert!((&mut last).now_or_never().is_none());
+    assert!((&mut third).now_or_never().is_none());
+    drop(first.await);
+    assert!((&mut last).now_or_never().is_none());
+    assert!((&mut third).now_or_never().is_none());
+    drop((&mut second).now_or_never().expect("the second's turn"));
+    assert!((&mut last).now_or_never().is_none());
+    drop((&mut third).now_or_never().expect("the third's turn"));
+    assert!((&mut last).now_or_never().is_some());
+}
+
+// spec: BKP#starting-a-run
+#[tokio::test(start_paused = true)]
+async fn a_run_whose_report_is_slow_to_send_does_not_hold_up_the_next() {
+    let h = Harness::enrolled().await;
+    let delivering = h.backups.delivering.lock().await;
+    h.backups.run_now("seedling-logs", None, None).unwrap();
+    h.backups.run_now("seedling-config", None, None).unwrap();
+    h.until("the second run did not end", || {
+        h.status(OwnType::Config).last_run.is_some()
+    })
+    .await;
+    assert!(
+        h.status(OwnType::Logs).running.is_some(),
+        "its report is still to be sent"
+    );
+    drop(delivering);
+    h.idle().await;
+    assert_eq!(h.requests("/backup-report").len(), 2);
+}
+
+// spec: BKP#starting-a-run
+// spec: BKP#outcome
+#[tokio::test(start_paused = true)]
+async fn a_run_waiting_its_turn_is_cancelled_with_the_registration_and_gives_its_place_up() {
+    let h = Harness::enrolled().await;
+    h.runner.holding();
+    h.backups.run_now("seedling-logs", None, None).unwrap();
+    h.runner.held().await;
+    h.backups.run_now("seedling-config", None, None).unwrap();
+    let mut events = h.events.subscribe();
+    h.link.unenrol().await.unwrap();
+    h.idle().await;
+    let ended: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|e| match e {
+            OiEvent::BackupEnded { outcome, .. } => Some(outcome),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ended, [Ending::Cancelled, Ending::Cancelled]);
+    assert_eq!(h.runner.started().len(), 1, "it never had its turn");
+    assert!(h.requests("/backup-report").is_empty());
+    assert!(h.status(OwnType::Config).last_run.is_none());
+
+    h.enrol(OTHER).await;
+    h.backups.run_now("seedling-config", None, None).unwrap();
+    h.runner.held().await;
+    h.runner.release();
+    h.idle().await;
+    assert_eq!(
+        h.status(OwnType::Config).last_run.unwrap().outcome,
+        Outcome::Success
+    );
 }
 
 // spec: BKP#starting-a-run
@@ -455,7 +753,7 @@ async fn a_back_off_survives_a_restart_and_a_success_ends_it() {
     h.ask(&["seedling-logs"]).await;
 
     let restarted = h.restarted();
-    restarted.host_reported(&h.session(), &["seedling-logs".to_owned()]);
+    restarted.host_reported(&h.session(), &[named("seedling-logs")]);
     tokio::task::yield_now().await;
     assert_eq!(
         h.runner.started().len(),
@@ -464,7 +762,7 @@ async fn a_back_off_survives_a_restart_and_a_success_ends_it() {
     );
 
     h.advance(MINUTE).await;
-    restarted.host_reported(&h.session(), &["seedling-logs".to_owned()]);
+    restarted.host_reported(&h.session(), &[named("seedling-logs")]);
     h.until("the run after the back-off did not end", || {
         restarted.live.lock().runs.is_empty() && h.runner.started().len() == 2
     })
@@ -474,7 +772,7 @@ async fn a_back_off_survives_a_restart_and_a_success_ends_it() {
     assert_eq!(logs.last_run.as_ref().unwrap().outcome, Outcome::Success);
     assert_eq!(logs.retry_after, None);
     assert!(h.db.call(|db| {
-        store::load(db, "seedling-logs")
+        store::load(db, &OwnType::Logs.into())
             .unwrap()
             .consecutive_failures
             == 0
@@ -492,7 +790,7 @@ async fn one_types_back_off_does_not_hold_the_other_back() {
         .runner
         .started()
         .into_iter()
-        .map(|i| i.backup_type)
+        .map(|i| i.source.backup_type().to_owned())
         .collect();
     assert_eq!(types, ["seedling-logs", "seedling-config"]);
 }
@@ -508,7 +806,7 @@ async fn an_operators_run_starts_at_once_during_a_back_off() {
 
     let run_id = h
         .backups
-        .run_now("seedling-logs", None)
+        .run_now("seedling-logs", None, None)
         .expect("the run starts");
     h.idle().await;
     assert_eq!(h.runner.started().len(), 2);
@@ -525,19 +823,19 @@ async fn an_operators_run_starts_at_once_during_a_back_off() {
 async fn an_operators_run_is_refused_for_an_unknown_type_while_not_enrolled_and_while_running() {
     let h = Harness::new().await;
     assert_eq!(
-        h.backups.run_now("seedling-logs", None),
+        h.backups.run_now("seedling-logs", None, None),
         Err(OperatorRefusal::NotEnrolled)
     );
     assert_eq!(
-        h.backups.run_now("tamanu-postgres", None),
+        h.backups.run_now("tamanu-postgres", None, None),
         Err(OperatorRefusal::UnknownType("tamanu-postgres".into()))
     );
 
     h.enrol(SERVER).await;
     h.runner.holding();
-    let run_id = h.backups.run_now("seedling-logs", None).unwrap();
+    let run_id = h.backups.run_now("seedling-logs", None, None).unwrap();
     assert_eq!(
-        h.backups.run_now("seedling-logs", None),
+        h.backups.run_now("seedling-logs", None, None),
         Err(OperatorRefusal::InProgress { run_id })
     );
     h.runner.release();
@@ -552,7 +850,7 @@ async fn a_run_that_panics_fails_like_any_other_and_gives_its_type_back() {
     let h = Harness::enrolled().await;
     let mut events = h.events.subscribe();
     h.runner.inspecting(|_| panic!("the run driver fell over"));
-    h.backups.run_now("seedling-logs", None).unwrap();
+    h.backups.run_now("seedling-logs", None, None).unwrap();
     h.idle().await;
 
     let status = h.status(OwnType::Logs);
@@ -587,7 +885,7 @@ async fn a_run_that_panics_fails_like_any_other_and_gives_its_type_back() {
 
     h.runner.inspecting(|_| ());
     h.backups
-        .run_now("seedling-logs", None)
+        .run_now("seedling-logs", None, None)
         .expect("another run starts");
     h.idle().await;
 }
@@ -801,7 +1099,7 @@ async fn the_configuration_is_staged_for_the_run_and_gone_when_it_ends() {
             *seen.lock() = Some((source.to_path_buf(), mode, format));
         }
     });
-    h.backups.run_now("seedling-config", None).unwrap();
+    h.backups.run_now("seedling-config", None, None).unwrap();
     h.idle().await;
 
     let (source, mode, format) = seen.lock().take().expect("a snapshot was made");
@@ -816,7 +1114,7 @@ async fn the_configuration_is_staged_for_the_run_and_gone_when_it_ends() {
 
     h.runner.holding();
     h.runner.then_snapshot(failing("upload failed"));
-    h.backups.run_now("seedling-config", None).unwrap();
+    h.backups.run_now("seedling-config", None, None).unwrap();
     h.runner.held().await;
     assert!(source.exists());
     h.runner.release();
@@ -838,7 +1136,7 @@ async fn a_configuration_that_cannot_be_decrypted_fails_the_run_and_leaves_nothi
             )
             .unwrap()
     });
-    h.backups.run_now("seedling-config", None).unwrap();
+    h.backups.run_now("seedling-config", None, None).unwrap();
     h.idle().await;
 
     assert!(h.runner.sources().is_empty(), "nothing was snapshotted");
@@ -857,10 +1155,23 @@ async fn staging_left_behind_by_a_killed_daemon_is_removed_when_it_starts() {
     std::fs::create_dir_all(left.join("apps/x")).unwrap();
     std::fs::write(left.join("apps/x/seed"), "secret").unwrap();
     std::fs::write(h.paths.staging.join("stray"), "x").unwrap();
-    let task = h.backups.spawn();
+    h.backups.sweep_staging().await;
     assert!(!left.exists());
     assert!(!h.paths.staging.join("stray").exists());
-    task.abort();
+}
+
+// spec: BKP#freezing-app-volumes
+#[tokio::test(start_paused = true)]
+async fn a_staging_folder_of_no_known_source_is_left_as_it_is_when_the_daemon_starts() {
+    let h = Harness::new().await;
+    let view = h.paths.staging.join("clusters/main/data");
+    std::fs::create_dir_all(&view).unwrap();
+    std::fs::write(view.join("table"), "live").unwrap();
+    let own = h.paths.staging.join("seedling-logs");
+    std::fs::create_dir_all(&own).unwrap();
+    h.backups.sweep_staging().await;
+    assert_eq!(std::fs::read_to_string(view.join("table")).unwrap(), "live");
+    assert!(!own.exists());
 }
 
 /// Every file under `dir`, by its path within it, with its contents.
@@ -954,7 +1265,7 @@ async fn the_logs_snapshot_carries_the_staged_journal_logs_until_a_run_succeeds(
 
     h.advance(Duration::from_secs(3600)).await;
     let seen = seen_by(&h.runner);
-    h.backups.run_now("seedling-logs", None).unwrap();
+    h.backups.run_now("seedling-logs", None, None).unwrap();
     h.idle().await;
     assert!(
         seen.lock()
@@ -1076,7 +1387,7 @@ async fn a_run_reports_once_whether_it_succeeded_or_failed() {
 
     h.runner.then_snapshot(failing("upload failed"));
     h.advance(Duration::from_secs(1)).await;
-    h.backups.run_now("seedling-logs", None).unwrap();
+    h.backups.run_now("seedling-logs", None, None).unwrap();
     h.idle().await;
     let reports = h.requests("/backup-report");
     assert_eq!(reports.len(), 2);
@@ -1109,7 +1420,7 @@ async fn the_metrics_count_runs_by_outcome_and_read_ages_from_the_record() {
         h.backups
             .figures()
             .into_iter()
-            .find(|f| f.backup_type == "seedling-logs")
+            .find(|f| f.source == OwnType::Logs.into())
             .unwrap()
     };
     let before = logs(&h);
@@ -1129,7 +1440,7 @@ async fn the_metrics_count_runs_by_outcome_and_read_ages_from_the_record() {
     assert_eq!(after.last_duration, Some(0.0));
 
     h.runner.then_snapshot(failing("upload failed"));
-    h.backups.run_now("seedling-logs", None).unwrap();
+    h.backups.run_now("seedling-logs", None, None).unwrap();
     h.idle().await;
     let failed = logs(&h);
     assert_eq!(
@@ -1155,7 +1466,7 @@ async fn a_backlog_longer_than_a_page_is_sent_in_full_oldest_first() {
     let kept = runs.clone();
     h.db.call(move |db| {
         for run in &kept {
-            let report = runner::failure_report(run.parse().unwrap(), "seedling-logs", "no");
+            let report = runner::failure_report(run.parse().unwrap(), &OwnType::Logs.into(), "no");
             store::keep_unsent(db, run, &serde_json::to_string(&report).unwrap()).unwrap();
         }
     });
@@ -1215,7 +1526,7 @@ async fn the_outcome_is_recorded_and_its_report_kept_before_the_report_is_sent()
         let seen = Arc::clone(&seen);
         move || {
             let held = db.call(|db| {
-                let record = store::load(db, OwnType::Logs.as_str()).unwrap();
+                let record = store::load(db, &OwnType::Logs.into()).unwrap();
                 let unsent = store::unsent_after(db, 0, i64::MAX).unwrap();
                 (record.last_run.map(|r| r.run_id), unsent.len())
             });
@@ -1237,7 +1548,7 @@ async fn the_outcome_is_recorded_and_its_report_kept_before_the_report_is_sent()
 async fn a_run_is_recorded_while_another_report_is_sent_and_never_sends_one_already_dealt_with() {
     let h = Harness::enrolled().await;
     let delivering = h.backups.delivering.lock().await;
-    h.backups.run_now("seedling-logs", None).unwrap();
+    h.backups.run_now("seedling-logs", None, None).unwrap();
     h.until("the run was not recorded", || {
         h.status(OwnType::Logs).last_run.is_some()
     })
@@ -1350,7 +1661,7 @@ async fn unenrolling_cancels_a_run_reports_nothing_and_discards_what_was_held() 
     );
 
     h.runner.holding();
-    h.backups.run_now("seedling-logs", None).unwrap();
+    h.backups.run_now("seedling-logs", None, None).unwrap();
     h.runner.held().await;
     let reports = h.requests("/backup-report").len();
     let mut events = h.events.subscribe();
@@ -1390,7 +1701,7 @@ async fn every_run_emits_when_it_starts_with_its_trigger_and_when_it_ends_with_i
     h.runner.then_snapshot(failing("no"));
     h.ask(&["seedling-logs"]).await;
     h.advance(Duration::from_secs(1)).await;
-    let run_id = h.backups.run_now("seedling-config", None).unwrap();
+    let run_id = h.backups.run_now("seedling-config", None, None).unwrap();
     h.idle().await;
 
     let events: Vec<Value> = std::iter::from_fn(|| events.try_recv().ok())

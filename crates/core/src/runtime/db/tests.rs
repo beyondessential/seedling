@@ -207,6 +207,41 @@ fn reconstruction_reads_each_parameters_latest_change_through_an_index() {
     );
 }
 
+// spec: BKP#outcome
+// spec: BKP#starting-a-run
+// The runs and back-offs of the runtime's own types carry over to being those
+// of its sources, or an upgrade would forget the back-off in force.
+#[test]
+fn what_was_recorded_of_a_backup_type_carries_over_to_its_source() {
+    use crate::runtime::backups::{OwnType, store};
+
+    let db = Db::open_in_memory_before("20261226140428-backup-sources")
+        .expect("open before the migration");
+    db.conn
+        .execute_batch(
+            "INSERT INTO backup_types
+                 (type, run_id, started_at, ended_at, trigger, outcome, error,
+                  last_success_at, consecutive_failures, retry_after)
+                 VALUES ('seedling-logs', 'run', '2026-01-02T00:00:00Z',
+                         '2026-01-02T00:01:00Z', 'canopy', 'failure', 'no',
+                         '2026-01-01T00:00:00Z', 3, '2026-01-02T00:05:00Z');",
+        )
+        .expect("seed the data");
+    db.finish_migrations().expect("migrate to the latest");
+
+    let record = store::load(&db, &OwnType::Logs.into()).unwrap();
+    let last = record.last_run.expect("the run is still recorded");
+    assert_eq!(
+        (last.run_id.as_str(), last.error.as_deref()),
+        ("run", Some("no"))
+    );
+    assert_eq!(record.consecutive_failures, 3);
+    assert_eq!(record.retry_after, "2026-01-02T00:05:00Z".parse().ok());
+    assert_eq!(record.last_success, "2026-01-01T00:00:00Z".parse().ok());
+    let config = store::load(&db, &OwnType::Config.into()).unwrap();
+    assert_eq!(config, store::SourceRecord::default());
+}
+
 fn change_seq(db: &Db) -> i64 {
     db.conn
         .query_row("SELECT change_seq FROM backup_config_state", [], |r| {

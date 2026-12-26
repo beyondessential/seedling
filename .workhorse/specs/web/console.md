@@ -380,11 +380,13 @@ The console MUST keep the DNS status current from `CanopyDnsChanged` events, and
 
 ## Backups
 
-The Backups page MUST show each [own backup type](../runtime/backups.md#own-backup-type) with what the [backup status](../interface/backups.md#status) reports of it: the latest run with when it ended, its outcome, and its snapshot identifier or its error; the run in progress with what it has uploaded against what it expects; when a back-off in force ends; and for `seedling-config`, whether a configuration change is waiting for a run.
+The Backups page MUST show each [own backup type](../runtime/backups.md#own-backup-type), and each [app backup](../runtime/backups.md#app-backups) named by its app and type, with what the [backup status](../interface/backups.md#status) reports of it: the latest run with when it ended, its outcome, and its snapshot identifier or its error; the run in progress, with what it has uploaded against what it expects or that it is waiting its turn and for which backup; when a back-off in force ends; and for `seedling-config`, whether a configuration change is waiting for a run.
 It MUST follow runs starting and ending without the operator reloading the view.
 When the oldest staged journal entry of `seedling-logs` is a day old or more, the view MUST mark the type with how many whole days old it is, as "1 day out of date" or "N days out of date", and MUST show nothing of staging otherwise.
 
-While the host is enrolled, the console MUST let the operator [back up](../interface/backups.md#running-a-backup) each type now, in the `write` [safety mode](#guarded-controls), unless a run of that type is in progress.
+While the host is enrolled, the console MUST let the operator [back up](../interface/backups.md#running-a-backup) each own backup type and each app backup now, in the `write` [safety mode](#guarded-controls), unless a run of it is in progress.
+The view MUST tell assistive technology when a run the operator started from it waits its turn, begins, and ends with its outcome.
+When a control to back up now is taken away while it has keyboard focus, the view MUST move the focus to the heading of the same backup.
 While the host is not enrolled, the view MUST say so and link to the [Canopy page](#canopy).
 
 ## Postgres

@@ -1,22 +1,24 @@
 //! One run: starting it, carrying it out, telling Canopy and recording what
 //! came of it.
 
-use std::{panic::AssertUnwindSafe, sync::Arc};
+use std::{future::ready, panic::AssertUnwindSafe, sync::Arc};
 
 use bestool_canopy::{CanopyClient, schema::ReportArgs};
-use futures_util::FutureExt as _;
+use futures_util::{FutureExt as _, future::BoxFuture};
 use jiff::Timestamp;
-use parking_lot::{Mutex, MutexGuard};
+use parking_lot::MutexGuard;
 use seedling_protocol::{
     actor::Actor,
-    backups::{Ending, Outcome, Progress, Trigger},
+    backups::{Ending, Outcome, Trigger},
 };
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 use super::{
-    Backups, LiveRun, OwnType, Refusal,
-    runner::{self, Identity, Snapshot},
-    store,
+    BackupSource, Backups, LiveRun, Refusal, Turn,
+    runner::{self, Identity, Snapshot, Upload},
+    staging::Stage,
+    store::{self, Claim},
 };
 use crate::runtime::canopy::link::{Session, write_if_current};
 
@@ -70,22 +72,67 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
         .unwrap_or("for no reason given")
 }
 
-/// Holds the type's one run slot for as long as the run has it, and gives it
+/// Holds the source's one run slot for as long as the run has it, and gives it
 /// back however the run ends, an unwind included: a slot left behind would
-/// refuse every later run of the type as one already in progress, until the
+/// refuse every later run of the source as one already in progress, until the
 /// daemon restarted.
 struct Slot {
     backups: Arc<Backups>,
-    ty: OwnType,
+    source: BackupSource,
 }
 
 impl Drop for Slot {
     // spec: BKP#starting-a-run
     fn drop(&mut self) {
         let mut live = self.backups.live.lock();
-        live.runs.remove(&self.ty);
-        *live.ended.entry(self.ty).or_default() += 1;
+        live.runs.remove(&self.source);
+        *live.ended.entry(self.source.clone()).or_default() += 1;
     }
+}
+
+/// The host's one turn at carrying out a run, which is given back when this is
+/// dropped.
+type Permit = OwnedSemaphorePermit;
+
+/// The run of a source having the host's turn, for as long as it does.
+struct TurnTaken<'a> {
+    backups: &'a Backups,
+    source: &'a BackupSource,
+    _permit: Permit,
+}
+
+impl Drop for TurnTaken<'_> {
+    /// Before the permit goes, so that no two runs are ever said to have the
+    /// turn.
+    fn drop(&mut self) {
+        self.backups.turn_over(self.source);
+    }
+}
+
+// spec: BKP#starting-a-run
+/// Join the queue for the host's turn, and say whether there is a wait for it.
+///
+/// The place in the queue is taken here and not when the future is awaited, so
+/// turns come in the order this is called in, whichever run's task gets going
+/// first. Dropping the future gives the place up.
+pub(super) fn queue_for(turn: &Arc<Semaphore>) -> (BoxFuture<'static, Permit>, bool) {
+    // Unconstrained, as a task that has used up its share of the executor
+    // would otherwise be told to wait without having joined the queue.
+    let mut place = tokio::task::unconstrained(Arc::clone(turn).acquire_owned())
+        .map(|permit| permit.expect("the host's turn is never closed"))
+        .boxed();
+    match (&mut place).now_or_never() {
+        Some(permit) => (ready(permit).boxed(), false),
+        None => (place, true),
+    }
+}
+
+/// A run that has been started.
+struct Run {
+    source: BackupSource,
+    claim: Claim,
+    run_id: Uuid,
+    trigger: Trigger,
 }
 
 /// What came of sending a report.
@@ -113,12 +160,12 @@ fn transient(error: &bestool_canopy::Error) -> bool {
 impl Backups {
     // spec: BKP#starting-a-run
     // spec: BKP#running-a-backup
-    /// Start a run of `ty`, unless one is in progress or a back-off is in
+    /// Start a run of `source`, unless one is in progress or a back-off is in
     /// force for it, which an operator's run is not held back by. Returns the
     /// run's identifier without waiting for it to end.
     pub(super) fn start(
         self: &Arc<Self>,
-        ty: OwnType,
+        source: BackupSource,
         trigger: Trigger,
         session: Session,
         actor: Option<Arc<Actor>>,
@@ -128,100 +175,132 @@ impl Backups {
         let respect_backoff = trigger != Trigger::Operator;
         let run_id = Uuid::new_v4();
         let started_at = self.now();
-        let progress = Arc::new(Mutex::new(Progress::default()));
-        {
+        let upload = Arc::new(Upload::default());
+        let (claim, place) = {
             let mut live = self.live.lock();
-            loop {
-                if let Some(run) = live.runs.get(&ty) {
+            let claim = loop {
+                if let Some(run) = live.runs.get(&source) {
                     return Err(Refusal::InProgress {
                         run_id: run.run_id.clone(),
                     });
                 }
-                if !respect_backoff {
-                    break;
-                }
-                // The back-off is read without the lock, so that the database
-                // thread being busy holds up nothing else that needs it. A run
-                // records its outcome before it gives its type back, so if no
-                // run of the type ended while the read was under way, the read
-                // saw the outcome of every run that had.
-                let seen = live.ended.get(&ty).copied().unwrap_or_default();
-                let record = MutexGuard::unlocked(&mut live, || {
-                    self.db.call(move |db| store::load(db, ty.as_str()))
+                // The source is claimed, and its back-off read, without the
+                // lock, so that the database thread being busy holds up
+                // nothing else that needs it. A run records its outcome before
+                // it gives its source back, so if no run of the source ended
+                // while the read was under way, the read saw the outcome of
+                // every run that had.
+                let seen = live.ended.get(&source).copied().unwrap_or_default();
+                let claim = MutexGuard::unlocked(&mut live, || {
+                    let source = source.clone();
+                    self.db.call(move |db| store::claim(db, &source))
                 })
-                .map_err(|e| Refusal::Unavailable(format!("cannot read the back-off: {e}")))?;
+                .map_err(|e| Refusal::Unavailable(format!("cannot read the back-off: {e}")))?
+                .ok_or(Refusal::NotASource)?;
                 // A run started or ended while the lock was let go: look again.
-                if live.runs.contains_key(&ty)
-                    || live.ended.get(&ty).copied().unwrap_or_default() != seen
+                if live.runs.contains_key(&source)
+                    || live.ended.get(&source).copied().unwrap_or_default() != seen
                 {
                     continue;
                 }
-                if record.retry_after.is_some_and(|after| after > started_at) {
+                if respect_backoff
+                    && claim
+                        .record
+                        .retry_after
+                        .is_some_and(|after| after > started_at)
+                {
                     return Err(Refusal::BackingOff);
                 }
-                break;
-            }
+                break claim;
+            };
+            // spec: BKP#starting-a-run
+            // With the source claimed and before the lock is let go, so that
+            // runs take their turns in the order they were started.
+            let (place, waiting) = queue_for(&self.turn);
             live.runs.insert(
-                ty,
+                source.clone(),
                 LiveRun {
                     run_id: run_id.to_string(),
                     started_at,
                     trigger,
-                    progress: Arc::clone(&progress),
+                    turn: if waiting { Turn::Waiting } else { Turn::Taken },
+                    upload: Arc::clone(&upload),
                 },
             );
-        }
-        self.events
-            .backup_started(ty.as_str(), &run_id.to_string(), trigger, actor);
+            (claim, place)
+        };
+        self.events.backup_started(
+            source.backup_type(),
+            source.instance(),
+            &run_id.to_string(),
+            trigger,
+            actor,
+        );
         let this = Arc::clone(self);
-        tokio::spawn(async move {
-            this.execute(ty, session, run_id, started_at, trigger, progress)
-                .await;
-        });
+        let run = Run {
+            source,
+            claim,
+            run_id,
+            trigger,
+        };
+        tokio::spawn(async move { this.execute(run, place, session, upload).await });
         Ok(run_id.to_string())
     }
 
     async fn execute(
         self: Arc<Self>,
-        ty: OwnType,
+        run: Run,
+        mut place: BoxFuture<'static, Permit>,
         session: Session,
-        run_id: Uuid,
-        started_at: Timestamp,
-        trigger: Trigger,
-        progress: Arc<Mutex<Progress>>,
+        upload: Arc<Upload>,
     ) {
+        let Run {
+            source,
+            claim,
+            run_id,
+            trigger,
+        } = run;
         let slot = Slot {
             backups: Arc::clone(&self),
-            ty,
+            source: source.clone(),
         };
         let token = session.active().token().clone();
-        // spec: BKP#outcome
-        // A run that panics has still been started, so it fails like any
-        // other rather than vanishing with nothing recorded or held back.
-        let performed = AssertUnwindSafe(self.perform(ty, &session, run_id, progress))
-            .catch_unwind()
-            .map(|performed| {
-                performed.unwrap_or_else(|panic| {
-                    let error = format!("the backup run panicked: {}", panic_message(&*panic));
-                    let report = runner::failure_report(run_id, ty.as_str(), &error);
-                    Finished::failed(error, report)
-                })
-            });
-        let finished = tokio::select! {
+        // spec: BKP#starting-a-run
+        // A run cancelled while it waits gives its place up, having fetched
+        // and frozen nothing.
+        let permit = tokio::select! {
             biased;
             () = token.cancelled() => None,
-            finished = performed => Some(finished),
+            permit = &mut place => Some(permit),
         };
+        let finished = match permit {
+            Some(permit) => {
+                let (turn, started_at) = self.take_turn(&source, permit);
+                self.carry_out(turn, &source, &claim, &session, run_id, upload)
+                    .await
+                    .map(|finished| (started_at, finished))
+            }
+            None => {
+                // The place can already hold the turn, so as in `TurnTaken`.
+                self.turn_over(&source);
+                None
+            }
+        };
+        drop(place);
         let run = run_id.to_string();
 
         // spec: BKP#outcome
         // A run under a registration that was discarded is not recorded, nor
         // reported, nor faulted: everything held for it went with it.
-        let Some(finished) = finished else {
-            tracing::info!(backup_type = ty.as_str(), run_id = %run, "the backup was cancelled as the Canopy registration was discarded");
+        let Some((started_at, finished)) = finished else {
+            tracing::info!(backup_type = source.backup_type(), instance = source.instance(), run_id = %run, "the backup was cancelled as the Canopy registration was discarded");
             drop(slot);
-            self.events
-                .backup_ended(ty.as_str(), &run, Ending::Cancelled);
+            self.events.backup_ended(
+                source.backup_type(),
+                source.instance(),
+                &run,
+                Ending::Cancelled,
+            );
             return;
         };
 
@@ -237,14 +316,14 @@ impl Backups {
         };
         match finished.outcome {
             Outcome::Success => {
-                tracing::info!(backup_type = ty.as_str(), run_id = %run, "the backup succeeded")
+                tracing::info!(backup_type = source.backup_type(), instance = source.instance(), run_id = %run, "the backup succeeded")
             }
             // spec: BKP#failure-fault
             Outcome::Failure => {
-                tracing::error!(backup_type = ty.as_str(), run_id = %run, "the backup failed: {}", ended.error.as_deref().unwrap_or("for no reason given"))
+                tracing::error!(backup_type = source.backup_type(), instance = source.instance(), run_id = %run, "the backup failed: {}", ended.error.as_deref().unwrap_or("for no reason given"))
             }
             Outcome::Skipped => {
-                tracing::warn!(backup_type = ty.as_str(), run_id = %run, "the backup was skipped: {}", ended.error.as_deref().unwrap_or("for no reason given"))
+                tracing::warn!(backup_type = source.backup_type(), instance = source.instance(), run_id = %run, "the backup was skipped: {}", ended.error.as_deref().unwrap_or("for no reason given"))
             }
         }
         // spec: BKP#outcome
@@ -260,21 +339,27 @@ impl Backups {
         let config_seq = finished.config_seq;
         let recorded = write_if_current(&self.db, token.clone(), {
             let ended = ended.clone();
+            let source = source.clone();
             move |db| {
                 db.atomically(|db| {
-                    store::record_outcome(db, ty.as_str(), &ended)?;
+                    let recorded = store::record_outcome(db, claim.row, &source, &ended)?;
                     if let (Outcome::Success, Some(seq)) = (ended.outcome, config_seq) {
                         store::mark_config_synced(db, seq, &registration)?;
                     }
-                    match &keep {
-                        Some(report) => store::keep_unsent(db, &ended.run_id, report),
-                        None => Ok(Vec::new()),
-                    }
+                    let dropped = match &keep {
+                        Some(report) => store::keep_unsent(db, &ended.run_id, report)?,
+                        None => Vec::new(),
+                    };
+                    Ok((recorded.is_some(), dropped))
                 })
             }
         });
+        // Whether the run counts towards its source's figures, which it does
+        // unless the source it was a run of has been forgotten.
+        let mut counts = true;
         let kept = match recorded {
-            Some(Ok(dropped)) => {
+            Some(Ok((held, dropped))) => {
+                counts = held;
                 // spec: BKP#outcome
                 for dropped in dropped {
                     tracing::warn!(run_id = %dropped, "a backup report waiting to be sent was dropped to keep a newer one, so Canopy will not hear of that run");
@@ -282,24 +367,28 @@ impl Backups {
                 Some(keeping)
             }
             Some(Err(e)) => {
-                tracing::error!(backup_type = ty.as_str(), run_id = %run, "cannot record the outcome of the backup: {e}");
+                tracing::error!(backup_type = source.backup_type(), instance = source.instance(), run_id = %run, "cannot record the outcome of the backup: {e}");
                 Some(false)
             }
             None => {
-                tracing::info!(backup_type = ty.as_str(), run_id = %run, "the backup is not reported, as the Canopy registration was discarded");
+                counts = false;
+                tracing::info!(backup_type = source.backup_type(), instance = source.instance(), run_id = %run, "the backup is not reported, as the Canopy registration was discarded");
                 None
             }
         };
         // spec: MTR#seedling-metrics
         // A run that was cancelled ended with no outcome, so is not counted.
-        if kept.is_some() {
+        if counts {
             let mut live = self.live.lock();
             *live
                 .outcomes
-                .entry((ty, super::outcome_label(finished.outcome)))
+                .entry(source.clone())
+                .or_default()
+                .entry(super::outcome_label(finished.outcome))
                 .or_default() += 1;
             if let (Outcome::Success, Some(bytes)) = (finished.outcome, finished.bytes_uploaded) {
-                *live.uploaded.entry(ty).or_default() += u64::try_from(bytes).unwrap_or(0);
+                *live.uploaded.entry(source.clone()).or_default() +=
+                    u64::try_from(bytes).unwrap_or(0);
             }
         }
         match (kept, &finished.report) {
@@ -308,7 +397,7 @@ impl Backups {
             }
             (Some(false), Some(report)) => {
                 if let Delivery::Keep = self.deliver(&session, report).await {
-                    tracing::error!(backup_type = ty.as_str(), run_id = %run, "a backup report that could not be sent cannot be kept either, and is lost");
+                    tracing::error!(backup_type = source.backup_type(), instance = source.instance(), run_id = %run, "a backup report that could not be sent cannot be kept either, and is lost");
                 }
             }
             _ => {}
@@ -322,21 +411,121 @@ impl Backups {
             Some(_) => finished.outcome.into(),
             None => Ending::Cancelled,
         };
-        self.events.backup_ended(ty.as_str(), &run, ending);
+        self.events
+            .backup_ended(source.backup_type(), source.instance(), &run, ending);
         self.wake.notify_one();
+    }
+
+    /// Have the run in progress of `source` take the host's turn, which has
+    /// come at the moment returned.
+    fn take_turn<'a>(
+        &'a self,
+        source: &'a BackupSource,
+        permit: Permit,
+    ) -> (TurnTaken<'a>, Timestamp) {
+        // spec: BKPM#status
+        // The wait is no part of how long the run took.
+        let started_at = self.now();
+        if let Some(run) = self.live.lock().runs.get_mut(source) {
+            run.turn = Turn::Taken;
+            run.started_at = started_at;
+        }
+        let turn = TurnTaken {
+            backups: self,
+            source,
+            _permit: permit,
+        };
+        (turn, started_at)
+    }
+
+    /// Note that the run in progress of `source` has given the turn back, or
+    /// its place in the queue for it up.
+    fn turn_over(&self, source: &BackupSource) {
+        if let Some(run) = self.live.lock().runs.get_mut(source) {
+            run.turn = Turn::Over;
+        }
+    }
+
+    // spec: BKP#starting-a-run
+    /// Have the run whose turn it is, and give the turn back once nothing of
+    /// the run's is left staged: before its report is sent, so that a send that
+    /// is slow holds up no other run. `None` for a run that was cancelled.
+    async fn carry_out(
+        &self,
+        _turn: TurnTaken<'_>,
+        source: &BackupSource,
+        claim: &Claim,
+        session: &Session,
+        run_id: Uuid,
+        upload: Arc<Upload>,
+    ) -> Option<Finished> {
+        self.views_settled(source).await;
+        let stage = Stage::new(&self.paths.staging, source);
+        let token = session.active().token().clone();
+        // spec: BKP#outcome
+        // A run that panics has still been started, so it fails like any
+        // other rather than vanishing with nothing recorded or held back.
+        let performed =
+            AssertUnwindSafe(self.perform(source, claim, &stage, session, run_id, upload))
+                .catch_unwind()
+                .map(|performed| {
+                    performed.unwrap_or_else(|panic| {
+                        let error = format!("the backup run panicked: {}", panic_message(&*panic));
+                        let report = runner::failure_report(run_id, source, &error);
+                        Finished::failed(error, report)
+                    })
+                });
+        let finished = tokio::select! {
+            biased;
+            () = token.cancelled() => None,
+            finished = performed => Some(finished),
+        };
+        // spec: BKP#freezing-app-volumes
+        // However the run ended, and before its source is given back, so the
+        // next run finds nothing of this one's. A run cut short leaves kopia
+        // going, since the driver does not stop it, so its view can be one
+        // that is still in use and has to be tried again later.
+        self.clear_stage(&stage).await;
+        finished
+    }
+
+    // spec: BKP#starting-a-run
+    /// Fail where `source` is a backup of an app that has been deregistered
+    /// since the run claimed it, or where that cannot be told.
+    fn still_registered(&self, source: &BackupSource, claim: &Claim) -> Result<(), String> {
+        let BackupSource::App { app, .. } = source else {
+            return Ok(());
+        };
+        let claim = claim.clone();
+        match self.db.call(move |db| store::is_held(db, &claim)) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(format!(
+                "the app {app} was deregistered while the backup waited its turn"
+            )),
+            Err(e) => Err(format!(
+                "cannot tell whether the app {app} was deregistered while the backup waited its turn: {e}"
+            )),
+        }
     }
 
     /// Carry out the run, from fetching its target to building its report.
     async fn perform(
         &self,
-        ty: OwnType,
+        source: &BackupSource,
+        claim: &Claim,
+        stage: &Stage,
         session: &Session,
         run_id: Uuid,
-        progress: Arc<Mutex<Progress>>,
+        upload: Arc<Upload>,
     ) -> Finished {
+        // spec: BKP#starting-a-run
+        if let Err(error) = self.still_registered(source, claim) {
+            let report = runner::failure_report(run_id, source, &error);
+            return Finished::failed(error, report);
+        }
         let registration = session.active().registration();
         let identity = Identity {
-            backup_type: ty.as_str().to_owned(),
+            source: source.clone(),
             server_id: registration.server_id.clone(),
             device_id: registration.device_id.clone(),
             run_id,
@@ -346,7 +535,7 @@ impl Backups {
             // spec: BKP#skipped-runs
             Ok(runner::Start::Dormant(reason)) => return Finished::skipped(reason),
             Err(error) => {
-                let report = runner::failure_report(run_id, ty.as_str(), &error);
+                let report = runner::failure_report(run_id, source, &error);
                 return Finished::failed(error, report);
             }
         };
@@ -354,13 +543,27 @@ impl Backups {
         let mut taken_at = None;
         let mut config_seq = None;
         let mut seal = None;
-        let outcome: Result<Snapshot, String> = match self.stage(ty).await {
+        let outcome: Result<Snapshot, String> = match self
+            .stage(source, claim.covers.as_ref(), stage)
+            .await
+        {
             Ok(staged) => {
-                run.set_taken_at(staged.taken_at);
-                taken_at = Some(staged.taken_at);
+                // spec: BKP#freezing-app-volumes
+                // Volumes read live have no moment to give.
+                if let Some(at) = staged.taken_at {
+                    run.set_taken_at(at);
+                }
+                taken_at = staged.taken_at;
                 config_seq = staged.config_seq;
                 seal = staged.seal;
-                let snapshot = run.snapshot(&staged.source, progress).await;
+                // spec: BKP#stalled-runs
+                let snapshot = tokio::select! {
+                    biased;
+                    snapshot = run.snapshot(&staged.source, Arc::clone(&upload)) => snapshot,
+                    () = upload.stalled() => Err(
+                        "the backup stopped making progress: nothing more was read, hashed or uploaded for an hour".to_owned(),
+                    ),
+                };
                 // The staged copy goes as soon as it has been read.
                 drop(staged);
                 snapshot.and_then(|snapshot| match snapshot.id {

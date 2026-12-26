@@ -907,7 +907,12 @@ async fn main() {
             audit_log: args.audit_log.clone(),
         },
         Arc::clone(&journal_staging),
+        Arc::clone(&driver.volume_store),
     );
+    // spec: BKP#configuration-secrets
+    // spec: BKP#freezing-app-volumes
+    // Before anything can start a run, which stages into the same folders.
+    backups.sweep_staging().await;
 
     let engine = Arc::new(seedling_core::runtime::operations::Engine {
         registry: Arc::clone(&registry),
@@ -1047,29 +1052,35 @@ async fn main() {
             .read()
             .iter()
             .map(|e| {
-                // spec: CNR#canopy-applications-of-an-app — only a definition
-                // that evaluated says what its applications are; one that did
-                // not says nothing.
-                let canopy_applications = e
-                    .script_error
-                    .is_none()
-                    .then(|| e.app.def.load().canopy_applications());
-                (e.name.clone(), Arc::clone(&e.bundle), canopy_applications)
+                // spec: CNR#canopy-applications-of-an-app
+                // spec: BKP#app-backups
+                // Only a definition that evaluated says what its applications
+                // and backups are; one that did not says nothing.
+                let declared = e.script_error.is_none().then(|| {
+                    let def = e.app.def.load();
+                    (def.canopy_applications(), def.declared_backups())
+                });
+                (e.name.clone(), Arc::clone(&e.bundle), declared)
             })
             .collect();
         db.call(move |db| {
-            for (app, bundle, canopy_applications) in definitions {
+            for (app, bundle, declared) in definitions {
                 seedling_core::runtime::definition::faults::sync_unsupported(
                     db, &app, &bundle, &running,
                 );
-                if let Some(canopy_applications) = canopy_applications
-                    && let Err(e) = seedling_core::runtime::canopy::store::sync_applications(
-                        db,
-                        app.as_str(),
-                        canopy_applications.as_ref(),
-                    )
-                {
+                let Some((canopy_applications, backups)) = declared else {
+                    continue;
+                };
+                if let Err(e) = seedling_core::runtime::canopy::store::sync_applications(
+                    db,
+                    app.as_str(),
+                    canopy_applications.as_ref(),
+                ) {
                     tracing::error!(%app, "cannot record the app's Canopy applications: {e}");
+                }
+                if let Err(e) = seedling_core::runtime::backups::declared::sync(db, &app, &backups)
+                {
+                    tracing::error!(%app, "cannot record the app's backups: {e}");
                 }
             }
         });

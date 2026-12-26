@@ -1,24 +1,65 @@
-//! Putting what a type holds where kopia can read it, for one run.
+//! Putting what a source holds where kopia can read it, for one run.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use jiff::Timestamp;
 
-use super::{Backups, OwnType, config, journal::Seal, logs};
-use crate::runtime::private_files;
+use super::{BackupSource, Backups, OwnType, config, journal::Seal, logs};
+use crate::{defs::backup::BackupDef, runtime::private_files};
+
+/// The folder of the staging folder that app backups are staged beneath, each
+/// at `<app>/<type>`.
+// spec: BKP#snapshot-identity
+pub(super) const APPS: &str = "apps";
+
+/// Where a run stages what it backs up.
+pub(super) struct Stage {
+    /// At a fixed place, so every run of the source files its snapshot under
+    /// one snapshot source.
+    // spec: BKP#snapshot-identity
+    pub dir: PathBuf,
+    /// Held while apps' volumes are being put into the folder, which goes on
+    /// when the run is cut short, so that clearing it waits for that to stop.
+    pub filling: Arc<tokio::sync::Mutex<()>>,
+    /// The app backup whose views of volumes the folder holds, which are taken
+    /// away one by one and never deleted as files.
+    views_of: Option<BackupSource>,
+}
+
+impl Stage {
+    pub fn new(root: &Path, source: &BackupSource) -> Self {
+        let (dir, views_of) = match source {
+            BackupSource::Own(ty) => (root.join(ty.as_str()), None),
+            BackupSource::App { app, backup_type } => (
+                root.join(APPS).join(app.as_str()).join(backup_type),
+                Some(source.clone()),
+            ),
+        };
+        Self {
+            dir,
+            filling: Arc::default(),
+            views_of,
+        }
+    }
+}
 
 /// What a run snapshots, and what it knew when it froze it.
 pub(super) struct Staged {
     /// The staged directory to snapshot.
     pub source: PathBuf,
-    /// The moment what is snapshotted was frozen.
-    pub taken_at: Timestamp,
+    /// The moment what is snapshotted was frozen, unless it is read live.
+    pub taken_at: Option<Timestamp>,
     /// For the configuration, the value of the change counter in the view it
     /// was read from.
     pub config_seq: Option<i64>,
     /// For the logs, the journal log segments the run holds.
     pub seal: Option<Seal>,
-    _guard: Cleanup,
+    /// For an own type, what removes the folder. Views of apps' volumes are
+    /// taken away by [`Backups::clear_stage`].
+    _guard: Option<Cleanup>,
 }
 
 /// Removes a staged folder when the run that made it is over, however it
@@ -44,26 +85,52 @@ fn remove(path: &Path) -> std::io::Result<()> {
     }
 }
 
+pub(super) fn entries(dir: &Path) -> Option<std::fs::ReadDir> {
+    match std::fs::read_dir(dir) {
+        Ok(entries) => Some(entries),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            tracing::error!(
+                "cannot read the backup staging folder {}: {e}",
+                dir.display()
+            );
+            None
+        }
+    }
+}
+
 impl Backups {
     // spec: BKP#configuration-secrets
-    /// Remove whatever a run that did not get to end left in the staging
-    /// folder.
-    pub fn sweep_staging(&self) {
-        let entries = match std::fs::read_dir(&self.paths.staging) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-            Err(e) => {
-                tracing::error!(
-                    "cannot read the backup staging folder {}: {e}",
-                    self.paths.staging.display()
-                );
-                return;
-            }
-        };
-        for entry in entries.flatten() {
+    // spec: BKP#freezing-app-volumes
+    /// Remove what a run that did not get to end left in the staging folder.
+    /// To be done before any run starts.
+    ///
+    /// A folder no source of this version stages into is left where it is, as
+    /// another version may have put views of volumes in it, and deleting what
+    /// is in a view deletes the volume's own data.
+    pub async fn sweep_staging(&self) {
+        self.sweep_views().await;
+        for entry in entries(&self.paths.staging).into_iter().flatten().flatten() {
             let path = entry.path();
+            if entry.file_name() == APPS {
+                continue;
+            }
             let removed = match entry.file_type() {
-                Ok(t) if t.is_dir() => remove(&path),
+                Ok(t) if t.is_dir() => {
+                    if entry
+                        .file_name()
+                        .to_str()
+                        .and_then(OwnType::parse)
+                        .is_none()
+                    {
+                        tracing::error!(
+                            "left the unknown folder {} in the backup staging folder, as it may hold views of volumes",
+                            path.display()
+                        );
+                        continue;
+                    }
+                    remove(&path)
+                }
                 _ => std::fs::remove_file(&path),
             };
             if let Err(e) = removed {
@@ -75,25 +142,56 @@ impl Backups {
         }
     }
 
+    // spec: BKP#freezing-app-volumes
+    /// Take away the views of apps' volumes a run staged, once nothing more is
+    /// being put there.
+    pub(super) async fn clear_stage(&self, stage: &Stage) {
+        let Some(source) = &stage.views_of else {
+            return;
+        };
+        let _filled = stage.filling.lock().await;
+        self.clear_views(source, &stage.dir).await;
+    }
+
     // spec: BKP#running-a-backup
-    /// Freeze what `ty` holds and put it where it is snapshotted from, or say
-    /// why that cannot be done.
-    pub(super) async fn stage(&self, ty: OwnType) -> Result<Staged, String> {
+    /// Freeze what `source` holds and put it where it is snapshotted from, or
+    /// say why that cannot be done.
+    pub(super) async fn stage(
+        &self,
+        source: &BackupSource,
+        covers: Option<&BackupDef>,
+        stage: &Stage,
+    ) -> Result<Staged, String> {
+        match source {
+            BackupSource::Own(ty) => self.stage_own(*ty, &stage.dir).await,
+            BackupSource::App { app, .. } => {
+                let covers = covers.ok_or("the volumes the backup covers are not known")?;
+                let taken_at = self.freeze(app, covers, stage).await?;
+                // Freezing them began by taking away whatever was there.
+                self.note_views(source, Ok(()));
+                Ok(Staged {
+                    source: stage.dir.clone(),
+                    taken_at,
+                    config_seq: None,
+                    seal: None,
+                    _guard: None,
+                })
+            }
+        }
+    }
+
+    async fn stage_own(&self, ty: OwnType, dir: &Path) -> Result<Staged, String> {
         let root = &self.paths.staging;
-        // At a fixed place, so every run of the type files its snapshot under
-        // one source.
-        // spec: BKP#snapshot-identity
-        let dir = root.join(ty.as_str());
         private_files::create_private_dir_all(root)
             .map_err(|e| format!("cannot make {}: {e}", root.display()))?;
-        remove(&dir).map_err(|e| format!("cannot clear {}: {e}", dir.display()))?;
-        private_files::create_private_dir_all(&dir)
+        remove(dir).map_err(|e| format!("cannot clear {}: {e}", dir.display()))?;
+        private_files::create_private_dir_all(dir)
             .map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
         // Removed on every way out, including this one failing.
-        let guard = Cleanup(dir.clone());
+        let guard = Cleanup(dir.to_path_buf());
         let (taken_at, config_seq, seal, guard) = match ty {
             OwnType::Config => {
-                let clock = std::sync::Arc::clone(&self.clock);
+                let clock = Arc::clone(&self.clock);
                 // Only the read is on the database thread: decrypting and
                 // writing the files out would hold every other database user up
                 // for as long as they took.
@@ -104,7 +202,7 @@ impl Backups {
                         .map_err(|e| e.to_string())
                 })?;
                 let config_seq = export.change_seq;
-                let cipher = std::sync::Arc::clone(&self.cipher);
+                let cipher = Arc::clone(&self.cipher);
                 let (guard, ()) = off_executor(guard, move |dir| {
                     export.write(&cipher, dir).map_err(|e| e.to_string())
                 })
@@ -114,18 +212,18 @@ impl Backups {
             OwnType::Logs => {
                 let taken_at = self.now();
                 let audit_log = self.paths.audit_log.clone();
-                let journal = std::sync::Arc::clone(&self.journal);
+                let journal = Arc::clone(&self.journal);
                 let (guard, seal) =
                     off_executor(guard, move |dir| logs::stage(&audit_log, &journal, dir)).await?;
                 (taken_at, None, Some(seal), guard)
             }
         };
         Ok(Staged {
-            source: dir,
-            taken_at,
+            source: dir.to_path_buf(),
+            taken_at: Some(taken_at),
             config_seq,
             seal,
-            _guard: guard,
+            _guard: Some(guard),
         })
     }
 }

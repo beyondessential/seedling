@@ -133,7 +133,7 @@ mod tests {
     // spec: INFRA#metadata-endpoint-addressing
     #[test]
     fn a_stored_socket_for_the_current_address_is_taken() {
-        let want = at("[fd5e:1:2:fffe::2]:80");
+        let want = at("[fd5e:1:2:fffe::2]:7895");
         assert_eq!(choose(&[(STORED_NAME, Some(want))], want), Some(0));
         assert_eq!(
             choose(
@@ -152,13 +152,13 @@ mod tests {
     // spec: INFRA#metadata-endpoint-addressing
     #[test]
     fn a_stored_socket_for_another_address_is_not_taken() {
-        let want = at("[fd5e:1:2:fffe::2]:80");
+        let want = at("[fd5e:1:2:fffe::2]:7895");
         assert_eq!(
-            choose(&[(STORED_NAME, Some(at("[fd5e:9:9:fffe::2]:80")))], want),
+            choose(&[(STORED_NAME, Some(at("[fd5e:9:9:fffe::2]:7895")))], want),
             None
         );
         assert_eq!(
-            choose(&[(STORED_NAME, Some(at("[fd5e:1:2:fffe::2]:8080")))], want),
+            choose(&[(STORED_NAME, Some(at("[fd5e:1:2:fffe::2]:80")))], want),
             None
         );
         assert_eq!(choose(&[], want), None);

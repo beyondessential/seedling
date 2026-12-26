@@ -1616,15 +1616,28 @@ impl super::resolver::ResolverHealth for StubResolverHealth {
 /// as one step, and does not look for mount crossings. Storage at a path with a
 /// component named [`UNMAPPABLE_COMPONENT`] is on a filesystem that cannot be
 /// ID-mapped, and at one named [`UNPROBEABLE_COMPONENT`] cannot be probed.
+/// Whether storage at a path with one named [`UNKNOWN_STORAGE_COMPONENT`] is
+/// snapshottable cannot be told.
 ///
 /// Ownership is recorded rather than given, so a test not run as root can
 /// see who the runtime meant a path to belong to.
 #[derive(Default)]
 pub struct StubVolumeStorage {
     owners: Mutex<HashMap<PathBuf, VolumeOwner>>,
+    /// Where this stands in for a snapshotting volume store, the snapshottable
+    /// volumes and snapshots it holds.
+    snapshottable: Option<Mutex<HashSet<PathBuf>>>,
 }
 
 impl StubVolumeStorage {
+    /// Storage that snapshots, by copying.
+    pub fn snapshotting() -> Self {
+        Self {
+            owners: Mutex::default(),
+            snapshottable: Some(Mutex::default()),
+        }
+    }
+
     /// The owner the runtime last gave `path`, if it gave it one.
     pub fn owner(&self, path: &std::path::Path) -> Option<VolumeOwner> {
         self.owners.lock().get(path).copied()
@@ -1639,16 +1652,44 @@ impl StubVolumeStorage {
     }
 }
 
+fn copy_tree(source: &std::path::Path, dest: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir(dest)?;
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        let to = dest.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), to)?;
+        }
+    }
+    Ok(())
+}
+
 /// A path component marking stub storage as on an unmappable filesystem.
 pub const UNMAPPABLE_COMPONENT: &str = "stub-unmappable";
+
+/// A path component marking stub storage whose mount is one that cannot be
+/// taken away, though unmounting it reports no error. A host's storage reports
+/// one; this is for what is done where an unmount wrongly says it worked.
+pub const STUCK_MOUNT_COMPONENT: &str = "stub-stuck-mount";
+
+/// Whether `path` carries `marker` as one of its components.
+fn marked(path: &std::path::Path, marker: &str) -> bool {
+    path.components().any(|c| c.as_os_str() == marker)
+}
 
 /// A path component marking stub storage as one whose mappability cannot be
 /// probed.
 pub const UNPROBEABLE_COMPONENT: &str = "stub-unprobeable";
 
+/// A path component marking stub storage as one that cannot be asked whether
+/// it is snapshottable.
+pub const UNKNOWN_STORAGE_COMPONENT: &str = "stub-unknown-storage";
+
 impl super::volume_store::VolumeStorage for StubVolumeStorage {
     fn snapshotting(&self) -> bool {
-        false
+        self.snapshottable.is_some()
     }
 
     /// Only the mode: a test runs as a user who cannot give files away.
@@ -1688,7 +1729,7 @@ impl super::volume_store::VolumeStorage for StubVolumeStorage {
         path: &'a std::path::Path,
     ) -> BoxFuture<'a, std::io::Result<super::volume_store::Mappability>> {
         async move {
-            let marked = |marker: &str| path.components().any(|c| c.as_os_str() == marker);
+            let marked = |marker: &str| marked(path, marker);
             if marked(UNPROBEABLE_COMPONENT) {
                 Err(std::io::Error::other("the filesystem cannot be probed"))
             } else if marked(UNMAPPABLE_COMPONENT) {
@@ -1707,7 +1748,11 @@ impl super::volume_store::VolumeStorage for StubVolumeStorage {
             if let Some(parent) = path.parent() {
                 tokio::fs::create_dir_all(parent).await?;
             }
-            tokio::fs::create_dir(path).await
+            tokio::fs::create_dir(path).await?;
+            if let Some(held) = &self.snapshottable {
+                held.lock().insert(path.to_path_buf());
+            }
+            Ok(())
         }
         .boxed()
     }
@@ -1715,23 +1760,89 @@ impl super::volume_store::VolumeStorage for StubVolumeStorage {
     fn remove<'a>(&'a self, path: &'a std::path::Path) -> BoxFuture<'a, std::io::Result<()>> {
         async move {
             tokio::fs::remove_dir_all(path).await?;
+            if let Some(held) = &self.snapshottable {
+                held.lock().remove(path);
+            }
             self.disown(path);
             Ok(())
         }
         .boxed()
     }
 
-    fn is_snapshottable<'a>(&'a self, _path: &'a std::path::Path) -> BoxFuture<'a, bool> {
-        async { false }.boxed()
+    fn is_snapshottable<'a>(
+        &'a self,
+        path: &'a std::path::Path,
+    ) -> BoxFuture<'a, std::io::Result<bool>> {
+        async move {
+            if marked(path, UNKNOWN_STORAGE_COMPONENT) {
+                return Err(std::io::Error::other("the storage cannot be probed"));
+            }
+            Ok(self
+                .snapshottable
+                .as_ref()
+                .is_some_and(|held| held.lock().contains(path)))
+        }
+        .boxed()
     }
 
     fn snapshot<'a>(
         &'a self,
-        _source: &'a std::path::Path,
-        _dest: &'a std::path::Path,
+        source: &'a std::path::Path,
+        dest: &'a std::path::Path,
         _writable: bool,
     ) -> BoxFuture<'a, std::io::Result<()>> {
-        async { Err(std::io::Error::other("stub volume storage cannot snapshot")) }.boxed()
+        async move {
+            let Some(held) = &self.snapshottable else {
+                return Err(std::io::Error::other("stub volume storage cannot snapshot"));
+            };
+            if !held.lock().contains(source) {
+                return Err(std::io::Error::other("not a snapshottable volume"));
+            }
+            copy_tree(source, dest)?;
+            held.lock().insert(dest.to_path_buf());
+            Ok(())
+        }
+        .boxed()
+    }
+
+    /// A symlink stands in for the mount, since a test cannot make one.
+    fn mount_read_only<'a>(
+        &'a self,
+        source: &'a std::path::Path,
+        dest: &'a std::path::Path,
+    ) -> BoxFuture<'a, std::io::Result<()>> {
+        #[cfg(unix)]
+        {
+            async move {
+                tokio::fs::remove_dir(dest).await?;
+                tokio::fs::symlink(source, dest).await
+            }
+            .boxed()
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (source, dest);
+            todo!("a symlink stands in for a mount on Unix alone")
+        }
+    }
+
+    fn unmount<'a>(&'a self, path: &'a std::path::Path) -> BoxFuture<'a, std::io::Result<()>> {
+        async move {
+            if marked(path, STUCK_MOUNT_COMPONENT) {
+                return Ok(());
+            }
+            if tokio::fs::symlink_metadata(path).await?.is_symlink() {
+                tokio::fs::remove_file(path).await?;
+                tokio::fs::create_dir(path).await?;
+            }
+            Ok(())
+        }
+        .boxed()
+    }
+
+    /// The symlink standing in for a mount is what being mounted is here.
+    fn is_mounted<'a>(&'a self, path: &'a std::path::Path) -> BoxFuture<'a, std::io::Result<bool>> {
+        async move { Ok(tokio::fs::symlink_metadata(path).await?.is_symlink()) }.boxed()
     }
 
     fn write_confined<'a>(

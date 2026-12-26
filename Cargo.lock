@@ -874,9 +874,9 @@ checksum = "efbd3e1070bbdf4cd88a75264e18e8a26f7cb5c6949eadf0ceb85fb159cf08f8"
 
 [[package]]
 name = "bes-canopy-api"
-version = "4.0.0"
+version = "4.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a392eda2e88c3b2046e44d2624e4afdd05da35a7b5f722b92546ffb586860f4"
+checksum = "20390902a21a9f749edd0a14bee5ae78a3d952cfa0ef4c4db16087627e8d8b84"
 dependencies = [
  "async-trait",
  "bon",
@@ -901,9 +901,9 @@ dependencies = [
 
 [[package]]
 name = "bestool-alertd"
-version = "33.0.0"
+version = "37.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3cb4e39d78ef8fbef4f029afd37e324a7b8afb7a45dea6e4d1151ee77fa558cd"
+checksum = "04fbc75329695c8ca4694f9cd3c20741cbc7385f6692960c291da3789af57879"
 dependencies = [
  "bestool-canopy",
  "futures",
@@ -917,7 +917,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "snafu",
- "sysinfo 0.39.6",
+ "sysinfo 0.40.5",
  "tokio",
  "tracing",
  "url",
@@ -926,9 +926,9 @@ dependencies = [
 
 [[package]]
 name = "bestool-canopy"
-version = "0.8.6"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f34b51a92326249ef0e493b87123c5a5e2e64e6dc46870c4a354e6626ebdab3"
+checksum = "b03d1bfe4cd769c1d4db78b80fc8d94f5aa15a6c9f5727622c1b6f0f95cc98d3"
 dependencies = [
  "algae-cli",
  "async-trait",
@@ -963,9 +963,9 @@ dependencies = [
 
 [[package]]
 name = "bestool-kopia"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe639b97442ea8891e496dd6210d69509e2cd2aa7244c46398925554d19e8ca5"
+checksum = "bd123967259f215ebd9dde898f72f2df7a82ae54ea7bb154e3c4845e4ee0e725"
 dependencies = [
  "bes-errors",
  "bestool-canopy",
@@ -6415,7 +6415,6 @@ dependencies = [
  "ntapi",
  "objc2-core-foundation",
  "objc2-io-kit",
- "objc2-open-directory",
  "windows",
 ]
 

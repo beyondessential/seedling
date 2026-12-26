@@ -51,6 +51,8 @@ export default function Postgres() {
   const refetchDatabases = databases.refetch;
   const refetchHeld = held.refetch;
   const refetchCatalog = catalog.refetch;
+  const pollClusters = clusters.refetchInBackground;
+  const pollDatabases = databases.refetchInBackground;
   const reload = useCallback(() => {
     refetchClusters();
     refetchBudget();
@@ -85,8 +87,8 @@ export default function Postgres() {
         schedule();
         return;
       }
-      refetchClusters();
-      refetchDatabases();
+      pollClusters();
+      pollDatabases();
       wait = Math.min(wait * 2, MAX_POLL_MS);
       schedule();
     };
@@ -95,7 +97,7 @@ export default function Postgres() {
       stopped = true;
       clearTimeout(timer);
     };
-  }, [unsettled, refetchClusters, refetchDatabases]);
+  }, [unsettled, pollClusters, pollDatabases]);
 
   const loading =
     clusters.loading || budget.loading || databases.loading || held.loading || catalog.loading;

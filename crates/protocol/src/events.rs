@@ -408,6 +408,8 @@ pub enum OiEvent {
     BackupStarted {
         timestamp: Timestamp,
         backup_type: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
         run_id: String,
         trigger: crate::backups::Trigger,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -417,6 +419,8 @@ pub enum OiEvent {
     BackupEnded {
         timestamp: Timestamp,
         backup_type: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
         run_id: String,
         outcome: crate::backups::Ending,
     },
@@ -1324,6 +1328,7 @@ impl EventSender {
     pub fn backup_started(
         &self,
         backup_type: &str,
+        instance: Option<&str>,
         run_id: &str,
         trigger: crate::backups::Trigger,
         actor: Option<Arc<Actor>>,
@@ -1331,6 +1336,7 @@ impl EventSender {
         self.emit_with(|timestamp| OiEvent::BackupStarted {
             timestamp,
             backup_type: backup_type.to_owned(),
+            instance: instance.map(str::to_owned),
             run_id: run_id.to_owned(),
             trigger,
             actor,
@@ -1338,10 +1344,17 @@ impl EventSender {
     }
 
     // spec: BKPM#run-events
-    pub fn backup_ended(&self, backup_type: &str, run_id: &str, outcome: crate::backups::Ending) {
+    pub fn backup_ended(
+        &self,
+        backup_type: &str,
+        instance: Option<&str>,
+        run_id: &str,
+        outcome: crate::backups::Ending,
+    ) {
         self.emit_with(|timestamp| OiEvent::BackupEnded {
             timestamp,
             backup_type: backup_type.to_owned(),
+            instance: instance.map(str::to_owned),
             run_id: run_id.to_owned(),
             outcome,
         });

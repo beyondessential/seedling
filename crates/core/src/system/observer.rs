@@ -110,7 +110,15 @@ impl Observer {
                     let vol_name = crate::runtime::identity::VolumeName::of_instance(instance);
                     if vol_store.exists(&vol_name) {
                         // spec: OBS#volumes
-                        if vol_store.is_backend_match(&vol_name).await {
+                        // spec: OBS#failed-observation
+                        let matches =
+                            vol_store
+                                .is_backend_match(&vol_name)
+                                .await
+                                .context(StorageSnafu {
+                                    path: vol_store.path(&vol_name),
+                                })?;
+                        if matches {
                             facts.push((ObservationFact::VolumePresent, now));
                         } else {
                             facts.push((ObservationFact::VolumeBackendMismatch, now));

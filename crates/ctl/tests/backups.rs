@@ -31,3 +31,16 @@ fn run_needs_the_type_it_is_to_run() {
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(stderr.contains("<TYPE>"), "{stderr}");
 }
+
+// spec: CLI#backups
+#[test]
+fn run_takes_the_app_whose_backup_it_is_to_run() {
+    let out = ctl(&["backups", "run", "--help"]);
+    let help = String::from_utf8(out.stdout).unwrap();
+    assert!(help.contains("--app <APP>"), "{help}");
+
+    let out = ctl(&["backups", "run", "media", "--app", "not an app"]);
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("--app"), "{stderr}");
+}

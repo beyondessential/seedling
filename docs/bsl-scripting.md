@@ -65,6 +65,7 @@ In the dynamic context, `app.resource_method(name)` returns a _reference_ to an 
 | `app.volume(name?)` | Volume builder | Persistent directory; `name` optional |
 | `app.external_volume(name)` | `ExternalVolume` | Volume provided by the control plane |
 | `app.postgres(name)` | `PostgresDatabase` | A database the runtime keeps on a Postgres cluster; see [Postgres databases](#postgres-databases). In an action closure it refers to the static one and throws if there is none |
+| `app.backup(type)` | `Backup` | Volumes the runtime backs up through Canopy under a backup type; see [Backups](#backing-up-volumes-appbackup) |
 | `app.on_action(name, fn, opts?)` | `Action` | Operator-invokable action |
 | `app.on_shell(name, fn, opts?)` | `Action` | Interactive shell for operators |
 | `app.gate(name)` | Gate builder | A step the runtime keeps satisfied; see [Gates](#gates) |
@@ -1031,6 +1032,30 @@ Seedling then reports one application of each type, keyed by the app's name for 
 - A definition where a resource declares a type and the app declares none fails to evaluate, naming the resource.
 - It throws inside an action, on a resource and on a collection.
 
+## Backing up volumes: `app.backup`
+
+`app.backup(type)` declares a backup of some of the app's volumes, which Seedling runs through Canopy on the schedule set for the type there:
+
+```rhai
+let media = app.volume("media");
+let archive = app.external_volume("archive");
+
+app.backup("media")
+    .volume(media)
+    .volume(archive);
+```
+
+- A backup type is lowercase letters and digits in hyphen-separated segments, beginning with a letter, and at most 63 characters long. `seedling-config`, `seedling-logs`, `bestool-sql-audit-logs` and `postgres` are refused, since the runtime uses them itself. Canopy sets one schedule and retention policy for a type across every machine, so apps that need different ones declare different types, and apps that declare the same type share them.
+- Calling `app.backup` again with the same type returns the same backup, so volumes can be added to it from anywhere in the definition. A volume can be in more than one backup.
+- A backup that covers no volume, or a tmpfs volume, fails the evaluation.
+- It is declared at the top level only, never inside an action.
+- An external volume is backed up as whatever it is mapped to when the backup runs: a managed or snapshot site volume, or another app's exported volume. A run fails if it is unmapped, or mapped to a bind site volume, which is a path on the host that the operator looks after.
+- To keep files out of a backup, such as thumbnails or a cache, have the app write a [`.kopiaignore`](https://kopia.io/docs/advanced/kopiaignore/) file in the volume, whose rules cover the directory it is in and those below, or a [`CACHEDIR.TAG`](https://bford.info/cachedir/) file in a directory to leave out what that directory holds. Nothing reports what was left out, so look for these files in a volume that software you did not write puts its data in.
+
+The app goes on running while it is backed up. Where the host's storage can snapshot every volume the backup covers, each is frozen in a snapshot at the start of the run, one after another, so a volume is consistent within itself as it would be after a power cut, but two volumes of the same backup can differ by a moment. Otherwise the volumes are read as they stand while the app runs. Files that have to agree with each other belong in one volume. A database kept with [`app.postgres`](#postgres-databases) is not in a volume of the app's, so these backups do not hold it.
+
+Backups need the host to be enrolled in Canopy; until it is, an app that declares one carries a `canopy_not_enrolled` fault, which leaves it `degraded` and does not stop it running. A backup that fails files `backup_failed` on the app. [Deploying](deploying.md#backing-up-apps) covers enabling a backup in Canopy, running one by hand and restoring it.
+
 ## Reporting checks: `pod.reports_checks`
 
 A pod declares that its container may report checks about its app, which Seedling sends to Canopy under the app's name:
@@ -1044,10 +1069,10 @@ app.deployment("health").image("registry.example.com/health:1").reports_checks()
 - The app must declare a [Canopy type](#reporting-to-canopy-appcanopy_type), as for `canopy_oidc`.
 - A pod of the app's current definition is held to its current declaration; a job started inside an action keeps the one it started with.
 
-The container reports from `localmeta`, with a session token as for identity tokens, by `PUT /checks`:
+The container reports to `localmeta:7895`, with a session token as for identity tokens, by `PUT /checks`:
 
 ```sh
-curl -sf -X PUT -H "Metadata-Token: $session" -H 'Content-Type: application/json' http://localmeta/checks -d '{
+curl -sf -X PUT -H "Metadata-Token: $session" -H 'Content-Type: application/json' http://localmeta:7895/checks -d '{
   "valid_for": 300,
   "checks": [
     { "source": "alertd", "check": "tamanu-central:sync", "result": "passed" },
@@ -1084,12 +1109,12 @@ Behaviour:
 - Canopy grants relying parties to the app as a whole. A list narrows what one pod may ask for below that; it cannot widen it.
 - A pod of the app's current definition is held to the declaration that definition makes, so narrowing or withdrawing it takes effect without a restart. A Job started inside an action, and a shell session's job, keep the declaration they were started with.
 
-The container fetches a token from the metadata endpoint at `localmeta`, in two requests: one for a session token, then one for the identity token, which comes back as the bare token:
+The container fetches a token from the metadata endpoint at `localmeta:7895`, in two requests: one for a session token, then one for the identity token, which comes back as the bare token:
 
 ```sh
-session=$(curl -sf -X PUT -H 'Metadata-Token-TTL: 300' http://localmeta/session)
+session=$(curl -sf -X PUT -H 'Metadata-Token-TTL: 300' http://localmeta:7895/session)
 token=$(curl -sf -H "Metadata-Token: $session" \
-    'http://localmeta/identity-token?audience=https://reports.example.com')
+    'http://localmeta:7895/identity-token?audience=https://reports.example.com')
 ```
 
 A session token lasts the seconds asked for (at most 21600) and works for any number of requests from the same pod until it is refused, after which the container asks for a new one. Each identity token carries its own expiry; ask for a new one once it lapses.

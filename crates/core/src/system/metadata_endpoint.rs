@@ -30,7 +30,8 @@ use crate::{
 };
 
 /// The port the endpoint is served at.
-pub const PORT: u16 = 80;
+// spec: INFRA#metadata-endpoint-addressing
+pub const PORT: u16 = 7895;
 
 /// The delay after the first failed attempt.
 const FIRST_RETRY_DELAY: Duration = Duration::from_secs(5);

@@ -24,4 +24,14 @@ describe("OiErrorAlert", () => {
     expect(screen.getByText("Stack trace")).toBeTruthy();
     expect(screen.getByText(/at frame one/)).toBeTruthy();
   });
+
+  it("gives a different error saying the same thing a fresh alert", () => {
+    const first = { method: "/apps/list", message: "boom" };
+    const view = render(<OiErrorAlert error={first} />);
+    const alert = screen.getByRole("alert");
+    view.rerender(<OiErrorAlert error={first} />);
+    expect(screen.getByRole("alert")).toBe(alert);
+    view.rerender(<OiErrorAlert error={{ ...first }} />);
+    expect(screen.getByRole("alert")).not.toBe(alert);
+  });
 });

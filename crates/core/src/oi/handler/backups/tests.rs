@@ -14,16 +14,16 @@ use crate::{
 
 const SERVER: &str = "6f8a2b1c-0000-4000-8000-000000000000";
 
-/// A host that answers the host report with `backup_now`.
-fn enrolled_oi(backup_now: &'static str) -> TestOi {
+/// A host whose Canopy answers the host report with `sources` to back up now.
+fn enrolled_oi(sources: &'static str) -> TestOi {
     let oi = TestOi::with_canopy(
         FakeCanopy::answering_requests(move |path, body| {
             if path.starts_with("/status/")
                 && serde_json::from_slice::<Value>(body).unwrap()["source"] == "alertd"
             {
                 let answer = EMPTY_STATUS.replace(
-                    r#""backup_now":[]"#,
-                    &format!(r#""backup_now":{backup_now}"#),
+                    r#""backup_sources_now":[]"#,
+                    &format!(r#""backup_sources_now":{sources}"#),
                 );
                 return Ok((200, answer.into_bytes()));
             }
@@ -102,7 +102,8 @@ fn the_status_lists_both_types_ordered_with_a_change_pending_for_the_configurati
                     "last_success": null, "retry_after": null, "change_pending": null,
                     "staging": { "oldest_entry": null, "bytes": 0, "error": null },
                 },
-            ]
+            ],
+            "apps": [],
         })
     );
 }
@@ -180,7 +181,9 @@ fn a_run_answers_its_identifier_before_it_ends_and_emits_its_start() {
 // spec: CNR#report-response
 #[test]
 fn a_host_report_answer_listing_a_type_starts_a_run_of_it_and_a_stranger_is_ignored() {
-    let oi = enrolled_oi(r#"["seedling-logs","tamanu-postgres"]"#);
+    let oi = enrolled_oi(
+        r#"[{"type":"seedling-logs"},{"type":"tamanu-postgres"},{"type":"media","instance":"nobody"}]"#,
+    );
     let state = Arc::clone(&oi.state);
     oi.block_on(async move {
         let _ = crate::runtime::canopy::report(&state).await;
@@ -197,7 +200,7 @@ fn a_host_report_answer_listing_a_type_starts_a_run_of_it_and_a_stranger_is_igno
     assert_eq!(status["last_run"]["trigger"], "canopy");
     let started = oi.backup_runner.started();
     assert_eq!(started.len(), 1, "{started:?}");
-    assert_eq!(started[0].backup_type, "seedling-logs");
+    assert_eq!(started[0].source.backup_type(), "seedling-logs");
 }
 
 // spec: BKP#configuration-consistency
@@ -289,4 +292,122 @@ fn the_backup_events_are_written_to_the_audit_log() {
     assert_eq!(written[0]["type"], "BackupStarted");
     assert_eq!(written[1]["type"], "BackupEnded");
     assert_eq!(written[1]["outcome"], "success");
+}
+
+// spec: BKP#starting-a-run
+#[test]
+fn a_type_listed_only_as_a_type_to_back_up_now_is_not_run() {
+    let oi = TestOi::with_canopy(
+        FakeCanopy::answering_requests(|_, _| {
+            let answer =
+                EMPTY_STATUS.replace(r#""backup_now":[]"#, r#""backup_now":["seedling-logs"]"#);
+            Ok((200, answer.into_bytes()))
+        }),
+        FakeEnroller::answering([Ok(registration(SERVER))]),
+    );
+    oi.call("/canopy/enrol", json!({ "ticket": "t", "passphrase": "p" }))
+        .unwrap();
+    let state = Arc::clone(&oi.state);
+    oi.block_on(async move { crate::runtime::canopy::report(&state).await });
+    assert!(oi.backup_runner.started().is_empty());
+}
+
+const BACKED_UP: &str = r#"
+    let data = app.volume("data");
+    app.backup("media").volume(data).volume(app.external_volume("shared"));
+"#;
+
+// spec: BKPM#status
+// spec: BKPM#running-a-backup
+// spec: APPS#description
+#[test]
+fn an_installed_apps_backup_is_described_listed_and_run_by_its_app() {
+    let oi = enrolled_oi("[]");
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": BACKED_UP }),
+    )
+    .unwrap();
+    let described = oi.call("/apps/show", json!({ "app": "demo" })).unwrap();
+    assert_eq!(
+        described["backups"],
+        json!([{ "type": "media", "volumes": ["data"], "external_volumes": ["shared"] }])
+    );
+    let run = |params: Value| oi.call("/backups/run", params);
+    let media = json!({ "app": "demo", "type": "media" });
+    let (code, _) = run(media.clone()).unwrap_err();
+    assert_eq!(code, "requirements_invalid", "it is not installed");
+
+    oi.install("demo");
+    let status = oi.call("/backups/status", json!({})).unwrap();
+    assert_eq!(
+        status["apps"],
+        json!([{
+            "app": "demo", "type": "media", "running": null, "last_run": null,
+            "last_success": null, "retry_after": null,
+        }])
+    );
+
+    let (code, _) = run(json!({ "app": "ghost", "type": "media" })).unwrap_err();
+    assert_eq!(code, "not_found");
+    let (code, message) = run(json!({ "app": "demo", "type": "other" })).unwrap_err();
+    assert_eq!(code, "requirements_invalid");
+    assert!(message.contains("other"), "{message}");
+    let (code, _) = run(json!({ "type": "media" })).unwrap_err();
+    assert_eq!(code, "requirements_invalid", "it is not an own type");
+
+    let run_id = run(media).unwrap()["run_id"].clone();
+    let last = wait_for(&oi, "the run to end", || {
+        let last = oi.call("/backups/status", json!({})).unwrap()["apps"][0]["last_run"].take();
+        if last.is_null() {
+            Err(last.to_string())
+        } else {
+            Ok(last)
+        }
+    });
+    assert_eq!(last["run_id"], run_id);
+    assert_eq!(last["outcome"], "failure");
+    let error = last["error"].as_str().unwrap();
+    assert!(error.contains("shared"), "{error}");
+}
+
+// spec: BKP#app-backups
+// spec: BKP#runs-outliving-their-app-backup
+#[test]
+fn a_definition_that_does_not_evaluate_keeps_the_backups_and_deregistering_drops_them() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": BACKED_UP }),
+    )
+    .unwrap();
+    let declaring = || {
+        oi.state
+            .db
+            .call(|db| crate::runtime::backups::declared::declaring_apps(db).unwrap())
+            .len()
+    };
+    assert_eq!(declaring(), 1);
+    {
+        let registry = oi.state.registry.read();
+        let entry = registry.get("demo").unwrap();
+        let app = &entry.app;
+        app.def.rcu(|d| {
+            let mut d = (**d).clone();
+            d.backups.clear();
+            d
+        });
+    }
+    {
+        let mut registry = oi.state.registry.write();
+        let entry = registry.get_mut("demo").unwrap();
+        entry.script_error = Some((
+            crate::runtime::apps::ScriptError::failed("broken".to_owned()),
+            jiff::Timestamp::now(),
+        ));
+        crate::oi::handler::apps::sync_fault_state(&oi.state.db, entry);
+    }
+    assert_eq!(declaring(), 1);
+    oi.call("/apps/remove", json!({ "app": "demo" })).unwrap();
+    assert_eq!(declaring(), 0);
 }

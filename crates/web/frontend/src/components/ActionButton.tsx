@@ -34,6 +34,7 @@ interface TextProps extends CommonProps {
   size?: ButtonProps["size"];
   type?: ButtonProps["type"];
   fullWidth?: boolean;
+  "aria-label"?: string;
   sx?: ButtonProps["sx"];
   children: ReactNode;
 }
@@ -108,6 +109,7 @@ function TextActionButton({
   sx,
   onClick,
   disabled,
+  "aria-label": ariaLabel,
   children,
 }: TextProps & { variant: "contained" | "outlined" }) {
   const guard = useGuard(safety);
@@ -126,6 +128,7 @@ function TextActionButton({
           sx={sx}
           onClick={onClick}
           disabled={disabled || forbidden}
+          aria-label={ariaLabel}
         >
           {children}
         </Button>

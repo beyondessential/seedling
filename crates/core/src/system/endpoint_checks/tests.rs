@@ -253,7 +253,7 @@ async fn the_metadata_fault_does_not_ask_the_host() {
     let Checked::Unreachable(description) = watch.check(&probe).await else {
         panic!("the endpoint is blocked");
     };
-    assert!(description.contains("[fd5e:1234:5678:fffe::2]:80"));
+    assert!(description.contains("[fd5e:1234:5678:fffe::2]:7895"));
     assert!(description.contains("The runtime is listening there"));
 }
 

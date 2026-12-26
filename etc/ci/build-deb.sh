@@ -73,14 +73,39 @@ cat > "$deb_dir/DEBIAN/conffiles" << 'EOF'
 EOF
 
 # spec: DEB#host-firewall
-# The rules the maintainer scripts keep in ufw, written into both of them, so
-# that a removal looks for exactly what an install adds.
+# The rules the maintainer scripts keep in ufw and how they delete one, written
+# into both of them, so that a removal looks for exactly what an install adds.
 cat > "$work/firewall-rules" << 'EOF'
 # Runs "$1" with each rule: what it is for, then the rule as ufw lists it.
 each_firewall_rule() {
   "$1" "certificates for the proxy" "in on sdl-proxy to any port 7892 proto tcp"
   "$1" "DNS for the resolver" "in on sdl-resolver to any port 53"
+  "$1" "metadata endpoint for pods" "in on sdp-+ to any port 7895 proto tcp"
+}
+
+# The same for each rule an earlier release added and this one does not.
+each_superseded_firewall_rule() {
   "$1" "metadata endpoint for pods" "in on sdp-+ to any port 80 proto tcp"
+}
+
+# The traffic of each rule in "$1", ufw's listing, that allows it and is
+# commented as ours.
+our_traffic() {
+  printf '%s\n' "$1" | sed -nE "s/^ufw allow (.*) comment 'Seedling: .*'\$/\\1/p"
+}
+
+# Delete the rule $2 from ufw if an allow of that traffic is one of ours. ours
+# is what our_traffic gives, whatever we worded the rest of the comment as: an
+# earlier release may have put something else where "$1" now is. A rule without
+# that comment, and any deny, is the operator's.
+delete_firewall_rule() {
+  # shellcheck disable=SC2154 # set by the caller
+  if ! printf '%s\n' "$ours" | grep -qxF -e "$2"; then
+    return 0
+  fi
+  # shellcheck disable=SC2086
+  ufw delete allow $2 >/dev/null \
+    || echo "WARNING: could not delete the firewall rule 'ufw allow $2'" >&2
 }
 EOF
 
@@ -164,6 +189,9 @@ if [ "$1" = configure ]; then
     if rules="$(ufw show added)"; then
       rule_traffic="$(printf '%s\n' "$rules" | sed -nE "s/ comment '.*'\$//; s/ log(-all)?( |\$)/\\2/; s/^ufw (allow|deny|reject|limit) //p")"
       each_firewall_rule add_firewall_rule
+      # shellcheck disable=SC2034 # read by delete_firewall_rule
+      ours="$(our_traffic "$rules")"
+      each_superseded_firewall_rule delete_firewall_rule
     else
       echo "WARNING: could not list ufw's rules, so none were added for Seedling's own containers; see 'Host firewall' in Seedling's deployment guide" >&2
     fi
@@ -276,28 +304,14 @@ fi
 
 @FIREWALL_RULES@
 
-# Delete the rule $2 from ufw if an allow of that traffic is one of ours. ours
-# is the traffic of each allow rule ufw has that we commented, whatever we
-# worded the rest of the comment as: an earlier release may have put something
-# else where "$1" now is. A rule without that comment, and any deny, is the
-# operator's.
-delete_firewall_rule() {
-  # shellcheck disable=SC2154 # set by the caller
-  if ! printf '%s\n' "$ours" | grep -qxF -e "$2"; then
-    return 0
-  fi
-  # shellcheck disable=SC2086
-  ufw delete allow $2 >/dev/null \
-    || echo "WARNING: could not delete the firewall rule 'ufw allow $2'" >&2
-}
-
 # spec: DEB#host-firewall
 # spec: DEB#removal
 # Here rather than in prerm, so that a removal dpkg abandons keeps the rules.
 if [ "$1" = remove ] && command -v ufw >/dev/null 2>&1; then
   if rules="$(ufw show added)"; then
-    ours="$(printf '%s\n' "$rules" | sed -nE "s/^ufw allow (.*) comment 'Seedling: .*'\$/\\1/p")"
+    ours="$(our_traffic "$rules")"
     each_firewall_rule delete_firewall_rule
+    each_superseded_firewall_rule delete_firewall_rule
   else
     echo "WARNING: could not list ufw's rules; any commented 'Seedling:' are left in place" >&2
   fi
