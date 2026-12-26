@@ -13,6 +13,7 @@ const instance = (members: Partial<InfraInstance> = {}): InfraInstance => ({
   version: "0.26.1",
   image: null,
   started_at: hoursAgo(3),
+  replaced_libraries: null,
   ...members,
 });
 const seedling: InfraComponent = {
@@ -47,7 +48,7 @@ const status: InfraStatus = {
   },
   daemon: seedling,
   web: seedling,
-  mesh: seedling,
+  mesh: { ...seedling, instances: [instance({ replaced_libraries: [] })] },
 };
 const outdatedMesh = { ...seedling, instances: [instance({ version: "0.25.0" })] };
 
@@ -205,21 +206,20 @@ describe("Infrastructure", () => {
       safetyMode: "dangerous",
       fixtures: { "/infra/status": { ...status, mesh } },
     });
-    expect((await rowOf("Mesh")).textContent).toContain("libc.so.6 updated since it started");
+    expect((await rowOf("Mesh")).textContent).toContain("libc.so.6 has been updated since it started");
     fireEvent.click(screen.getByRole("button", { name: "Replace the mesh process" }));
     expect(screen.getByRole("dialog").textContent).toContain("uses the updated libc.so.6");
   });
 
   it("offers no replacement where the mesh process is current or unknown", async () => {
     const { unmount } = renderStatus();
-    await rowOf("Mesh");
+    expect((await rowOf("Mesh")).textContent).not.toContain("updates");
     expect(screen.queryByRole("button", { name: "Replace the mesh process" })).toBeNull();
     unmount();
-    const upToDate = instance({ replaced_libraries: [] });
-    const current = renderStatus({ mesh: { ...seedling, instances: [upToDate] } });
-    expect((await rowOf("Mesh")).textContent).not.toContain("updated");
+    const unsure = renderStatus({ mesh: seedling });
+    expect((await rowOf("Mesh")).textContent).toContain("library updates unknown");
     expect(screen.queryByRole("button", { name: "Replace the mesh process" })).toBeNull();
-    current.unmount();
+    unsure.unmount();
     renderStatus({ mesh: { ...seedling, instances: null } });
     await rowOf("Mesh");
     expect(screen.queryByRole("button", { name: "Replace the mesh process" })).toBeNull();

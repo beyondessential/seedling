@@ -60,9 +60,23 @@ daemon    running       Seedling 0.26.0
 web       disconnected  Seedling 0.26.0
 mesh      running       Seedling undetermined
     instance  version 0.25.0  serving  started 2026-12-01T00:00:00Z
-        uses an earlier copy of libc.so.6, libgcc_s.so.1
+        libraries updated since it started: libc.so.6, libgcc_s.so.1
 "
     );
+}
+
+// spec: CLI#infrastructure-status
+#[test]
+fn libraries_that_cannot_be_told_are_not_shown_as_up_to_date() {
+    let shown = |libraries| {
+        let mut status = status();
+        status.mesh.instances.as_mut().unwrap()[0].replaced_libraries = libraries;
+        let mut out = Vec::new();
+        render(&status, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    assert!(shown(None).contains("updated since it started: undetermined"));
+    assert!(!shown(Some(vec![])).contains("libraries"));
 }
 
 // spec: CLI#infrastructure-status

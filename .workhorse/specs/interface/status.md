@@ -73,6 +73,7 @@ Each instance is an object with these members.
 | `version` | string or null | the version of the software the instance runs |
 | `image` | string or null | the reference of the image the instance runs, `null` for `daemon`, `web` and `mesh` |
 | `started_at` | string or null | when the instance started, as an [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) timestamp |
+| `replaced_libraries` | array of string or null | for `mesh`, the file names of the libraries the instance uses that have been [replaced since it started](../mesh/process.md#versions), empty where there are none, and `null` for every other component |
 
 `web` MUST have one instance for each connected web interface, described as that web interface [reports itself](#web-interface-listeners).
 Connections that carry the same report MUST be taken as one web interface's.
@@ -81,7 +82,7 @@ An instance running its component's image MUST be given the component's version.
 The instance of `mesh` MUST be given the version the running mesh process [reports](../mesh/process.md#versions).
 
 A member the server cannot determine MUST be `null`.
-A state that cannot be determined MUST NOT be reported as `"stopped"`, nor instances that cannot be determined as an empty array.
+A state that cannot be determined MUST NOT be reported as `"stopped"`, nor instances or replaced libraries that cannot be determined as an empty array.
 
 > [!NOTE]
 > The server knows the version of the images it runs components from.

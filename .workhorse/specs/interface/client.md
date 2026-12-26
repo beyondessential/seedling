@@ -332,6 +332,7 @@ While `AVAILABLE_MEMORY` is undetermined, the evaluation MUST fail where the scr
 ## Infrastructure status
 
 `infra status` MUST show each component of the [infrastructure status](status.md#infrastructure-status) with its state, software, version and image, and each of its instances with its name, version, image, when it started and whether it is serving.
+For the mesh process, it MUST name the [libraries replaced since it started](status.md#infrastructure-status).
 It MUST show what the server could not determine as undetermined.
 
 ## Reported checks

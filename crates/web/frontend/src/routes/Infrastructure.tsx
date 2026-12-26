@@ -108,13 +108,15 @@ function ComponentRows({
   id,
   label,
   component,
+  note,
   outdated,
   onReplace,
 }: {
   id: InfraComponentKey;
   label: string;
   component: InfraComponent;
-  outdated: string | null;
+  note: string | null;
+  outdated: boolean;
   onReplace: () => void;
 }) {
   const navigate = useNavigate();
@@ -140,9 +142,9 @@ function ComponentRows({
           ) : (
             <InstanceSoftware component={component} instance={only} />
           )}
-          {outdated && (
+          {note && (
             <Typography variant="caption" sx={{ ...secondary, display: "block" }}>
-              {outdated}
+              {note}
             </Typography>
           )}
         </TableCell>
@@ -202,12 +204,20 @@ function outdatedMesh(status: InfraStatus | null): { shown: string; replacing: s
   }
   const libraries = running?.replaced_libraries;
   if (libraries?.length) {
+    const have = libraries.length === 1 ? "has" : "have";
     return {
-      shown: `${libraries.join(", ")} updated since it started`,
+      shown: `${libraries.join(", ")} ${have} been updated since it started`,
       replacing: `The new process uses the updated ${libraries.join(", ")}.`,
     };
   }
   return null;
+}
+
+/** What to say where a running mesh process can't tell whether it's behind. */
+// spec: UI#infrastructure
+function unknownLibraries(status: InfraStatus): string | null {
+  const running = status.mesh.instances?.[0];
+  return running?.replaced_libraries === null ? "library updates unknown" : null;
 }
 
 // spec: UI#infrastructure
@@ -270,7 +280,8 @@ export default function Infrastructure() {
                   id={id}
                   label={label}
                   component={data[id]}
-                  outdated={id === "mesh" && outdated ? outdated.shown : null}
+                  note={id === "mesh" ? (outdated?.shown ?? unknownLibraries(data)) : null}
+                  outdated={id === "mesh" && outdated !== null}
                   onReplace={() => {
                     replace.clearError();
                     setReplacing(true);

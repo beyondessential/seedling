@@ -89,6 +89,9 @@ fn render_component(name: &str, component: &Component, out: &mut impl Write) -> 
     };
     for instance in instances {
         render_instance(component, instance, out)?;
+        if name == "mesh" {
+            render_libraries(instance, out)?;
+        }
     }
     Ok(())
 }
@@ -130,14 +133,23 @@ fn render_instance(
                 .map_or_else(|| UNDETERMINED.to_owned(), one_line)
         )?;
     }
-    writeln!(out)?;
-    match &instance.replaced_libraries {
-        Some(libraries) if !libraries.is_empty() => writeln!(
+    writeln!(out)
+}
+
+/// The libraries of the mesh process that have been updated beneath it.
+// spec: CLI#infrastructure-status
+fn render_libraries(instance: &Instance, out: &mut impl Write) -> io::Result<()> {
+    match instance.replaced_libraries.as_deref() {
+        None => writeln!(
             out,
-            "        uses an earlier copy of {}",
+            "        libraries updated since it started: {UNDETERMINED}"
+        ),
+        Some([]) => Ok(()),
+        Some(libraries) => writeln!(
+            out,
+            "        libraries updated since it started: {}",
             one_line(&libraries.join(", "))
         ),
-        _ => Ok(()),
     }
 }
 
