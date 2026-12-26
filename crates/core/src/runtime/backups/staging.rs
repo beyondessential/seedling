@@ -119,7 +119,12 @@ impl Backups {
             }
             let removed = match entry.file_type() {
                 Ok(t) if t.is_dir() => {
-                    if entry.file_name().to_str().and_then(OwnType::parse).is_none() {
+                    if entry
+                        .file_name()
+                        .to_str()
+                        .and_then(OwnType::parse)
+                        .is_none()
+                    {
                         tracing::error!(
                             "left the unknown folder {} in the backup staging folder, as it may hold views of volumes",
                             path.display()

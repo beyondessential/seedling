@@ -457,8 +457,10 @@ impl Backups {
     /// running or backing off is left alone.
     pub fn host_reported(self: &Arc<Self>, session: &Session, listed: &[BackupSourceRef]) {
         // Only a source the host has is started, so with those unknown none is.
-        let sources = self.db.call(|db| sources(db)).unwrap_or_else(|e| {
-            tracing::error!("cannot read what the host backs up, so no backup Canopy asked for was started: {e}");
+        let sources = self.db.call(sources).unwrap_or_else(|e| {
+            tracing::error!(
+                "cannot read what the host backs up, so no backup Canopy asked for was started: {e}"
+            );
             BTreeSet::new()
         });
         let asked_for = sources

@@ -274,7 +274,7 @@ mod tests {
         delete_app(&db, &app("here")).unwrap();
         let kept: Vec<(String, String)> = db
             .conn
-            .prepare("SELECT type, instance FROM backup_sources")
+            .prepare("SELECT type, instance FROM backup_sources ORDER BY id")
             .unwrap()
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
             .unwrap()

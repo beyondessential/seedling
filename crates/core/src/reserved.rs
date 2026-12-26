@@ -212,7 +212,11 @@ mod tests {
         assert!(check_backup_type("media").is_ok());
         assert!(check_backup_type("seedling-media").is_ok());
         let own = OwnType::ALL.map(OwnType::as_str);
-        for ty in own.iter().chain(RESERVED_BACKUP_TYPES).chain(&[POSTGRES_TYPE]) {
+        for ty in own
+            .iter()
+            .chain(RESERVED_BACKUP_TYPES)
+            .chain(&[POSTGRES_TYPE])
+        {
             assert!(check_backup_type(ty).is_err(), "{ty}");
         }
     }
