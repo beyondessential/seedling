@@ -421,7 +421,9 @@ Without it, the CLI MUST send no request that changes anything, and MUST report 
 ## Backups
 
 `backups status` MUST show the [backup status](backups.md#status).
-`backups run <type>` MUST [start a run](backups.md#running-a-backup) of the type and report the run identifier, and with `--app <app>`, of that app's backup of the type.
+`backups run <type>` MUST [start a run](backups.md#running-a-backup) of the type.
+With `--app <app>`, `backups run <type>` MUST start a run of that app's backup of the type.
+`backups run <type>` MUST report the run identifier.
 
 ## About
 

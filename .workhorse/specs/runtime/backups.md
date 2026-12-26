@@ -225,13 +225,18 @@ It MUST remove any read-only snapshot of a run it finds left behind when it star
 > The volumes are frozen one after another, each consistent within itself, rather than together at one instant.
 
 Where a volume the backup covers is not stored as a snapshottable volume, the run MUST read every volume the backup covers as it stands during the upload.
-Such a run has no snapshot moment, and MUST NOT report one or record one on its snapshot.
+Such a run has no snapshot moment.
+The runtime MUST NOT report a snapshot moment for such a run.
+The runtime MUST NOT record a snapshot moment on such a run's snapshot.
+
+A run MUST fail, naming the volume, where the runtime cannot tell how a volume the backup covers is stored.
 
 > [!NOTE]
 > A host runs without a snapshotting volume store only where it was started with the platform's opt-out, as for development, so a backup read live is better than none there.
 > A live read has no single moment its data describes, and Canopy dates a run that reports none by when it received the run's report.
 
-Such a run MUST read each volume through a view of it that nothing can write to.
+Such a run MUST read each volume through a view through which it cannot be written.
+A view MUST NOT follow a symbolic link in the volume to what it names.
 The runtime MUST take a run's views away when the run ends.
 It MUST take away any view it finds left behind when it starts.
 The runtime MUST NOT remove what is in a view by descending into it.
@@ -239,6 +244,7 @@ Where the runtime cannot confirm that a view is gone, it MUST fail rather than r
 
 > [!NOTE]
 > What is in a view is the volume itself, so removing a view's contents, or removing a view that is still there, destroys the data the backup is of.
+> Were a view to follow symbolic links, an app writing to its volume during the upload could have the run back up a file of the host's.
 
 The app's workloads MUST go on running while a run freezes and uploads its volumes.
 
@@ -248,8 +254,10 @@ An app backup stops being one of the runtime's app backups when its app is unins
 A run in progress at that moment MUST go on to its end, covering the volumes the backup declared when the run started.
 The uninstall, the new generation, or a [deregistration of the app](app-teardown.md#deregistration) MUST NOT wait for the run.
 
-The runtime MUST report such a run's outcome to Canopy as it does any other run's, and MUST NOT file `backup_failed` when the run fails.
-When the app is deregistered, the runtime MUST keep any report of its backups' runs still waiting to be sent, and MUST NOT record the outcome of a run that ends afterwards.
+The runtime MUST report such a run's outcome to Canopy as it does any other run's.
+The runtime MUST NOT file `backup_failed` when such a run fails.
+When the app is deregistered, the runtime MUST keep any report of its backups' runs still waiting to be sent.
+When the app is deregistered, the runtime MUST NOT record the outcome of a run that ends afterwards.
 
 > [!NOTE]
 > A run that has frozen its volumes no longer depends on the app, so letting it finish leaves a last backup of data that is going away.
@@ -259,7 +267,8 @@ When the app is deregistered, the runtime MUST keep any report of its backups' r
 ## Registration
 
 While the host is [enrolled](canopy.md#enrolled), the runtime MUST register every backup source with Canopy, naming each in Canopy's `sources`.
-It MUST register them after each [new registration](canopy.md#new-registration), each time it starts while enrolled, each time a Postgres cluster is created or deleted, and each time the app backups change, and MUST retry a registration that does not succeed until one does.
+It MUST register them after each [new registration](canopy.md#new-registration), each time it starts while enrolled, each time a Postgres cluster is created or deleted, and each time the app backups change.
+It MUST retry a registration that does not succeed until one does.
 While it cannot read the Postgres clusters, or the apps and their declarations, the runtime MUST NOT register, so that no source is left out as though it were gone.
 
 > [!NOTE]
@@ -360,4 +369,5 @@ A run so cancelled MUST NOT be recorded or reported.
 
 When a run fails, the runtime MUST file a [`backup_failed`](faults.md#reporting-faults) fault whose subject is the run's type, or for a source with an instance its instance, and MUST log the failure.
 For an app backup, the runtime MUST instead file `backup_failed` against the app, as an [app fault](faults.md#app-faults) whose subject is the backup type.
-The fault MUST carry the latest failure of that source, and MUST clear when a run of that source succeeds, when a cluster whose source it is is deleted, when the app backup whose source it is stops being one of the [app backups](#app-backups), or on a [deregistration](canopy.md#deregistration).
+The fault MUST carry the latest failure of that source.
+The fault MUST clear when a run of that source succeeds, when a cluster whose source it is is deleted, when the app backup whose source it is stops being one of the [app backups](#app-backups), or on a [deregistration](canopy.md#deregistration).

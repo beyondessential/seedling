@@ -31,6 +31,7 @@ An app backup is declared only in the [static context](app.md#static-context).
 
 A backup type MUST begin with a lowercase ASCII letter.
 A backup type MUST consist of one or more segments of lowercase ASCII letters and digits joined by single hyphens, as the regular expression `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` gives.
+A backup type MUST be at most 63 characters long.
 `app.backup` MUST throw when given any other value.
 `app.backup` MUST throw when given one of the runtime's [own backup types](../runtime/backups.md#own-backup-type), or `postgres`, the type of [Postgres cluster backups](../runtime/postgres/clusters.md#backups).
 

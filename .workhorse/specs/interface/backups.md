@@ -48,7 +48,8 @@ The server MUST answer once the run has started, without waiting for it to end.
 On success, the server MUST emit a `BackupStarted` [event](events.md#server-events).
 
 Without `app`, the server MUST refuse a `type` that is not an own backup type with `requirements_invalid`.
-With `app`, the server MUST refuse the request with `not_found` where the app is not registered, and with `requirements_invalid` where `type` names none of the app's app backups.
+With `app`, the server MUST refuse the request with `not_found` where the app is not registered.
+With `app`, the server MUST refuse the request with `requirements_invalid` where `type` names none of the app's app backups.
 It MUST refuse the request with `not_enrolled` while the host is not [enrolled](../runtime/canopy.md#enrolled).
 It MUST refuse the request with `operation_in_progress` while a run of the same backup source is in progress, naming that run.
 

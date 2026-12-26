@@ -27,17 +27,20 @@ Not fixed:
 - **Needing a card**: a fault for a view that cannot be cleared (a new fault kind wants its own FLT entry); the host-wide cap on unsent reports; and the Backups page's focus and polling behaviour, which predates this card and is shared with other console pages.
 - **Skipped**: the `*_view` trio's placement on `VolumeStore` and the staged tree's two clean-up disciplines, both structure. The ownership guard added for the first theme answers what was concretely wrong with the former.
 
-### Where round 1 stopped
+### How round 1 ended
 
-A client restart ended the turn with two of the four fixers part-way through their first finding. Both were stopped deliberately, and what they had written compiles (`cargo check --all-targets` on `seedling-core` and `seedling-linux` is clean), but **no Rust test has been run against either**. The work is committed as WIP.
+A client restart split the round across two turns. Every finding marked for fixing is fixed, each with a test where it is a defect, and recorded against its commit. Two findings were half wrong once checked: the metrics spec requires a series that cannot be read to have no sample, so only the extra database calls were fixed there; and a view's copies in peer mount namespaces go when it is unmounted, so only the comment was wrong.
 
-Done and committed: the console fixes, the whole specs-and-citations theme, and the instance-keying half of the identity theme (`c53ab70a4`). The console suite passes in full, 722 tests, which also covers `ActionButton` gaining a pass-through `aria-label` — a shared component the console fixer edited outside the files it was given.
+Afterwards the person asked for four of the findings above to be fixed on this card after all: the host-wide limit, the fault for a view that cannot be cleared, the cap on unsent reports, and the Backups page's focus and polling. They are fixed with round 2's.
 
-Left to finish, in order:
+## Round 2
 
-1. **The mount guard.** `is_mount_point` now errors where the kernel will not say, `unmount_all` uses it, `VolumeStorage::is_mounted` is added with its stub, and `remove_view` refuses to remove anything while the path is still mounted. Still to do: confirm `unmount_all` ends with the path actually unmounted before returning success, and run the `volume_storage` tests, including the one that re-runs itself under `unshare --user --map-root-user --mount`. The new test for the guard leans on a `STUCK_MOUNT_COMPONENT` in the stub: check it is wired up.
-2. **The registration belief.** `register` clears `live.registered` before sending, with a test in `tests/apps.rs`. Run it.
-3. **Not started**: the snapshot probe swallowing its error (`6726828d`), `freeze::clear` unlinking while it walks (`e9fd7b2e`), the mount propagation comment (`9338029e`), and the `figures` fallback and its 1+N round trips (`7a2c573a`).
-4. Then the round 1 checkpoint (`cargo fmt` from the root, workspace clippy, the affected tests, both spec scripts), dispositions for every issue, and round 2.
+Run after the branch was rebased onto main. Workhorse had ended the first run by then, so it shows on the card as round 1 of a second run. The same six lenses and models.
 
-No issue has had its disposition recorded yet, so every one of the 15 triaged issues is still open.
+Found: 2 critical, 9 suggestions, 3 nits. Accessibility and performance came back clean. Not clean, so a round 3 follows.
+
+- **What kopia is let see of a volume.** During a live read an app can swap a file for a symlink and have a host file read into its backup; the view no longer follows symlinks. kopia also honours a `.kopiaignore` and a `CACHEDIR.TAG` inside a volume, so files go missing from a backup that succeeds, confirmed with real kopia. The second needs an option in bestool-kopia, so it is with the person.
+- **Which source is whose.** Round 1's `Kind` was more than was needed: listed sources are matched against the host's own, and `reserved.rs` alone says which types are not an app's.
+- **Regression from round 1**: the new subvolume probe did not follow a symlinked volume path as the old one did.
+- **The rest**: a length limit on backup types, the start-up sweep keeping out of folders it does not know, the registration back-off outliving an enrolment, a console newer than its daemon, and spec and guide wording.
+- **Needing a card**: a stall limit on a run, and cancelling one by hand.
