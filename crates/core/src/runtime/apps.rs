@@ -928,12 +928,26 @@ impl AppRegistry {
                     tracing::info!(app = %name, "rebuilding the cluster's definition, which this release does not evaluate: {e}");
                     let (next, error) = load(&rebuilt, current_generation);
                     if error.is_none() {
-                        source = Source::built_in();
-                        current_generation =
-                            generations::bump_script_update(db, &name, &rebuilt, &source, None)?;
-                        bundle = rebuilt;
-                        app = next;
-                        raw_error = None;
+                        let built_in = Source::built_in();
+                        // spec: PGCL#clusters
+                        // A generation that cannot be recorded keeps the
+                        // cluster on the definition this load read, for the
+                        // next start to rebuild again: one failed write on
+                        // infrastructure no operator can edit must not stop
+                        // the daemon, as no other per-app failure here does.
+                        match generations::bump_script_update(db, &name, &rebuilt, &built_in, None)
+                        {
+                            Ok(generation) => {
+                                source = built_in;
+                                current_generation = generation;
+                                bundle = rebuilt;
+                                app = next;
+                                raw_error = None;
+                            }
+                            Err(e) => {
+                                tracing::error!(app = %name, "the cluster's rebuilt definition could not be recorded, so it keeps the definition it was loaded with: {e}");
+                            }
+                        }
                     }
                 }
             }

@@ -1496,3 +1496,31 @@ fn an_operators_definition_that_no_longer_evaluates_is_left_as_it_is() {
     assert!(entry.script_error.is_some());
     assert_eq!(entry.current_generation, 1);
 }
+
+// spec: PGCL#clusters
+#[test]
+fn a_cluster_whose_rebuilt_definition_cannot_be_recorded_keeps_the_one_it_loaded() {
+    let db = Db::open_in_memory().expect("open");
+    let record = ClusterRecord::for_tests("main");
+    let name = record.key();
+    crate::runtime::postgres::clusters::insert(&db, &record).unwrap();
+    // The form an earlier release wrote, which this one rebuilds.
+    let old = bundle_of(r#"let postgres = app.service("postgres"); postgres.port(5432);"#);
+    stored(&db, &name, &old);
+    db.conn
+        .execute(
+            "CREATE TRIGGER no_new_generations BEFORE INSERT ON generations \
+             BEGIN SELECT RAISE(ABORT, 'the generation cannot be recorded'); END",
+            [],
+        )
+        .expect("refuse new generations");
+
+    let registry = restarted(&db);
+
+    let entry = registry
+        .get(name.as_str())
+        .expect("the daemon starts, with the cluster registered");
+    assert_eq!(entry.current_generation, 1, "no generation was recorded");
+    assert_eq!(entry.bundle.hash(), old.hash());
+    assert!(entry.script_error.is_some());
+}
