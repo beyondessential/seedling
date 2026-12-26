@@ -18,6 +18,7 @@ use seedling_core::system::{
 
 mod host_addresses;
 mod isolation;
+mod loopback_replies;
 mod metadata_address;
 mod nft;
 pub mod routes;
@@ -35,6 +36,10 @@ pub enum DataPlaneError {
     #[snafu(display("{source}"))]
     MetadataAddress {
         source: metadata_address::EnsureError,
+    },
+    #[snafu(display("{source}"))]
+    LoopbackReplies {
+        source: loopback_replies::EnsureError,
     },
     #[snafu(display("rtnetlink error: {source}"))]
     Netlink {
@@ -103,6 +108,12 @@ impl NftablesDataPlane {
             .context(MetadataAddressSnafu)
     }
 
+    async fn ensure_loopback_replies_impl(&self) -> Result<(), DataPlaneError> {
+        loopback_replies::ensure(&self.handle)
+            .await
+            .context(LoopbackRepliesSnafu)
+    }
+
     async fn write_sessions_impl(&self, sessions: &SessionTable) -> Result<(), DataPlaneError> {
         let _serial = self.host_v4_nat64.lock().await;
         apply_batch(sessions::sessions_batch(sessions)).await
@@ -168,6 +179,14 @@ impl DataPlane for NftablesDataPlane {
         })
     }
 
+    fn ensure_loopback_replies<'a>(&'a self) -> BoxFuture<'a, Result<(), BoxError>> {
+        Box::pin(async move {
+            self.ensure_loopback_replies_impl()
+                .await
+                .map_err(Into::into)
+        })
+    }
+
     fn host_addresses_failure(&self) -> Option<String> {
         self.listener_failure
             .lock()
@@ -211,6 +230,13 @@ fn translation_batch(
         nft::metadata_untranslated_stmts(host_prefix),
     ));
 
+    // spec: INFRA#host-originated-traffic
+    batch.add(nft::rule_obj(
+        nft::TABLE,
+        nft::CHAIN_OUT,
+        nft::other_loopback_untranslated_stmts(),
+    ));
+
     for rule in &rules.ingress {
         for stmts in nft::ingress_rule_stmts(rule) {
             batch.add(nft::rule_obj(nft::TABLE, nft::CHAIN_PRE, stmts));
@@ -219,7 +245,7 @@ fn translation_batch(
             batch.add(nft::rule_obj(nft::TABLE, nft::CHAIN_PRE, stmts));
         }
         // spec: INFRA#host-originated-traffic
-        for stmts in nft::output_ingress_rule_stmts(rule) {
+        for stmts in nft::ingress_rule_stmts(rule) {
             batch.add(nft::rule_obj(nft::TABLE, nft::CHAIN_OUT, stmts));
         }
     }

@@ -420,7 +420,7 @@ translator.
 ### nftables ingress rules
 
 Every ingress port gets nftables DNAT rules in the prerouting chain, and
-IPv6 ones in the output chain, that redirect traffic to Caddy. The ports
+the same ones in the output chain, that redirect traffic to Caddy. The ports
 are those the proxy is given to serve, read from its configuration:
 app ingresses (UDP alone for a DTLS ingress; TCP, and UDP as well, for an
 HTTPS one; TCP otherwise) and their HTTP redirects, and the attachments of
@@ -457,10 +457,18 @@ reaches Caddy over IPv6 and never NAT64. See [The `host_v4_nat64`
 set](#the-host_v4_nat64-set).
 
 The prerouting chain carries the IPv6, IPv4 and NAT64 rules. The
-output chain carries the IPv6 rules only, for the same ports and
-protocols, so it catches host-originated IPv6 traffic (e.g.,
-`curl http://[::1]:80`) via the `fib daddr type local` guard and leaves
-host-originated IPv4 traffic alone.
+output chain carries the same IPv6 and IPv4 rules, so host-originated
+traffic to an ingress port reaches Caddy at any of the host's addresses:
+`curl http://[::1]:80`, `curl http://127.0.0.1:80`, or by the address of
+an uplink. Loopback addresses take more than the DNAT, as [Loopback
+connections](#loopback-connections) sets out.
+
+The kernel counts the whole of `127.0.0.0/8` as local, and host services
+listen at other addresses in it, such as systemd-resolved at
+`127.0.0.53`. The output chain starts with a rule that leaves them alone,
+so an ingress on port 53 doesn't take the host's own DNS:
+
+    ip daddr 127.0.0.0/8 ip daddr != 127.0.0.1 return
 
 The `fib daddr type local` guard is essential: without it, the
 prerouting dport rule would catch Caddy's own upstream traffic to
@@ -521,7 +529,10 @@ proxy configuration is not applied. The `ingress_conflict` and
 `site_ingress_target_missing` faults are left as they are until every
 app's claims are known again.
 
-### Loopback hairpin NAT
+### Loopback connections
+
+A connection from the host to an ingress port on `::1` or `127.0.0.1`
+needs its source rewritten on the way out, and its replies let back in.
 
 When host-originated traffic to `localhost:80` is DNAT'd to Caddy in
 the output chain, the source address stays `127.0.0.1` (or `::1`).
@@ -529,15 +540,14 @@ Caddy receives the packet and tries to respond to the loopback
 address, which routes to its own container loopback — the reply never
 leaves the container.
 
-A `postrouting` chain with masquerade rules fixes this:
+A `postrouting` chain with masquerade rules has the reply sent back:
 
     meta nfproto ipv4 ip saddr 127.0.0.0/8 ct status & dnat == dnat masquerade
     meta nfproto ipv6 ip6 saddr ::1 ct status & dnat == dnat masquerade
 
 MASQUERADE rewrites the source to the bridge gateway IP so the
-response goes back through the bridge. Conntrack reverses both the
-SNAT and DNAT on the return path, delivering the response to the
-original caller with the expected loopback source address.
+response goes back through the bridge, where conntrack reverses both the
+SNAT and DNAT. Caddy sees the bridge's address as the client's.
 
 The `ct status & dnat == dnat` guard scopes the masquerade to
 connections that actually hit a DNAT rule. Without it, the rule also
@@ -545,6 +555,36 @@ catches plain loopback traffic like DNS queries to `127.0.0.53`: the
 rewritten source (the host's LAN address) is then silently dropped by
 systemd-resolved's BPF filter, which only accepts loopback-sourced
 queries on the primary stub.
+
+Reversing the SNAT leaves a reply addressed to a loopback address that
+arrived on `sdl-proxy`, which the kernel refuses. The runtime sets the
+bridge up to take it, one way per family:
+
+    ip -6 route replace local ::1 dev sdl-proxy table local proto static metric 4096
+    sysctl net.ipv4.conf.sdl-proxy.route_localnet=1
+
+- **IPv6:** a loopback destination is looked up only among routes through
+  the interface the packet arrived on, and the kernel's own route to `::1`
+  is through `lo`. The metric keeps that route preferred for everything
+  else.
+- **IPv4:** without `route_localnet`, the kernel neither sends a packet
+  with a loopback source out of the bridge nor takes one with a loopback
+  destination from it.
+
+`route_localnet` also has the host take whatever the Caddy container
+addresses to `127.0.0.0/8`, where services expect only local callers. The
+isolation table's `pod_sources` chain drops that:
+
+    iifname "sdl-proxy" ip daddr 127.0.0.0/8 drop
+    iifname "sdl-proxy" ip saddr 127.0.0.0/8 drop
+
+It runs at raw priority, ahead of conntrack, so a reply is still addressed
+to the bridge there and passes. IPv6 needs no such rule: the kernel drops a
+packet arriving with a `::1` address on any interface but `lo`.
+
+The route and the setting go with the bridge, so both are ensured on every
+tick Caddy is up in, apart from the translation table. While they cannot
+be, a `packet_filter_failed` fault with the subject `loopback` is held.
 
 ### HTTP ingress
 
@@ -934,12 +974,13 @@ In outline:
       }
       chain output {
         type nat hook output priority dstnat; policy accept;
-        # ingress DNAT (IPv6)
+        # leave 127.0.0.0/8 alone, but for 127.0.0.1
+        # ingress DNAT (IPv6 and IPv4)
         # service DNAT
       }
       chain postrouting {
         type nat hook postrouting priority srcnat; policy accept;
-        # loopback masquerade (hairpin NAT for localhost access)
+        # loopback masquerade (for localhost access)
       }
     }
 
@@ -966,7 +1007,7 @@ matches the reconciler's last computed rules. Idle teardown applies it
 empty, and clearing the data plane deletes it. A translation table
 removed by hand comes back with the next apply. The postrouting chain
 carries masquerade rules for loopback-sourced traffic (see [Loopback
-hairpin NAT](#loopback-hairpin-nat) above).
+connections](#loopback-connections) above).
 
 Writes to the translation table and the sessions table, and the
 address listener's writes to the `host_v4_nat64` set, are serialised
@@ -1002,7 +1043,7 @@ back, as at startup.
 
 | Chain           | Hook, priority            | Does                                                              |
 |-----------------|---------------------------|-------------------------------------------------------------------|
-| `pod_sources`   | prerouting, -300 (raw)    | drops sources a pod network may not send from                     |
+| `pod_sources`   | prerouting, -300 (raw)    | drops sources a pod network may not send from, and traffic between the proxy network and the host's `127.0.0.0/8` |
 | `forwarding`    | forward, 0 (filter)       | drops forwarded traffic into the node prefix that nothing admits, and NAT64 traffic to loopback and link-local |
 | `to_host`       | input, 0 (filter)         | drops pod traffic to the host's own addresses                     |
 | `nat64_drops`   | postrouting, 0 (filter)   | drops translated pod traffic routed towards the proxy, resolver or back into the translator |
@@ -1292,6 +1333,7 @@ subject. Each is a condition:
 | (empty)          | applying the translation table fails                               | the translation table is next applied                |
 | `isolation`      | installing or replacing the isolation table, or emptying the sessions table at startup, fails; states that no workloads or shell sessions will start until it is installed | the install succeeds |
 | `host_addresses` | the address listener fails                                         | the listener follows the host's addresses again      |
+| `loopback`       | the route or setting that has Caddy's replies reach the host's loopback addresses cannot be made | both are in place, or Caddy is stopped because no app is installed |
 | `sessions`       | writing shell sessions' translations fails, other than as a session starts | the table holds what the live sessions need |
 
 A withheld apply neither files nor clears the empty-subject fault.
@@ -1410,7 +1452,9 @@ Within each reconciliation tick:
      and service DNAT rules, the `host_v4_nat64` set, and loopback
      masquerade);
    - the Caddy admin API `POST /config/`.
-   Each write's success or failure is recorded as a system fault.
+   Each write's success or failure is recorded as a system fault. Just
+   before them, the proxy bridge is set up to take Caddy's replies to
+   [loopback connections](#loopback-connections).
    After a successful translation table apply, every live shell
    session's mount translations are rebuilt from the new backends.
 5. **Emit + retire** — surface state-change events and retire any

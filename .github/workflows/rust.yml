@@ -90,6 +90,10 @@ jobs:
       # the user namespace it belongs to.
       - name: Container network tests, in a user namespace
         run: podman unshare cargo test -p seedling-linux --locked --lib container_network -- --ignored
+      # Whether the kernel takes the proxy's replies to the host's loopback
+      # connections shows only against a real one, in networks of the test's own.
+      - name: Loopback reply tests, in a user namespace
+        run: podman unshare cargo test -p seedling-linux --locked --lib loopback_replies -- --ignored
       - name: Check the example definitions
         run: cargo build -p seedling-ctl --locked && etc/ci/check-definitions.sh
 

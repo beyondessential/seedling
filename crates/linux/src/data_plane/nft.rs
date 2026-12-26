@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     collections::HashSet,
-    net::{IpAddr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
 };
 
 use ipnet::Ipv6Net;
@@ -222,6 +222,9 @@ fn dnat_ip4(addr: String, port: u16) -> Statement<'static> {
     }))
 }
 
+/// The redirection of `rule`'s port on any of the host's own addresses to the
+/// proxy, over both families. The prerouting and output chains both hold it,
+/// for traffic from the network and from the host.
 pub(super) fn ingress_rule_stmts(rule: &IngressRule) -> Vec<Vec<Statement<'static>>> {
     let ext_port = rule.external_port as u32;
     let mut rules = ingress_rule_stmts_v6(rule);
@@ -358,9 +361,7 @@ pub(super) fn replace_host_v4_nat64(elements: &[Ipv6Net]) -> [NfCmd<'static>; 3]
 }
 
 /// Produces `fib daddr type == "local"` — matches packets whose destination
-/// is a local address (loopback `::1`, or any of the host's own addresses).
-/// Used in the `output` chain to catch host-originated traffic aimed at
-/// ingress ports on any locally-bound address.
+/// is a local address (a loopback address, or any of the host's own addresses).
 pub(super) fn match_fib_daddr_local() -> Statement<'static> {
     let mut flags = HashSet::new();
     flags.insert(FibFlag::Daddr);
@@ -373,14 +374,26 @@ pub(super) fn match_fib_daddr_local() -> Statement<'static> {
     )
 }
 
-/// Output-chain counterpart to [`ingress_rule_stmts`].
-///
-/// The same ports, protocols and IPv6 DNAT target, restricted to
-/// locally-destined packets (`fib daddr type local`) so that host processes
-/// connecting to ingress ports on `::1` or the host's own IPv6 addresses are
-/// redirected. IPv4 traffic from the host is not redirected.
-pub(super) fn output_ingress_rule_stmts(rule: &IngressRule) -> Vec<Vec<Statement<'static>>> {
-    ingress_rule_stmts_v6(rule)
+/// The host's own traffic to a loopback address other than `127.0.0.1`
+/// leaves the output chain untranslated. The kernel counts the whole of
+/// `127.0.0.0/8` as local, and host services such as a resolver at
+/// `127.0.0.53` listen there.
+// spec: INFRA#host-originated-traffic
+pub(super) fn other_loopback_untranslated_stmts() -> Vec<Statement<'static>> {
+    vec![
+        match_eq(payload_expr("ip", "daddr"), loopback_v4_expr()),
+        Statement::Match(Match {
+            left: payload_expr("ip", "daddr"),
+            right: Expression::String(Cow::Owned(Ipv4Addr::LOCALHOST.to_string())),
+            op: Operator::NEQ,
+        }),
+        Statement::Return(None),
+    ]
+}
+
+/// `127.0.0.0/8`.
+pub(super) fn loopback_v4_expr() -> Expression<'static> {
+    prefix_expr("127.0.0.0".to_owned(), 8)
 }
 
 pub(super) fn mount_rule_stmts(rule: &MountRule) -> Vec<Vec<Statement<'static>>> {
@@ -555,6 +568,8 @@ pub(super) fn dnat_lb(backends: &[(Ipv6Addr, u16)]) -> Statement<'static> {
 /// causes Caddy to respond to its own loopback — the reply never leaves
 /// the container. MASQUERADE rewrites the source to the bridge gateway IP
 /// so the response comes back through the bridge and conntrack reverses it.
+/// The kernel then takes the restored loopback destination only as
+/// [`super::loopback_replies`] sets the bridge up.
 ///
 /// Scoped to `ct status & dnat == dnat` so it only fires on connections
 /// that actually hit a DNAT rule. Without this guard the masquerade also
@@ -565,10 +580,7 @@ pub(super) fn loopback_masquerade_stmts() -> Vec<Vec<Statement<'static>>> {
         // IPv4: src 127.0.0.0/8, connection was DNAT'd → masquerade
         vec![
             match_nfproto(NFPROTO_IPV4),
-            match_eq(
-                payload_expr("ip", "saddr"),
-                prefix_expr("127.0.0.0".to_owned(), 8),
-            ),
+            match_eq(payload_expr("ip", "saddr"), loopback_v4_expr()),
             match_ct_status_dnat(),
             Statement::Masquerade(None),
         ],

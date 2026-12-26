@@ -9,13 +9,12 @@ use super::{
     host_addresses::{AddrEvent, ElementChange, HostAddrs, Notice, held_v4, notice, set_elements},
     isolation::{
         forwarding_rules, isolation_batch, nat64_drop_rules, nat64_source_rules, pod_source_rules,
-        proxy_source_rules, to_host_rules,
+        proxy_loopback_rules, proxy_source_rules, to_host_rules,
     },
     metadata_address::{held_as_wanted, lifetimes},
     nft::{
         CT_MARK_TRANSLATED, dnat_lb, ingress_rule_stmts, loopback_masquerade_stmts,
-        nat64_ingress_rule_stmts, output_ingress_rule_stmts, service_dnat_output_stmts,
-        service_dnat_prerouting_stmts,
+        nat64_ingress_rule_stmts, service_dnat_output_stmts, service_dnat_prerouting_stmts,
     },
     sessions::sessions_batch,
     translation_batch,
@@ -33,119 +32,45 @@ fn test_rule(port: u16, proto: ForwardProto) -> IngressRule {
     }
 }
 
-// spec: INFRA#host-originated-traffic
-#[test]
-fn output_rules_have_fib_daddr_local_guard() {
-    let rule = test_rule(80, ForwardProto::Tcp);
-    let stmts_list = output_ingress_rule_stmts(&rule);
-    assert_eq!(stmts_list.len(), 1, "tcp produces one rule vec");
-    let stmts = &stmts_list[0];
-
-    // The second statement must be a fib match (after the nfproto guard).
-    let fib_stmt = &stmts[1];
-    let json = serde_json::to_string(fib_stmt).expect("serialize");
-    assert!(
-        json.contains("\"fib\""),
-        "second statement should be a fib expression, got: {json}"
-    );
-    assert!(
-        json.contains("\"daddr\""),
-        "fib should use daddr flag, got: {json}"
-    );
-    assert!(
-        json.contains("local"),
-        "fib match should compare against \"local\", got: {json}"
-    );
-}
-
-// spec: INFRA#host-originated-traffic
-#[test]
-fn output_rules_are_ipv6_only_though_the_proxy_has_an_ipv4_address() {
-    let rule = test_rule(80, ForwardProto::Both);
-
-    let pre = ingress_rule_stmts(&rule);
-    assert_eq!(pre.len(), 4, "prerouting covers IPv6 and IPv4");
-
-    let out = output_ingress_rule_stmts(&rule);
-    assert_eq!(out.len(), 2, "output covers the same ports and protocols");
-    for stmts in &out {
-        let json = serde_json::to_string(&stmts[0]).unwrap();
-        assert!(json.contains("nfproto") && json.contains("10"), "{json}");
-    }
-}
-
-// spec: INFRA#host-originated-traffic
-#[test]
-fn output_rules_dnat_to_caddy() {
-    let rule = test_rule(443, ForwardProto::Tcp);
-    let stmts_list = output_ingress_rule_stmts(&rule);
-    let stmts = &stmts_list[0];
-
-    let dnat_stmt = stmts.last().expect("at least one statement");
-    let json = serde_json::to_string(dnat_stmt).expect("serialize");
-    assert!(json.contains("\"dnat\""), "last statement should be dnat");
-    assert!(json.contains("8080"), "dnat should target caddy port 8080");
-}
-
-// spec: INFRA#host-originated-traffic
-#[test]
-fn output_rules_both_proto_produces_two_vecs() {
-    let rule = test_rule(80, ForwardProto::Both);
-    let stmts_list = output_ingress_rule_stmts(&rule);
-    assert_eq!(
-        stmts_list.len(),
-        2,
-        "Both produces two rule vecs (tcp + udp)"
-    );
-}
-
-// spec: INFRA#host-originated-traffic
-#[test]
-fn output_and_prerouting_rules_have_same_dnat_target() {
-    let rule = test_rule(80, ForwardProto::Tcp);
-    let pre_stmts = &ingress_rule_stmts(&rule)[0];
-    let out_stmts = &output_ingress_rule_stmts(&rule)[0];
-
-    let pre_dnat = serde_json::to_string(pre_stmts.last().unwrap()).unwrap();
-    let out_dnat = serde_json::to_string(out_stmts.last().unwrap()).unwrap();
-    assert_eq!(
-        pre_dnat, out_dnat,
-        "prerouting and output rules must DNAT to the same target"
-    );
-}
-
-// spec: INFRA#host-originated-traffic
-#[test]
-fn output_rules_have_nfproto_ipv6_guard() {
-    let rule = test_rule(80, ForwardProto::Tcp);
-    let stmts = &output_ingress_rule_stmts(&rule)[0];
-
-    let first = serde_json::to_string(&stmts[0]).unwrap();
-    assert!(
-        first.contains("nfproto"),
-        "first statement must be the nfproto guard, got: {first}"
-    );
-    assert!(
-        first.contains("10"),
-        "nfproto guard must match IPv6 (10), got: {first}"
-    );
-}
-
-// spec: INFRA#host-originated-traffic
-#[test]
-fn output_rules_match_dport() {
-    let rule = test_rule(8443, ForwardProto::Tcp);
-    let stmts = &output_ingress_rule_stmts(&rule)[0];
-
-    let json: String = stmts
+/// The rules `chain` of the translation table holds for `rules`, in order.
+fn translation_chain(
+    rules: &seedling_core::system::types::DataPlaneRules,
+    chain: &str,
+) -> Vec<serde_json::Value> {
+    let batch = serde_json::to_value(translation_batch(&sample_prefix(), rules, &[]).to_nftables())
+        .unwrap();
+    batch["nftables"]
+        .as_array()
+        .unwrap()
         .iter()
-        .map(|s| serde_json::to_string(s).unwrap())
-        .collect::<Vec<_>>()
-        .join(" ");
-    assert!(
-        json.contains("8443"),
-        "output rules must match on the external port (8443), got: {json}"
-    );
+        .filter_map(|c| c["add"]["rule"].as_object())
+        .filter(|r| r["chain"] == chain)
+        .map(|r| r["expr"].clone())
+        .collect()
+}
+
+// spec: INFRA#host-originated-traffic
+#[test]
+fn the_hosts_own_traffic_is_redirected_as_the_networks_is_but_for_other_loopback_addresses() {
+    let rule = test_rule(443, ForwardProto::Both);
+    let rules = seedling_core::system::types::DataPlaneRules {
+        ingress: vec![rule.clone()],
+        ..Default::default()
+    };
+    let daddr = json!({"payload": {"protocol": "ip", "field": "daddr"}});
+    let mut expected = vec![json!([
+        {"match": {"op": "==", "left": daddr, "right": {"prefix": {"addr": "127.0.0.0", "len": 8}}}},
+        {"match": {"op": "!=", "left": daddr, "right": "127.0.0.1"}},
+        {"return": null},
+    ])];
+    let redirects: Vec<_> = ingress_rule_stmts(&rule)
+        .iter()
+        .map(|r| rule_json(r))
+        .collect();
+    assert_eq!(redirects.len(), 4, "TCP and UDP, over IPv6 and IPv4");
+    expected.extend(redirects);
+
+    assert_eq!(translation_chain(&rules, "output"), expected);
 }
 
 fn sample_prefix() -> Ipv6Net {
@@ -448,6 +373,23 @@ fn the_translated_connection_mark_keeps_clear_of_the_bits_host_tools_route_by() 
         "Tailscale's 0xff0000 and the low 16 bits"
     );
     assert_eq!(CT_MARK_TRANSLATED.count_ones(), 1);
+}
+
+// spec: INFRA#host-originated-traffic
+#[test]
+fn the_proxy_network_exchanges_nothing_with_the_hosts_loopback_addresses() {
+    let drop = |field: &str| {
+        json!([
+            {"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "sdl-proxy"}},
+            {"match": {"op": "==", "left": {"payload": {"protocol": "ip", "field": field}}, "right": {"prefix": {"addr": "127.0.0.0", "len": 8}}}},
+            {"drop": null},
+        ])
+    };
+    let rules: Vec<_> = proxy_loopback_rules()
+        .iter()
+        .map(|r| rule_json(r))
+        .collect();
+    assert_eq!(rules, [drop("daddr"), drop("saddr")]);
 }
 
 // spec: INFRA#forwarding-policy
@@ -1125,9 +1067,9 @@ fn every_translation_the_runtime_makes_marks_its_connection() {
         service_dnat: vec![service_rule(ForwardProto::Tcp), service],
     };
     let translations = batch_rules(translation_batch(&sample_prefix(), &rules, &[]));
-    // Ingress: 2 IPv6, 2 IPv4, 2 NAT64, 2 output. Mounts: 4. Services: 3
+    // Ingress: 2 IPv6, 2 IPv4, 2 NAT64, 4 output. Mounts: 4. Services: 3
     // prerouting, 3 output.
-    assert_eq!(assert_every_translation_is_marked(&translations), 18);
+    assert_eq!(assert_every_translation_is_marked(&translations), 20);
 
     let sessions = std::collections::BTreeMap::from([(
         "seedling-a".to_owned(),
@@ -1151,19 +1093,9 @@ fn a_pods_connection_to_the_metadata_endpoint_leaves_the_translation_table_befor
         ingress: vec![test_rule(80, ForwardProto::Tcp)],
         ..Default::default()
     };
-    let batch =
-        serde_json::to_value(translation_batch(&sample_prefix(), &rules, &[]).to_nftables())
-            .unwrap();
-    let prerouting: Vec<&serde_json::Value> = batch["nftables"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|c| c["add"]["rule"].as_object())
-        .filter(|r| r["chain"] == "prerouting")
-        .map(|r| &r["expr"])
-        .collect();
+    let prerouting = translation_chain(&rules, "prerouting");
     assert_eq!(
-        *prerouting[0],
+        prerouting[0],
         json!([iifname_pods(), to_metadata_endpoint(), metadata_port(), {"return": null}])
     );
     assert!(

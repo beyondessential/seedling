@@ -227,7 +227,21 @@ The runtime MUST redirect traffic originating on the host and addressed to an in
 The redirection MUST cover the same ports and protocols as the redirection of traffic from the network.
 It MUST apply only to traffic addressed to a local address.
 
-A connection from a host process over the loopback interface that the runtime redirects MUST receive the proxy's replies.
+The host's loopback addresses `::1` and `127.0.0.1` count as its own addresses here.
+The runtime MUST NOT redirect traffic addressed to any other address within `127.0.0.0/8`.
+
+A connection or datagram exchange that a host process opens to an ingress port, and that the runtime redirects, MUST receive the proxy's replies, whichever of the host's addresses it is addressed to, the loopback addresses included.
+While the runtime cannot have the proxy's replies reach the loopback addresses, it MUST file a [`packet_filter_failed`](faults.md#host-faults) fault.
+
+> [!NOTE]
+> Names under `.localhost` resolve only to `::1` and `127.0.0.1`, so an app served under one is reached from its own host at those addresses alone.
+> Host services listen at other addresses in `127.0.0.0/8`, such as a system resolver at `127.0.0.53`, and an ingress at the same port would take their traffic.
+
+The runtime MUST drop every packet arriving from the [proxy network](proxy.md#proxy-addresses) whose source or destination address is a loopback address.
+The runtime MUST keep this rule in force for as long as it has the proxy's replies reach the loopback addresses, including across a restart of the runtime.
+
+> [!NOTE]
+> A service that listens on a loopback address expects only the host's own processes to reach it.
 
 ## Forwarding policy
 
