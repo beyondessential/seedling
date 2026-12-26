@@ -427,7 +427,8 @@ Before the console removes a node, it MUST ask the operator to confirm, stating 
 | a device node | every node stops trusting it, and it can return only as a new node |
 | a host node | this host stops trusting it at once, and each other host does once its own operator confirms |
 
-Where the node is a signer, the console MUST have the operator choose whether it is [retired or revoked](../mesh/trust.md#retired-and-revoked-signers), in words that ask whether someone else may have it, and MUST NOT choose for them.
+Where the node is a signer, the console MUST have the operator choose whether it is [retired or revoked](../mesh/trust.md#retired-and-revoked-signers), and MUST NOT choose for them.
+It MUST offer the two as "Replaced or returned" and "Lost or stolen", each with what becomes of the nodes the signer let in.
 Where it is revoked, the console MUST list [the nodes it let in and the devices it removed](../mesh/trust.md#revoking-a-signer), and MUST let the operator keep or undo each, all at once or one by one.
 
 The console MUST let the operator search the host's [connection log](../mesh/services.md#connection-log) by node, service and time, and export what it finds.
