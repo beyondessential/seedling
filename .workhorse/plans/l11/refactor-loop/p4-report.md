@@ -8,7 +8,7 @@ Lines before and after are totals of the files a commit touched.
 | `needs_yes` folds into `main` | 6341b9cc1 | 1504 | 1495 | -9 |
 | `output.rs` for `UNDETERMINED`, `time` and `one_line` | 6a42e31fd | 2400 | 2410 | +10 |
 | One `written()` test helper | 26688b0fe | 1459 | 1446 | -13 tests |
-| `entry` in `show.rs`, and a test of a join's removed hosts | 6ffb25f83 | 674 | 679 | -7 product, +12 tests |
+| `entry` in `show.rs`, and a test of a join's removed hosts | 6ffb25f83 | 669 | 679 | -7 product, +17 tests |
 
 Product code is down 13 lines and tests are up 4.
 
