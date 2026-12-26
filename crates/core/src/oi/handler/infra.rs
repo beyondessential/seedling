@@ -224,12 +224,10 @@ fn seedling(state: ComponentState, instances: Vec<Instance>) -> Component {
 
 fn seedling_instance(version: String, started_at: Timestamp) -> Instance {
     Instance {
-        name: None,
         serving: Some(true),
         version: Some(version),
-        image: None,
         started_at: Some(started_at),
-        replaced_libraries: None,
+        ..Instance::default()
     }
 }
 
@@ -267,14 +265,7 @@ async fn mesh(state: &OiState) -> Component {
             replaced_libraries: state.mesh.replaced_libraries().await,
             ..seedling_instance(running.version, running.started_at)
         }]),
-        (Err(_), Some(true)) => Some(vec![Instance {
-            name: None,
-            serving: None,
-            version: None,
-            image: None,
-            started_at: None,
-            replaced_libraries: None,
-        }]),
+        (Err(_), Some(true)) => Some(vec![Instance::default()]),
         (Err(_), Some(false)) => Some(Vec::new()),
         (Err(_), None) => None,
     };

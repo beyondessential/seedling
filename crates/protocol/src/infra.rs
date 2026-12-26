@@ -52,7 +52,7 @@ impl ComponentState {
 
 /// One running instance of a component.
 // spec: STS#infrastructure-status
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Instance {
     pub name: Option<String>,
     pub serving: Option<bool>,

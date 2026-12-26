@@ -88,10 +88,8 @@ fn what_the_server_says_cannot_drive_the_terminal() {
     status.web.instances = Some(vec![Instance {
         name: Some("one\u{7}two".to_owned()),
         serving: Some(true),
-        version: None,
         image: Some("example.com/web\u{1b}]0;x\u{7}".to_owned()),
-        started_at: None,
-        replaced_libraries: None,
+        ..Instance::default()
     }]);
     status.web.image = Some("example.com/web\u{1b}[31m".to_owned());
     let mut out = Vec::new();
