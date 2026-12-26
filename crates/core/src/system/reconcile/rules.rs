@@ -92,7 +92,12 @@ fn backend_map(app: &AppName, services: &AppServices, targets: &ProxyTargets) ->
     map
 }
 
-/// The listeners rules for these services send traffic to.
+/// The listeners rules for these services send traffic to: those of the HTTP
+/// services [`backend_map`] translates to the proxy, and no other.
+///
+/// A service that is no longer HTTP may still hold a listener the proxy
+/// serves. No rule sends traffic there, so naming it would have it kept for
+/// rules that do not exist, and kept for ever.
 // spec: INFRA#service-translation
 pub(super) fn listeners_named(
     services_by_app: &ServicesByApp,
@@ -100,8 +105,9 @@ pub(super) fn listeners_named(
 ) -> BTreeSet<ListenerPort> {
     services_by_app
         .iter()
-        .flat_map(|(app, services)| services.iter().map(move |(id, _)| (app, id)))
-        .filter_map(|(app, id)| {
+        .flat_map(|(app, services)| services.iter().map(move |(id, service)| (app, id, service)))
+        .filter(|(_, _, service)| service.service.is_http())
+        .filter_map(|(app, id, _)| {
             let service = HttpServiceRef {
                 app: app.clone(),
                 service: id.clone(),
@@ -1141,6 +1147,26 @@ mod tests {
         let view = BackendView::collect(&services_by_app, &targets, None, &ctx(&empty_resolver()));
         assert!(listeners_named(&services_by_app, &targets).is_empty());
         assert!(build_mount_rules(&pods, &shop, &view).is_empty());
+    }
+
+    // spec: INFRA#service-translation
+    // A service that stops being HTTP keeps its listener until the proxy is
+    // given a configuration without it. No rule sends traffic there in the
+    // meantime, so naming it would have the listener kept against rules that
+    // do not exist, and kept for ever.
+    #[test]
+    fn a_listener_no_rule_sends_to_is_not_named() {
+        let shop = AppName::new_unchecked("shop");
+        let def = definition(
+            r#"
+            let raw = app.service("web", 80);
+            app.deployment("site").image("docker.io/library/nginx:1").tcp(8080, raw);
+        "#,
+        );
+        let services_by_app = HashMap::from([(shop, AppServices::collect(&def, &[]))]);
+        let targets = targets(&[("shop", ServiceId::named("web"), 61000)]);
+
+        assert!(listeners_named(&services_by_app, &targets).is_empty());
     }
 
     // spec: APP#anonymous-resources
