@@ -88,7 +88,8 @@ async fn an_entry_shows_its_state_and_who_applied_it() {
     assert_eq!(entry_on(&two).unwrap().state, EntryState::Pending);
     // It is told why only once it asks to be let back in.
     // spec: MWIR#untrusted-nodes
-    three.reach(&one).await.unwrap_err();
+    let connection = three.reach(&one).await.unwrap();
+    assert_eq!(connection.closed().await, End::Refused);
     assert_eq!(entry_on(&three).unwrap().state, EntryState::AgainstSelf);
 }
 
