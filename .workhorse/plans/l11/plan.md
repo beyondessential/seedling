@@ -94,7 +94,7 @@ Grove comes first, since everything else stands on it and its simulated network 
 
 ### Before starting
 
-- [ ] Run **Update** on the card, for R10's later changes to its specs. Then check that the four links to MCON's learned addresses resolve
+- [x] Run **Update** on the card, for R10's later changes to its specs. Then check that the four links to MCON's learned addresses resolve
 - [x] Read `docs/failure-modes.md`, and get clippy, fmt, the tests, `etc/ci/check-spec-style.sh` and `etc/ci/check-spec-citations.sh` clean before changing code
 - [ ] Draft `.workhorse/test-cases/l11/overview.md` from the scenarios in R10's list that this card can automate: Identity and connections, Joining, Trust and Console, leaving out links, devices' apps, Canopy and relaying
 

@@ -77,7 +77,10 @@ impl StatementId {
     /// what they hold.
     // spec: MWIR#held-statements
     pub(crate) fn prefix(&self) -> [u8; 16] {
-        *self.0.first_chunk().expect("an ID is longer than its prefix")
+        *self
+            .0
+            .first_chunk()
+            .expect("an ID is longer than its prefix")
     }
 }
 

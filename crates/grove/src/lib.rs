@@ -4,6 +4,7 @@
 //! It knows nothing of the program around it, which gives it a socket, an
 //! identity key, somewhere to keep its state and the answer to who is trusted.
 
+pub mod address;
 mod book;
 mod cbor;
 mod certificate;

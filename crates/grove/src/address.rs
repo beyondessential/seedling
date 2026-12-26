@@ -150,11 +150,7 @@ impl FromStr for MeshName {
             .collect::<Option<Vec<_>>>()
             .context(ParseMeshNameSnafu)?;
         Ok(Self(
-            words
-                .concat()
-                .try_into()
-                .ok()
-                .context(ParseMeshNameSnafu)?,
+            words.concat().try_into().ok().context(ParseMeshNameSnafu)?,
         ))
     }
 }
@@ -245,9 +241,7 @@ pub enum ParsePlaceError {
 
 impl Place {
     /// Those of `places` that are addresses, and then those that are names.
-    pub fn split(
-        places: impl IntoIterator<Item = Self>,
-    ) -> (Vec<SocketAddr>, Vec<NamedPort>) {
+    pub fn split(places: impl IntoIterator<Item = Self>) -> (Vec<SocketAddr>, Vec<NamedPort>) {
         let (mut addresses, mut names) = (Vec::new(), Vec::new());
         for place in places {
             match place {
