@@ -215,9 +215,11 @@ A run MUST fail, naming the external volume, where one the backup covers is unma
 
 ### Freezing app volumes
 
-Where every volume an app backup covers, external volumes resolved, is stored as a [snapshottable volume](actuation.md#volume-storage), a run MUST freeze them by taking a read-only snapshot of each, and MUST read the backup's contents from those snapshots alone.
+Where every volume an app backup covers, external volumes resolved, is stored as a [snapshottable volume](actuation.md#volume-storage), a run MUST freeze them by taking a read-only snapshot of each.
+Such a run MUST read the backup's contents from those snapshots alone.
 The run's snapshot moment is the moment it began taking them.
-The runtime MUST remove a run's read-only snapshots when the run ends, and MUST remove any it finds left behind when it starts.
+The runtime MUST remove a run's read-only snapshots when the run ends.
+It MUST remove any read-only snapshot of a run it finds left behind when it starts.
 
 > [!NOTE]
 > The volumes are frozen one after another, each consistent within itself, rather than together at one instant.
@@ -228,6 +230,15 @@ Such a run has no snapshot moment, and MUST NOT report one or record one on its 
 > [!NOTE]
 > A host runs without a snapshotting volume store only where it was started with the platform's opt-out, as for development, so a backup read live is better than none there.
 > A live read has no single moment its data describes, and Canopy dates a run that reports none by when it received the run's report.
+
+Such a run MUST read each volume through a view of it that nothing can write to.
+The runtime MUST take a run's views away when the run ends.
+It MUST take away any view it finds left behind when it starts.
+The runtime MUST NOT remove what is in a view by descending into it.
+Where the runtime cannot confirm that a view is gone, it MUST fail rather than remove anything where the view stood.
+
+> [!NOTE]
+> What is in a view is the volume itself, so removing a view's contents, or removing a view that is still there, destroys the data the backup is of.
 
 The app's workloads MUST go on running while a run freezes and uploads its volumes.
 
