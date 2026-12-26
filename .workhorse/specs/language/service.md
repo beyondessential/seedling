@@ -47,12 +47,13 @@ The service port carries both TCP and UDP, unless the service is an [HTTP servic
 ### Assigned ports
 
 The runtime MUST assign a service port to every service whose script gives it none.
-An assigned port MUST be from 49152 to 65535, and MUST differ from every other port assigned to a service of the same app.
+An assigned port MUST be from 49152 to 65535, and MUST differ from every other port assigned to a service of the same app, or recorded for one.
+Where no such port is left, the call that declares the service MUST throw.
 
 The runtime MUST record the port it assigns to a named service before the definition that declares the service takes effect.
-Every later evaluation for the app MUST give that service the same port, for as long as the app is registered, including after a definition that does not declare the service.
+For as long as the app is registered, every later evaluation for the app MUST assign that service the recorded port wherever the script gives it none, including after a definition that gave it a port or did not declare it.
 An anonymous service's assigned port MUST stay the same for the lifetime of the service, including when its lifecycle operation is resumed.
-An evaluation whose definition does not take effect, such as a [definition check](../interface/client.md#definition-checks), MAY assign any port in the range.
+An evaluation whose definition does not take effect, such as one for [change planning](../interface/params.md#change-planning) or a [definition check](../interface/client.md#definition-checks), MUST NOT record a port, and MAY assign any free port in the range to a service that has none recorded.
 
 > [!NOTE]
 > A service that only an ingress reaches needs no port in its script.
