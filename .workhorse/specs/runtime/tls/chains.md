@@ -84,7 +84,8 @@ It serves for as long as [certificate selection](certificates.md#certificate-sel
 
 ## Pinned chains
 
-The chain of a pinned hostname is the strategy it is pinned to, alone.
+The chain of a pinned hostname is the strategy it is pinned to, alone, unless it is a [tailnet name](certificates.md#tailnet-name).
+The chain of a tailnet name MUST be `tailscale` alone, whatever pins it.
 A pinned hostname MUST NOT pass to any other strategy, including while the strategy it is pinned to does not admit it, is not available for it, or refuses it.
 
 Where several pins apply to one hostname, the runtime MUST take the strategy from the first of these that gives one:

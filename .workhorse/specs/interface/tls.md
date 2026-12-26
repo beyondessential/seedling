@@ -332,7 +332,8 @@ When `app` is given, the array MUST hold only the hostnames that app declares, a
 | `next_issuance_at` | integer or null | when the runtime next expects to issue |
 | `next_issuance_source` | string or null | how `next_issuance_at` was derived |
 
-`pin` MUST carry these members where it is not `null`.
+`pin` MUST be `null` for a [tailnet name](../runtime/tls/certificates.md#tailnet-name).
+It MUST carry these members where it is not `null`.
 
 | member | type | meaning |
 | --- | --- | --- |

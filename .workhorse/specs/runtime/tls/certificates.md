@@ -212,7 +212,7 @@ If an issuance fails, the runtime MUST file a [`cert_issue_failed`](../faults.md
 
 ## Tailscale certificates
 
-A [tailnet name](#tailnet-name) MUST obtain its certificate from the host's Tailscale facility, whatever policy names it.
+A [tailnet name](#tailnet-name) MUST obtain its certificate from the host's Tailscale facility, whatever policy or other site ingress names it.
 The runtime MUST NOT attempt to obtain one while the site ingress naming it is [stale](../site-resources.md#sources).
 
 The runtime MUST store a certificate obtained this way, with its private key, as a runtime-managed certificate of origin `tailscale`.
