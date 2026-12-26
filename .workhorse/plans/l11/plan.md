@@ -261,3 +261,102 @@ The refactor loop's record. Behaviour does not change in any of it; a bug found 
 | everything the branch changed | +29,072 / -2,051 |
 
 65 files of code added. The largest added or grown: grove's admission (997), book (974/-549), the mesh process's answers (950) and store (791), the daemon's mesh (688) and its stub (666), grove's statement (611/-76), the mesh process itself (588), the protocol's mesh forms (528), grove's node (522/-355) and trust list (520).
+
+### Round 1 triage
+
+Four surveys ran with fresh eyes: altitude, duplication, reuse, and structure with dead weight.
+Together they returned about 130 candidates, with heavy overlap.
+All four put the same entry first.
+Their reports are in `.workhorse/plans/l11/refactor-loop/`.
+
+The work is grouped into five packages by area, run in turn because several share files.
+Estimates are net product lines unless tests are named.
+
+#### Package 1: the events seam and the daemon's view of the process
+
+| entry | decision | lines | why |
+| --- | --- | --- | --- |
+| Fold `control::Happened` into `events::mesh::MeshChange`, deleting `change()` | Do | 110 | All four surveys ranked this first. The two enums carry identical payloads and a 60-line field-by-field converter sits between them, which exists only because the process side and the event side were built apart. `Report.what` becomes an `Option<MeshChange>` whose unknown tag reads as `None`, keeping MPRC#versions. The control wire's tag spelling changes, which is free while `REVISION` is 1. |
+| `Reached` and `Running` collapse into `Result<Hello, String>` | Do | 12 | `Reached` is that `Result` renamed, and `Running` copies part of `Hello` field for field. |
+| The dead re-describe loop in `runtime/mesh/faults.rs:56-58` | Do | 5 | `sync_faults` already re-describes a fault whose text changed, through `file_keyed`, so the loop does nothing. |
+| `enum Never {}` becomes `std::convert::Infallible` | Do | 1 | The standard library's name for it. |
+| JSON column helpers in `runtime/mesh/store.rs` move to `runtime::db` | Do | 10 | Third copy of the pair `postgres/catalog.rs` and `postgres/declarations.rs` already hold. |
+| Derive `Default` for `protocol::infra::Instance` | Do | 8 | Three sites build an empty one field by field. |
+| Shrink the handler refusal table that repeats the process's own | Do | 20 tests | `oi/handler/mesh/tests.rs:107-148` checks six refusals against the stub, where the real rules are already checked against a real node in `mesh/src/process/tests.rs:235-318`. The handler can only show that codes pass through, which two cases carry. |
+
+#### Package 2: grove
+
+| entry | decision | lines | why |
+| --- | --- | --- | --- |
+| Derive `Debug` for `Change`, `Invite` and `Saved` | Do | 65 | Redaction already happens at the leaves: `StealthSecret`, `Token`, `IdentityKey` and `Statement` each hide their own bytes. `saved_state_shows_no_secret` goes on guarding it. |
+| `Change::happened(what, &Asker)` for the 14 hand-built literals | Do | 35 | Every site records a happening beside the change it explains. |
+| Grove's test fixtures gather in `testing.rs` | Do | 35 tests | `identity`, `id`, `admission` and the one-admission `Membership` are written out in four test modules and change together. |
+| One handshake helper for the seven call sites | Do | 15 | AGENTS.md names several call sites implementing one wire contract as the bug itself. |
+| End invites one way, not two | Do | 18 | `use_up` and `drop_expired` do the same job, and `cancelling` rebuilds what `end_invite` builds. |
+| Work out dormancy when asked, rather than caching a set | Do | 15 | A set patched up from two places and swept hourly, where the answer is a subtraction. A node then turns dormant on crossing 30 days rather than at the next tick, which still meets MTRU#dormant-nodes. |
+| `Book::other_hosts()` for the four sites that filter and map it | Do | 8 | |
+| Small merges: wire-number tables, the CBOR array prologue, `took_in`, `Admission::new`, `open_uni` with its kind, `encode_byte_list`, `identities_change`, `mesh_of_one_after`, the counter-recovery loop, the two `select!` arms in `call_out`, the refusal closure in `establish`, former-secret ids, live connections | Do | 95 | Each is the same job written two to five times. |
+| Dead weight: `Node::connect` and `local_addr` (test-only), the `Events` pass-through, `Node`'s second `inner`, `note_apart`'s `was_open`, `hold_invite`'s `issued`, `Book::plan`, `Book::hear`, `Position.me`, `Inner.revision`, `Book::first_held`'s visibility | Do | 50 | Nothing reads them, or they only pass a value on. |
+| Tidy-ups: `?` in place of a match that converts, annotations that restate inference, `judge_request` returning the node type instead of overwriting the invite's, the doubled `changed()` after `judged()`, `encode_number` inlined, the two `impl Ticket` blocks merged | Do | 15 | |
+| The two comments in `streams.rs` that still say "approvals", and `peer_type()`'s `unwrap_or(DEVICE_MEMBER)` | Do | 0 | The comments describe the old trust model. The fallback turns "not trusted yet" into a definite type, which the repository's first failure-mode rule forbids; its own comment says it cannot happen, so it becomes an `expect`. Filed as a bug and fixed apart from the refactors. |
+| Move the generic CBOR field reader out of `statement.rs` into `fields.rs` | Do | 6 | 250 lines with a different job from statements, used by `ticket.rs` and `admission/wire.rs` too. |
+| Hold each identity's key in a map keyed by node | Leave | 20 | Medium risk in the one place the order is subtle: after `leave()` the book's primary is the new identity before its key is in, and `redeem_for`'s key may only go in at `join`. Twenty lines does not buy that. |
+| One pass for the three in `Statements::view` | Leave | 15 | The three differ in whether the signer set grows, which is the core of the MTRU trust computation. The surveys that proposed it marked it high risk themselves. |
+| Split `admission.rs`, `book.rs` and gather identity management into `node/identities.rs` | Leave | 0 | Pure moves of about 2,000 lines across the card's core files. A reviewer reading the card's first pull request would have to re-read them for no change in behaviour or size. Revisit once the card has landed. |
+| Keep `Saved.happened` in `MemoryState` only | Leave | 4 | About twelve test sites read `snapshot().happened`; four lines does not pay for rewriting them. |
+
+#### Package 3: the mesh process, its files, and the protocol forms
+
+| entry | decision | lines | why |
+| --- | --- | --- | --- |
+| Shared `OiError` constructors and one params/answer pair | Do | 30 | Copied into four files, and two copies differ. See the bug below. |
+| A redacting `TicketText` newtype for the three hand-written `Debug` impls | Do | 15 | `no_ticket_shows_in_debug_output` pins it. |
+| Delete `NodeType::is_host`, `is_signer` and `RemovalState::as_str` | Do | 17 | No callers anywhere, frontend and fuzz included. |
+| `NodeSummary::called()` for "description (mesh name)" | Do | 10 | The MADR#descriptions rule written three times. |
+| `Store::execute` and `to_json`/`from_json(what)` | Do | 25 | Six single-statement writes and five garbling maps. |
+| `files::Found` becomes `Result<Option<..>>` | Do | 15 | A three-variant enum whose only caller turns the first arm straight back into `Err`. |
+| `impl Display for Fault`, and one `State::problem()` | Do | 15 | The same text formatted in five places. |
+| `told` as one `watch::Sender`, dropping the `own_networks` copy | Do | 10 | Two fields kept in step by hand. |
+| Tidy-ups: `of_files` and `of_state` that only call `internal`, four `async` fns that await nothing, `discard_key` inlined, `sweep` merged, the closure alias, annotations that restate inference, `Process.blocked` as a `Mutex` | Do | 15 | |
+| One owner-only directory helper, and the private-file helpers made public | Do | 18 | A fourth copy of `create_owner_only_dir`, plus `remove_if_present` and `exists` rewritten. |
+| The control response envelope moves to `protocol::error` | Do | 20 | Built with `json!` at three sites. |
+| Narrow `pub mod` to what `main.rs` uses, so `dead_code` can see inside | Do | 2 | Nothing in `forms`, `libraries`, `probe` or `store` can be flagged while they are public. |
+| Mesh directory and socket name as constants beside `control::REVISION` | Do | 0 | A wire contract written in two crates. |
+| Split `answers.rs` (950 lines): refusal mapping to `process/refusals.rs`, the form helpers to `forms.rs` | Do | 0 | The error mapping is 160 lines with a different job, and `forms.rs` already holds every other grove-to-protocol conversion. |
+| One keyed table for everything grove saves | Leave | 180 | The largest single candidate, and the one left undone. Eleven typed tables become one `held(kind, key, value)` of sealed CBOR. Against it: the typed tables enforce per-kind constraints in SQL (one contact per node, statement ids unique, ordering by `number`), and they keep a crash-recovery store readable with `sqlite3` when a deployment goes wrong, which is the area `docs/failure-modes.md` singles out. Collapsing them moves those errors from the schema to decode time. Revisit if a later round comes in short. |
+| Trim the stub mesh process to lifecycle and a demo mesh | Leave | 120 (+80 tests) | The altitude survey proposed it; the duplication and structure surveys each independently judged the stub a deliberate fake that is not dead weight. It backs the dev daemon, the handler tests and the e2e run, and trimming it would cost the console's remove dialog its explorability. Package 1 takes the part worth having, which is the handler tests that assert the stub's own rules. |
+| `StatusResult` as an enum | Leave | 30 | High risk, and MSHM#status describes the members as nullable, so the spec would have to change with it. Out of bounds for a round that changes no behaviour. |
+
+#### Package 4: the CLI
+
+| entry | decision | lines | why |
+| --- | --- | --- | --- |
+| `send` and `status` helpers, and `request` taking `impl Serialize` | Do | 30 | `params()` is called twelve times and the request-then-`Ok(())` arm is written nine times. |
+| `entry()` and the host line in `show.rs` | Do | 14 | The same line format written twice in `review`, and twice in `joined`. |
+| `needs_yes` folds into `main::refuse` | Do | 9 | A third copy; postgres has the better wording. |
+| One `written()` test helper for the crate | Do | 15 tests | An exact copy of `events/tests.rs`, with near copies in five more modules. |
+| `UNDETERMINED`, the time format and `one_line` move to a neutral module | Do | 6 | Defined twice and written inline in three more places. |
+| Type the replace answer as `ReplaceResult` | Do | 3 | The server already builds the typed answer; the CLI reads it back out of a `Value`. |
+
+#### Package 5: the console
+
+| entry | decision | lines | why |
+| --- | --- | --- | --- |
+| `TableSection` shared, with an optional action | Do | 35 | `Results` in `RemoveDialog` is a copy of it, and the heading-with-action row appears again in `HostPanel`. |
+| `RemoveDialog` uses `ActionDialog` with a `maxWidth` prop | Do | 25 | It rebuilds the shell: dialog, title, Cancel, dangerous submit, error alert. |
+| One `Toggle` for the four `ChoiceButton` branches | Do | 20 | Two pairs flipping one node id in or out of a list. |
+| One `NodeRow` for the active and dormant rows | Do | 15 | |
+| One `TextDialog` for HostPanel's three single-field dialogs | Do | 20 | Same dialog over one text field, differing only in data. |
+| `useDialogAction` for open, run, close and refresh | Do | 20 | Written by hand at four places on this branch. |
+| `MeshStatus` as a union with a running variant | Do | 6 | Removes null checks on fields the server always sends while running. A type-only change, so `tsc` finds every gap. |
+| `useJoin` owns the join dialog's open state | Do | 10 | |
+| Narrow the mesh-only props on the infrastructure rows | Do | 8 | Every component row takes `note`, `outdated` and `onReplace`, which only mesh uses. |
+| Small shared pieces: `Mono`, `secondary`, `splitList`, `listOf` on plain strings, `TicketField` exported, a `NoticeDialog`, the relative-time span, `Panel` | Do | 45 | |
+| Console test helpers: `confirms`, `sent`, `closed`, an `invite()` builder | Do | 30 tests | |
+| A shared polling hook | Leave | 3 | Three lines on this branch, and `Infrastructure.test.tsx` and `Backups.test.tsx` drive the existing timers with fakes. |
+
+#### Not refactors: where this branch is ahead of the codebase
+
+The reuse survey found several places where the branch's version is better than the one already in the repository: `CopyField`, `formatUntil`, the CLI escaping every string it prints from the server, `shown()` giving write errors context, and the mesh store refusing a database a later version wrote.
+Conforming the new code down to the older pattern would be a regression, so none of these is in scope.
+Spreading the better version to the older callers is separate work and is recorded as needing a card.
