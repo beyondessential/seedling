@@ -289,7 +289,7 @@ Its `balance` is the service's.
 
 > [!NOTE]
 > A declared prefix that no pod binds reports its settings without carrying them.
-> Requests under it are answered by whichever served prefix matches, under that route's settings, so a rate limit on an unserved route is not in force.
+> Requests under it are answered by whichever served prefix matches, under that route's settings, or with status 404 where none does, so a rate limit on an unserved route is not in force.
 
 ### Dynamic resources
 
