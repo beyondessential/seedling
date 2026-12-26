@@ -239,6 +239,11 @@ A phone app has no proxy, and could divide requests with a small HTTP library, s
 
 Between the two proxies it stays HTTP/1.1, one request to a connection, since HTTP/2 there would put many requests back on one stream. gRPC is the case to test: its calls end in trailers, which HTTP/1.1 can carry, but calls that stream both ways at once probably can't cross it, and would stay on a TCP link.
 
+**HTTP/3 from the app to its own host's proxy** was considered and left out. That hop stays inside the host, where nothing is lost, and h2c already gives an app many requests at once. HTTP/3 has no form without TLS, so every link would need a certificate that its app trusts. Nor could the proxy pass the frames on as they are: it ends the app's connection, and header compression belongs to that connection. Two cases differ:
+
+- A client on the site's network, over poor wifi, would gain from HTTP/3. It would come in through an ingress, which accepts HTTP/3 already, but a site ingress can only forward to an app's service and not to a link.
+- WebTransport runs over HTTP/3. A service that uses it can be linked as UDP.
+
 **What has to be worked out:**
 
 - **A round trip for each request.** A link completes a TCP connection only once the service has accepted it, and the proxy sends nothing until then. Completing it at once for HTTP avoids the wait, but the proxy then can't tell a service that is down from one that failed partway, which is what makes a retry safe. Keeping a stream or two open in advance is another way.
