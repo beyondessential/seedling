@@ -149,6 +149,18 @@ pub fn claim(db: &Db, source: &BackupSource) -> rusqlite::Result<Option<Claim>> 
     })
 }
 
+// spec: BKP#starting-a-run
+/// Whether the source a run claimed is still held: whether, for an app backup,
+/// the app has not been deregistered since. An app registered under the name
+/// afterwards has a row of its own, as a row's id is never given out again.
+pub fn is_held(db: &Db, claim: &Claim) -> rusqlite::Result<bool> {
+    db.conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM backup_sources WHERE id = ?1)",
+        [claim.row],
+        |r| r.get(0),
+    )
+}
+
 /// What the row `row` holds, if it is there.
 fn read(db: &Db, row: i64) -> rusqlite::Result<Option<SourceRecord>> {
     type Row = (

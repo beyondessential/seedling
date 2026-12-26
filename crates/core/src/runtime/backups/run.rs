@@ -489,6 +489,25 @@ impl Backups {
         finished
     }
 
+    // spec: BKP#starting-a-run
+    /// Fail where `source` is a backup of an app that has been deregistered
+    /// since the run claimed it, or where that cannot be told.
+    fn still_registered(&self, source: &BackupSource, claim: &Claim) -> Result<(), String> {
+        let BackupSource::App { app, .. } = source else {
+            return Ok(());
+        };
+        let claim = claim.clone();
+        match self.db.call(move |db| store::is_held(db, &claim)) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(format!(
+                "the app {app} was deregistered while the backup waited its turn"
+            )),
+            Err(e) => Err(format!(
+                "cannot tell whether the app {app} was deregistered while the backup waited its turn: {e}"
+            )),
+        }
+    }
+
     /// Carry out the run, from fetching its target to building its report.
     async fn perform(
         &self,
@@ -499,6 +518,11 @@ impl Backups {
         run_id: Uuid,
         upload: Arc<Upload>,
     ) -> Finished {
+        // spec: BKP#starting-a-run
+        if let Err(error) = self.still_registered(source, claim) {
+            let report = runner::failure_report(run_id, source, &error);
+            return Finished::failed(error, report);
+        }
         let registration = session.active().registration();
         let identity = Identity {
             source: source.clone(),

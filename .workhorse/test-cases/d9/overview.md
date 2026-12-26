@@ -52,6 +52,8 @@ Scenarios an automated test covers. What needs a real Canopy, a btrfs host or a 
 - [x] A run whose app is uninstalled ends and is reported, and files no fault (verifies spec: BKP)
 - [x] A run that ends after its app is deregistered records nothing on the next app of that name (verifies spec: BKP)
 - [x] Past 100 reports waiting to be sent, a backup source drops its own oldest and no other source's (verifies spec: BKP)
+- [x] A run whose app is deregistered while it waits fails at its turn with nothing fetched, is reported, and leaves nothing on an app registered under the name since (verifies spec: BKP)
+- [x] A waiting run fails where its app's registration cannot be read, and goes on where the app is only uninstalled or no longer declares the backup (verifies spec: BKP)
 - [x] A run covers the volumes declared when it started (verifies spec: BKP)
 - [x] An app declaring a backup holds one `canopy_not_enrolled` fault while the host is not enrolled, whether or not it relies on Canopy (verifies spec: CNPY)
 

@@ -768,6 +768,114 @@ async fn a_run_that_ends_after_its_app_is_deregistered_leaves_nothing_on_the_nex
     );
 }
 
+impl Harness {
+    /// A run of `clinic`'s backup has been started and waits for one of the
+    /// logs, which is held.
+    async fn clinic_waiting() -> Self {
+        let h = Self::enrolled().await;
+        h.clinic().await;
+        h.runner.holding();
+        h.backups.run_now("seedling-logs", None, None).unwrap();
+        h.runner.held().await;
+        h.backups
+            .run_now("media", Some(&app("clinic")), None)
+            .unwrap();
+        h
+    }
+
+    fn reports_of(&self, backup_type: &str) -> Vec<Value> {
+        let mut reports = self.requests("/backup-report");
+        reports.retain(|r| r["type"] == backup_type);
+        reports
+    }
+}
+
+// spec: BKP#starting-a-run
+#[tokio::test(start_paused = true)]
+async fn a_run_whose_app_is_deregistered_while_it_waits_fails_at_its_turn() {
+    for namesake in [false, true] {
+        let h = Harness::clinic_waiting().await;
+        h.db.call(|db| {
+            declared::delete_app(db, &app("clinic")).unwrap();
+            db.conn
+                .execute("DELETE FROM registered_apps WHERE name = 'clinic'", [])
+                .unwrap();
+        });
+        if namesake {
+            h.phase("clinic", true);
+            h.declare("clinic", &[("media", covering(&["data"], &[]))]);
+            h.db.call(|db| store::claim(db, &source("clinic", "media")).unwrap());
+        }
+        h.runner.release();
+        h.idle().await;
+
+        assert_eq!(h.runner.started().len(), 1, "nothing is fetched for it");
+        let reports = h.reports_of("media");
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0]["outcome"], "failure");
+        assert_eq!(reports[0]["instance"], "clinic");
+        let error = reports[0]["error"].as_str().unwrap();
+        assert!(error.contains("clinic was deregistered"), "{error}");
+        assert!(h.faults().is_empty());
+        if namesake {
+            let status = h.app_status("clinic", "media");
+            assert_eq!((status.last_run, status.retry_after), (None, None));
+            let figures = h.backups.figures();
+            let media = figures
+                .iter()
+                .find(|f| f.source == source("clinic", "media"));
+            assert_eq!(media.unwrap().runs[1], ("failure", 0));
+
+            h.backups
+                .run_now("media", Some(&app("clinic")), None)
+                .unwrap();
+            h.runner.held().await;
+            h.runner.release();
+            h.idle().await;
+            let last = h.app_status("clinic", "media").last_run.unwrap();
+            assert_eq!(last.outcome, Outcome::Success, "its own runs go on");
+        }
+    }
+}
+
+// spec: BKP#starting-a-run
+#[tokio::test(start_paused = true)]
+async fn a_waiting_run_fails_where_it_cannot_be_told_whether_its_app_was_deregistered() {
+    let h = Harness::clinic_waiting().await;
+    h.db.call(|db| {
+        db.conn
+            .execute("ALTER TABLE backup_sources RENAME TO away", [])
+            .unwrap();
+    });
+    h.runner.release();
+    h.idle().await;
+    assert_eq!(h.runner.started().len(), 1, "nothing is fetched for it");
+    let reports = h.reports_of("media");
+    assert_eq!(reports.len(), 1);
+    let error = reports[0]["error"].as_str().unwrap();
+    assert!(error.contains("cannot tell whether"), "{error}");
+}
+
+// spec: BKP#runs-outliving-their-app-backup
+#[tokio::test(start_paused = true)]
+async fn a_waiting_run_goes_on_where_its_app_is_only_uninstalled_or_drops_the_backup() {
+    for uninstalled in [true, false] {
+        let h = Harness::clinic_waiting().await;
+        if uninstalled {
+            h.phase("clinic", false);
+        } else {
+            h.declare("clinic", &[]);
+        }
+        h.backups.tick().await;
+        h.runner.release();
+        h.runner.held().await;
+        h.runner.release();
+        h.idle().await;
+        assert_eq!(h.runner.started().len(), 2);
+        assert_eq!(h.reports_of("media")[0]["outcome"], "success");
+    }
+}
+
 // spec: BKP#runs-outliving-their-app-backup
 #[tokio::test(start_paused = true)]
 async fn a_run_covers_the_volumes_declared_when_it_started() {
