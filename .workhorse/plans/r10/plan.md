@@ -366,6 +366,45 @@ Beacons belong to the membership card, not to connections: they find a peer whos
 - Sending beacons and their answers from and to port 6374 puts them under the firewall rule that card already adds for UDP 6374.
 - A beacon carries no identity, which MCON now requires. It is the one thing sent under the stealth secret alone, so anything in it can be gathered by listening on a local network, which no other part of the design allows and no node could notice. #F11 found this while writing the threat model.
 
+## Checking the design with models
+
+Félix asked on 26 December 2026 to pause and find out whether modelling tools can check the mesh's distributed design before more of it is built. #L11 is paused. They can: a first model of the trust rules, in Alloy, runs in seconds to under a minute and found that the rules are broken.
+
+### What the first model found
+
+The rules say who is trusted by which distrust entries apply, and which entries apply by who is trusted. Nothing makes that circle settle. The models are in [models](models/).
+
+| case | what the rules give |
+| --- | --- |
+| a server let in only by P distrusts P, seen by a host that trusts that server only through P | no answer: the entry stops applying because it applies |
+| three phones that each distrust the next | no answer |
+| four phones that each distrust the next | two answers, so nodes holding the same statements can disagree |
+| Q removed phone S, then stolen phone P, and whoever holds P's key distrusts Q | S is trusted again |
+| the same thief approves a new phone | it is not trusted, as intended |
+
+The first comes from the rule about signers that a distrusted signer let in, added the same day. The others were there before. The model leaves out trust roots being replaced, departures, dormancy, the year limit, and entries that only some hosts have confirmed.
+
+So the rule for which entries apply has to be redesigned, not patched. It has to give exactly one answer for any set of statements, in whatever order they arrived. One lead is to work it out in rounds from entries that nothing disputes, and then to say outright what becomes of the ones still in dispute, in place of asking for a set that agrees with itself. What becomes of those is the hard part, since a thief can dispute anything.
+
+### Which tool for what
+
+| part of the design | tool | why |
+| --- | --- | --- |
+| which statements count, and who is trusted | Alloy | it tries every small set of statements, a thief's included, and draws the one that breaks a rule |
+| joining, rotating the stealth secret, passing statements on, splitting and merging, restored snapshots | TLA+ with its checker, TLC | these are about order, lost messages and crashes, which it tries in every combination |
+| grove's trust list against the model | property tests in Rust | a model says nothing about the code, so both are given the same small sets of statements and have to agree |
+| the handshake and invites with a PIN | Tamarin, later | it reasons about an attacker on the network. TLS 1.3 does most of this work for hosts, so it can wait for phones |
+
+None of this proves the design for a mesh of any size. Alloy and TLC try everything up to a small limit, such as five nodes and four entries. Most design faults show up at that size, but not all have to. A proof for any size would need a proof assistant, and is worth thinking about only for the one rule of which entries apply, once it is simple.
+
+### Order
+
+1. Redesign the rule for which entries apply, here on R10, with the model as the test. Add what the model leaves out.
+2. Model joining, rotation and passing statements on, since #L11 builds those. Splitting and merging can wait for their card.
+3. Change the specs, and send #L11 on.
+
+A spec change to any modelled rule changes its model in the same commit. The models would move out of this plan's folder before R10 merges, since the folder is emptied then.
+
 ## Open questions
 
 - [ ] Where are the hard-coded IPs? The Tamanu server config holds none. Takeover can't help devices on a LAN, whose traffic never reaches Seedling
