@@ -33,69 +33,75 @@ The specs are App backups (BKD), Backups (BKP), Backup management (BKPM), Faults
 - **A bind mount left behind by a killed daemon is the danger here.** `sweep_staging` and `Cleanup` in `staging.rs` remove folders recursively, and through such a mount that would delete the app's live data. Clean-up has to unmount first and never recurse into a directory that is still a mount point. The mount being read-only is the second guard.
 - Unmounting and removing snapshots are asynchronous, so they cannot be done in `Drop`. `execute` in `run.rs` cleans the staged tree after the run ends, is cancelled or panics, and gives the source's slot back only after that, so the next run cannot meet the last one's clean-up.
 
+## Before it ships
+
+- `bes-canopy-api` 4.1.1 has `backup_sources_now` as a required member of the status answer. Against a Canopy that does not send it, every host report fails to decode, for every host and not only those with app backups. The deployed Canopy has to be recent enough before a release carries this.
+- The migration is numbered 102. Another branch that lands a migration first takes the number, and this one is then renumbered.
+- `kopia` descending into a read-only bind mount, and recording a path that ends in `apps/<app>/<type>`, was checked by hand against a throwaway repository.
+
 ## Backup sources in place of own types
 
 No change to how the runtime's own backups behave, other than the member of Canopy's answer that is read.
 
-- [ ] Raise `bestool-canopy`, `bestool-kopia` and `bestool-alertd` in `crates/core/Cargo.toml`, `bestool-alertd` in `crates/linux/Cargo.toml` as well, and the lockfile. Check that one version of `bestool-canopy` is left in it
-- [ ] Report the check `disk_free::gather` now returns on failure, in `crates/linux/src/host_report.rs`, and run the host check and host fact tests against the new version, comparing what it reports with Host (HOST)
-- [ ] Add `BackupSource` to `runtime/backups.rs`, and key `Live`'s maps, `Slot`, `Identity`, `start`, `execute`, `perform` and the logs by it. `OwnType` stays for what only own types have
-- [ ] Migration, numbered after the last on main when it is written: `backup_sources`, with an `AUTOINCREMENT` id, `type`, `instance` (empty for none, since a unique index lets `NULL` repeat) and the columns of `backup_types`, filled from `backup_types`, which is then dropped
-- [ ] `store.rs`: `load` and `record_outcome` by source, with the row made when a run starts and updated by id when it ends. An update that matches no row records nothing and files nothing
-- [ ] `runner.rs`: pass `instance` to `RunIdentity`, and to `failure_report` for runs that fail before the driver starts
-- [ ] `schedule.rs`: register every source in `sources`, and remember the set registered beside the registration it was made under
-- [ ] `canopy.rs` and `host_reported`: read `backup_sources_now`, matching type and instance together and ignoring what is not one of the runtime's sources. Update the fixture response in the `canopy.rs` tests, and test that a source named only in `backup_now` is not run
+- [x] Raise `bestool-canopy`, `bestool-kopia` and `bestool-alertd` in `crates/core/Cargo.toml`, `bestool-alertd` in `crates/linux/Cargo.toml` as well, and the lockfile. Check that one version of `bestool-canopy` is left in it
+- [x] Report the check `disk_free::gather` now returns on failure, in `crates/linux/src/host_report.rs`, and run the host check and host fact tests against the new version, comparing what it reports with Host (HOST). *`host_report.rs` needed no change: it calls `disk_free::run`, which reports the failed check itself. The other changes match HOST, which has an unreadable check as `broken` and an undeterminable fact left out*
+- [x] Add `BackupSource` to `runtime/backups.rs`, and key `Live`'s maps, `Slot`, `Identity`, `start`, `execute`, `perform` and the logs by it. `OwnType` stays for what only own types have
+- [x] Migration, numbered after the last on main when it is written: `backup_sources`, with an `AUTOINCREMENT` id, `type`, `instance` (empty for none, since a unique index lets `NULL` repeat) and the columns of `backup_types`, filled from `backup_types`, which is then dropped
+- [x] `store.rs`: `load` and `record_outcome` by source, with the row made when a run starts and updated by id when it ends. An update that matches no row records nothing and files nothing
+- [x] `runner.rs`: pass `instance` to `RunIdentity`, and to `failure_report` for runs that fail before the driver starts
+- [x] `schedule.rs`: register every source in `sources`, and remember the set registered beside the registration it was made under
+- [x] `canopy.rs` and `host_reported`: read `backup_sources_now`, matching type and instance together and ignoring what is not one of the runtime's sources. Update the fixture response in the `canopy.rs` tests, and test that a source named only in `backup_now` is not run
 
 ## Declaring a backup in BSL
 
-- [ ] `defs/backup.rs` with the `Backup` builder: `volume` for `Volume` and `ExternalVolume`, throwing on tmpfs and in the action context
-- [ ] `defs/app/backup.rs` with `app.backup(type)`: check the type's form, refuse own types and `postgres`, return the same backup for the same type, and throw in the action context and in a validator
-- [ ] `AppDef.backups`, by type, holding the names of the volumes and external volumes covered
-- [ ] In `run_definition` (`runtime/apps.rs`), fail the evaluation when a declared backup covers no volume, naming its type
-- [ ] Add `backups` to `/apps/show` in `oi/handler/apps.rs`
+- [x] `defs/backup.rs` with the `Backup` builder: `volume` for `Volume` and `ExternalVolume`, throwing on tmpfs and in the action context
+- [x] `defs/app/backup.rs` with `app.backup(type)`: check the type's form, refuse own types and `postgres`, return the same backup for the same type, and throw in the action context and in a validator
+- [x] `AppDef.backups`, by type, holding the names of the volumes and external volumes covered
+- [x] Fail the evaluation when a declared backup covers no volume, naming its type, or a volume put on tmpfs after it was added. *In `finish_evaluation` (`defs.rs`), so `definitions check` finds it too*
+- [x] Add `backups` to `/apps/show` in `oi/handler/apps.rs`
 
 ## The host's app backups
 
-- [ ] In the same migration, `app_backups`: app, type, and the volumes and external volumes covered
-- [ ] Record the declarations beside `sync_applications`, in `sync_fault_state` (`oi/handler/apps.rs`) and at startup in `crates/daemon/src/main.rs`, only where the definition evaluated. Then wake the scheduler
-- [ ] Delete the app's `app_backups` and `backup_sources` rows in `discard_app_state`, leaving `backup_unsent_reports` alone
-- [ ] The query for the host's app backups, returning an error rather than an empty set when it cannot be read
-- [ ] In `tick`, register again when the set of sources differs from the one registered, and not at all when it cannot be read. A failed attempt keeps the back-off it has now
-- [ ] Extend `not_enrolled::sync` to apps with a recorded declaration, installed or not, each app faulted once however it qualifies
+- [x] In the same migration, `app_backups`: app, type, and the volumes and external volumes covered
+- [x] Record the declarations beside `sync_applications`, in `sync_fault_state` (`oi/handler/apps.rs`) and at startup in `crates/daemon/src/main.rs`, only where the definition evaluated. *The scheduler is not woken: it looks every five seconds anyway*
+- [x] Delete the app's `app_backups` and `backup_sources` rows in `discard_app_state`, leaving `backup_unsent_reports` alone
+- [x] The query for the host's app backups, returning an error rather than an empty set when it cannot be read
+- [x] In `tick`, register again when the set of sources differs from the one registered, and not at all when it cannot be read. A failed attempt keeps the back-off it has now
+- [x] Extend `not_enrolled::sync` to apps with a recorded declaration, installed or not, each app faulted once however it qualifies
 
 ## Freezing and reading volumes
 
-- [ ] `VolumeStorage` gains a read-only bind mount and its unmount, in `crates/linux/src/volume_storage.rs` and `system/stub.rs`. Give the stub a snapshotting form if the handler tests have none to reuse
-- [ ] Give `Backups` the volume store, in `Backups::new` and `crates/daemon/src/main.rs`
-- [ ] Resolve a backup's volumes to paths when the run freezes them. Own volumes come from `VolumeStore::path`, external ones from their mapping: managed and snapshot site volumes, and other apps' exported volumes. Fail the run, naming the volume, when it is unmapped, mapped to a bind site volume, or has nothing on disk. `try_resolve_external_volumes` in `system/actuator.rs` drops a mapping it cannot resolve and does not say which kind it was, so it is not enough as it is
-- [ ] Stage at `apps/<app>/<type>` with `volumes/<name>` and `external/<name>`: a read-only snapshot of each where every one is snapshottable, otherwise a read-only bind mount of every one
-- [ ] Make `Staged.taken_at` optional: the moment before the first snapshot, or none for a live read, which then sets none on the driver and records none
-- [ ] Move clean-up out of `Drop` as the notes describe, for every way a run can end, including a freeze that fails halfway
-- [ ] Rework `sweep_staging` to descend into `apps/`, unmount what is mounted, remove snapshots as snapshots, and leave and log anything it cannot unmount. Test it against a mount left behind, checking that the volume's files survive
+- [x] `VolumeStorage` gains a read-only bind mount and its unmount, in `crates/linux/src/volume_storage.rs` and `system/stub.rs`. Give the stub a snapshotting form if the handler tests have none to reuse
+- [x] Give `Backups` the volume store, in `Backups::new` and `crates/daemon/src/main.rs`
+- [x] Resolve a backup's volumes to paths when the run freezes them. Own volumes come from `VolumeStore::path`, external ones from their mapping: managed and snapshot site volumes, and other apps' exported volumes. Fail the run, naming the volume, when it is unmapped, mapped to a bind site volume, or has nothing on disk. `try_resolve_external_volumes` in `system/actuator.rs` drops a mapping it cannot resolve and does not say which kind it was, so it is not enough as it is
+- [x] Stage at `apps/<app>/<type>` with `volumes/<name>` and `external/<name>`: a read-only snapshot of each where every one is snapshottable, otherwise a read-only bind mount of every one
+- [x] Make `Staged.taken_at` optional: the moment before the first snapshot, or none for a live read, which then sets none on the driver and records none
+- [x] Move clean-up out of `Drop` as the notes describe, for every way a run can end, including a freeze that fails halfway
+- [x] Rework `sweep_staging` to descend into `apps/`, unmount what is mounted, remove snapshots as snapshots, and leave and log anything it cannot unmount. Test it against a mount left behind, checking that the volume's files survive
 
 ## Outcomes and faults
 
-- [ ] `record_outcome` files `backup_failed` against the app with the type as subject for an app backup still declared by an installed app, and files nothing for one that has gone
-- [ ] In `tick`, enrolled or not, clear `backup_failed` against any app and type that is no longer an app backup, and do nothing when the set cannot be read
-- [ ] `store::discard` clears `backup_failed` for every app, not only `seedling`
-- [ ] Tests that sever memory: a back-off for an app backup found again after a restart, and a run that ends after its app is deregistered and registered again under the same name, which leaves the new app with no run
+- [x] `record_outcome` files `backup_failed` against the app with the type as subject for an app backup still declared by an installed app, and files nothing for one that has gone
+- [x] In `tick`, enrolled or not, clear `backup_failed` against any app and type that is no longer an app backup, and do nothing when the set cannot be read
+- [x] `store::discard` clears `backup_failed` for every app, not only `seedling`
+- [x] Tests that sever memory: a back-off for an app backup found again after a restart, and a run that ends after its app is deregistered and registered again under the same name, which leaves the new app with no run
 
 ## Operator interface, events and metrics
 
-- [ ] `crates/protocol/src/backups.rs`: `apps` on `StatusResult` with its entry type, and `app` on `RunParams`
-- [ ] `instance` on `BackupStarted` and `BackupEnded` in `crates/protocol/src/events.rs`, left out for own types. `lib/events.ts` already shows it
-- [ ] `status` and `run_now` in `runtime/backups.rs`, and the refusals in `oi/handler/backups.rs`: `not_found` for an unregistered app, `requirements_invalid` for a type that is not one of its app backups
-- [ ] An `instance` label on the four backup metrics in `metrics/registry.rs` and `metrics/seedling.rs`, on app backups' series alone. Drop the in-memory counts of a source that has gone
+- [x] `crates/protocol/src/backups.rs`: `apps` on `StatusResult` with its entry type, and `app` on `RunParams`
+- [x] `instance` on `BackupStarted` and `BackupEnded` in `crates/protocol/src/events.rs`, left out for own types. `lib/events.ts` already shows it
+- [x] `status` and `run_now` in `runtime/backups.rs`, and the refusals in `oi/handler/backups.rs`: `not_found` for an unregistered app, `requirements_invalid` for a type that is not one of its app backups
+- [x] An `instance` label on the four backup metrics in `metrics/registry.rs` and `metrics/seedling.rs`, on app backups' series alone. Drop the in-memory counts of a source that has gone
 
 ## Command line and console
 
-- [ ] `--app` on `backups run` in `crates/ctl/src/backups.rs`, with its cases in `crates/ctl/tests/backups.rs`, and help text that no longer lists only the own types
-- [ ] `routes/Backups.tsx` and `lib/types.ts`: a panel for each app backup, headed by its app and type, reusing `BackupType`, with its own back-up-now control. A run of an app backup also has to keep the page polling
-- [ ] Cases for both in `Backups.test.tsx`
+- [x] `--app` on `backups run` in `crates/ctl/src/backups.rs`, with its cases in `crates/ctl/tests/backups.rs`, and help text that no longer lists only the own types
+- [x] `routes/Backups.tsx` and `lib/types.ts`: a panel for each app backup, headed by its app and type, reusing `BackupType`, with its own back-up-now control. A run of an app backup also has to keep the page polling
+- [x] Cases for both in `Backups.test.tsx`
 
 ## Documentation and checks
 
-- [ ] `docs/bsl-scripting.md`: `app.backup` in the quick reference and a section of its own
-- [ ] `docs/deploying.md` and `docs/runtime-overview.md`: what app backups hold, that bind site volumes are left out, enabling the type in Canopy, `--app`, and restoring from the snapshot's folders
-- [ ] The module comments of `backups.rs`, `store.rs` and `schedule.rs`, which describe two own types
-- [ ] `cargo clippy`, `cargo fmt`, the frontend's lint and tests, `etc/ci/check-spec-style.sh` and `etc/ci/check-spec-citations.sh`, with only the Rust tests of the modules changed
+- [x] `docs/bsl-scripting.md`: `app.backup` in the quick reference and a section of its own
+- [x] `docs/deploying.md` and `docs/runtime-overview.md`: what app backups hold, that bind site volumes are left out, enabling the type in Canopy, `--app`, and restoring from the snapshot's folders
+- [x] The module comments of `backups.rs`, `store.rs` and `schedule.rs`, which describe two own types
+- [x] `cargo clippy`, `cargo fmt`, the frontend's lint and tests, `etc/ci/check-spec-style.sh` and `etc/ci/check-spec-citations.sh`, with only the Rust tests of the modules changed
