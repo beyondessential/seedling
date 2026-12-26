@@ -106,7 +106,9 @@ Passing them on unchanged, without appending the pod's address, means a target t
 
 Rate limits are always counted by the connection's peer, whatever the fields say, so a pod cannot escape its budget by changing them.
 
-`X-Forwarded-Port` has to be the service port and not the listener's. For a `Terminate.Tls` ingress, `X-Forwarded-Proto` has to be `https`, though the listener sees plaintext. Both come from the port the connection arrived on, which PROXY protocol preserves, and an ingress of that kind has its port to itself.
+`X-Forwarded-Port` has to be the service port and not the listener's. For a `Terminate.Tls` ingress, `X-Forwarded-Proto` has to be `https`, though the listener sees plaintext. Both come from the port the connection arrived on, which PROXY protocol preserves. A port carries either TLS or passed-through TCP and never both, so the port alone says whether the client used TLS, even where TLS ingresses share it by SNI.
+
+The tested preamble has these parts, in order: a `map` from the local port to the reported port and scheme, a `vars` handler holding the proxy's own value for each field, a second `vars` handler that replaces them with the request's own where the local port is the listener's and any field is present, and a `map` per field naming it for deletion when its value is empty. The `reverse_proxy` then sets all six fields from the vars and deletes the empty ones. It needs `http.handlers.vars` and `caddy.listeners.proxy_protocol`, both stock, so the image does not need rebuilding.
 
 ### What keeping them allows
 
@@ -205,8 +207,105 @@ Run with the released proxy image's own binary, in a separate network namespace,
 
 Not tested: anything with Podman's real pod bridges, in particular the source address counterpart to `proxy_sources` and the /128 route via the proxy. These are the first things to try when building.
 
+## Build steps
+
+Each numbered part leaves the tree building and its tests passing, and is one or more commits.
+Only the tests for what changed are run locally. CI covers the rest.
+
+### 1. Before building
+
+- [ ] Merge `origin/main`, and #387 (card B11) once it lands. Adopt its test setup for rules on a real network namespace, and recheck the INFRA text both cards touch, including the metadata endpoint's move to port 7895
+- [ ] Try the two untested parts with Podman's real bridges: `sdp-*` to `sdl-proxy` source translation, so the proxy sees the mounting pod's address, and the service's /128 route via the proxy with no pod running. Record the result under [What was tested](#what-was-tested)
+- [ ] In the same setup, check that a pod mounting nothing cannot connect to a listener port on the proxy's IPv6 or IPv4 address
+- [ ] Check what the proxy's per-host metrics record for a listener with no host matcher. A client choosing its `Host` must not be able to create a series for each
+
+### 2. Installed apps whose definition stops evaluating
+
+- [ ] Write a test that restarts the daemon with an installed app whose stored definition now fails part-way, and see what happens to the resources declared after the failure. `AppRegistry::load` (`runtime/apps.rs`) keeps the partial graph as provisional, and `snapshot_all_apps` (`system/reconcile.rs`) computes the desired state from it
+- [ ] If they are withdrawn, hold the app instead: count it as skipped, as for an unreadable priority, so its workloads, routes and rules stay as they were. State it in RCN first. `script_error` already tells the operator
+
+### 3. Remove `Output.Http2`
+
+- [ ] `defs/enums.rs`, `defs/ingress.rs` and `defs/summary.rs`: drop the variants, and have `tls()` name the three valid pairings when given anything else, a missing `Output.Http2` included
+- [ ] `runtime/site_ingress_attachments.rs`, `oi/handler/ingresses.rs` and `system/reconcile/site_proxy.rs`: drop the `http2` protocol
+- [ ] `just migration http2-attachments`: turn `http2` rows of `site_ingress_attachments` into `http`, keeping the older where a port has both. Add its test beside the others in `runtime/db/tests.rs`
+- [ ] `crates/ctl/src/ingresses.rs` help, `lib/types.ts` and `routes/Ingresses.tsx` in the web frontend, and the `h2` ingress in `demos/protocol-tour`
+
+### 4. One port per service
+
+- [ ] `defs/service.rs`: `ServiceDef` and `ExternalService` hold their port. Remove `ServicePort`, `HttpServiceDef.ports` and `HttpService.port`. `BoundService` stays as what a mount holds. `port()` returns the number and `http()` takes nothing
+- [ ] `defs/app/service.rs`: the four `service` signatures and two `external_service` ones, with a differing later port throwing in both contexts
+- [ ] `defs/pod.rs`: `mount`, `tcp` and `udp` take the service, and the mount clash check compares service ports
+- [ ] `defs/collection.rs`, `defs/summary.rs`, `system/session_mounts.rs`, `system/actuator/pod.rs` and `oi/shells/session.rs`: follow the type change
+- [ ] Errors for the old forms, `svc.port(80)` and `svc.http(80)`, that say where the port goes now
+- [ ] `runtime/postgres/definition.rs`: the generated cluster definition declares `app.service("postgres", PORT)`
+- [ ] `system/reconcile/rules.rs`: key `AppBackendMap` by service and protocol. An external mount uses its own port to match a site service and ignores it for an app's service
+- [ ] `system/reconcile/proxy.rs` and `site_proxy.rs`: upstreams use the service's port. Remove `fallback_port`, `lowest_http_port`, `scan_apps_for_service_port` and `pod_first_port`
+- [ ] Rewrite the scripts in tests, `defs/service.rs` docs and every demo. `etc/ci/check-definitions.sh` covers the demos
+
+### 5. Assigned ports
+
+- [ ] `just migration service-ports`: a table keyed by app and service holding the port, deleted with the app's other rows on deregistration
+- [ ] A `runtime/service_ports.rs` modelled on `runtime/postgres/names.rs`: the recorded ports are installed for an evaluation, an unrecorded service takes a free port as a proposal, and the commit that adopts the graph records the proposals. Follow the retry in `evaluate_recorded_at_load` where a proposal was taken meanwhile
+- [ ] Pass it through `evaluate` and `evaluate_validated`, and so through registration, update, parameter changes, seed rotation, load, generations, gates and probes. Change planning and image discovery read the recorded ports and write nothing. Template preview and `definitions check` have none to read
+- [ ] An anonymous service takes a port derived from its instance ID, which a replay repeats, stepping past ports already in use in the app
+- [ ] `runtime/breakers.rs`: add the recorded ports to a run's inputs, only where there are any, so that breakers already tripped are not reset by the upgrade
+
+### 6. Definitions that fail
+
+- [ ] A check in `finish_evaluation` (`defs.rs`), beside `check_claim_conflicts`: HTTP services bound with `pod.tcp` or `pod.udp`, `Terminate.Dtls` on an HTTP service, and `Terminate.Https` on one that is not
+- [ ] In an action, throw from the `pod.tcp`, `pod.udp` and `http()` calls themselves
+
+### 7. Pools and routes
+
+- [ ] `system/reconcile/proxy.rs`: `collect_http_routes` applies `select_pool` to each prefix and reports the prefixes that fell back
+- [ ] `system/translate/proxy.rs`: remove `service_level_proxy` and the fallback route, and with them `ServiceUpstream`'s address, port and settings
+- [ ] `system/caddy/config.rs`: a final 404 on every server. A route with no upstreams already answers 503
+- [ ] `system/reconcile/routes.rs`: `Ready` is any pool holding a backend, or a service with only redirects
+- [ ] `system/reconcile/faults.rs`: `service_degraded` names each route or protocol that fell back
+- [ ] `defs/summary.rs`: `served` loses its fallback case
+
+### 8. The listener
+
+- [ ] `system/types.rs`: `ProxyConfig` gains service listeners, each with its app, service, listener port, service port, the TLS ports in front of it and its routes, all with serde defaults. `L4Route` gains whether it sends PROXY protocol. Test that a configuration cached by the current release still loads
+- [ ] A pure function that assigns listener ports from the cached configuration, the services wanted and the ports ingresses claim, returning also those it could not place. Read the cache with `read_cached_proxy_config`
+- [ ] `system/reconcile/proxy.rs` and `phases.rs`: build a listener for every HTTP service of every served app, from the code that builds an ingress's routes, and file and clear `http_service_unserved`
+- [ ] `system/caddy/config.rs`: render each as its own server on `tcp6`, HTTP/1.1 only, with no host matcher and the PROXY protocol wrapper accepting loopback only. Add its bind to the conflict check
+- [ ] Render the tested preamble on the listener. HTTPS ingresses keep `forwarding_handlers`
+- [ ] Set `stream_close_delay` to a day on every proxied route
+- [ ] Point plain and `Terminate.Tls` ingresses, and site `tcp` attachments, on an HTTP service at the listener over loopback with PROXY protocol v2
+- [ ] A site `udp` attachment to an HTTP service, and an `http` one to a service that is not HTTP, is unresolved. A redirect-only service is resolved
+- [ ] `docker/caddy/required-modules.txt`, and a configuration using all of this among those the Caddy config workflow validates
+
+### 9. Traffic to the listener
+
+- [ ] `system/reconcile/rules.rs`: `BackendView` gives an HTTP service's TCP backends as the proxy's address and listener port, for the service translation, mounts, shell mounts and external mappings. A rule is emitted whether or not any pod runs. A service with no listener gets no rule
+- [ ] `system/reconcile/routes.rs`: an HTTP service's /128 goes via the proxy, and so does an external service mapped to one. This needs the proxy's address, which routes are computed without today, so keep the last known one while the proxy is down
+- [ ] `crates/linux/src/data_plane/isolation.rs`: a rule in `proxy_sources` for `sdp-*` to `sdl-proxy`, limited to translated connections
+- [ ] `system/reconcile.rs`: apply the proxy before the rules rather than in one `join!`. Apply the rules only when every listener they name is in the configuration last applied, and otherwise withhold them, leaving `packet_filter_failed` as it is
+- [ ] Keep a removed service's listener in the configuration until rules without it have been applied. After a daemon restart the rules in force are not known, so keep every cached listener until the first successful apply
+- [ ] File `proxy_apply_failed` against HTTP services too
+
+### 10. Operator interface
+
+- [ ] `oi/forwards`: `/forwards/start` takes no port, a service is matched by protocol, and a forward ends when its service goes, stops carrying the protocol or changes port. `ForwardStarted.port` stays
+- [ ] `oi/handler/services.rs` and `defs/summary.rs`: report `port` for services, exported services and external services
+- [ ] `crates/ctl`: `forward` drops its port argument, and the service listings show the port
+- [ ] Web frontend: `lib/types.ts`, `routes/Services.tsx` and the app page show one port. Update the fixtures in `Services.test.tsx`
+
+### 11. Documentation and release
+
+- [ ] `docs/bsl-scripting.md`: declaring services, `.http()`, mounts, ingresses and what fails a definition
+- [ ] `docs/networking.md`: the path to an HTTP service for each way in, forwarding fields, and the `.http()` and `.http2()` on ingresses that do not exist
+- [ ] `docs/threat-model.md`: what a mounting pod can now say about its client
+- [ ] `docs/runtime-overview.md` and `docs/skill/debugging-runtime.md`: finding a listener, and what a 404 and a 503 mean
+- [ ] A breaking change note in the pull request, for the release notes, covering the new service declaration, `pod.tcp(8080, svc)` changing meaning, `Output.Http2`, the definitions that now fail, and raw protocols and cleartext HTTP/2 on HTTP services
+- [ ] `cargo fmt`, `cargo clippy`, `check-spec-style.sh`, `check-spec-citations.sh`, `check-definitions.sh`, and the greps in `etc/ci`
+
 ## Order of work
 
-#387 (card B11, reaching an app from its own host) changes the same rule tables, INFRA and `docs/networking.md`. This work goes after it.
+Parts 3 to 7 do not touch the rule tables, so they can start before #387 lands. Parts 8 and 9 land together, since a listener without rules serves nothing and rules without a listener break the service.
+
+#387 (card B11, reaching an app from its own host) changes the same rule tables, INFRA and `docs/networking.md`. Part 9 goes after it.
 
 Several plain ingresses sharing a port by hostname is a separate improvement and not part of this.
