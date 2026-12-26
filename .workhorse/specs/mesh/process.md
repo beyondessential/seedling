@@ -65,9 +65,17 @@ The mesh process MUST begin a new mesh of one there, with a new identity key, on
 ### Mesh state migrations
 
 The mesh process MUST carry [mesh state migrations](#mesh-state-migration) of its own, and MUST apply and record them in `mesh.db` under the rules for the runtime's [database migrations](../runtime/infrastructure.md#database-migrations), with the mesh process in place of the runtime.
-Where those rules have the runtime not start, the mesh process MUST instead count the mesh state as one it [cannot read](#unreadable-state), and MUST tell the runtime the error that they call for.
+Where it cannot read its record of the migrations that `mesh.db` has received, the mesh state is one it [cannot read](#unreadable-state).
+
+The mesh state is unusable while a mesh state migration fails, or while those rules have a released build refuse one that it does not carry.
+A mesh process whose state is unusable MUST go on answering the runtime, and MUST tell it the error that those rules call for.
+It MUST NOT listen on the [mesh port](connections.md#mesh-port), send a [beacon](connections.md#beacons) or connect to any peer, and MUST keep its keys and state as they are.
+The runtime MUST then hold a [`mesh_state_unusable`](../runtime/faults.md#mesh-faults) fault.
 
 > [!NOTE]
+> An unusable state is undamaged, and the version of Seedling that it belongs to can go on with it.
+> Discarding it would lose the node's identity for nothing, so only an [unreadable](#unreadable-state) one can be discarded.
+>
 > A mesh process that did not start could only be reported as out of reach, without the reason.
 
 ## Direction

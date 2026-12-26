@@ -395,6 +395,7 @@ It MUST show the [environment](../mesh/joining.md#canopy-nodes) the mesh is of, 
 It MUST list the services the host exposes, with who can use each and whether its traffic is [compressed](../mesh/services.md#compression), and the [invites](../mesh/joining.md#invites) the host has issued that are neither used nor expired.
 While the host is in a [mesh of one](../mesh/joining.md#mesh-of-one), the page MUST offer issuing an invite and joining with a ticket in place of the lists of nodes.
 While the runtime cannot reach the [mesh process](../mesh/overview.md#mesh-process-lifetime), or the mesh process cannot read an [identity key](../mesh/identity.md#identity-keys) or the membership statements and stealth secrets kept beside it, the page MUST say so, with the reason, in place of everything else.
+It MUST do the same while the mesh state is [unusable](../mesh/process.md#mesh-state-migrations), and MUST NOT offer to discard the identity then.
 
 The console MUST let the operator:
 
