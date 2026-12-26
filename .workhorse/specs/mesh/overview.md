@@ -31,7 +31,7 @@ One of the four combinations of host node or device node with signer or member:
 | | **Signer**: can admit other nodes | **Member**: cannot admit other nodes |
 | --- | --- | --- |
 | **Host node**: a server | **Host signer**, such as a central or facility server | **Host member**, such as a reporting server that has no reason to admit anyone |
-| **Device node**: something a person uses | **Device signer**, such as the phone of a facility's local IT support | **Device member**, such as a clinician's phone or laptop |
+| **Device node**: something a person uses | **Device signer**, such as the phone of someone who lets others in at their site | **Device member**, such as a clinician's phone or laptop |
 
 > [!NOTE]
 > The two halves are independent, so knowing that a node is a signer says nothing about whether it is a server.

@@ -68,7 +68,7 @@ A signer MUST sign an approval of each node it admits.
 A signer MUST also sign an approval of each node it trusts and connects with, where it may admit a node of that type and has not yet approved it.
 
 > [!NOTE]
-> Someone in IT can lose their phone without everyone they had admitted losing access: each has been approved by every server they connected to since.
+> A device signer can be lost or replaced without everyone it had admitted losing access: each has been approved by every server they connected to since.
 
 An approval MUST name the mesh, the node, its node type and its signer.
 An approval MUST also name the signer that admitted the node.

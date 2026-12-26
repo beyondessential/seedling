@@ -110,6 +110,7 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 - [ ] The halves of a split mesh do not reconnect (verifies spec: MSPL)
 - [ ] A node that was offline during a split or a merge is handed the statement when it returns, and moves once its operator confirms (verifies spec: MSPL)
 - [ ] A merge signed by a host signer on only one side is refused (verifies spec: MSPL)
+- [ ] A host whose mesh holds only itself and devices is refused by ticket into a mesh of several nodes, and merges into it with its devices still trusted (verifies spec: MJN, MSPL)
 
 ## Console
 

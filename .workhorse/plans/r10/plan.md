@@ -25,8 +25,9 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [ ] Canopy calls through a peer, and journal copies
 - [ ] Draining the mesh process onto a newer version on upgrade
 - [ ] Service discovery
+- [ ] Splitting and merging, before phones and laptops make a lone server's mesh one of several nodes
 - [ ] Phones and laptops
-- [ ] Follow-ups: splitting and merging, then taking over hostnames and IP addresses, and research into replacing the mesh process with no connection dropped
+- [ ] Follow-ups: taking over hostnames and IP addresses, and research into replacing the mesh process with no connection dropped
 - [ ] Optional: try the finished mesh through a FortiGate, if we get one
 
 Work in other repositories, such as Canopy and the Tamanu apps, can't merge into R10's branch and lands in its own repository. Each Canopy card has to be in service before the Seedling card after it is used.
@@ -48,7 +49,7 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 - **Keep the way open** for running the mesh on a server that has no Seedling, and for taking over hostnames and IP addresses. A link must not assume that its destination was a hostname.
 - **Operator Interface and CLI.** Each child adds the methods and commands for what it builds, and specifies them in `interface/` as it does. Everything in the console's Mesh page needs a command as well. Events for the mesh go in `interface/events.md`, and the console's Events page sorts every type of event into a kind, so new ones need a place in that table.
 - **The threat model.** #F11 started its mesh sections, with what the mesh defends against, what a stranger holding the stealth secret can still do, and the mitigations for identity and connections. Each says that trust, relaying and services aren't covered yet, and the cards that build those add them.
-- **Documents each child keeps current.** `docs/threat-model.md` and the guides change with the card that changes what they describe. The recovery guide has to say that rebuilt hardware joins as a new node.
+- **Documents each child keeps current.** `docs/threat-model.md` and the guides change with the card that changes what they describe. The recovery guide has to give one set of steps for replacing a server, whether or not the old one is still up: the new one joins as a new node, links and access lists are repointed to it, and the old one leaves or is distrusted.
 
 ## Invites before there is a mesh app
 
@@ -234,19 +235,25 @@ Weekly announcements are the evidence that a node is there. Each is about 3.5 KB
 
 Félix asked for the design to be checked against what people do every week, and not only against ideal cryptographic properties. Each of these was walked through the specs.
 
-| what happens | before the review |
+| what happens | how it is handled |
 | --- | --- |
-| a central server's public address changes | every facility loses it until someone enters the new address at each. Fixed: servers can be found by DNS name |
-| a server is prepared in an office and connected days later | the ticket has expired. Fixed: a ticket can last up to 30 days |
-| forty people are enrolled on one day | a new code asked for each time. Fixed: the next code shows by itself, and each person is still confirmed |
-| one laptop is needed in test and in production | not said to be possible. Fixed: a device can be in several meshes |
-| a server is rebuilt on new hardware | it is a new node, so each other server's links to it and access lists have to be edited by hand |
-| the only server of a mesh dies | nobody is left who can admit a server, so every phone has to join again |
-| someone replaces their phone | a new invite from IT, and the old phone stays trusted until someone removes it or a year passes |
-| a facility and its phones set up offline are connected to central later | the ticket is refused, and merging meshes is planned after phones |
-| someone leaves, and IT looks for their phone in the list | it is listed by its model, among many the same |
+| a central server's public address changes | servers can be found by DNS name |
+| a server is prepared in an office and connected days later | a ticket can last up to 30 days |
+| forty people are enrolled on one day | the next in-person code shows by itself, and each person is still confirmed |
+| one laptop is needed in test and in production | a device can be in several meshes |
+| a server is rebuilt or replaced | the new one joins as a new node, and an operator repoints links and access lists to it |
+| someone replaces their phone | the new one is a new node with its own invite, and the old one is removed, or its trust ends after a year |
+| a server and the phones that joined it are to be part of a larger mesh | the two meshes are merged |
+| someone leaves, and their phone has to be found in the list | it is listed by its model, unless they gave it a description |
 
-The last five are for Félix to decide.
+Félix settled the last four on 26 December 2026:
+
+- **No node takes another's place.** Nothing hands over an identity, links or access, and there is no recovery key in a backup. Replacing a failing server while it is still up is far more common than replacing a dead one, and the same steps do both: set up the new node beside the old, repoint, then have the old one leave or distrust it.
+- **One model for joining and merging.** Any node with the mesh software is a mesh of one, whether server or phone. A mesh of one joins by invite, and two meshes of several nodes merge, whatever kinds of node they hold. Merging is therefore built before phones and laptops, since those make a lone server's mesh one of several nodes.
+- **No notes on whose device is whose,** to keep it simple for now. It could come later.
+- **No assumption that a site has an IT department.** The specs speak of signers, members, hosts, devices and operators.
+
+If a mesh's only host signer dies for good, nobody is left who can admit a server or sign a merge. The replacement starts a mesh of its own, and each device joins that one with a new invite. A second host signer avoids this.
 
 ### Learning a public address
 
@@ -290,12 +297,12 @@ Beacons belong to the membership card, not to connections: they find a peer whos
 - **Two keys, and not one.** A single key would have to rotate, which means proving that a new key follows from an old one. TLS never signs with the identity key, which frees its algorithm from what TLS libraries support: the certificate carries only the mesh key and the identity key's signature over it.
 - **No separate host ID.** A stable ID apart from the key would let a new key inherit old rules without anyone confirming it.
 - **No founding record.** It gave trust a starting point, which each node can take from itself and the signer that admitted it.
-- **Servers go on approving whoever they meet.** Some devices let in by a stolen phone therefore stay trusted after it is removed, and a person has to pick them out of the list. The alternative is that everyone an IT phone had admitted loses access to Tamanu when that phone is replaced, which is far more common.
+- **Servers go on approving whoever they meet.** Some devices let in by a stolen phone therefore stay trusted after it is removed, and a person has to pick them out of the list. The alternative is that everyone a device signer had admitted loses access to Tamanu when that device is replaced, which is far more common.
 - **No operator action for algorithms or old secrets.** Each node uses the strongest algorithm it shares with its peer, and drops old secrets once every node heard from in the last 30 days has the new one. A mesh-wide setting would let one server shut out all the others.
 - **A node's type is fixed.** Promoting a member to a signer in place may come later. Until then it joins again with a new identity.
 - **One mesh for each host.** Being in several would touch joining, leaving, Canopy, services and the console, with no need for it yet.
 - **No operator signatures anywhere in the mesh.** Other nodes could check them only where servers share operators, which can't be assumed.
-- **Any signer can remove a device, and not only host signers.** A stolen administrator's phone could remove other devices until it is itself removed. They would have to join again, but no server would be affected, and local IT can act without waiting for anyone.
+- **Any signer can remove a device, and not only host signers.** A stolen administrator's phone could remove other devices until it is itself removed. They would have to join again, but no server would be affected, and whoever is at the site can act without waiting for anyone.
 - **No administrator nodes, and no two-signer removal.** A control is worth adding only if the compromise needed to get past it doesn't already grant the same power.
 - **Two lists, and not one signed member list.** A single list needs a leader or a way to agree, and neither works in a partition.
 - **No names chosen by whoever approves a node.** They go stale when a facility becomes central, and someone has to maintain them.

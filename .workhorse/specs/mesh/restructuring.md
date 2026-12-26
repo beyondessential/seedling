@@ -28,6 +28,9 @@ A mesh MUST NOT be split or merged in any other way, whether by a [ticket](joini
 A split MUST give the nodes that move a new mesh ID and a new [stealth secret](connections.md#stealth-secret).
 A merge MUST keep the mesh ID and stealth secret of the larger mesh, unless the operator chooses the smaller one's.
 
+> [!NOTE]
+> A mesh is of several nodes whether those are hosts or devices, so a single server that people's devices have joined is merged into another mesh, and does not join it by ticket.
+
 ## Moving
 
 A host node MUST pass on a restructuring statement it hears of, and MUST NOT act on it until an operator of its own host confirms it.

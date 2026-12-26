@@ -51,6 +51,7 @@ A device MUST NOT listen on the mesh port, nor issue an invite, until a signer h
 A node MUST discard the mesh ID it drew once it is admitted.
 
 > [!NOTE]
+> Every node is a mesh already, whatever kind it is, so an invite brings a mesh of one into another mesh, and two meshes of several nodes are [merged](restructuring.md).
 > A device has a mesh ID before it joins only so that the statements it signs are made the same way a host's are, and the signer [disregards](#admission) it.
 > A device needs no stealth secret of its own, since it connects under an invite's and answers nobody until it has joined.
 > A device approves nothing of its own, unlike a host, which [approves itself](overview.md#node-types) as a host signer.
