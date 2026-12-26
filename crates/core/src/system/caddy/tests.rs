@@ -1114,6 +1114,39 @@ fn own_routes(server: &serde_json::Value) -> &[serde_json::Value] {
     own
 }
 
+// spec: PRX#route-selection
+#[test]
+fn an_ingress_with_no_routes_still_answers_404_on_its_port() {
+    let nothing = || crate::system::translate::proxy::ServiceUpstream {
+        routes: vec![],
+        redirects: vec![],
+    };
+    let mut secure = plaintext_ingress("clinic.local", 443);
+    secure.tls = true;
+    let proxy = build_proxy_config(
+        &[
+            (plaintext_ingress("clinic.local", 80), nothing()),
+            (secure, nothing()),
+        ],
+        &[],
+    );
+    let rendered = super::config::render(&proxy);
+    let servers = &rendered.json["apps"]["http"]["servers"];
+
+    for server in ["seedling_http_80", "seedling_https_443"] {
+        assert!(
+            own_routes(&servers[server]).is_empty(),
+            "{server}: {}",
+            rendered.json
+        );
+    }
+    assert_eq!(
+        servers["seedling_https_443"]["tls_connection_policies"][0]["match"],
+        serde_json::json!({ "sni": ["clinic.local"] })
+    );
+    assert!(rendered.conflicting_binds().is_empty());
+}
+
 // spec: PRX#plaintext-ingresses
 #[test]
 fn mixed_termination_on_one_hostname_serves_each_from_its_own_listener() {

@@ -141,14 +141,21 @@ pub(crate) fn render(config: &ProxyConfig) -> Rendered {
     let mut shared_ports: BTreeSet<u16> = BTreeSet::new();
 
     for port in https_listen_ports {
-        let mut routes: Vec<Value> = config
+        let vhosts: Vec<&VirtualHost> = config
             .virtual_hosts
             .iter()
             .filter(|vh| vh.tls_acme && vh.port == port)
-            .flat_map(proxy_routes_for_vhost)
             .collect();
 
-        if !routes.is_empty() {
+        // spec: PRX#route-selection
+        // A vhost with no routes still has its port's traffic sent to the
+        // proxy, which answers it rather than resetting the connection.
+        if !vhosts.is_empty() {
+            let mut routes: Vec<Value> = vhosts
+                .iter()
+                .copied()
+                .flat_map(proxy_routes_for_vhost)
+                .collect();
             routes.push(unclaimed_route());
             // spec: ING#termination
             // Both TLS versions are named rather than left to the proxy's
@@ -161,12 +168,7 @@ pub(crate) fn render(config: &ProxyConfig) -> Rendered {
             // policy and is refused, rather than being given whatever
             // certificate the proxy would pick for it and then served by
             // the `Host` it sends.
-            let hostnames: BTreeSet<&str> = config
-                .virtual_hosts
-                .iter()
-                .filter(|vh| vh.tls_acme && vh.port == port)
-                .map(|vh| vh.hostname.as_str())
-                .collect();
+            let hostnames: BTreeSet<&str> = vhosts.iter().map(|vh| vh.hostname.as_str()).collect();
             policy["match"] = json!({ "sni": hostnames });
             let mut server = json!({
                 "listen": [format!(":{port}")],
@@ -205,6 +207,8 @@ pub(crate) fn render(config: &ProxyConfig) -> Rendered {
     // --- HTTP servers ---
     for &port in http_ports.iter().collect::<BTreeSet<_>>() {
         let mut routes: Vec<Value> = Vec::new();
+        // Whether any vhost has traffic arriving on the port, routes or not.
+        let mut answers = false;
 
         // spec: PRX#plaintext-ingresses
         // A vhost that terminates no TLS is served here, as plaintext, and is
@@ -216,14 +220,17 @@ pub(crate) fn render(config: &ProxyConfig) -> Rendered {
                 // Answers on the port the redirect names, which is not the
                 // port of the ingress that declared it.
                 if redirect.from_port == port {
+                    answers = true;
                     routes.push(redirect_route(&vh.hostname, redirect));
                 }
             } else if !vh.tls_acme && vh.port == port {
+                answers = true;
                 routes.extend(proxy_routes_for_vhost(vh));
             }
         }
 
-        if !routes.is_empty() {
+        // spec: PRX#route-selection
+        if answers {
             routes.push(unclaimed_route());
             // spec: PRX#plaintext-ingresses
             // The proxy turns TLS on for any server listening off its HTTP
