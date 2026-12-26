@@ -48,52 +48,59 @@ Each section leaves the workspace building and its tests passing.
 
 ### 1. Share the runner
 
-- [ ] `db/migrate.rs`: make the module and the types above public, and have `apply` take what to do where nothing is recorded. Split creating the empty `migrations` table out of `convert_numbered` for both to use
-- [ ] `db/migrate/files.rs`: move the writing of `migrations.rs` here from `crates/core/build.rs`, and have the misnamed-file message name both `just` commands
-- [ ] `db/migrate/order.rs`: keep the comparison and the ignored CI test, and move its unit tests to a file that only core includes
-- [ ] The runtime's migration tests pass with no change to what they check
+- [x] `db/migrate.rs`: make the module and the types above public, and have `apply` take what to do where nothing is recorded. Split creating the empty `migrations` table out of `convert_numbered` for both to use
+- [x] `db/migrate/files.rs`: move the writing of `migrations.rs` here from `crates/core/build.rs`, and have the misnamed-file message name both `just` commands
+- [x] `db/migrate/order.rs`: keep the comparison and the ignored CI test, and move its unit tests to a file that only core includes
+- [x] The runtime's migration tests pass with no change to what they check
 
 ### 2. Named migrations for `mesh.db`
 
-- [ ] `git mv` `store/v1.sql` to `store/migrations/<timestamp>-mesh-state.sql`, unchanged
-- [ ] `crates/mesh/build.rs`, collecting that directory through core's `files.rs`
-- [ ] `store.rs`: replace `MIGRATIONS`, `migrate`, `TooNew` and `user_version` with the shared `apply`
-- [ ] Store tests: drop the hash and `user_version` tests. Add that a new database records its migrations with time and version, that a second open applies nothing, and that a failed migration leaves the file as it was
+- [x] `git mv` `store/v1.sql` to `store/migrations/<timestamp>-mesh-state.sql`, unchanged
+- [x] `crates/mesh/build.rs`, collecting that directory through core's `files.rs`
+- [x] `store.rs`: replace `MIGRATIONS`, `migrate`, `TooNew` and `user_version` with the shared `apply`
+- [x] Store tests: drop the hash and `user_version` tests. Add that a new database records its migrations with time and version, that a second open applies nothing, and that a failed migration leaves the file as it was
 
 ### 3. The unusable state in the mesh process
 
-- [ ] `runtime/mesh/control.rs`: `Standing::Unusable { problem }`
-- [ ] `protocol/src/mesh.rs`: `MeshState::Unusable`
-- [ ] `files.rs`: have `Fault` say which of the two it is, sorted as in the table, and word the way out. `open` and `begin` both have to keep the distinction, since `begin` goes through `FilesError`
-- [ ] `process.rs`: `State::Unusable`, which `tell` and `look_again` treat as they do `Unreadable`, so it is retried
-- [ ] `process/watching.rs`, `blocked.rs` and `answers.rs`: report it, refuse requests with a message that does not say "cannot read", and refuse discard with one that does not say the state can be read
-- [ ] Tests on a database with a clashing table: the process answers, `/mesh/status` says `unusable`, the port stays closed, discard is refused with `requirements_invalid` and the files are untouched. Once the table is gone, the next look brings the node up. With `mesh.db` moved aside, discard works
-- [ ] Unit test of the sorting of errors, with one refused migration and one corrupt database
+- [x] `runtime/mesh/control.rs`: `Standing::Unusable { problem }`
+- [x] `protocol/src/mesh.rs`: `MeshState::Unusable`
+- [x] `files.rs`: have `Fault` say which of the two it is, sorted as in the table, and word the way out. `open` and `begin` both have to keep the distinction, since `begin` goes through `FilesError`
+- [x] `process.rs`: `State::Unusable`, which `tell` and `look_again` treat as they do `Unreadable`, so it is retried
+- [x] `process/watching.rs`, `blocked.rs` and `answers.rs`: report it, refuse requests with a message that does not say "cannot read", and refuse discard with one that does not say the state can be read
+- [x] Tests on a database with a clashing table: the process answers, `/mesh/status` says `unusable`, the port stays closed, discard is refused with `requirements_invalid` and the files are untouched. Once the table is gone, the next look brings the node up. With `mesh.db` moved aside, discard works
+- [x] Unit test of the sorting of errors, with one refused migration and one corrupt database
 
 ### 4. The daemon, CLI and console
 
-- [ ] `runtime/mesh/faults.rs`: file `mesh_state_unusable`, with an empty subject. Each of the two faults clears when the other is filed, and both clear on `Running`
-- [ ] `runtime/mesh/stub.rs`: answer status and discard for it
-- [ ] Tests in `runtime/mesh/tests.rs` for filing, moving from one fault to the other, and clearing. In `oi/handler/mesh/tests.rs`, for the refusal of every method but status and replace
-- [ ] `ctl/src/mesh/show.rs`: show the state
-- [ ] `types.ts` and `Mesh.tsx`: the state, with its own title and no Discard, and a case in `Mesh.test.tsx`
+- [x] `runtime/mesh/faults.rs`: file `mesh_state_unusable`, with an empty subject. Each of the two faults clears when the other is filed, and both clear on `Running`
+- [x] `runtime/mesh/stub.rs`: answer status and discard for it
+- [x] Tests in `runtime/mesh/tests.rs` for filing, moving from one fault to the other, and clearing. In `oi/handler/mesh/tests.rs`, for the refusal of every method but status and replace
+- [x] `ctl/src/mesh/show.rs`: show the state
+- [x] `types.ts` and `Mesh.tsx`: the state, with its own title and no Discard, and a case in `Mesh.test.tsx`
 
 ### 5. Tooling
 
-- [ ] `justfile`: `mesh-migration <name>`, sharing one private recipe with `migration`
-- [ ] `check-migration-order.sh`: run the check for each directory with its own test. A base with no mesh migrations passes, and a base that cannot be read still fails. The CI step stays as it is
-- [ ] Try the order check by hand: against this branch's base, and with a throwaway pair of clashing mesh migrations, which has to fail and name the one to rename
-- [ ] Leave `check-insert-or-replace.sh` as it is, so that mesh migrations are not exempt until one has a reason to be
+- [x] `justfile`: `mesh-migration <name>`, sharing one private recipe with `migration`
+- [x] `check-migration-order.sh`: run the check for each directory with its own test. A base with no mesh migrations passes, and a base that cannot be read still fails. The CI step stays as it is
+- [x] Try the order check by hand: against this branch's base, and with a throwaway pair of clashing mesh migrations, which has to fail and name the one to rename
+- [x] Leave `check-insert-or-replace.sh` as it is, so that mesh migrations are not exempt until one has a reason to be
 
 ### 6. Documents
 
-- [ ] `AGENTS.md`: both commands and both directories, and that a mesh migration cannot read or encrypt what is sealed
-- [ ] `docs/deploying.md`: the mesh process under Going back to an earlier version, as decided above
-- [ ] Run the last resort in the VM rig before writing it down: stop `seedling-mesh.service`, copy the whole `mesh/` directory, move `mesh.db` and any `-wal` and `-shm` out of it, start the unit, discard, and join with a new ticket. Find out whether the daemon starts the unit again while it is stopped
-- [ ] `docs/deploying.md`, under The mesh: what to do about `mesh_state_unusable`. First install the version it names or a later one, or after a failed migration clear up the cause or go back, neither of which loses anything. Then the last resort as it ran in the rig, with what it costs: a new node that needs a new ticket, and an old one for an operator elsewhere to remove. The copy holds the node's keys, so it is kept secret and never started on another machine or beside the new node
-- [ ] `docs/dev-vm.md`: resetting a mesh database, in two steps
-- [ ] `docs/skill/debugging-runtime.md`: the new fault, giving the right version as the fix first and then leading to that procedure
+- [x] `AGENTS.md`: both commands and both directories, and that a mesh migration cannot read or encrypt what is sealed
+- [x] `docs/deploying.md`: the mesh process under Going back to an earlier version, as decided above
+- [x] Run the last resort in the VM rig before writing it down: stop `seedling-mesh.service`, copy the whole `mesh/` directory, move `mesh.db` and any `-wal` and `-shm` out of it, start the unit, discard, and join with a new ticket. Find out whether the daemon starts the unit again while it is stopped
+- [x] `docs/deploying.md`, under The mesh: what to do about `mesh_state_unusable`. First install the version it names or a later one, or after a failed migration clear up the cause or go back, neither of which loses anything. Then the last resort as it ran in the rig, with what it costs: a new node that needs a new ticket, and an old one for an operator elsewhere to remove. The copy holds the node's keys, so it is kept secret and never started on another machine or beside the new node
+- [x] `docs/dev-vm.md`: resetting a mesh database, in two steps
+- [x] `docs/skill/debugging-runtime.md`: the new fault, giving the right version as the fix first and then leading to that procedure
 
 ### 7. Finish
 
-- [ ] `cargo fmt`, `cargo clippy --workspace --all-targets`, the spec checks, and the tests of what changed in core, mesh, protocol, ctl and the console
+- [x] `cargo fmt`, `cargo clippy --workspace --all-targets`, the spec checks, and the tests of what changed in core, mesh, protocol, ctl and the console
+
+## Found while building
+
+- **The daemon starts the mesh process again within seconds of its being stopped,** so the last resort stops both units. Apps keep running meanwhile. In the VM rig it ran through to a new node, and putting the copied directory back brought the first node back. Joining with a new ticket was not part of that run.
+- **SQLite's error for a bad statement carries the whole of the SQL,** which filled the fault and the console with the first migration. The shared runner now gives only what went wrong, for the runtime's database too.
+- **A fault for an unreadable key file is left held when the state becomes unusable,** since the key files are not looked at then. Only one for `mesh.db` itself clears.
+- A failure to begin or commit the transaction now names the outstanding migrations too, where it named none.
