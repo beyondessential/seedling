@@ -76,11 +76,27 @@ pub fn sync(
 /// Forget the backups of a deregistered app and what is recorded of their
 /// runs. Reports of its runs still to be sent are kept.
 pub fn delete_app(db: &Db, app: &AppName) -> rusqlite::Result<()> {
-    db.conn
-        .execute("DELETE FROM app_backups WHERE app = ?1", [app])?;
-    db.conn
-        .execute("DELETE FROM backup_sources WHERE instance = ?1", [app])?;
-    Ok(())
+    db.atomically(|db| {
+        db.conn
+            .execute("DELETE FROM app_backups WHERE app = ?1", [app])?;
+        // The app's name keys its app backups, and may key a source of
+        // another kind: the rows to forget are those the app's name keys as
+        // one of its own backups.
+        let mut stmt = db
+            .conn
+            .prepare("SELECT id, type FROM backup_sources WHERE instance = ?1")?;
+        let keyed: Vec<(i64, String)> = stmt
+            .query_map([app], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        drop(stmt);
+        for (id, backup_type) in keyed {
+            if BackupSource::is_app_backup_type(&backup_type) {
+                db.conn
+                    .execute("DELETE FROM backup_sources WHERE id = ?1", [id])?;
+            }
+        }
+        Ok(())
+    })
 }
 
 // spec: BKP#app-backups
@@ -224,5 +240,40 @@ mod tests {
             .unwrap();
         assert_eq!(instances, ["other"]);
         assert!(store::is_unsent(&db, "run").unwrap());
+    }
+
+    // spec: BKP#runs-outliving-their-app-backup
+    #[test]
+    fn deregistering_forgets_what_is_keyed_as_the_apps_backups_and_no_other_source() {
+        let db = Db::open_in_memory().unwrap();
+        register(&db, "here", true, false);
+        sync(&db, &app("here"), &declaring(&["media"])).unwrap();
+        store::claim(
+            &db,
+            &BackupSource::App {
+                app: app("here"),
+                backup_type: "media".to_owned(),
+            },
+        )
+        .unwrap()
+        .unwrap();
+        // A source of another kind whose key is the app's name as well.
+        db.conn
+            .execute(
+                "INSERT INTO backup_sources (type, instance) VALUES (?1, 'here')",
+                [crate::runtime::backups::POSTGRES_TYPE],
+            )
+            .unwrap();
+
+        delete_app(&db, &app("here")).unwrap();
+        let kept: Vec<(String, String)> = db
+            .conn
+            .prepare("SELECT type, instance FROM backup_sources")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(kept, [("postgres".to_owned(), "here".to_owned())]);
     }
 }

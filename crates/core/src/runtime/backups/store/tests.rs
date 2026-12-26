@@ -322,3 +322,52 @@ fn a_run_whose_row_is_gone_records_and_files_nothing_under_the_one_made_since() 
     assert_eq!(load(&db, &source).unwrap(), SourceRecord::default());
     assert!(fault_subjects(&db).is_empty());
 }
+
+// spec: BKP#failure-fault
+#[test]
+fn only_the_faults_of_app_backups_that_are_gone_are_let_go_of() {
+    use seedling_protocol::names::AppName;
+
+    let db = db();
+    let clinic = AppName::new_unchecked("clinic");
+    let held = BackupSource::App {
+        app: clinic.clone(),
+        backup_type: "media".to_owned(),
+    };
+    let gone = BackupSource::App {
+        app: clinic.clone(),
+        backup_type: "tamanu-files".to_owned(),
+    };
+    // As a source of another kind, keyed by its own thing, would hold it.
+    let cluster = FaultKey::new(
+        &clinic,
+        BACKUP_FAILED,
+        crate::runtime::backups::POSTGRES_TYPE,
+    );
+    for key in [held.fault_key(), gone.fault_key(), cluster] {
+        faults::file_once(&db, &key, &FaultMeta::default(), "the run failed").unwrap();
+    }
+    record(
+        &db,
+        OwnType::Logs,
+        &ended(Outcome::Failure, "2026-06-01T12:00:00Z"),
+    )
+    .unwrap();
+
+    clear_faults_of_gone(&db, &BTreeSet::from([held.clone(), OwnType::Logs.into()])).unwrap();
+    let mut active: Vec<(String, String)> =
+        faults::list_active_faults_in_scope(&db, &FaultScope::Kind(BACKUP_FAILED.to_owned()))
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.app.to_string(), f.subject))
+            .collect();
+    active.sort();
+    assert_eq!(
+        active,
+        [
+            ("clinic".to_owned(), "media".to_owned()),
+            ("clinic".to_owned(), "postgres".to_owned()),
+            ("seedling".to_owned(), "seedling-logs".to_owned()),
+        ]
+    );
+}
