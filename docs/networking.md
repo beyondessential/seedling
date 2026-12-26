@@ -1346,7 +1346,7 @@ and the host's firewall has to [let the port in](deploying.md#host-firewall).
 - **On the local network**: a beacon to the multicast and broadcast addresses of
   each interface that is not Seedling's own, sent while some peer is out of reach.
   A node of the same mesh answers with its address.
-- **To the daemon**: HTTP over the socket `mesh/mesh.sock` in the data directory,
+- **To the daemon**: JSON over the socket `mesh/mesh.sock` in the data directory,
   open to the daemon's user only. The daemon tells it the host's description,
   names and interfaces each time it connects, and takes the changes it reports.
 
