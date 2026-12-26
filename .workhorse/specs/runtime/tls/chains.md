@@ -138,7 +138,12 @@ When a strategy refuses a hostname that has a certificate to replace, the next s
 
 The runtime MUST treat as a refusal only an answer the strategy's issuing authority gave.
 A failure, a timeout, an authority that could not be reached, and a strategy that could not be asked MUST NOT be treated as a refusal, and the responsible strategy MUST be tried again until its fall-through point.
-The runtime learns only whether the ingress proxy holds a certificate, so it MUST NOT treat a strategy the ingress proxy carries out as having refused.
+Only `canopy` refuses, with the answers [TCAN](canopy.md#answers) classifies as refusals.
+The runtime MUST treat every other strategy's unsuccessful attempt as a failure, whatever its cause.
+
+> [!NOTE]
+> What a public certificate authority declines over DNS-01 it would most likely decline over HTTP-01 too, so passing the hostname on early gains nothing.
+> The runtime learns nothing of an attempt the ingress proxy makes beyond whether the proxy holds a certificate.
 
 ## Hostnames with no certificate
 
