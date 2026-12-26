@@ -98,3 +98,5 @@ Dropped with the old model: the prefix check, the stored hash and its warning, s
 Checked while rewriting, against in-memory databases built from the numbered files' SQL: a new database holds rows in five tables besides SQLite's own; an older release replaying onto a converted database fails at `v07` and rolls back; adding two columns in either order gives different stored SQL, so the comparison has to ignore column order.
 
 The remaining critique rounds are dropped, as the person agreed.
+
+Decided by the person (q6): development builds warn and start on an unknown migration; release builds refuse.

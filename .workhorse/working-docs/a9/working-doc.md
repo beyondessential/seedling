@@ -45,13 +45,13 @@ On opening the database, the daemon compares the names in the table with the nam
 | --- | --- | --- |
 | yes | yes | nothing to do |
 | yes | no | applied, in name order, wherever it sorts |
-| no | yes | the daemon refuses to start |
+| no | yes | a release build refuses to start; a development build logs a warning and starts |
 
 All missing migrations are applied in one transaction with their rows, so a failure leaves the database as it was.
 The table is created in that same transaction.
 A table that cannot be read is an error, never an empty set.
 
-The refusal names the migration, the version that applied it, and the running version.
+The refusal and the warning name the migration, the version that applied it, and the running version.
 
 ### The order check
 
@@ -113,7 +113,6 @@ Branches still carrying a numbered migration when this lands rename it to a time
 
 ## Open questions
 
-- [ ] **Development builds and the refusal.** A development machine has one database shared by every checkout. With the refusal, moving to a branch that is behind on migrations stops the daemon until the branch is rebased; today it starts. Assumed: release builds refuse, development builds log a warning and start.
 - [ ] **Whether the package repository keeps old releases**, which the removal release depends on.
 
 ## Trade-offs
@@ -121,6 +120,7 @@ Branches still carrying a numbered migration when this lands rename it to a time
 - **Timestamps in filenames, no order file.** An order file guarantees one order everywhere, but every pair of migration branches conflicts on it and the filenames stop showing the order. Those are the two things this card is about. The order check gives most of the guarantee and only asks for work when two migrations interact.
 - **Our own runner.** Decided. No crate surveyed gives a Rust step the live connection and fits this naming.
 - **Refusing unknown migrations rather than newer versions.** Decided. Most releases carry no migration, so rolling back across them keeps working.
+- **Development builds warn and start.** Decided. A development machine has one database shared by every checkout, so refusing would stop the daemon on any branch behind on migrations. The cost is the odd confusing error when older code meets a changed table.
 - **No stored hash.** The card drops the enforcement, and nothing else needs it. The cost is that a contributor who edits a migration their own database already ran gets no reminder to reset it.
 - **One baseline, once.** Folding migrations again later is a card of its own.
 - **Describing the schema and working out the difference at start.** Declined: a schema diff engine to own, running on every host, to solve a naming problem.
