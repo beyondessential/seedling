@@ -21,3 +21,19 @@ Found 1 critical, 11 suggestions, 7 nits (no rejections matched; no suppressions
 - Needs a card: the older `continue`s at load that drop an unreadable app.
 
 In flight: the three fixers. Next: checkpoint, then round 2 with every reviewer that found something (all of them).
+
+### Round 1 fixes
+
+All fourteen fix-now findings handled, one commit each. Félix asked for the load-failure issue that had been recorded as needing a card, so it was fixed here too (`9537da1bd`): an app whose definition, bundle, parameters, seed or recorded ports cannot be read is loaded as not evaluated and held, instead of reading as deleted.
+
+Two settled differently from the reviewer's suggestion:
+- The folded forwarding values (nit) were skipped. The proxy delivers a multi-valued replacement as one line, seen in the image as `X-Multi: a,b`, so splitting the added values would not give several field lines. The real gap is in how every route's header operations are rendered, which predates this card and is filed as needing one.
+- The site_proxy caller of `of_apps` was left alone: it is test code.
+
+Specs changed by the fixes: INFRA gained the criterion withholding routes while an HTTP service's proxy address is unknown, PRX the one on an ingress coming to claim a listener's port, and FLT's `proxy_failed` row the unreadable configuration.
+
+Noted, not filed: an app whose definition row cannot be read shows its provenance as a push with no pusher, since `Source` has no unknown variant. Cosmetic, on a path where the app is held anyway.
+
+`b844a1aa7` is a Workhorse auto-commit of mid-flight work, superseded by `405b8d069`.
+
+Next: checkpoint, then round 2 with all six reviewers (every one found something).
