@@ -76,9 +76,9 @@ struct Passing {
 // spec: MWIR#held-statements
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Set {
-    Main,
+    Main = 0,
     /// The admissions of device members that are neither end.
-    Member,
+    Member = 1,
 }
 
 impl Set {

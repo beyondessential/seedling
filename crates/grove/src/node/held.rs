@@ -46,13 +46,6 @@ pub(crate) struct Summary {
 /// The statements a node held at one moment, to compare with those of another.
 pub(crate) struct Holdings([Vec<StatementId>; 2]);
 
-const fn index(set: Set) -> usize {
-    match set {
-        Set::Main => 0,
-        Set::Member => 1,
-    }
-}
-
 fn bucket(id: &StatementId) -> u8 {
     id.as_bytes()[0]
 }
@@ -61,7 +54,7 @@ impl Holdings {
     pub(crate) fn new(held: impl Iterator<Item = (Set, StatementId)>) -> Self {
         let mut sets = [Vec::new(), Vec::new()];
         for (set, id) in held {
-            sets[index(set)].push(id);
+            sets[set as usize].push(id);
         }
         for set in &mut sets {
             set.sort();
@@ -129,7 +122,8 @@ impl Holdings {
 /// Whether a statement is among those to send first.
 // spec: MWIR#what-is-sent
 pub(crate) fn is_lacking(set: Set, id: StatementId, listed: &Buckets, named: &Named) -> bool {
-    listed[index(set)].contains(&bucket(&id)) && !named[index(set)].contains(&id.prefix())
+    let set = set as usize;
+    listed[set].contains(&bucket(&id)) && !named[set].contains(&id.prefix())
 }
 
 impl Summary {

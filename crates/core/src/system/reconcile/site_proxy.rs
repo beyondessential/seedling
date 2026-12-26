@@ -563,15 +563,12 @@ pub(super) struct ServedClaim {
     pub claim: Claim,
 }
 
-/// The claim of `claims` that is on the port the runtime keeps for the mesh.
+/// The claim of `claims` that is on the port the runtime keeps for the mesh, on
+/// either transport.
 // spec: MCON#port-reservation
 // spec: PRX#shared-ports
 fn on_mesh_port(claims: impl IntoIterator<Item = Claim>) -> Option<Claim> {
-    let kept = [ClaimTransport::Udp, ClaimTransport::Tcp]
-        .map(|transport| Claim::whole_port(MESH_PORT, transport));
-    claims
-        .into_iter()
-        .find(|claim| kept.iter().any(|mesh| claim.conflicts_with(mesh)))
+    claims.into_iter().find(|claim| claim.port == MESH_PORT)
 }
 
 /// An app ingress, or its HTTP redirect alone, left out of the proxy because
