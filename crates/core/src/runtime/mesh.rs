@@ -5,6 +5,7 @@
 //! to the process as it is, and so does its answer.
 
 use std::{
+    convert::Infallible,
     panic::AssertUnwindSafe,
     sync::Arc,
     time::{Duration, Instant},
@@ -279,7 +280,7 @@ impl Mesh {
         })
     }
 
-    async fn converse(&self, hello: Hello, reached: &mut bool) -> Result<Never, String> {
+    async fn converse(&self, hello: Hello, reached: &mut bool) -> Result<Infallible, String> {
         let mut watching = WatchParams {
             taken: self.read(store::taken)?,
             seen: None,
@@ -577,8 +578,6 @@ impl Mesh {
         }
     }
 }
-
-enum Never {}
 
 fn unavailable(why: impl Into<String>) -> OiError {
     OiError::new(ErrorCode::MeshUnavailable, why)
