@@ -1,0 +1,165 @@
+<!-- spec: runtime/canopy-dns.md -->
+<!DOCTYPE html>
+<html lang="en-NZ">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Canopy DNS names from apps and site ingresses</title>
+<style>
+:root{
+  --primary:#2e7d32;--success:#2e7d32;--info:#0288d1;--warning:#ed6c02;--error:#d32f2f;
+  --warning-light:#ff9800;--error-light:#ef5350;
+  --text:rgba(0,0,0,0.87);--text2:rgba(0,0,0,0.6);--text3:rgba(0,0,0,0.38);
+  --divider:rgba(0,0,0,0.12);--rule:#e0e0e0;--paper:#fff;--chip:rgba(0,0,0,0.08);
+}
+*{box-sizing:border-box;}
+html{-webkit-font-smoothing:antialiased;}
+body{margin:0;font-family:Roboto,Helvetica,Arial,sans-serif;color:var(--text);background:#fff;font-size:14px;line-height:1.43;letter-spacing:0.01071em;}
+.mono{font-family:monospace;}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;border-radius:4px;font-family:inherit;font-weight:500;text-transform:uppercase;letter-spacing:0.02857em;cursor:pointer;background:transparent;}
+.btn.small{font-size:13px;line-height:22px;padding:4px 10px;}
+.btn.medium{font-size:14px;line-height:24.5px;padding:6px 16px;}
+.btn.contained{color:#fff;box-shadow:0 3px 1px -2px rgba(0,0,0,.2),0 2px 2px 0 rgba(0,0,0,.14),0 1px 5px 0 rgba(0,0,0,.12);}
+.btn.outlined.small{padding:3px 9px;border:1px solid;}
+.btn.text.medium{padding:6px 8px;}
+.c-primary.contained{background:var(--primary);} .c-warning.contained{background:var(--warning);} .c-error.contained{background:var(--error);}
+.c-primary.outlined{color:var(--primary);border-color:rgba(46,125,50,.5);} .c-warning.outlined{color:var(--warning);border-color:rgba(237,108,2,.5);} .c-error.outlined{color:var(--error);border-color:rgba(211,47,47,.5);}
+.c-primary.text{color:var(--primary);}
+.btn.forbidden{color:var(--text);box-shadow:none;cursor:not-allowed;filter:grayscale(0.8);transition:filter 150ms;}
+.btn.forbidden:hover{filter:grayscale(0);}
+.stripe-write{background:repeating-linear-gradient(135deg,rgba(255,152,0,.24),rgba(255,152,0,.24) 6px,rgba(255,152,0,.07) 6px,rgba(255,152,0,.07) 12px);}
+.stripe-dangerous{background:repeating-linear-gradient(45deg,rgba(239,83,80,.24),rgba(239,83,80,.24) 6px,rgba(239,83,80,.07) 6px,rgba(239,83,80,.07) 12px);}
+.btn.plain-disabled{color:rgba(0,0,0,.26);background:rgba(0,0,0,.12);box-shadow:none;cursor:default;}
+.icon-btn{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;padding:5px;border-radius:50%;border:0;background:transparent;color:rgba(0,0,0,.54);cursor:pointer;}
+.icon-btn:hover{background:rgba(0,0,0,.04);}
+.icon-btn svg,.btn svg{width:20px;height:20px;fill:currentColor;}
+.chip{display:inline-flex;align-items:center;height:24px;border-radius:16px;font-size:13px;line-height:1.5;white-space:nowrap;}
+.chip span{padding:0 8px;}
+.chip.filled{color:#fff;} .chip.outlined{border:1px solid;}
+.f-success{background:var(--success);} .f-info{background:var(--info);} .f-warning{background:var(--warning);} .f-error{background:var(--error);} .f-default{background:var(--chip);color:var(--text);}
+.o-success{color:var(--success);border-color:rgba(46,125,50,.7);} .o-info{color:var(--info);border-color:rgba(2,136,209,.7);} .o-warning{color:var(--warning);border-color:rgba(237,108,2,.7);} .o-error{color:var(--error);border-color:rgba(211,47,47,.7);} .o-default{color:var(--text);border-color:#bdbdbd;} .o-primary{color:var(--primary);border-color:rgba(46,125,50,.7);}
+.chip.mini{height:18px;font-size:0.65rem;} .chip.mini span{padding:0 6px;}
+.tbl-wrap{border:1px solid var(--divider);border-radius:4px;overflow:hidden;background:var(--paper);}
+table{border-collapse:collapse;width:100%;}
+th,td{padding:6px 16px;font-size:14px;line-height:24px;border-bottom:1px solid var(--rule);text-align:left;vertical-align:middle;}
+th{font-weight:500;color:var(--text);}
+tr:last-child td{border-bottom:0;}
+td.secondary{color:var(--text2);} td.actions{width:40px;padding-left:4px;padding-right:4px;text-align:right;}
+td.empty{text-align:center;color:var(--text2);padding-top:32px;padding-bottom:32px;}
+.desc{font-size:12px;line-height:20px;color:var(--text2);}
+.side{width:240px;flex-shrink:0;display:flex;flex-direction:column;background:#f5f5f5;border-right:1px solid var(--divider);}
+.side .brand{padding:12px 8px 8px 24px;}
+.side .word{display:flex;align-items:center;gap:8px;height:32px;font-size:20px;font-weight:700;letter-spacing:-0.5px;color:var(--primary);}
+.side .word .mark{font-size:1.2rem;font-weight:400;}
+.side .host{font-family:monospace;color:var(--text2);}
+.side nav{flex:1;overflow:auto;padding:8px;}
+.side .sec{display:flex;align-items:center;min-height:36px;padding:6px 8px 6px 16px;font-size:16px;font-weight:500;color:var(--text2);}
+.side .sec.current{color:var(--text);}
+.side .sec svg{width:20px;height:20px;fill:rgba(0,0,0,.54);margin-left:auto;} .side .sec .count + svg{margin-left:4px;}
+.side .page-link{display:block;margin:2px 0 0 12px;padding:4px 8px 4px 16px;border-radius:4px;}
+.side .page-link.current{color:var(--primary);font-weight:500;background:rgba(46,125,50,.08);}
+.side .count{margin-left:auto;min-width:20px;height:20px;padding:0 6px;border-radius:10px;background:var(--error);color:#fff;font-size:12px;line-height:20px;text-align:center;}
+.side .mode{display:flex;align-items:center;gap:8px;min-height:48px;padding:0 16px 0 24px;border-top:1px solid var(--divider);font-family:monospace;color:var(--text2);}
+.side .mode svg{width:20px;height:20px;fill:currentColor;}
+.body{flex:1;display:flex;min-height:0;}
+.main{flex:1;overflow:auto;}
+.header{display:flex;align-items:center;gap:8px;margin-bottom:16px;}
+.header h1{font-size:24px;font-weight:400;line-height:32px;margin:0;flex:1;}
+.intro{color:var(--text2);margin:0 0 16px;}
+.sec-h{font-size:16px;font-weight:600;line-height:28px;margin:24px 0 8px;}
+.dialog{background:#fff;border-radius:4px;box-shadow:0 11px 15px -7px rgba(0,0,0,.2),0 24px 38px 3px rgba(0,0,0,.14),0 9px 46px 8px rgba(0,0,0,.12);width:100%;}
+.dialog.xs{max-width:444px;} .dialog.sm{max-width:600px;}
+.d-title{font-size:20px;font-weight:500;line-height:1.6;letter-spacing:0.0075em;padding:16px 24px;margin:0;}
+.d-content{padding:0 24px 20px;font-size:16px;line-height:1.5;}
+.d-actions{display:flex;justify-content:flex-end;gap:8px;padding:8px;}
+.stack{display:flex;flex-direction:column;gap:16px;}
+
+html,body{height:100%;}
+a{color:inherit;text-decoration:none;}
+.app{display:flex;height:100vh;}
+.main .container{padding:24px;margin:0 auto;}
+.side .brand{display:block;}
+.side .word .sess{margin-left:auto;width:30px;height:30px;padding:5px;color:rgba(0,0,0,.54);}
+.side .word .sess svg{width:20px;height:20px;fill:currentColor;display:block;}
+.side .sec svg.up{transform:rotate(180deg);}
+.side .pages{margin-bottom:8px;}
+.side .mode.write{color:#fff;border-color:var(--warning);background:repeating-linear-gradient(135deg,rgba(255,152,0,.5),rgba(255,152,0,.5) 6px,transparent 6px,transparent 12px) var(--warning);}
+.side .mode svg.end{margin-left:auto;}
+.sec-row{display:flex;align-items:center;gap:8px;margin-bottom:8px;}
+.sec-row .t,.sub{font-size:16px;font-weight:600;line-height:28px;letter-spacing:.00938em;margin:0;}
+.sec-row .t{flex:1;}
+.sub{margin-bottom:8px;}
+.caption{display:block;font-size:12px;line-height:1.66;letter-spacing:.03333em;color:var(--text2);}
+.caption.mb{margin-bottom:8px;}
+.stack4>*+*{margin-top:32px;}
+.paper{border:1px solid var(--divider);border-radius:4px;padding:16px;}
+.paper .last0 tr:last-child td{border-bottom:0;}
+hr{border:0;border-top:1px solid var(--divider);margin:24px 0;}
+.tbl-wrap{overflow-x:auto;}
+.chips{display:flex;flex-wrap:wrap;gap:4px;}
+.icon-btn.c-primary{color:var(--primary);} .icon-btn.c-warning{color:var(--warning);}
+.icon-btn.md{width:40px;height:40px;padding:8px;} .icon-btn.md svg{width:24px;height:24px;}
+.icon-btn.forbidden{color:var(--text);cursor:not-allowed;filter:grayscale(.8);transition:filter 150ms;}
+.icon-btn.forbidden:hover{filter:none;}
+.chip.filled.f-default{color:var(--text);}
+.icon-btn.stripe-dangerous{background:repeating-linear-gradient(45deg,rgba(239,83,80,.24),rgba(239,83,80,.24) 6px,rgba(239,83,80,.07) 6px,rgba(239,83,80,.07) 12px);}
+.btn.outlined.forbidden{border-color:rgba(0,0,0,.12);}
+.row-actions{display:flex;gap:4px;justify-content:flex-end;}
+.att{display:flex;gap:8px;align-items:center;} .att+.att{margin-top:4px;}
+.att .to{font-family:monospace;font-size:.85em;}
+.small{font-size:.85rem;}
+.reason{font-family:monospace;font-size:12px;color:var(--text2);margin-top:2px;line-height:1.43;}
+.muted{color:var(--text2);}
+.b2{font-size:14px;line-height:1.43;}
+/* dialogs */
+.pick{position:absolute;opacity:0;pointer-events:none;}
+.modal{display:none;position:fixed;inset:0;z-index:10;align-items:center;justify-content:center;background:rgba(0,0,0,.5);padding:32px;}
+.modal .dialog{position:relative;}
+.modal label.btn{cursor:pointer;}
+.fields{display:flex;flex-direction:column;gap:16px;padding-top:8px;}
+.f{position:relative;}
+.f>.lab{position:absolute;top:-9px;left:9px;padding:0 5px;background:#fff;font-size:12px;line-height:18px;color:var(--text2);z-index:1;}
+.f>input,.f summary{width:100%;font:inherit;font-size:16px;line-height:23px;letter-spacing:.00938em;color:var(--text);border:1px solid rgba(0,0,0,.23);border-radius:4px;background:transparent;padding:16px 13px;}
+.f.sm>input,.f.sm summary{padding:8px 13px;}
+.f>input:hover,.f summary:hover{border-color:rgba(0,0,0,.87);}
+.f>input:focus,.f details[open] summary{outline:1px solid var(--primary);border-color:var(--primary);}
+.f>input.mono{font-family:monospace;}
+.help{font-size:12px;line-height:1.66;letter-spacing:.03333em;color:var(--text2);margin:3px 14px 0;}
+.f summary{list-style:none;cursor:pointer;display:flex;align-items:center;}
+.f summary::-webkit-details-marker{display:none;}
+.f summary svg{width:24px;height:24px;margin:-1px -6px -1px auto;fill:rgba(0,0,0,.54);}
+.f details[open] summary svg{transform:rotate(180deg);}
+.val{display:none;}
+.menu{position:absolute;left:0;right:0;z-index:5;margin-top:4px;padding:8px 0;background:#fff;border-radius:4px;box-shadow:0 5px 5px -3px rgba(0,0,0,.2),0 8px 10px 1px rgba(0,0,0,.14),0 3px 14px 2px rgba(0,0,0,.12);}
+.menu label{display:flex;align-items:baseline;gap:12px;padding:6px 16px;font-size:16px;line-height:24px;cursor:pointer;}
+.menu label:hover{background:rgba(0,0,0,.04);}
+.menu label:has(input:checked){background:rgba(46,125,50,.08);}
+.menu .z{font-family:monospace;font-size:12px;color:var(--text2);margin-left:auto;}
+.alert{display:none;gap:12px;padding:6px 16px;border-radius:4px;background:rgb(253,237,237);color:rgb(95,33,32);font-size:14px;line-height:1.43;}
+.alert svg{width:22px;height:22px;flex-shrink:0;fill:var(--error);margin:7px 0;} .alert div{padding:8px 0;}
+</style>
+</head>
+<body>
+<div class="app">
+<div class="side">
+<div class="brand"><div class="word"><span class="mark">🌱</span>Seedling<span class="sess"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3m-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3m0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5m8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5"/></svg></span></div><div class="host">host-01</div></div>
+<nav><div class="sec">Apps<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"/></svg></div><div class="sec">Logs<span class="count">3</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"/></svg></div><div class="sec">Network<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"/></svg></div><div class="sec">Storage<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"/></svg></div><div class="sec current">System<svg class="up" viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"/></svg></div><div class="pages"><a class="page-link">Auth</a><a class="page-link current" href="canopy-dns-names.html">Canopy</a><a class="page-link" href="dns-providers.html">DNS providers</a><a class="page-link">Image registries</a><a class="page-link">Infrastructure</a><a class="page-link">Metrics</a><a class="page-link">TLS settings</a><a class="page-link">About</a></div></nav>
+<div class="mode write"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2m6-9h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6h1.9c0-1.71 1.39-3.1 3.1-3.1s3.1 1.39 3.1 3.1v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2m0 12H6V10h12z"/></svg>Write · 9m<svg class="end" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 8-6 6 1.41 1.41L12 10.83l4.59 4.58L18 14z"/></svg></div>
+</div>
+<div class="body"><div class="main"><div class="container" style="max-width:900px">
+
+<div class="header"><h1>Canopy</h1><button class="icon-btn c-primary" title="Refresh" aria-label="Refresh"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4z"/></svg></button><button class="btn small outlined forbidden stripe-dangerous">Import</button><button class="btn small contained forbidden stripe-dangerous">Enrol</button></div>
+<div class="stack4">
+<div><div class="sec-row"><span class="sub" style="margin:0">Registration</span><span class="chip filled f-success"><span>enrolled</span></span></div>
+<div class="paper" style="display:flex;gap:16px;align-items:flex-start"><table class="last0"><tr><td style="width:140px">Server</td><td class=mono>5f0c2d1e-7a34-4b8e-9c61-2f9d0e6b7a18</td></tr><tr><td style="width:140px">Canopy API</td><td class=mono>https://canopy.example.com</td></tr><tr><td style="width:140px">Enrolled</td><td>03/11/2026, 9:20:44 am</td></tr><tr><td style="width:140px">Last contact</td><td>27/12/2026, 10:41:02 am</td></tr></table><div style="display:flex;flex-direction:column;gap:8px"><button class="btn small outlined forbidden stripe-dangerous">Export</button><button class="btn small outlined forbidden stripe-dangerous">Unenrol</button></div></div></div>
+<div><div class="sub">Reporting</div><div class="paper"><table class="last0"><tr><td style="width:140px">Seedling report</td><td><div class="att"><span class="chip filled f-success"><span>ok</span></span><span>27/12/2026, 10:41:02 am</span></div></td></tr><tr><td style="width:140px">Host report</td><td><div class="att"><span class="chip filled f-success"><span>ok</span></span><span>27/12/2026, 10:41:02 am</span></div></td></tr></table></div></div>
+<div><div class="sub">Applications</div><div class="paper"><table class="last0"><tr><td style="width:240px"><span style="text-decoration:underline;color:#0000ee">hello-world</span></td><td class=mono>web-portal</td></tr><tr><td style="width:240px"><span style="text-decoration:underline;color:#0000ee">workloads-tour</span></td><td class=mono>kiosk</td></tr></table></div></div>
+<div><div class="sec-row"><div class="t">DNS names</div><button class="btn small outlined forbidden stripe-dangerous">Turn off</button></div>
+<div class="paper" style="display:flex;align-items:flex-start;gap:16px;margin-bottom:16px"><div style="flex:1"><span class="caption">Addresses</span><div class="mono" style="font-size:16px;line-height:24px">203.0.113.24</div></div><button class="btn small outlined forbidden stripe-dangerous">Edit</button></div>
+<div class="tbl-wrap"><table><thead><tr><th>Hostname</th><th>Declared by</th><th>State</th><th>Accepted addresses</th><th>Last request</th></tr></thead><tbody><tr><td class="mono">kiosk.example.org</td><td><div class="chips"><span class="chip outlined o-default"><span>workloads-tour</span></span></div></td><td><span class="chip filled f-success"><span>published</span></span></td><td class="mono">203.0.113.24</td><td>accepted 4 min ago</td></tr><tr><td class="mono">old.example.com</td><td><div class="chips"><a href="site-ingresses.html"><span class="chip outlined o-default"><span>site: old-portal</span></span></a></div></td><td><span class="chip filled f-default"><span>refused</span></span><div class="reason">no application on this machine declares this DNS name: old.example.com</div></td><td class="muted">none</td><td>refused 12 min ago<div class="caption">next after 11:29:16 am</div><button class="btn small outlined c-warning">Retry</button></td></tr><tr><td class="mono">plain.example.com</td><td><div class="chips"><a href="site-ingresses.html"><span class="chip outlined o-default"><span>site: plain-redirect</span></span></a></div></td><td><span class="chip filled f-success"><span>published</span></span></td><td class="mono">203.0.113.24</td><td>accepted 4 min ago</td></tr><tr><td class="mono">portal.example.com</td><td><div class="chips"><span class="chip outlined o-default"><span>hello-world</span></span></div></td><td><span class="chip filled f-success"><span>published</span></span></td><td class="mono">203.0.113.24</td><td>accepted 4 min ago</td></tr><tr><td class="mono">shop.example.net</td><td><div class="chips"><span class="chip outlined o-default"><span>http-tour</span></span><a href="site-ingresses.html"><span class="chip outlined o-default"><span>site: shop-alias</span></span></a></div></td><td><span class="chip filled f-info"><span>publishing</span></span></td><td class="mono">203.0.113.24</td><td>accepted 4 min ago</td></tr></tbody></table></div></div>
+</div>
+</div></div></div>
+</div>
+
+</body>
+</html>
