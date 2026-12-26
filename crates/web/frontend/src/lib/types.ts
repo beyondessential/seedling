@@ -1375,6 +1375,10 @@ export interface BackupRunning {
   /** Whether the run is waiting its turn while the host carries out another.
    *  A daemon older than this console leaves it out. */
   waiting?: boolean;
+  /** The backup source whose run is being carried out while this one waits,
+   *  `instance` being the app's name for an app backup. A daemon older than
+   *  this console leaves it out. */
+  waiting_for?: { type: string; instance: string | null } | null;
   progress: BackupProgress;
 }
 

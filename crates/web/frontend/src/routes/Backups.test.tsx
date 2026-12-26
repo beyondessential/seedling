@@ -250,6 +250,39 @@ describe("Backups", () => {
   });
 
   // spec: UI#backups
+  it.each([
+    [{ type: "media", instance: "clinic" }, "Waiting for clinic / media"],
+    [{ type: "seedling-config", instance: null }, "Waiting for seedling-config"],
+    [null, "Waiting for another backup"],
+    [undefined, "Waiting for another backup"],
+  ])("names the backup a waiting run waits for (%j)", async (waiting_for, text) => {
+    renderWithSession(<Backups />, {
+      fixtures: {
+        "/backups/status": {
+          types: [
+            idle("seedling-logs", {
+              running: {
+                run_id: RUN,
+                started_at: "2026-11-30T10:00:00Z",
+                trigger: "canopy",
+                waiting: true,
+                waiting_for,
+                progress: { bytes_uploaded: null, bytes_estimated: null },
+              },
+            }),
+          ],
+          apps: [],
+        },
+        "/canopy/status": enrolled,
+      },
+    });
+    expect(await screen.findByText(text)).toBeTruthy();
+    const logs = within(section("seedling-logs"));
+    expect(logs.getByText("Waiting")).toBeTruthy();
+    expect(logs.queryByText("Running")).toBeNull();
+  });
+
+  // spec: UI#backups
   it("says so when a run has measured nothing yet", async () => {
     const status: BackupsStatus = {
       types: [

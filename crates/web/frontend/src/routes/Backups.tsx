@@ -25,6 +25,7 @@ import type {
   BackupLastRun,
   BackupOutcome,
   BackupProgress,
+  BackupRunning,
   BackupsStatus,
   BackupStaging,
   BackupTypeStatus,
@@ -62,6 +63,11 @@ const srOnlySx = {
 
 function panelTitle(target: { type: string; app?: string }): string {
   return target.app === undefined ? target.type : `${target.app} / ${target.type}`;
+}
+
+function describeWaiting(ahead: BackupRunning["waiting_for"]): string {
+  if (!ahead) return "Waiting for another backup";
+  return `Waiting for ${panelTitle({ type: ahead.type, app: ahead.instance ?? undefined })}`;
 }
 
 function formatTime(at: string | null | undefined): string {
@@ -198,13 +204,13 @@ function BackupPanel({
         <Table size="small" sx={tableSx}>
           <TableBody>
             {running && (
-              <Row label="Running">
+              <Row label={waiting ? "Waiting" : "Running"}>
                 <Stack spacing={0.5}>
                   <span>
                     Since {formatTime(running.started_at)}, started by {running.trigger}
                   </span>
                   {waiting ? (
-                    <span>Waiting for another backup</span>
+                    <span>{describeWaiting(running.waiting_for)}</span>
                   ) : (
                     <>
                       <span>{describeProgress(running.progress)}</span>
