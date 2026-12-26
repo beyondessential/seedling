@@ -148,10 +148,12 @@ Whatever nodes each trusted, the nodes of both then come to [trust](trust.md#tru
 Before either admits the other, each MUST tell the other which host nodes it trusts, how many device nodes it trusts, and the [environment](#canopy-nodes) its mesh is of, where it is of one.
 Both MUST refuse where their meshes are of different environments, and the runtime MUST tell the operator so.
 The redeeming host MUST refuse a ticket for a host member while it trusts any other node.
-Where each host already trusts other host nodes, the redeeming host MUST show its operator those of the other side, and MUST go on only once they confirm.
+Where the redeeming host already trusts other host nodes, and the other side trusts host nodes besides itself that the redeeming host does not, the redeeming host MUST show its operator those hosts and MUST go on only once they confirm.
+It MUST NOT ask its operator where there are none.
 
 > [!NOTE]
 > Two meshes that have been joined can be separated only by removing hosts [one at a time](trust.md#removing-a-host-node), so this is what keeps a test mesh from being joined to production by mistake.
+> A host that was away while the [stealth secret](connections.md#rotation) changed comes back by a ticket from its own mesh, where its operator has nothing to decide.
 > Nobody can override the refusal: a server that is in the wrong environment is moved in Canopy.
 
 A host that trusted no other node before it joined MUST remove each host node that the other host has removed, without asking its operator, and MUST show them those removals.

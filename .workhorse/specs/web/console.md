@@ -418,7 +418,7 @@ The console MUST NOT offer an action that the host's [node type](../mesh/overvie
 The console MUST show a ticket, invite link or PIN it has issued, with a control to copy it, only until the operator closes it.
 The console MUST let the operator show an invite link as a QR code in place of its text, with the PIN beside it, for a person to scan from the screen.
 It MUST show each removal [awaiting an operator](../mesh/trust.md#removing-a-host-node) above everything else on the page, with who signed it and what confirming does.
-Before redeeming a ticket [joins two meshes that each have other hosts](../mesh/joining.md#joining-two-hosts), it MUST list the hosts of the other one, with how many devices it has, and ask the operator to confirm.
+Where redeeming a ticket brings in [hosts the operator is asked about](../mesh/joining.md#joining-two-hosts), it MUST list those hosts, with how many devices the other mesh has, and ask the operator to confirm.
 
 Before the console removes a node, it MUST ask the operator to confirm, stating the consequence:
 
