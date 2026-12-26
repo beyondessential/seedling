@@ -212,8 +212,7 @@ async fn a_node_that_never_says_what_it_holds_is_sent_everything() {
     let _one = mesh.node(1);
     let two = mesh.start(mesh.setup_with(2, &[(2, HOST_SIGNER)]));
     let inner = &two.node.inner;
-    let terms = inner.terms(two.id(), first_secret().id(), None);
-    let tls = terms.handshake.client();
+    let tls = inner.handshake(two.id(), None).client();
     let connection = inner
         .transport
         .connect(address(1), first_secret(), None, tls)

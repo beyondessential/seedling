@@ -709,11 +709,9 @@ async fn an_invite_goes_with_the_identity_it_names() {
 /// A connection under a ticket's secret that says whatever a test has it say.
 async fn say(node: &Running, ticket: &Ticket, said: &[u8]) -> (noq::Connection, Vec<u8>) {
     let inner = &node.node.inner;
-    let terms = inner.terms(node.id(), ticket.secret.id(), Some(ticket.node));
-    let secret = ticket.secret.clone();
-    let connecting = inner.call(ticket.addresses[0], secret, Some(ticket.node), &terms);
-    let shaken = inner.shake_hands(connecting.ok().unwrap(), terms).await;
-    let quic = shaken.ok().unwrap().quic;
+    let (address, secret) = (ticket.addresses[0], ticket.secret.clone());
+    let shaken = inner.call(address, secret, node.id(), Some(ticket.node));
+    let quic = shaken.await.ok().unwrap().quic;
     let (mut send, mut receive) = quic.open_bi().await.unwrap();
     send.write_all(said).await.unwrap();
     let _ = send.finish();

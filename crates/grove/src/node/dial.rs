@@ -2,14 +2,13 @@ use std::{
     collections::BTreeSet, future::Future, net::SocketAddr, pin::Pin, sync::Arc, time::Duration,
 };
 
-use noq::Connecting;
 use snafu::Snafu;
 use tokio::{task::JoinSet, time::timeout};
 use tracing::debug;
 
 use super::{
     Event, Inner,
-    connection::{ADMISSIONS_LIMIT, Connection, Failure, Opened, Reception, Terms},
+    connection::{ADMISSIONS_LIMIT, Connection, Failure, Opened, Reception, Shaken},
     lookup::look_up,
 };
 use crate::{
@@ -130,25 +129,27 @@ impl Inner {
         // spec: MWIR#connection-opening
         // spec: MIDN#several-identities
         let local = self.changing.lock().unwrap().primary().node_id();
-        let terms = self.terms(local, secret.id(), node);
-        let connecting = self.call(address, secret, node, &terms)?;
-        self.establish(connecting, terms).await
+        let shaken = self.call(address, secret, local, node).await?;
+        self.establish(shaken).await
     }
 
-    /// Send the first packet of a connection.
-    pub(super) fn call(
+    /// Open a connection as `local`, with `node` where only that one will do.
+    pub(super) async fn call(
         &self,
         address: SocketAddr,
         secret: StealthSecret,
+        local: NodeId,
         node: Option<NodeId>,
-        terms: &Terms,
-    ) -> Result<Connecting, Failure> {
-        self.transport
-            .connect(address, secret, node, terms.handshake.client())
+    ) -> Result<Shaken, Failure> {
+        let (handshake, id) = (self.handshake(local, node), secret.id());
+        let connecting = self
+            .transport
+            .connect(address, secret, node, handshake.client())
             .map_err(|error| {
                 debug!(%address, "could not begin to connect: {error}");
                 Failure::NoAnswer
-            })
+            })?;
+        self.shake_hands(connecting, &handshake, local, id).await
     }
 
     /// Try every place under every secret, and take the first that works.

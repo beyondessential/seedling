@@ -329,13 +329,6 @@ pub(super) enum Failure {
     State { source: StateError },
 }
 
-/// What a connection being opened is under, and who it is with.
-pub(super) struct Terms {
-    pub(super) handshake: Arc<Handshake>,
-    pub(super) local: NodeId,
-    pub(super) secret: SecretId,
-}
-
 /// A connection just opened, closed again unless it is [taken](Self::take).
 ///
 /// Several can be opened at once to reach one node, and only one is wanted.
@@ -368,31 +361,35 @@ pub(super) struct Shaken {
 
 impl Inner {
     /// What to show and ask of the other end of a connection.
-    pub(super) fn terms(&self, local: NodeId, secret: SecretId, node: Option<NodeId>) -> Terms {
+    pub(super) fn handshake(&self, local: NodeId, node: Option<NodeId>) -> Arc<Handshake> {
         let changing = self.changing.lock().unwrap();
-        let credentials = changing
-            .credentials
-            .get(&local)
-            .cloned()
-            .unwrap_or_default();
-        Terms {
-            handshake: Handshake::new(self.accepted.clone(), credentials, node),
-            local,
-            secret,
-        }
+        let credentials = changing.credentials.get(&local).cloned();
+        let credentials = credentials.unwrap_or_default();
+        Handshake::new(self.accepted.clone(), credentials, node)
+    }
+
+    /// Take a connection that another node opens, as `local`.
+    pub(super) async fn accept(&self, arrival: Arrival, local: NodeId) -> Result<Shaken, Failure> {
+        let (handshake, id) = (self.handshake(local, None), arrival.secret().id());
+        let connecting = arrival
+            .accept(handshake.server())
+            .map_err(|source| Failure::Lost { source })?;
+        self.shake_hands(connecting, &handshake, local, id).await
     }
 
     pub(super) async fn shake_hands(
         &self,
         connecting: Connecting,
-        terms: Terms,
+        handshake: &Handshake,
+        local: NodeId,
+        secret: SecretId,
     ) -> Result<Shaken, Failure> {
         let address = canonical(connecting.remote_address());
         // spec: MWIR#connection-opening
         let quic = match timeout(HANDSHAKE_LIMIT, connecting).await {
             Err(_) | Ok(Err(ConnectionError::TimedOut)) => return Err(Failure::NoAnswer),
             Ok(Err(source)) => {
-                return Err(match terms.handshake.refused() {
+                return Err(match handshake.refused() {
                     Some(source) => Failure::Certificate { source },
                     None => Failure::Lost { source },
                 });
@@ -403,7 +400,7 @@ impl Inner {
             quic.close(Closing::Refused.code(), b"");
             Err(failure)
         };
-        let Some(outcome) = terms.handshake.outcome() else {
+        let Some(outcome) = handshake.outcome() else {
             return refuse(Failure::NoAnswer);
         };
 
@@ -421,20 +418,15 @@ impl Inner {
         Ok(Shaken {
             quic,
             shown,
-            local: terms.local,
-            secret: terms.secret,
+            local,
+            secret,
             address,
             is_local: self.is_local(address),
         })
     }
 
-    /// Take a connection from its first packets to where it can be used.
-    pub(super) async fn establish(
-        self: &Arc<Self>,
-        connecting: Connecting,
-        terms: Terms,
-    ) -> Result<Opened, Failure> {
-        let shaken = self.shake_hands(connecting, terms).await?;
+    /// Take a connection from the end of its handshake to where it can be used.
+    pub(super) async fn establish(self: &Arc<Self>, shaken: Shaken) -> Result<Opened, Failure> {
         let peer = shaken.shown.identity.node_id();
         let standing = self.standing(peer);
         if matches!(standing, Standing::Trusted(_)) {
@@ -672,7 +664,6 @@ impl Inner {
     }
 
     async fn answer(self: &Arc<Self>, arrival: Arrival) -> Result<Option<Connection>, Failure> {
-        let secret = arrival.secret().id();
         let (local, invite) = {
             let changing = self.changing.lock().unwrap();
             // spec: MWIR#first-packets
@@ -692,11 +683,8 @@ impl Inner {
             self.answer_ticket(arrival, local, invite).await?;
             return Ok(None);
         }
-        let terms = self.terms(local, secret, None);
-        let connecting = arrival
-            .accept(terms.handshake.server())
-            .map_err(|source| Failure::Lost { source })?;
-        Ok(Some(self.establish(connecting, terms).await?.take()))
+        let shaken = self.accept(arrival, local).await?;
+        Ok(Some(self.establish(shaken).await?.take()))
     }
 
     /// What this node asks of the other end, for how much it is to keep.

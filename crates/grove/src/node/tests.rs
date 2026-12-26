@@ -484,15 +484,10 @@ async fn open_with(
     tls: impl FnOnce(&Arc<Handshake>) -> rustls::ClientConfig,
 ) -> Result<noq::Connection, noq::ConnectionError> {
     let inner = &from.node.inner;
-    let terms = inner.terms(from.id(), first_secret().id(), None);
+    let tls = tls(&inner.handshake(from.id(), None));
     let connection = inner
         .transport
-        .connect(
-            address(to.host),
-            first_secret(),
-            None,
-            tls(&terms.handshake),
-        )
+        .connect(address(to.host), first_secret(), None, tls)
         .unwrap()
         .await?;
     // The acceptor finishes after the opener, and can still break it off.

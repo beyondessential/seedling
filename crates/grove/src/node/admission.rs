@@ -18,7 +18,6 @@ use crate::{
     book::Judging,
     id::{InviteId, NodeId},
     key::IdentityKey,
-    secret::StealthSecret,
     state::{Asker, Change, Contact, Happening, HeldSecret, Invite, ReachedAddress, StateError},
     statement::{Admission, Content, Membership, SecretStatement},
     ticket::Ticket,
@@ -480,20 +479,15 @@ impl Inner {
         for attempt in 0..ATTEMPTS {
             tokio::time::sleep(RECOVERING * attempt).await;
             let (inner, node, local) = (self.clone(), ticket.node, redeeming.local);
-            let open = move |address, secret: StealthSecret| {
+            let open = move |address, secret| {
                 let inner = inner.clone();
                 async move {
                     // spec: MWIR#connection-opening
-                    let terms = inner.terms(local, secret.id(), Some(node));
-                    let connecting = inner.call(address, secret, Some(node), &terms)?;
-                    let shaken = inner.shake_hands(connecting, terms).await?;
+                    let shaken = inner.call(address, secret, local, Some(node)).await?;
                     Ok(Candidate(shaken))
                 }
             };
-            let candidate = match self.race(&secrets, Some(node), &places, open).await {
-                Ok(candidate) => candidate,
-                Err(failure) => return Err(failure.into()),
-            };
+            let candidate = self.race(&secrets, Some(node), &places, open).await?;
             match self.check_counter(&candidate.0).await {
                 Ok(()) => {}
                 Err(Failure::CounterBehind { .. }) => continue,
@@ -621,11 +615,7 @@ impl Inner {
             self.drop_expired();
             return Err(Failure::NoAnswer);
         }
-        let terms = self.terms(local, invite.secret.id(), None);
-        let connecting = arrival
-            .accept(terms.handshake.server())
-            .map_err(|source| Failure::Lost { source })?;
-        let candidate = Candidate(self.shake_hands(connecting, terms).await?);
+        let candidate = Candidate(self.accept(arrival, local).await?);
         self.check_counter(&candidate.0).await?;
         let answered = tokio::select! {
             answered = self.consider(&candidate, invite.id) => answered,
