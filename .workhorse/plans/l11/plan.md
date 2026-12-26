@@ -10,7 +10,7 @@ R10's Steer of 26 December (cc1e0233) had trust and joining rebuilt to its new M
 - **Trust is a pure function of the statements held,** in three steps: hosts, device signers, device members. A host that stops trusting a signer because it was retired or left first signs a statement that takes over what it did.
 - **An operator confirms another host's removal by making the same one themselves,** so review and removal are one pair of methods for both. A dismissal is the only decision that is kept on its own.
 - **Joining adds the other host's statements to what is held.** Nothing restarts, and only leaving needs a new node. Both ends connect afresh under the mesh's own secret afterwards, so two connections can be open for a moment.
-- **Two Questions are out to R10,** and what is built follows the assumption in each: whether a device signer's own word lapses after a year unheard, and whether confirming a join is asked for only where the other side has a host that isn't already trusted.
+- **R10 has answered both Questions,** and what is built holds to the answers. A year's silence stops a device being trusted by coming off the result of the three steps, which belongs to the phones and laptops card. A join asks for confirmation only where the redeeming host has other hosts and the other side has a host it doesn't already trust.
 
 ## Notes from drafting the specs
 
@@ -32,6 +32,10 @@ R10's Steer of 26 December (cc1e0233) had trust and joining rebuilt to its new M
 Félix wants upgrades to replace the mesh process by themselves without dropping connections, with Replace as the forcing override. That is a drain: the new process takes the port and every new connection, and the old one finishes its own up to a time limit. It is a work card of its own on R10, after this one, and a second card researches moving live connections so that none is dropped at all.
 
 This card reserves nothing for it. Connection IDs need no change, since only the issuing node reads its own and a successor can pass on whatever it doesn't recognise. What the drain needs from the old process is to give up the port, and Félix chose to leave that to the drain card, so the one upgrade from this card's mesh process replaces it outright. Until then, the specs here describe Replace as the only way, with its warning that connections can drop.
+
+## The Mesh page beyond the mockups
+
+The console spec asks for more than R10's mockups show, so the page has these besides: "Leave" beside "This host", rows for DNS names, the environment and further identities, and "Undo all" beside "Keep all" when a signer is lost. Relaying, services, device types and when a device's trust ends are left to the cards that build them. Addresses to try a peer at are set only from the command line, since the console spec doesn't list them.
 
 ## From the fresh review of the specs
 
@@ -110,7 +114,7 @@ Grove comes first, since everything else stands on it and its simulated network 
 
 - [x] Run **Update** on the card, for R10's later changes to its specs. Then check that the four links to MCON's learned addresses resolve
 - [x] Read `docs/failure-modes.md`, and get clippy, fmt, the tests, `etc/ci/check-spec-style.sh` and `etc/ci/check-spec-citations.sh` clean before changing code
-- [ ] Draft `.workhorse/test-cases/l11/overview.md` from the scenarios in R10's list that this card can automate: Identity and connections, Joining, Trust and Console, leaving out links, devices' apps, Canopy and relaying
+- [x] Draft `.workhorse/test-cases/l11/overview.md` from the scenarios in R10's list that this card can automate: Identity and connections, Joining, Trust and Console, leaving out links, devices' apps, Canopy and relaying
 
 ### Grove: statements
 
@@ -208,36 +212,36 @@ Grove comes first, since everything else stands on it and its simulated network 
 
 ### Command line
 
-- [ ] New `crates/ctl/src/mesh.rs` with every command in the client spec's Mesh section, `mesh names` and `mesh invite --days` among them
-- [ ] `mesh join` reading a ticket from standard input, and `mesh invite` writing the ticket alone to standard output
-- [ ] `mesh remove` shows the whole review, and changes something only with `--yes`. It takes whether a signer is retired or revoked, and what to keep and undo, with one way to keep everything
-- [ ] `mesh end-former-secrets` reports every node not known to hold the current secret before it asks
-- [ ] `infra status` and `infra logs` know the mesh
+- [x] New `crates/ctl/src/mesh.rs` with every command in the client spec's Mesh section, `mesh names` and `mesh invite --days` among them
+- [x] `mesh join` reading a ticket from standard input, and `mesh invite` writing the ticket alone to standard output
+- [x] `mesh remove` shows the whole review, and changes something only with `--yes`. It takes whether a signer is retired or revoked, and what to keep and undo, with one way to keep everything
+- [x] `mesh end-former-secrets` reports every node not known to hold the current secret before it asks
+- [x] `infra status` and `infra logs` know the mesh
 
 ### Console
 
-- [ ] The route, the navigation entry under Network, and the events that refresh the page, in `App.tsx`, `lib/navigation.ts`, `lib/events.ts` and `lib/types.ts`
-- [ ] New `routes/Mesh.tsx`: the host's own node and identities, host nodes, a node with no connection in use shown with when it was last connected and not as out of reach, dormant nodes with when each was last heard from, the stealth secret row, invites, and requests awaiting an operator above everything else, following R10's mockups. Relaying, services and device parts are left out
-- [ ] The page in a mesh of one, and in place of everything else when the mesh is unreachable or unreadable, with Discard
-- [ ] The dialogs: New invite with its addresses and how many days the ticket lasts, up to 30, the ticket to copy, Join with a ticket with the warning for a host alone, remove with its review, retired or revoked, and choices including Keep all, confirm and dismiss, joining confirmed where both hosts trust others, the hosts removed by joining shown, leave, give up an identity, rotate, end the former secrets with the nodes that would need a new invite, describe, the announced names, and peers' addresses
-- [ ] The review asked for again at each choice, and once more with a word of explanation when it has gone stale
-- [ ] Leaving and giving up say who heard, and never suggest removing
-- [ ] Actions the host's node type doesn't allow aren't shown, and each has its safety mode from UI's table
-- [ ] The mesh on the Infrastructure page, outdated and with Replace, and in the infrastructure logs
-- [ ] Tests beside each, and a check in a browser against the mockups
+- [x] The route, the navigation entry under Network, and the events that refresh the page, in `App.tsx`, `lib/navigation.ts`, `lib/events.ts` and `lib/types.ts`
+- [x] New `routes/Mesh.tsx`: the host's own node and identities, host nodes, a node with no connection in use shown with when it was last connected and not as out of reach, dormant nodes with when each was last heard from, the stealth secret row, invites, and requests awaiting an operator above everything else, following R10's mockups. Relaying, services and device parts are left out
+- [x] The page in a mesh of one, and in place of everything else when the mesh is unreachable or unreadable, with Discard
+- [x] The dialogs: New invite with its addresses and how many days the ticket lasts, up to 30, the ticket to copy, Join with a ticket with the warning for a host alone, remove with its review, retired or revoked, and choices including Keep all, confirm and dismiss, joining confirmed where both hosts trust others, the hosts removed by joining shown, leave, give up an identity, rotate, end the former secrets with the nodes that would need a new invite, describe, the announced names, and peers' addresses
+- [x] The review asked for again at each choice, and once more with a word of explanation when it has gone stale
+- [x] Leaving and giving up say who heard, and never suggest removing
+- [x] Actions the host's node type doesn't allow aren't shown, and each has its safety mode from UI's table
+- [x] The mesh on the Infrastructure page, outdated and with Replace, and in the infrastructure logs
+- [x] Tests beside each, and a check in a browser against the mockups
 
 ### Packaging and CI
 
-- [ ] `etc/ci/build-deb.sh`: install `/usr/bin/seedling-mesh`, a ufw rule for `6374/udp` on every interface, no restart of the unit on upgrade, and stopping, disabling and removing it on removal
-- [ ] `etc/ci/check-deb-firewall.sh`: the new rule, an operator's deny left alone, and removal of only our own rule
-- [ ] The binary in `release.yml`'s two Linux targets, `dast.yml`, `frontend.yml`, `docs/dev-vm.md`, the VM rigs and the licence notices
+- [x] `etc/ci/build-deb.sh`: install `/usr/bin/seedling-mesh`, a ufw rule for `6374/udp` on every interface, no restart of the unit on upgrade, and stopping, disabling and removing it on removal
+- [x] `etc/ci/check-deb-firewall.sh`: the new rule, an operator's deny left alone, and removal of only our own rule
+- [x] The binary in `release.yml`'s two Linux targets, `docs/dev-vm.md` and the VM rigs. The licence listing reads the release matrix, and the stacks in `dast.yml`, `frontend.yml` and the app rig stub the mesh process, so none of them needs a change
 - [ ] Two VMs from the rig: join by ticket over the ufw rule, upgrade the package with a connection open and see that it stays, replace, block the port and see the fault, restore a snapshot, and remove the package
 
 ### Documents and finishing
 
-- [ ] `docs/deploying.md`: the port, that the rule opens it to the network, forwarding it at a central site, and joining two hosts by ticket
-- [ ] `docs/threat-model.md`: the open port, trust and membership, replayed beacons, what an opener following a beacon's answer can be asked for, tickets as secrets, and that lost state isn't taken for a first start
-- [ ] `docs/networking.md` and `docs/skill/debugging-runtime.md`: the mesh process, its unit, its files and its logs
+- [x] `docs/deploying.md`: the port, that the rule opens it to the network, forwarding it at a central site, and joining two hosts by ticket
+- [x] `docs/threat-model.md`: the open port, trust and membership, replayed beacons, what an opener following a beacon's answer can be asked for, tickets as secrets, and that lost state isn't taken for a first start
+- [x] `docs/networking.md` and `docs/skill/debugging-runtime.md`: the mesh process, its unit, its files and its logs
 - [ ] Manual test cases on the card for what needs real hosts: two sites with address translation between them, and restoring or cloning a sealed host with a TPM
-- [ ] Check that MWIR, MPRC, MSHM, MTRU and MJN are each cited in the code, section by section, apart from what other cards build
+- [x] Check that MWIR, MPRC, MSHM, MTRU and MJN are each cited in the code, section by section, apart from what other cards build
 - [ ] The final run of clippy, fmt, every test and both spec checks

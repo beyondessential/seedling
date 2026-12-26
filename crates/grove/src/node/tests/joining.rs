@@ -464,6 +464,9 @@ async fn a_ticket_can_only_be_issued_by_and_for_the_right_nodes() {
     assert!(matches!(issue(&one, lasting(0)), Some(InviteError::Lasts)));
     assert!(matches!(issue(&one, lasting(31)), Some(InviteError::Lasts)));
     assert!(issue(&one, lasting(30)).is_none());
+    let held = one.node.invites();
+    let lasts = held[0].expires_at.duration_since(held[0].issued_at);
+    assert_eq!(lasts.unwrap(), DAY * 30);
 
     one.node.announce(Announces::default()).unwrap();
     assert!(matches!(
@@ -480,15 +483,6 @@ async fn a_ticket_can_only_be_issued_by_and_for_the_right_nodes() {
     assert!(matches!(own, Err(JoinError::Own)), "{own:?}");
 }
 
-struct Names(HashMap<String, Vec<SocketAddr>>);
-
-impl Resolver for Names {
-    fn look_up(&self, name: &crate::address::NamedPort) -> Looking {
-        let found = self.0.get(name.name.as_str()).cloned().unwrap_or_default();
-        Box::pin(async move { found })
-    }
-}
-
 // spec: MCON#finding-peers
 // spec: MWIR#tickets
 #[tokio::test(start_paused = true)]
@@ -497,23 +491,18 @@ async fn a_ticket_can_be_redeemed_by_a_name_alone() {
     let issuer = alone(&network, 1);
     let mut ticket = issuer.ticket();
     ticket.addresses.clear();
-    let Ok(Place::Name(name)) = "central.example.org".parse() else {
-        unreachable!()
-    };
-    ticket.names.push(name);
+    ticket.names.push(name("central.example.org"));
 
     let state = Arc::new(MemoryState::default());
     begin(&*state, id(2)).unwrap();
     let loopback = "127.0.0.1:6374".parse().unwrap();
-    let found = vec![loopback, address(77), address(1)];
+    let names = Names::default();
+    names.point("central.example.org", [loopback, address(77), address(1)]);
     let config = Config {
         identities: vec![identity(2)],
         announces: Announces::default(),
         state,
-        resolver: Arc::new(Names(HashMap::from([(
-            "central.example.org".into(),
-            found,
-        )]))),
+        resolver: Arc::new(names),
         networks: vec![],
         finds_hosts: false,
     };

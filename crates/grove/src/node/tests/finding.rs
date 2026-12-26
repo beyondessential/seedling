@@ -131,6 +131,44 @@ async fn a_host_that_is_away_for_hours_is_found_when_it_comes_back() {
     assert_eq!(one.reaches(2), 1);
 }
 
+// spec: MCON#finding-peers
+#[tokio::test(start_paused = true)]
+async fn a_server_whose_address_changes_is_found_by_its_name() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let names = Arc::new(Names::default());
+    let one = mesh.start(Setup {
+        resolver: names.clone(),
+        ..knows(mesh.finder(1), [reached(2, address(2), false)])
+    });
+    // The others look for it, and it for nobody.
+    let central = |host, state| Setup {
+        host,
+        state,
+        names: vec![name("central.example.org")],
+        ..mesh.setup(2)
+    };
+    let two = mesh.start(central(2, mesh.setup(2).state));
+    minutes(1).await;
+    assert_eq!(one.reaches(2), 1);
+
+    // A name that finds nothing keeps nobody from the address.
+    let state = two.state.clone();
+    drop(two);
+    minutes(10).await;
+    let two = mesh.start(central(2, state));
+    minutes(6).await;
+    assert_eq!(one.reaches(2), 1);
+
+    let state = two.state.clone();
+    drop(two);
+    let _two = mesh.start(central(77, state));
+    minutes(10).await;
+    assert_eq!(one.reaches(2), 0);
+    names.point("central.example.org", [address(77)]);
+    minutes(6).await;
+    assert_eq!(one.reaches(2), 1);
+}
+
 // spec: MTRU#dormant-node
 #[tokio::test(start_paused = true)]
 async fn a_dormant_host_is_still_tried_every_hour() {

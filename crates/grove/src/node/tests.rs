@@ -2,6 +2,7 @@ use rustls::crypto::aws_lc_rs::kx_group;
 
 use super::*;
 use crate::{
+    address::Place,
     cbor,
     handshake::Handshake,
     key::Algorithm,
@@ -91,6 +92,33 @@ struct Setup {
     state: Arc<MemoryState>,
     networks: Vec<LocalAddress>,
     finds_hosts: bool,
+    names: Vec<NamedPort>,
+    resolver: Arc<dyn Resolver>,
+}
+
+/// A stand-in for DNS, which finds only what it is given.
+#[derive(Default)]
+struct Names(Mutex<HashMap<String, Vec<SocketAddr>>>);
+
+impl Names {
+    fn point(&self, name: &str, at: impl Into<Vec<SocketAddr>>) {
+        self.0.lock().unwrap().insert(name.into(), at.into());
+    }
+}
+
+impl Resolver for Names {
+    fn look_up(&self, name: &NamedPort) -> Looking {
+        let names = self.0.lock().unwrap();
+        let found = names.get(name.name.as_str()).cloned().unwrap_or_default();
+        Box::pin(async move { found })
+    }
+}
+
+fn name(text: &str) -> NamedPort {
+    match text.parse() {
+        Ok(Place::Name(name)) => name,
+        other => panic!("{text} is no name: {other:?}"),
+    }
 }
 
 struct Running {
@@ -175,6 +203,8 @@ impl Mesh {
             state: Arc::new(MemoryState::new(admitted(&[seed], nodes))),
             networks: vec![],
             finds_hosts: false,
+            names: vec![],
+            resolver: Arc::new(SystemResolver),
         }
     }
 
@@ -190,10 +220,11 @@ impl Mesh {
                 identities: setup.seeds.into_iter().map(identity).collect(),
                 announces: Announces {
                     addresses: vec![address(setup.host)],
+                    names: setup.names,
                     ..Announces::default()
                 },
                 state: setup.state.clone(),
-                resolver: Arc::new(SystemResolver),
+                resolver: setup.resolver,
                 networks: setup.networks,
                 finds_hosts: setup.finds_hosts,
             },
