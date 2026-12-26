@@ -1242,7 +1242,12 @@ fn a_running_cluster_awaits_a_restart_while_its_shared_memory_limit_is_another()
             .shared_memory
             .get()
     };
-    let unknown = (Value::Null, json!(false));
+    // What the settings and the extensions say is read and reported whether
+    // or not the limit can be, so an unread limit leaves them standing.
+    let unread = (
+        json!({ "settings": [], "extensions": [], "shared_memory": Value::Null }),
+        json!(true),
+    );
     let nothing = (Value::Null, json!(true));
     let shared_memory = (
         json!({ "settings": [], "extensions": [], "shared_memory": true }),
@@ -1250,7 +1255,7 @@ fn a_running_cluster_awaits_a_restart_while_its_shared_memory_limit_is_another()
     );
 
     // It answers, yet no container is found to be running it.
-    assert_eq!(waits(), unknown);
+    assert_eq!(waits(), unread);
 
     // Started before it had a limit of its own.
     let instance = deployment_instance(&oi);
@@ -1272,7 +1277,17 @@ fn a_running_cluster_awaits_a_restart_while_its_shared_memory_limit_is_another()
 
     // A size that cannot be read is not a size that matches.
     containers.set_shm_size(&instance.display_name, None);
-    assert_eq!(waits(), unknown);
+    assert_eq!(waits(), unread);
+
+    // Nor is a cluster two containers run, as one draining beside its
+    // replacement leaves it.
+    containers.set_shm_size(&instance.display_name, Some(limit()));
+    let draining = ResourceInstance {
+        display_name: format!("{}-replaced", instance.display_name),
+        ..instance.clone()
+    };
+    running(&containers, &draining, None);
+    assert_eq!(waits(), unread);
 }
 
 // spec: PGM#overriding-settings

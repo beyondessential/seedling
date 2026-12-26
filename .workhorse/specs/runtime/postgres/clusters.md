@@ -228,6 +228,7 @@ The runtime MUST run every cluster with `ALTER SYSTEM` turned off, so that the r
 When a cluster's part or settings change, the runtime MUST apply them to the running cluster without restarting it.
 A setting PostgreSQL applies only on a restart takes effect when the cluster next restarts, and until then the runtime MUST report the cluster as awaiting a restart, naming the setting.
 A change to a cluster's [shared memory limit](#shared-memory) MUST take effect no later than when an operator next restarts the cluster, and until it does the runtime MUST report the cluster as awaiting a restart, naming its shared memory.
+Where the runtime cannot tell whether the limit the cluster runs with is the one its part gives it, it MUST report that, and MUST NOT report the limit as waiting or as not waiting; what the settings and the extensions await MUST be reported all the same.
 An operator MAY restart a cluster.
 
 > [!NOTE]

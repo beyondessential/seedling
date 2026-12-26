@@ -39,7 +39,7 @@ Every event a method below emits carries the request's [actor](wire.md#actor-att
 | `priority` | string | the cluster's app priority |
 | `overrides` | object | the operator's setting overrides, keyed by setting name |
 | `connections` | object | the cluster's [connections](../runtime/postgres/clusters.md#computed-settings): `capacity`, how many it can sustain, `count`, its connection count, and `minimum`, the sum of the connection minimums of the Postgres databases mapped to it |
-| `awaiting_restart` | object or null | what waits for the cluster to [restart](../runtime/postgres/clusters.md#applying-settings), with the members `settings` and `extensions`, each an array of names, and `shared_memory`, a boolean, `true` where a change to its shared memory limit does; `null` where nothing waits |
+| `awaiting_restart` | object or null | what waits for the cluster to [restart](../runtime/postgres/clusters.md#applying-settings), with the members `settings` and `extensions`, each an array of names, and `shared_memory`, `true` where a change to its shared memory limit does and `null` where the server cannot tell; `null` where nothing waits |
 | `awaiting_restart_known` | boolean | `false` where the runtime cannot tell what waits for a restart, in which case `awaiting_restart` is `null` |
 | `extensions` | array of string | the extension images the cluster runs, by extension name |
 | `databases` | integer | how many apps' Postgres databases are mapped to the cluster |

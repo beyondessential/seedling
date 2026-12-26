@@ -97,13 +97,14 @@ export type AwaitingRestart =
 export function awaitingRestart(cluster: PostgresCluster): AwaitingRestart {
   if (!cluster.awaiting_restart_known) return { known: false };
   const what = cluster.awaiting_restart;
-  if (
-    what === null ||
-    (what.settings.length === 0 && what.extensions.length === 0 && !what.shared_memory)
-  ) {
-    return { known: true, waiting: false };
+  if (what === null) return { known: true, waiting: false };
+  if (what.settings.length > 0 || what.extensions.length > 0 || what.shared_memory === true) {
+    return { known: true, waiting: true, what };
   }
-  return { known: true, waiting: true, what };
+  // Nothing is known to wait, and an unread shared memory limit is not a
+  // limit that matches, so it is not nothing waiting either.
+  if (what.shared_memory === null) return { known: false };
+  return { known: true, waiting: false };
 }
 
 /** The listing's `behind`, kept apart from the case where it cannot be told. */

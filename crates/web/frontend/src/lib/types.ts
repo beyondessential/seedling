@@ -1525,11 +1525,11 @@ export type PostgresClusterState = "starting" | "running" | "stopped" | "failed"
 export type PostgresPriority = "high" | "normal" | "low";
 
 /** What waits for a cluster's restart: setting names, extension names, and
- *  whether its shared memory limit does. */
+ *  whether its shared memory limit does, null where the server cannot tell. */
 export interface PostgresAwaitingRestart {
   settings: string[];
   extensions: string[];
-  shared_memory: boolean;
+  shared_memory: boolean | null;
 }
 
 /** A cluster's connections. Null where the runtime has no tuning for it. */

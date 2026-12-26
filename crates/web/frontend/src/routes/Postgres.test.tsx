@@ -169,6 +169,21 @@ describe("Postgres view", () => {
   });
 
   // spec: UI#postgres
+  it("shows a cluster whose shared memory limit could not be read as unknown", async () => {
+    const unread = cluster({
+      name: "unread",
+      awaiting_restart: { settings: [], extensions: [], shared_memory: null },
+    });
+    renderWithSession(<Postgres />, {
+      fixtures: fixtures({ "/postgres/clusters/list": [unread] }),
+    });
+    await screen.findByText("unread", { selector: "td" });
+    const r = row("unread");
+    expect(r.getByText("restart: unknown")).toBeTruthy();
+    expect(r.queryByText("awaiting restart")).toBeNull();
+  });
+
+  // spec: UI#postgres
   it("shows a cluster the runtime cannot judge as unknown, not as up to date", async () => {
     const unsure = cluster({
       name: "odd",

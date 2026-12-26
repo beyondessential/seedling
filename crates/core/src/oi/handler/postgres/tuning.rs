@@ -139,6 +139,10 @@ pub(crate) fn check_new(state: &OiState, record: &ClusterRecord) -> Result<(), O
 /// What waits for the cluster to restart, as the listing gives it, and
 /// whether that is known. `tuned` is the cluster's tuning, `None` where it
 /// cannot be worked out.
+///
+/// The shared memory limit carries its own unknown, since it cannot be read
+/// while two containers run the cluster or its tuning is unreadable, and what
+/// the settings and the extensions say is known all the same.
 // spec: PGM#listing-clusters
 pub(crate) fn awaiting_restart(
     state: &OiState,
@@ -151,26 +155,35 @@ pub(crate) fn awaiting_restart(
             let socket = state.driver.volume_store.postgres_socket_dir(name);
             let settings = block_on(probe::pending_restart(&socket));
             let extensions = block_on(missing_extensions(state, name, &socket));
-            let shared_memory = shared_memory_waits(state, name, tuned);
-            match (settings, extensions, shared_memory) {
-                (Ok(settings), Ok(extensions), Ok(false))
-                    if settings.is_empty() && extensions.is_empty() =>
-                {
-                    (Value::Null, true)
-                }
-                (Ok(settings), Ok(extensions), Ok(shared_memory)) => (
-                    json!({
-                        "settings": settings,
-                        "extensions": extensions,
-                        "shared_memory": shared_memory,
-                    }),
-                    true,
-                ),
-                (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+            let (settings, extensions) = match (settings, extensions) {
+                (Ok(settings), Ok(extensions)) => (settings, extensions),
+                (Err(e), _) | (_, Err(e)) => {
                     tracing::debug!(cluster = %name, "reading what waits for a restart: {e}");
-                    (Value::Null, false)
+                    return (Value::Null, false);
                 }
+            };
+            // Read last, and only here: nothing of it is told where what
+            // waits is not known at all.
+            let shared_memory = match shared_memory_waits(state, name, tuned) {
+                Ok(waits) => Value::Bool(waits),
+                Err(e) => {
+                    tracing::debug!(cluster = %name, "reading whether its shared memory limit waits for a restart: {e}");
+                    Value::Null
+                }
+            };
+            // An unread limit is not a limit that matches, so it does not
+            // join the settings and the extensions in saying nothing waits.
+            if settings.is_empty() && extensions.is_empty() && shared_memory == Value::Bool(false) {
+                return (Value::Null, true);
             }
+            (
+                json!({
+                    "settings": settings,
+                    "extensions": extensions,
+                    "shared_memory": shared_memory,
+                }),
+                true,
+            )
         }
         ClusterState::Unknown => (Value::Null, false),
         // A cluster that is not running reads its settings when it starts.

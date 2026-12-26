@@ -82,6 +82,16 @@ describe("awaitingRestart", () => {
       what,
     });
   });
+  it("keeps an unread shared memory limit apart from nothing waiting", () => {
+    const what = { settings: [], extensions: [], shared_memory: null };
+    expect(awaitingRestart(cluster({ awaiting_restart: what }))).toEqual({ known: false });
+    const alongside = { settings: ["work_mem"], extensions: [], shared_memory: null };
+    expect(awaitingRestart(cluster({ awaiting_restart: alongside }))).toEqual({
+      known: true,
+      waiting: true,
+      what: alongside,
+    });
+  });
   it("treats empty lists as nothing waiting", () => {
     const what = { settings: [], extensions: [], shared_memory: false };
     expect(awaitingRestart(cluster({ awaiting_restart: what }))).toEqual({
