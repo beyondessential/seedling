@@ -101,7 +101,6 @@ pub async fn forward_port(
     client: &OiClient,
     app: AppName,
     service: String,
-    port: u16,
     proto: String,
     local_port: Option<u16>,
 ) {
@@ -118,7 +117,6 @@ pub async fn forward_port(
             "params": {
                 "app": app,
                 "service": service,
-                "port": port,
                 "proto": proto,
             },
         }))
@@ -159,7 +157,7 @@ pub async fn forward_port(
                 std::process::exit(1);
             });
         let bound = listener.local_addr().unwrap();
-        tracing::info!("Forwarding tcp://{app}/{service}:{port} -> {bound}");
+        tracing::info!("Forwarding tcp://{app}/{service} -> {bound}");
         tracing::info!(%forward_id, "forward started");
 
         let stats = ForwardStats::new();
@@ -240,7 +238,7 @@ pub async fn forward_port(
                 std::process::exit(1);
             });
         let bound = socket.local_addr().unwrap();
-        tracing::info!("Forwarding udp://{app}/{service}:{port} -> {bound}");
+        tracing::info!("Forwarding udp://{app}/{service} -> {bound}");
         tracing::info!(%forward_id, forward_key, "forward started");
 
         let stats = ForwardStats::new();

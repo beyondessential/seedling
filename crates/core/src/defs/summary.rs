@@ -46,6 +46,7 @@ pub enum ResourceSummary {
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct ServiceSummary {
+    pub port: u16,
     pub http: bool,
     pub exported: bool,
     pub export_description: Option<String>,
@@ -262,9 +263,9 @@ pub struct PodSummary {
     pub postgres_mounts: Vec<String>,
     /// HTTP bindings, encoded as `pod-port -> service-name route`.
     pub http_bindings: Vec<String>,
-    /// TCP bindings, encoded as `pod-port -> service-name:port`.
+    /// TCP bindings, encoded as `pod-port -> service-name`.
     pub tcp_bindings: Vec<String>,
-    /// UDP bindings, encoded as `pod-port -> service-name:port`.
+    /// UDP bindings, encoded as `pod-port -> service-name`.
     pub udp_bindings: Vec<String>,
 }
 
@@ -293,6 +294,7 @@ pub struct ExternalVolumeSummary {
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct ExternalServiceSummary {
+    pub port: u16,
     pub description: Option<String>,
 }
 
@@ -350,6 +352,7 @@ impl Service {
         let def = self.def.lock();
         let service_level = def.proxy_settings();
         ServiceSummary {
+            port: self.port.get(),
             http: def.http.is_some(),
             exported: def.exported.is_some(),
             export_description: def
@@ -610,12 +613,7 @@ impl HttpBinding {
 
 impl TcpUdpBinding {
     pub fn summary(&self) -> String {
-        format!(
-            "{} -> {}:{}",
-            self.pod_port.get(),
-            self.service.name.as_str(),
-            self.service.port.get(),
-        )
+        format!("{} -> {}", self.pod_port.get(), self.service.name.as_str(),)
     }
 }
 
@@ -719,6 +717,7 @@ impl ExternalVolume {
 impl ExternalService {
     pub fn summary(&self) -> ExternalServiceSummary {
         ExternalServiceSummary {
+            port: self.port.get(),
             description: self.def.lock().description.clone(),
         }
     }

@@ -10,8 +10,9 @@ pub use registry::{
 use crate::oi::state::OiState;
 
 // spec: FWD#forward-lifetime
-/// End every forward of `app` whose service, or port for its proto, the app's
-/// definition no longer declares, and leave the others running.
+/// End every forward of `app` whose service the app's definition no longer
+/// declares, or declares at another port or without the forward's protocol, and
+/// leave the others running.
 ///
 /// Called wherever a definition takes effect for an app: an update, and a
 /// parameter change, which re-evaluates it.
@@ -19,14 +20,14 @@ pub(crate) fn end_undeclared_forwards(state: &OiState, app: &str) {
     // Collected before the forwards lock is taken: that lock is on the
     // per-datagram path, and the walk takes a lock per pod that a
     // concurrent script evaluation may hold.
-    let declared = state
+    let carried = state
         .registry
         .read()
         .get(app)
-        .map(|e| target::declared_ports(&e.app.def.load()));
+        .map(|e| target::carried_ports(&e.app.def.load()));
     let stale = state.forwards.lock().remove_stale_for_app(app, |fwd| {
-        declared.as_ref().is_none_or(|declared| {
-            !declared.contains(&(fwd.service.clone(), fwd.port, fwd.proto.clone()))
+        carried.as_ref().is_none_or(|carried| {
+            !carried.contains(&(fwd.service.clone(), fwd.port, fwd.proto.clone()))
         })
     });
     for entry in stale {

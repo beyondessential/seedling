@@ -48,6 +48,7 @@ const resolverStatus: SiteServiceResolverStatus = {
 const exportedSvc: ExportedService = {
   app: "shop",
   service_name: "web",
+  port: 8080,
   http: true,
   description: "storefront",
 };
@@ -55,12 +56,13 @@ const exportedSvc: ExportedService = {
 const appSvc: AppService = {
   app: "shop",
   service_name: "web",
+  port: 8080,
   http: true,
   exported: true,
 };
 
-const declaredMapped: DeclaredExternalService = { app: "shop", name: "database" };
-const declaredUnmapped: DeclaredExternalService = { app: "blog", name: "cache" };
+const declaredMapped: DeclaredExternalService = { app: "shop", name: "database", port: 5432 };
+const declaredUnmapped: DeclaredExternalService = { app: "blog", name: "cache", port: 6379 };
 
 const mapping: ExternalServiceMapping = {
   app: "shop",
@@ -137,10 +139,13 @@ describe("Services", () => {
     expect(links.length).toBeGreaterThanOrEqual(1);
     expect(links[0].getAttribute("href")).toBe("/apps/shop");
     expect(screen.getByText("storefront")).toBeTruthy();
+    expect(screen.getByRole("cell", { name: "8080" })).toBeTruthy();
 
     // External slots: mapped shows the target, unmapped shows the warning.
     expect(screen.getByText("_site/db")).toBeTruthy();
     expect(screen.getByText("unmapped")).toBeTruthy();
+    const slot = screen.getByRole("row", { name: /blog/ });
+    expect(within(slot).getByRole("cell", { name: "6379" })).toBeTruthy();
   });
 
   it("names the failing family on a host resolving on one family only", async () => {

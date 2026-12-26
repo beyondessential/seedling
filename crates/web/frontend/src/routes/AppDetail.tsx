@@ -489,6 +489,7 @@ function ResourceDefDetail({ def }: { def: ResourceDef }) {
     return (
       <Box sx={{ mt: 0.5 }}>
         <Box sx={{ display: "flex", gap: 0.5, flexWrap: "wrap" }}>
+          <Chip label={`port: ${def.port}`} size="small" variant="outlined" />
           {def.http && <Chip label="http" size="small" variant="outlined" />}
           <Chip
             label={`lb: ${def.balance.policy}`}

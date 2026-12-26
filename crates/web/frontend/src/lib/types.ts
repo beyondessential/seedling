@@ -192,13 +192,13 @@ export interface HeadersSummary {
 }
 
 export type ResourceDef =
-  | { kind: "service"; http: boolean; description?: string | null; balance: BalanceSummary; routes: RouteSummary[] | null }
+  | { kind: "service"; port: number; http: boolean; description?: string | null; balance: BalanceSummary; routes: RouteSummary[] | null }
   | { kind: "ingress"; service: string; hostname: string; port: number; tls: boolean; dtls: boolean; http_terminate: "http1" | null; redirect: { port: number; code: number } | null; description?: string | null }
   | { kind: "deployment"; container: ContainerSummary; pod: PodSummary; scale: { low: number; high: number }; on_update: string; on_terminate: string; description?: string | null }
   | { kind: "job"; container: ContainerSummary; pod: PodSummary; deadline: number | null; description?: string | null }
   | { kind: "volume"; readonly: boolean; tmpfs: boolean; owner: { uid: number; gid: number }; writes: Record<string, string>; exported: boolean; export_description: string | null; description?: string | null }
   | { kind: "external_volume"; description?: string | null }
-  | { kind: "external_service"; description?: string | null };
+  | { kind: "external_service"; port: number; description?: string | null };
 
 export interface StoppedResource {
   kind: string;
@@ -799,6 +799,7 @@ export interface SiteIngressDiscoveryStatus {
 export interface ExportedService {
   app: string;
   service_name: string;
+  port: number;
   http: boolean;
   description?: string;
 }
@@ -806,6 +807,7 @@ export interface ExportedService {
 export interface AppService {
   app: string;
   service_name: string;
+  port: number;
   http: boolean;
   exported: boolean;
   description?: string;
@@ -814,6 +816,7 @@ export interface AppService {
 export interface DeclaredExternalService {
   app: string;
   name: string;
+  port: number;
   description?: string;
 }
 

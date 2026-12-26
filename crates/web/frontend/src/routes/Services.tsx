@@ -845,6 +845,7 @@ export default function Services() {
                     <TableRow>
                       <TableCell>App</TableCell>
                       <TableCell>Service</TableCell>
+                      <TableCell width={70}>Port</TableCell>
                       <TableCell width={70}>HTTP</TableCell>
                       <TableCell>Description</TableCell>
                     </TableRow>
@@ -857,6 +858,9 @@ export default function Services() {
                         </TableCell>
                         <TableCell sx={{ fontFamily: "monospace" }}>
                           {s.service_name}
+                        </TableCell>
+                        <TableCell sx={{ fontFamily: "monospace" }}>
+                          {s.port}
                         </TableCell>
                         <TableCell>
                           {s.http && (
@@ -909,6 +913,7 @@ export default function Services() {
                     <TableRow>
                       <TableCell>App</TableCell>
                       <TableCell>Slot</TableCell>
+                      <TableCell width={70}>Port</TableCell>
                       <TableCell>Target</TableCell>
                       <TableCell width={80} />
                     </TableRow>
@@ -925,6 +930,9 @@ export default function Services() {
                           </TableCell>
                           <TableCell sx={{ fontFamily: "monospace" }}>
                             {d.name}
+                          </TableCell>
+                          <TableCell sx={{ fontFamily: "monospace" }}>
+                            {d.port}
                           </TableCell>
                           <TableCell sx={{ fontFamily: "monospace" }}>
                             {mapping ? (

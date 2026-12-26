@@ -71,6 +71,7 @@ const staleDiscovery: SiteIngressDiscoveryStatus = {
 const appSvc: AppService = {
   app: "shop",
   service_name: "web",
+  port: 80,
   http: true,
   exported: true,
 };
