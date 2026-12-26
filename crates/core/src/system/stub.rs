@@ -1001,10 +1001,10 @@ impl ProcessManager for StubProcessManager {
 
     fn stop_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
         async move {
-            if let Some(u) = self.state.lock().units.get_mut(name) {
-                self.remove_container_of(u);
-                u.state = ActiveState::Inactive;
-                u.sub = "dead".to_owned();
+            // systemd unloads a unit once it has stopped, so it is neither
+            // listed nor has a state from then on.
+            if let Some(u) = self.state.lock().units.remove(name) {
+                self.remove_container_of(&u);
             }
             Ok(())
         }
@@ -1013,14 +1013,14 @@ impl ProcessManager for StubProcessManager {
 
     fn reset_failed_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
         async move {
-            if let Some(u) = self.state.lock().units.get_mut(name)
-                && u.state == ActiveState::Failed
+            // A failed unit stays loaded until its failure is cleared, which
+            // leaves it inactive and so unloads it.
+            let mut s = self.state.lock();
+            if s.units
+                .get(name)
+                .is_some_and(|u| u.state == ActiveState::Failed)
             {
-                u.state = ActiveState::Inactive;
-                u.sub = "dead".to_owned();
-                // `systemctl reset-failed` zeroes NRestarts along with the
-                // failed state.
-                u.restarts = 0;
+                s.units.remove(name);
             }
             Ok(())
         }
