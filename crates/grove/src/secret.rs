@@ -7,6 +7,8 @@ use noq::ConnectionId;
 use rand::Rng;
 use zeroize::ZeroizeOnDrop;
 
+pub use crate::id::SecretId;
+
 use crate::id::NodeId;
 
 /// The key every node of a mesh shares, without which a node gives no sign of
@@ -36,7 +38,7 @@ impl StealthSecret {
 
     // spec: MWIR#keys-derived-from-a-stealth-secret
     pub fn id(&self) -> SecretId {
-        SecretId(self.derive(&[b"grove secret id"]))
+        SecretId::from_bytes(self.derive(&[b"grove secret id"]))
     }
 
     /// The connection ID to protect initial packets with, in place of the one
@@ -93,30 +95,6 @@ impl StealthSecret {
 impl fmt::Debug for StealthSecret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("StealthSecret(..)")
-    }
-}
-
-/// Names a stealth secret without disclosing it.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SecretId([u8; SecretId::LEN]);
-
-impl fmt::Debug for SecretId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SecretId(")?;
-        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))?;
-        f.write_str(")")
-    }
-}
-
-impl SecretId {
-    pub const LEN: usize = 16;
-
-    pub const fn from_bytes(bytes: [u8; Self::LEN]) -> Self {
-        Self(bytes)
-    }
-
-    pub const fn as_bytes(&self) -> &[u8; Self::LEN] {
-        &self.0
     }
 }
 
