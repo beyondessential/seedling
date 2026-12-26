@@ -33,7 +33,7 @@ pub struct ServiceUpstream {
 impl ServiceUpstream {
     /// The routes as the proxy is given them.
     // spec: PRX#route-emission
-    fn proxy_routes(&self) -> Vec<ProxyRoute> {
+    pub(crate) fn proxy_routes(&self) -> Vec<ProxyRoute> {
         // spec: PRX#redirect-routes
         let redirects = self.redirects.iter().map(|redirect| ProxyRoute {
             prefix: redirect.prefix.clone(),
@@ -212,6 +212,7 @@ pub fn build_proxy_config(
         virtual_hosts: vhosts.into_values().collect(),
         l4_routes: vec![],
         dtls_routes: vec![],
+        service_listeners: vec![],
         warm_cert_hostnames: BTreeSet::new(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),

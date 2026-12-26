@@ -7,7 +7,8 @@ use crate::{
         ingress::IngressDef,
         resource::{Resource, ResourceKind},
         service::{
-            ProxySettings, REDIRECT_OWNED_HEADER, RateLimitScope, RouteDecl, RouteKind, resolve,
+            ProxySettings, REDIRECT_OWNED_HEADER, RateLimitScope, RouteDecl, RouteKind, Service,
+            resolve,
         },
     },
     runtime::{
@@ -16,11 +17,12 @@ use crate::{
     },
     system::{
         translate::proxy::{HttpForwardRoute, HttpRedirectRoute, ServiceUpstream},
-        types::{DtlsRoute, L4Proto, L4Route, RouteProxy, RouteZone},
+        types::{DtlsRoute, HttpServiceRef, L4Proto, L4Route, RouteProxy, RouteZone},
     },
 };
 
 use super::{
+    listeners::WantedListener,
     services::{AppService, AppServices, PoolKey},
     site_proxy::AppServe,
 };
@@ -69,12 +71,6 @@ pub(super) fn collect(
         };
 
         let def = ingress.def.lock().clone();
-        let svc_name = ingress.service.name.as_str();
-
-        let svc_instance =
-            registry.get_or_create_singleton(app_name, ResourceKind::Service, Some(svc_name))?;
-        let service_ip = registry.service_address(node_prefix, &svc_instance)?;
-
         // The ingress's resource name is "<hostname>:<port>" (multiple
         // ingresses can hang off one service). The instance must be keyed
         // by the same name the AppDef uses, otherwise the status rollup
@@ -108,7 +104,15 @@ pub(super) fn collect(
             // spec: ING#declaration
             // Delivered to the service at its one port, whatever the
             // ingress's own number is.
-            let upstream_url = format!("[{service_ip}]:{}", ingress.service.port.get());
+            let service_address = || -> Result<String, RegistryError> {
+                let instance = registry.get_or_create_singleton(
+                    app_name,
+                    ResourceKind::Service,
+                    Some(ingress.service.name.as_str()),
+                )?;
+                let address = registry.service_address(node_prefix, &instance)?;
+                Ok(format!("[{address}]:{}", ingress.service.port.get()))
+            };
 
             // spec: ING#termination
             // A DTLS ingress accepts DTLS over UDP and nothing on TCP; one with
@@ -120,14 +124,23 @@ pub(super) fn collect(
                 AppServe::Dtls(DtlsRoute {
                     port: def.port.get(),
                     hostname: def.hostname.clone(),
-                    upstream: upstream_url,
+                    upstream: service_address()?,
                     ingress: ingress.name.to_string(),
                 })
             } else {
+                // spec: PRX#http-service-serving
+                let http_service = ingress
+                    .service
+                    .is_http()
+                    .then(|| http_service_ref(app_name, &ingress.service));
                 AppServe::Tcp(L4Route {
                     port: def.port.get(),
                     proto: L4Proto::Tcp,
-                    upstreams: vec![upstream_url],
+                    upstreams: match http_service {
+                        Some(_) => Vec::new(),
+                        None => vec![service_address()?],
+                    },
+                    http_service,
                     terminate_tls: def.tls,
                     hostname: def.tls.then(|| def.hostname.clone()),
                 })
@@ -176,6 +189,28 @@ pub(super) fn collect(
         observations,
         ready_observations,
     })
+}
+
+pub(super) fn http_service_ref(app: &AppName, service: &Service) -> HttpServiceRef {
+    HttpServiceRef {
+        app: app.clone(),
+        service: service.id(),
+    }
+}
+
+/// A listener for each HTTP service of `app`.
+// spec: PRX#http-service-serving
+// spec: PRX#route-emission
+pub(super) fn wanted_listeners(app: &AppName, services: &AppServices) -> Vec<WantedListener> {
+    services
+        .iter()
+        .filter(|(_, service)| service.service.is_http())
+        .map(|(_, service)| WantedListener {
+            service: http_service_ref(app, &service.service),
+            service_port: service.service.port.get(),
+            routes: service_upstream(app, service).proxy_routes(),
+        })
+        .collect()
 }
 
 /// What `service` of `app` answers requests with, whichever way they arrive.
@@ -600,6 +635,35 @@ mod upstream_port_tests {
         assert_eq!(upstreams.len(), 3);
         for upstream in upstreams {
             assert!(upstream.ends_with("]:7000"), "reaches {upstream}");
+        }
+    }
+
+    // spec: ING#declaration
+    // spec: PRX#http-service-serving
+    #[test]
+    fn an_ingress_passing_connections_to_an_http_service_goes_to_its_listener() {
+        let app = run_test_script_app(
+            r#"
+            let web = app.service("web", 80).http();
+            web.ingress("plain.example.com", 8080);
+            web.ingress("tls.example.com", 8443).tls(Terminate.Tls, Output.Tcp);
+        "#,
+        );
+        let out = collect(
+            &app.def.load(),
+            &DesiredState::default(),
+            &"fd5e:ed12:3456::/48".parse().unwrap(),
+            &EphemeralInstanceRegistry::new(),
+            &AppName::new_unchecked("demo"),
+            &AppServices::collect(&app.def.load(), &[]),
+        )
+        .expect("collects");
+        let routes = out.tcp();
+        assert_eq!(routes.len(), 2);
+        for route in routes {
+            let service = route.http_service.as_ref().expect("the listener");
+            assert_eq!(service.to_string(), "demo/web");
+            assert!(route.upstreams.is_empty());
         }
     }
 }

@@ -17,7 +17,7 @@ Scenarios an automated test covers. Those a person has to run are the card's man
 - [x] A service with no port is assigned one from 49152 to 65535, and two services of one app are assigned different ones
 - [x] The port is the same after an update that drops the service and one that brings it back, and after the daemon restarts
 - [x] A definition check and a change plan record nothing, and a plan for a registered app reads the recorded ports
-- [ ] A port another evaluation recorded first makes the evaluation run again with a free one
+- [x] A port another evaluation recorded first makes the evaluation run again with a free one
 - [x] An anonymous service is assigned the same port when its operation is resumed
 - [x] Deregistering the app discards its ports
 
@@ -38,28 +38,28 @@ Scenarios an automated test covers. Those a person has to run are the card's man
 
 ## The listener (PRX#http-service-serving, INFRA#service-translation)
 
-- [ ] Every HTTP service of a served app gets a listener, whatever its ingresses, and no other service does
-- [ ] A listener keeps its port across ticks and a restart, avoids the ports ingresses claim, and moves if one claims it later
-- [ ] `http_service_unserved` is filed when no port is left, clears afterwards, and does not withhold the rules of the rest
-- [ ] A listener answers any `Host`, over IPv6 only and HTTP/1.1 only, and takes a PROXY header from loopback alone
-- [ ] A plain ingress, a `Terminate.Tls` ingress and a site `tcp` attachment on an HTTP service are handed to its listener with the client's address
-- [ ] A configuration cached by the previous release still loads
-- [ ] The proxy image accepts a configuration using all of this
+- [x] Every HTTP service of a served app gets a listener, whatever its ingresses, and no other service does
+- [x] A listener keeps its port across ticks and a restart, avoids the ports ingresses claim, and moves if one claims it later
+- [x] `http_service_unserved` is filed when no port is left, clears afterwards, and does not withhold the rules of the rest
+- [x] A listener answers any `Host`, over IPv6 only and HTTP/1.1 only, and takes a PROXY header from loopback alone
+- [x] A plain ingress, a `Terminate.Tls` ingress and a site `tcp` attachment on an HTTP service are handed to its listener with the client's address
+- [x] A configuration cached by the previous release still loads
+- [x] The proxy image accepts a configuration using all of this
 
 ## Forwarding fields (PRX#forwarding-fields)
 
-- [ ] A direct request with none of the fields gets the proxy's own, with the service's port
-- [ ] A direct request with any of them keeps exactly those it sent
-- [ ] A client's forged fields are replaced at a plain ingress and at a `Terminate.Tls` one, whose scheme is `https`
+- [x] A direct request with none of the fields gets the proxy's own, with the service's port
+- [x] A direct request with any of them keeps exactly those it sent
+- [x] A client's forged fields are replaced at a plain ingress and at a `Terminate.Tls` one, whose scheme is `https`
 
 ## Traffic to the listener (INFRA)
 
-- [ ] The service translation, a mount, a shell session's mount and an external mapping of an HTTP service all go to the listener, whether or not a pod runs
-- [ ] The service's route goes by the proxy where it is an HTTP service
-- [ ] Raw TCP and UDP services of the same app still go straight to their pods
-- [ ] Rules naming a listener the proxy has not taken are withheld, and the previous rules stay
-- [ ] A removed service's listener stays until rules without it are applied
-- [ ] The proxy sees a mounting pod's own address, and a pod that does not mount the service cannot connect to its listener
+- [x] The service translation, a mount, a shell session's mount and an external mapping of an HTTP service all go to the listener, whether or not a pod runs
+- [x] The service's route goes by the proxy where it is an HTTP service
+- [x] Raw TCP and UDP services of the same app still go straight to their pods
+- [x] Rules naming a listener the proxy has not taken are withheld, and the previous rules stay
+- [x] A removed service's listener stays until rules without it are applied
+- [x] The proxy sees a mounting pod's own address, and a pod that does not mount the service cannot connect to its listener
 
 ## Site resources (SITE)
 
@@ -69,9 +69,9 @@ Scenarios an automated test covers. Those a person has to run are the card's man
 
 ## Operator interface
 
-- [ ] `/forwards/start` takes a service and a protocol, and is refused where no pod binds the service for it
-- [ ] A forward ends when its service goes, stops carrying the protocol, or changes port
-- [ ] The service listings and the describe output report each service's port
+- [x] `/forwards/start` takes a service and a protocol, and is refused where no pod binds the service for it
+- [x] A forward ends when its service goes, stops carrying the protocol, or changes port
+- [x] The service listings and the describe output report each service's port
 
 ## Upgrades
 

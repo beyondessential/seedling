@@ -1,13 +1,16 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    net::Ipv4Addr,
+    net::{Ipv4Addr, Ipv6Addr},
 };
 
 use ipnet::Ipv6Net;
 use seedling_protocol::names::{AppName, SiteServiceName};
 
 use super::{
-    AppSnapshot, Coverage, RunningPod, pods, proxy, routes, rules, services::AppServices,
+    AppSnapshot, Coverage, RunningPod,
+    listeners::{Ledger, ListenerPort, WantedListener},
+    pods, proxy, routes, rules,
+    services::AppServices,
     site_proxy, volumes,
 };
 use crate::{
@@ -19,8 +22,11 @@ use crate::{
         site_services::resolve::{ResolveCtx, ResolveOutcome, UnroutableReason, resolve_endpoint},
     },
     system::{
-        System, actuator::Actuator, observer::Observer, translate::proxy::build_proxy_config,
-        types::DataPlaneRules,
+        System,
+        actuator::Actuator,
+        observer::Observer,
+        translate::proxy::build_proxy_config,
+        types::{DataPlaneRules, HttpServiceRef},
     },
 };
 
@@ -109,6 +115,7 @@ pub(super) fn compute_routes(
     registry: &dyn InstanceRegistry,
     ext_snapshot: Option<&ExternalServiceSnapshot>,
     resolve_ctx: &ResolveCtx<'_>,
+    proxy: Option<Ipv6Addr>,
 ) -> RoutesBuild {
     let services_by_app = AppServices::of_apps(apps, running_pods_by_app);
     let mut all_routes = Vec::new();
@@ -127,6 +134,7 @@ pub(super) fn compute_routes(
             &services_by_app,
             ext_snapshot,
             resolve_ctx,
+            proxy,
         ) {
             Ok(pair) => pair,
             Err(e) => {
@@ -215,6 +223,10 @@ pub(super) struct NftablesBuild {
     /// The backends `rules` route to, from which shell sessions' mount
     /// translations are built once `rules` are applied.
     pub backends: rules::BackendView,
+    /// The proxy's listeners `rules` send traffic to, every one of which the
+    /// proxy has to serve before they are applied.
+    // spec: INFRA#service-translation
+    pub listeners: BTreeSet<ListenerPort>,
     /// `Partial` when an app's rules could not be built, or the site
     /// ingresses, or the site services and external service mappings, could
     /// not be read. Their rules are absent from `rules`, which is applied
@@ -238,7 +250,9 @@ pub(super) fn compute_nftables_rules(
     proxy_build: &ProxyBuildResult,
 ) -> NftablesBuild {
     let services_by_app = AppServices::of_apps(apps, running_pods_by_app);
-    let backends = rules::BackendView::collect(&services_by_app, ext_snapshot, resolve_ctx);
+    let targets = rules::ProxyTargets::of(caddy_ip, &proxy_build.config);
+    let backends =
+        rules::BackendView::collect(&services_by_app, &targets, ext_snapshot, resolve_ctx);
 
     let mut all_ingress = Vec::new();
     let mut all_mounts = Vec::new();
@@ -303,6 +317,7 @@ pub(super) fn compute_nftables_rules(
         },
         degraded_services_by_app: degraded_by_app,
         backends,
+        listeners: rules::listeners_named(&services_by_app, &targets),
         // spec: SITE#unreadable-site-ingresses
         // spec: SITE#unreadable-site-services
         // The ingress rules are the proxy build's, which is partial when an
@@ -351,6 +366,12 @@ pub(super) struct ProxyBuildResult {
     /// complete: an ingress missing from the build is absent, not removed.
     // spec: PRX#dtls-terminating-ingresses
     pub dtls_ingresses: Option<Vec<(AppName, String)>>,
+    /// Every HTTP service the proxy is given to serve.
+    pub http_services: Vec<HttpServiceRef>,
+    /// The HTTP services there is no way to have the proxy serve. `None`
+    /// unless `coverage` is complete.
+    // spec: PRX#http-service-serving
+    pub unserved_services: Option<Vec<HttpServiceRef>>,
 }
 
 /// The `(instance, hostname)` pairs whose certificates are observed: every
@@ -435,9 +456,11 @@ pub(super) fn compute_proxy_config(
     registry: &dyn InstanceRegistry,
     cert_endpoint_url: Option<&str>,
     renewal_ratios: &std::collections::BTreeMap<String, f64>,
+    ledger: &Ledger,
 ) -> ProxyBuildResult {
     let services_by_app = AppServices::of_apps(apps, running_pods_by_app);
     let mut all_ingresses: Vec<site_proxy::AppIngress> = Vec::new();
+    let mut wanted_listeners = Vec::new();
     let mut observations = Vec::new();
     let mut ready_observations = Vec::new();
     let mut all_warm: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -464,6 +487,7 @@ pub(super) fn compute_proxy_config(
                 continue;
             }
         };
+        wanted_listeners.extend(proxy::wanted_listeners(&app.name, services));
         for (def, serve) in build.ingresses {
             all_ingresses.push(site_proxy::AppIngress {
                 app: app.name.clone(),
@@ -509,21 +533,25 @@ pub(super) fn compute_proxy_config(
     // lacks every site ingress, which applied would withdraw them.
     let Some(site_snapshot) = site_snapshot else {
         let served = ServedIngresses::from_app(all_ingresses);
+        let mut config = finish_proxy_config(
+            build_proxy_config(&served.http, &[]),
+            served.l4,
+            served.dtls,
+            all_warm,
+            cert_endpoint_url,
+            renewal_ratios,
+        );
+        let (http_services, _) = serve_http_services(&mut config, wanted_listeners, ledger);
         return ProxyBuildResult {
-            config: finish_proxy_config(
-                build_proxy_config(&served.http, &[]),
-                served.l4,
-                served.dtls,
-                all_warm,
-                cert_endpoint_url,
-                renewal_ratios,
-            ),
+            config,
             coverage: Coverage::Partial,
             observations,
             ready_observations,
             conflicts: None,
             unresolved_site_attachments: None,
             dtls_ingresses: None,
+            http_services,
+            unserved_services: None,
         };
     };
 
@@ -574,22 +602,48 @@ pub(super) fn compute_proxy_config(
     // apply.
     let coverage = Coverage::of(dropped).and(app_coverage);
     let decided = coverage.is_complete();
+    let mut config = finish_proxy_config(
+        build_proxy_config(&served.http, &site_redirect_pairs),
+        served.l4,
+        served.dtls,
+        all_warm,
+        cert_endpoint_url,
+        renewal_ratios,
+    );
+    let (http_services, unserved) = serve_http_services(&mut config, wanted_listeners, ledger);
     ProxyBuildResult {
-        config: finish_proxy_config(
-            build_proxy_config(&served.http, &site_redirect_pairs),
-            served.l4,
-            served.dtls,
-            all_warm,
-            cert_endpoint_url,
-            renewal_ratios,
-        ),
+        config,
         coverage,
         observations,
         ready_observations,
         conflicts: decided.then_some(conflicts),
         unresolved_site_attachments: decided.then_some(surviving_site_data.unresolved),
         dtls_ingresses: decided.then_some(served.dtls_owners),
+        http_services,
+        unserved_services: decided.then_some(unserved),
     }
+}
+
+/// Add a listener to `config` for each of `wanted`, clear of every port its
+/// ingresses are served at. Returns the services `config` serves and those it
+/// cannot.
+// spec: PRX#http-service-serving
+fn serve_http_services(
+    config: &mut crate::system::types::ProxyConfig,
+    wanted: Vec<WantedListener>,
+    ledger: &Ledger,
+) -> (Vec<HttpServiceRef>, Vec<HttpServiceRef>) {
+    let claimed = config
+        .listeners
+        .iter()
+        .map(|l| l.port)
+        .chain(config.l4_routes.iter().map(|r| r.port))
+        .collect();
+    let mut services: Vec<HttpServiceRef> = wanted.iter().map(|w| w.service.clone()).collect();
+    let assignment = ledger.assign(wanted, &claimed);
+    services.retain(|service| !assignment.unserved.contains(service));
+    config.service_listeners = assignment.listeners;
+    (services, assignment.unserved)
 }
 
 /// The app ingresses the proxy serves, by what each is served as.

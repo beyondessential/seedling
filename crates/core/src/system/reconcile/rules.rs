@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4},
 };
 
@@ -10,6 +10,7 @@ use seedling_protocol::names::{
 
 use super::{
     RunningPod,
+    listeners::ListenerPort,
     services::{AppServices, PoolKey, ServicesByApp},
 };
 use crate::{
@@ -29,8 +30,8 @@ use crate::{
         },
     },
     system::types::{
-        ForwardProto, IngressRule, L4Proto, MountRule, ProxyConfig, ProxyListenerProto,
-        ServiceDnatRule,
+        ForwardProto, HttpServiceRef, IngressRule, L4Proto, MountRule, ProxyConfig,
+        ProxyListenerProto, ServiceDnatRule,
     },
 };
 
@@ -38,21 +39,76 @@ use crate::{
 /// as `(address, port)`.
 pub(crate) type AppBackendMap = HashMap<(ServiceId, ForwardProto), Vec<(Ipv6Addr, u16)>>;
 
-/// Where the traffic of each of an app's services goes.
-fn backend_map(services: &AppServices) -> AppBackendMap {
+/// Where the proxy serves each HTTP service it does.
+#[derive(Debug, Clone)]
+pub(crate) struct ProxyTargets {
+    proxy: Ipv6Addr,
+    ports: HashMap<HttpServiceRef, u16>,
+}
+
+impl ProxyTargets {
+    /// The listeners of `config`, on the proxy at `proxy`.
+    pub fn of(proxy: Ipv6Addr, config: &ProxyConfig) -> Self {
+        Self {
+            proxy,
+            ports: config
+                .service_listeners
+                .iter()
+                .map(|l| (l.service.clone(), l.port))
+                .collect(),
+        }
+    }
+
+    fn port(&self, app: &AppName, service: &ServiceId) -> Option<u16> {
+        self.ports
+            .get(&HttpServiceRef {
+                app: app.clone(),
+                service: service.clone(),
+            })
+            .copied()
+    }
+}
+
+/// Where the traffic of each of an app's services goes: to the proxy for an
+/// HTTP service, whether or not any pod backs it, and to the pods in its pools
+/// for any other. An HTTP service the proxy does not serve goes nowhere.
+// spec: INFRA#service-translation
+// spec: INFRA#mount-endpoint-addressing
+fn backend_map(app: &AppName, services: &AppServices, targets: &ProxyTargets) -> AppBackendMap {
     let mut map = AppBackendMap::new();
     for (id, service) in services.iter() {
+        if service.service.is_http() {
+            if let Some(port) = targets.port(app, id) {
+                map.insert((id.clone(), ForwardProto::Tcp), vec![(targets.proxy, port)]);
+            }
+            continue;
+        }
         for (key, pool) in &service.pools {
-            let proto = match key {
-                PoolKey::Route(_) => ForwardProto::Tcp,
-                PoolKey::Protocol(proto) => *proto,
-            };
-            map.entry((id.clone(), proto))
-                .or_default()
-                .extend(&pool.backends);
+            if let PoolKey::Protocol(proto) = key {
+                map.insert((id.clone(), *proto), pool.backends.clone());
+            }
         }
     }
     map
+}
+
+/// The listeners rules for these services send traffic to.
+// spec: INFRA#service-translation
+pub(super) fn listeners_named(
+    services_by_app: &ServicesByApp,
+    targets: &ProxyTargets,
+) -> BTreeSet<ListenerPort> {
+    services_by_app
+        .iter()
+        .flat_map(|(app, services)| services.iter().map(move |(id, _)| (app, id)))
+        .filter_map(|(app, id)| {
+            let service = HttpServiceRef {
+                app: app.clone(),
+                service: id.clone(),
+            };
+            targets.ports.get(&service).map(|port| (service, *port))
+        })
+        .collect()
 }
 
 /// The redirection of each port the proxy serves to the proxy: TCP for what it
@@ -176,7 +232,7 @@ pub(super) fn build_service_dnat_rules(
 }
 
 /// The services a running pod mounts.
-fn pod_service_mounts(pod: &RunningPod) -> Vec<BoundService> {
+pub(super) fn pod_service_mounts(pod: &RunningPod) -> Vec<BoundService> {
     match &pod.resource {
         Resource::Deployment(dep) => dep.def.lock().pod.lock().service_mounts.clone(),
         Resource::Job(job) => job.def.lock().pod.lock().service_mounts.clone(),
@@ -246,13 +302,14 @@ impl BackendView {
     /// maps. Without a snapshot no external service has backends.
     pub(super) fn collect(
         services_by_app: &ServicesByApp,
+        targets: &ProxyTargets,
         snapshot: Option<&ExternalServiceSnapshot>,
         resolve_ctx: &ResolveCtx<'_>,
     ) -> Self {
         Self::new(
             services_by_app
                 .iter()
-                .map(|(app, services)| (app.clone(), backend_map(services)))
+                .map(|(app, services)| (app.clone(), backend_map(app, services, targets)))
                 .collect(),
             snapshot,
             resolve_ctx,
@@ -480,7 +537,7 @@ mod tests {
     use super::*;
     use crate::{
         runtime::site_services::{SiteServiceEndpoint, resolve::StaticHostnameLookup},
-        system::types::{DtlsRoute, L4Route, ProxyListener},
+        system::types::{DtlsRoute, L4Route, ProxyListener, ServiceListener},
     };
 
     fn ipv6(s: &str) -> Ipv6Addr {
@@ -833,6 +890,7 @@ mod tests {
             port,
             proto,
             upstreams: vec!["[fd5e::1]:1".to_owned()],
+            http_service: None,
             terminate_tls: false,
             hostname: None,
         };
@@ -867,6 +925,7 @@ mod tests {
                 port: 443,
                 proto: L4Proto::Tcp,
                 upstreams: vec!["[fd5e::1]:5432".to_owned()],
+                http_service: None,
                 terminate_tls: true,
                 hostname: Some("db.example.com".to_owned()),
             }],
@@ -897,6 +956,7 @@ mod tests {
         let services = AppServices::collect(&app_def, &pods);
         let view = BackendView::collect(
             &HashMap::from([(app.clone(), services.clone())]),
+            &targets(&[]),
             None,
             &ctx(&empty_resolver()),
         );
@@ -923,6 +983,164 @@ mod tests {
             .map(|r| (r.mount_port, r.proto, r.backends))
             .collect();
         assert_eq!(mounts, [(53, ForwardProto::Udp, resolver)]);
+    }
+
+    const PROXY: &str = "fd00:1:0:ff00::2";
+
+    /// The proxy serving each of `served`, an app's service, at a port.
+    fn targets(served: &[(&str, ServiceId, u16)]) -> ProxyTargets {
+        ProxyTargets::of(
+            ipv6(PROXY),
+            &ProxyConfig {
+                service_listeners: served
+                    .iter()
+                    .map(|(app, service, port)| ServiceListener {
+                        service: HttpServiceRef {
+                            app: AppName::new_unchecked(*app),
+                            service: service.clone(),
+                        },
+                        port: *port,
+                        service_port: 80,
+                        routes: Vec::new(),
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+        )
+    }
+
+    fn definition(script: &str) -> std::sync::Arc<crate::defs::app::AppDef> {
+        crate::tests::run_test_script_app(script).def.load_full()
+    }
+
+    // spec: INFRA#service-translation
+    // spec: INFRA#mount-endpoint-addressing
+    // spec: SITE#external-mappings
+    #[test]
+    fn an_http_service_goes_to_the_proxy_by_every_way_in_and_a_raw_one_to_its_pods() {
+        let shop = AppName::new_unchecked("shop");
+        let def = definition(
+            r#"
+            let web = app.service("web", 80).http();
+            let raw = app.service("raw", 7000);
+            app.deployment("site").image("docker.io/library/nginx:1").http(8080, web.route("/"));
+            app.deployment("api").image("docker.io/library/nginx:1").http(8081, web.route("/api"));
+            app.deployment("echo").image("docker.io/library/nginx:1").tcp(7001, raw).udp(7002, raw);
+            app.deployment("client").image("docker.io/library/nginx:1").mount(web).mount(raw);
+        "#,
+        );
+        let other = AppName::new_unchecked("other");
+        let other_def = definition(
+            r#"
+            app.deployment("client").image("docker.io/library/nginx:1")
+                .mount(app.external_service("shop-web", 8000));
+        "#,
+        );
+        let running = |def: &crate::defs::app::AppDef, name: &str, ip: &str| {
+            crate::system::reconcile::services::tests::running(def, name, ip, true)
+        };
+        let echo = running(&def, "echo", "fd00:1:0:3::2");
+        let client = running(&def, "client", "fd00:1:0:4::2");
+        let other_client = running(&other_def, "client", "fd00:1:0:5::2");
+        let backed = vec![
+            running(&def, "site", "fd00:1:0:1::2"),
+            running(&def, "api", "fd00:1:0:2::2"),
+            echo.clone(),
+            client.clone(),
+        ];
+
+        let mut snap = ExternalServiceSnapshot::default();
+        snap.mappings.insert(
+            (
+                other.clone(),
+                ExternalServiceName::new_unchecked("shop-web"),
+            ),
+            ServiceRef::App {
+                app: shop.clone(),
+                service: AppServiceName::new_unchecked("web"),
+            },
+        );
+
+        // With pods for each route, and with none for any.
+        for pods in [backed, vec![echo, client]] {
+            let services_by_app = HashMap::from([
+                (shop.clone(), AppServices::collect(&def, &pods)),
+                (
+                    other.clone(),
+                    AppServices::collect(&other_def, std::slice::from_ref(&other_client)),
+                ),
+            ]);
+            let targets = targets(&[("shop", ServiceId::named("web"), 61000)]);
+            let view = BackendView::collect(
+                &services_by_app,
+                &targets,
+                Some(&snap),
+                &ctx(&empty_resolver()),
+            );
+            assert_eq!(listeners_named(&services_by_app, &targets).len(), 1);
+
+            let registry = crate::runtime::registry::EphemeralInstanceRegistry::new();
+            let dnat = |app: &AppName, pods: &[RunningPod]| {
+                let mut rules: Vec<_> = build_service_dnat_rules(
+                    &"fd00:1::/48".parse().unwrap(),
+                    &registry,
+                    pods,
+                    app,
+                    &services_by_app[app],
+                    &view,
+                )
+                .unwrap()
+                .into_iter()
+                .filter(|r| !r.backends.is_empty())
+                .map(|r| (r.service_port, r.proto, r.backends))
+                .collect();
+                rules.sort();
+                rules
+            };
+            let mounted = |app: &AppName, pod: &RunningPod| {
+                let mut rules: Vec<_> = build_mount_rules(std::slice::from_ref(pod), app, &view)
+                    .into_iter()
+                    .map(|r| (r.mount_port, r.proto, r.backends))
+                    .collect();
+                rules.sort();
+                rules
+            };
+
+            let expected = vec![
+                (80, ForwardProto::Tcp, vec![(ipv6(PROXY), 61000)]),
+                (7000, ForwardProto::Tcp, vec![(ipv6("fd00:1:0:3::2"), 7001)]),
+                (7000, ForwardProto::Udp, vec![(ipv6("fd00:1:0:3::2"), 7002)]),
+            ];
+            assert_eq!(dnat(&shop, &pods), expected);
+            assert_eq!(mounted(&shop, pods.last().unwrap()), expected);
+            // At the external service's own port, whatever the service's is.
+            let mapped = vec![(8000, ForwardProto::Tcp, vec![(ipv6(PROXY), 61000)])];
+            assert_eq!(dnat(&other, std::slice::from_ref(&other_client)), mapped);
+            assert_eq!(mounted(&other, &other_client), mapped);
+        }
+    }
+
+    // spec: INFRA#service-translation
+    #[test]
+    fn an_http_service_the_proxy_cannot_serve_is_left_out_of_the_rules() {
+        let shop = AppName::new_unchecked("shop");
+        let def = definition(
+            r#"
+            let web = app.service("web", 80).http();
+            app.deployment("site").image("docker.io/library/nginx:1").http(8080, web).mount(web);
+        "#,
+        );
+        let pods = [crate::system::reconcile::services::tests::running(
+            &def,
+            "site",
+            "fd00:1:0:1::2",
+            true,
+        )];
+        let services_by_app = HashMap::from([(shop.clone(), AppServices::collect(&def, &pods))]);
+        let targets = targets(&[]);
+        let view = BackendView::collect(&services_by_app, &targets, None, &ctx(&empty_resolver()));
+        assert!(listeners_named(&services_by_app, &targets).is_empty());
+        assert!(build_mount_rules(&pods, &shop, &view).is_empty());
     }
 
     // spec: APP#anonymous-resources

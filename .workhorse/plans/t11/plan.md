@@ -221,7 +221,7 @@ Only the tests for what changed are run locally. CI covers the rest.
 ### 1. Before building
 
 - [x] Merge `origin/main`
-- [ ] Merge #387 (card B11) once it lands. Adopt its test setup for rules on a real network namespace, and recheck the INFRA text both cards touch, including the metadata endpoint's move to port 7895
+- [x] Merge #387 (card B11) once it lands. Adopt its test setup for rules on a real network namespace, and recheck the INFRA text both cards touch, including the metadata endpoint's move to port 7895
 - [x] Try the two untested parts with Podman's real bridges: `sdp-*` to `sdl-proxy` source translation, so the proxy sees the mounting pod's address, and the service's /128 route via the proxy with no pod running. Record the result under [What was tested](#what-was-tested)
 - [x] In the same setup, check that a pod mounting nothing cannot connect to a listener port on the proxy's IPv6 or IPv4 address
 - [x] Check what the proxy's per-host metrics record for a listener with no host matcher. A client choosing its `Host` must not be able to create a series for each
@@ -277,40 +277,40 @@ Only the tests for what changed are run locally. CI covers the rest.
 
 ### 8. The listener
 
-- [ ] `system/types.rs`: `ProxyConfig` gains service listeners, each with its app, service, listener port, service port, the TLS ports in front of it and its routes, all with serde defaults. `L4Route` gains whether it sends PROXY protocol. Test that a configuration cached by the current release still loads
-- [ ] A pure function that assigns listener ports from the cached configuration, the services wanted and the ports ingresses claim, returning also those it could not place. Read the cache with `read_cached_proxy_config`
-- [ ] `system/reconcile/proxy.rs` and `phases.rs`: build a listener for every HTTP service of every served app, from the code that builds an ingress's routes, and file and clear `http_service_unserved`
-- [ ] `system/caddy/config.rs`: render each as its own server on `tcp6`, HTTP/1.1 only, with no host matcher and the PROXY protocol wrapper accepting loopback only. Add its bind to the conflict check
-- [ ] Render the tested preamble on the listener. HTTPS ingresses keep `forwarding_handlers`
-- [ ] Set `stream_close_delay` to a day on every proxied route
-- [ ] Point plain and `Terminate.Tls` ingresses, and site `tcp` attachments, on an HTTP service at the listener over loopback with PROXY protocol v2
+- [x] `system/types.rs`: `ProxyConfig` gains service listeners, each with its app, service, listener port, service port, the TLS ports in front of it and its routes, all with serde defaults. `L4Route` gains whether it sends PROXY protocol. Test that a configuration cached by the current release still loads
+- [x] A pure function that assigns listener ports from the cached configuration, the services wanted and the ports ingresses claim, returning also those it could not place. Read the cache with `read_cached_proxy_config`
+- [x] `system/reconcile/proxy.rs` and `phases.rs`: build a listener for every HTTP service of every served app, from the code that builds an ingress's routes, and file and clear `http_service_unserved`
+- [x] `system/caddy/config.rs`: render each as its own server on `tcp6`, HTTP/1.1 only, with no host matcher and the PROXY protocol wrapper accepting loopback only. Add its bind to the conflict check
+- [x] Render the tested preamble on the listener. HTTPS ingresses keep `forwarding_handlers`
+- [x] Set `stream_close_delay` to a day on every proxied route
+- [x] Point plain and `Terminate.Tls` ingresses, and site `tcp` attachments, on an HTTP service at the listener over loopback with PROXY protocol v2
 - [x] A site `udp` attachment to an HTTP service, and an `http` one to a service that is not HTTP, is unresolved. A redirect-only service is resolved
-- [ ] `docker/caddy/required-modules.txt`, and a configuration using all of this among those the Caddy config workflow validates
+- [x] `docker/caddy/required-modules.txt`, and a configuration using all of this among those the Caddy config workflow validates
 
 ### 9. Traffic to the listener
 
-- [ ] `system/reconcile/rules.rs`: `BackendView` gives an HTTP service's TCP backends as the proxy's address and listener port, for the service translation, mounts, shell mounts and external mappings. A rule is emitted whether or not any pod runs. A service with no listener gets no rule
-- [ ] `system/reconcile/routes.rs`: an HTTP service's /128 goes via the proxy, and so does an external service mapped to one. This needs the proxy's address, which routes are computed without today, so keep the last known one while the proxy is down
-- [ ] `crates/linux/src/data_plane/isolation.rs`: a rule in `proxy_sources` for `sdp-*` to `sdl-proxy`, limited to translated connections
-- [ ] `system/reconcile.rs`: apply the proxy before the rules rather than in one `join!`. Apply the rules only when every listener they name is in the configuration last applied, and otherwise withhold them, leaving `packet_filter_failed` as it is
-- [ ] Keep a removed service's listener in the configuration until rules without it have been applied. After a daemon restart the rules in force are not known, so keep every cached listener until the first successful apply
-- [ ] File `proxy_apply_failed` against HTTP services too
+- [x] `system/reconcile/rules.rs`: `BackendView` gives an HTTP service's TCP backends as the proxy's address and listener port, for the service translation, mounts, shell mounts and external mappings. A rule is emitted whether or not any pod runs. A service with no listener gets no rule
+- [x] `system/reconcile/routes.rs`: an HTTP service's /128 goes via the proxy, and so does an external service mapped to one. This needs the proxy's address, which routes are computed without today, so keep the last known one while the proxy is down
+- [x] `crates/linux/src/data_plane/isolation.rs`: a rule in `proxy_sources` for `sdp-*` to `sdl-proxy`, limited to translated connections
+- [x] `system/reconcile.rs`: apply the proxy before the rules rather than in one `join!`. Apply the rules only when every listener they name is in the configuration last applied, and otherwise withhold them, leaving `packet_filter_failed` as it is
+- [x] Keep a removed service's listener in the configuration until rules without it have been applied. After a daemon restart the rules in force are not known, so keep every cached listener until the first successful apply
+- [x] File `proxy_apply_failed` against HTTP services too
 
 ### 10. Operator interface
 
-- [ ] `oi/forwards`: `/forwards/start` takes no port, a service is matched by protocol, and a forward ends when its service goes, stops carrying the protocol or changes port. `ForwardStarted.port` stays
-- [ ] `oi/handler/services.rs` and `defs/summary.rs`: report `port` for services, exported services and external services
-- [ ] `crates/ctl`: `forward` drops its port argument, and the service listings show the port
-- [ ] Web frontend: `lib/types.ts`, `routes/Services.tsx` and the app page show one port. Update the fixtures in `Services.test.tsx`
+- [x] `oi/forwards`: `/forwards/start` takes no port, a service is matched by protocol, and a forward ends when its service goes, stops carrying the protocol or changes port. `ForwardStarted.port` stays
+- [x] `oi/handler/services.rs` and `defs/summary.rs`: report `port` for services, exported services and external services
+- [x] `crates/ctl`: `forward` drops its port argument, and the service listings show the port
+- [x] Web frontend: `lib/types.ts`, `routes/Services.tsx` and the app page show one port. Update the fixtures in `Services.test.tsx`
 
 ### 11. Documentation and release
 
-- [ ] `docs/bsl-scripting.md`: declaring services, `.http()`, mounts, ingresses and what fails a definition
-- [ ] `docs/networking.md`: the path to an HTTP service for each way in, forwarding fields, and the `.http()` and `.http2()` on ingresses that do not exist
-- [ ] `docs/threat-model.md`: what a mounting pod can now say about its client
-- [ ] `docs/runtime-overview.md` and `docs/skill/debugging-runtime.md`: finding a listener, and what a 404 and a 503 mean
+- [x] `docs/bsl-scripting.md`: declaring services, `.http()`, mounts, ingresses and what fails a definition
+- [x] `docs/networking.md`: the path to an HTTP service for each way in, forwarding fields, and the `.http()` and `.http2()` on ingresses that do not exist
+- [x] `docs/threat-model.md`: what a mounting pod can now say about its client
+- [x] `docs/skill/debugging-runtime.md` and `docs/networking.md`: finding a listener, and what a 404 and a 503 mean. `docs/runtime-overview.md` describes no routing, so it needs nothing
 - [ ] A breaking change note in the pull request, for the release notes, covering the new service declaration, `pod.tcp(8080, svc)` changing meaning, `Output.Http2`, the definitions that now fail, and raw protocols and cleartext HTTP/2 on HTTP services
-- [ ] `cargo fmt`, `cargo clippy`, `check-spec-style.sh`, `check-spec-citations.sh`, `check-definitions.sh`, and the greps in `etc/ci`
+- [x] `cargo fmt`, `cargo clippy`, `check-spec-style.sh`, `check-spec-citations.sh`, `check-definitions.sh`, and the greps in `etc/ci`
 
 ## Order of work
 

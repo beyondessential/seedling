@@ -37,6 +37,7 @@ pub(super) fn build(
     services_by_app: &ServicesByApp,
     ext_snapshot: Option<&ExternalServiceSnapshot>,
     resolve_ctx: &ResolveCtx<'_>,
+    proxy: Option<Ipv6Addr>,
 ) -> Result<
     (
         Vec<ServiceRoute>,
@@ -52,8 +53,15 @@ pub(super) fn build(
             .get(app)
             .and_then(|services| services.named(name))
     };
-    let addresses =
-        |service: Option<&AppService>| service.map(AppService::pod_addresses).unwrap_or_default();
+    // spec: INFRA#service-translation
+    // An HTTP service is routed by the proxy whether or not a pod backs it:
+    // a blackhole refuses the host's own connections ahead of translation, and
+    // the proxy has an answer for them.
+    let addresses = |service: Option<&AppService>| match service {
+        Some(service) if service.service.is_http() => proxy.into_iter().collect(),
+        Some(service) => service.pod_addresses(),
+        None => Vec::new(),
+    };
 
     for resource in snapshot.resources.values() {
         let svc_name = match resource {
@@ -67,7 +75,7 @@ pub(super) fn build(
 
         let backends = addresses(service);
 
-        // Always install a route, even with no backends — the data plane
+        // Always install a route, even with no backends: the data plane
         // converts an empty backends list to a blackhole /128 so that
         // connections fail fast (RST) rather than timing out.
         routes.push(ServiceRoute {
@@ -229,7 +237,10 @@ mod tests {
     use seedling_protocol::names::SiteServiceName;
 
     use super::*;
-    use crate::runtime::site_services::{SiteServiceEndpoint, SiteServiceProtocol};
+    use crate::{
+        runtime::site_services::{SiteServiceEndpoint, SiteServiceProtocol},
+        system::reconcile::services::AppServices,
+    };
 
     fn health(endpoint_ports: &[u16]) -> Vec<&'static str> {
         let app_name = AppName::new_unchecked("demo");
@@ -278,6 +289,7 @@ mod tests {
                 has_ipv6_egress: true,
                 resolver: &lookup,
             },
+            None,
         )
         .expect("builds");
         observations
@@ -287,6 +299,44 @@ mod tests {
             })
             .map(|(_, k, _)| k)
             .collect()
+    }
+
+    // spec: INFRA#service-translation
+    #[test]
+    fn an_http_service_is_routed_by_the_proxy_with_no_pod_to_back_it() {
+        let app_name = AppName::new_unchecked("demo");
+        let app = crate::tests::run_test_script_app(
+            r#"app.service("web", 80).http(); app.service("raw", 80);"#,
+        );
+        let def = app.def.load();
+        let services = ServicesByApp::from([(app_name.clone(), AppServices::collect(&def, &[]))]);
+        let lookup = crate::runtime::site_services::resolve::EmptyLookup;
+        let routed = |proxy: Option<Ipv6Addr>| {
+            let (routes, _) = build(
+                &DesiredState::default(),
+                &def,
+                &"fd5e:ed11:9000::/48".parse().unwrap(),
+                &crate::runtime::EphemeralInstanceRegistry::new(),
+                &app_name,
+                &services,
+                Some(&ExternalServiceSnapshot::default()),
+                &ResolveCtx {
+                    nat64_active: false,
+                    has_ipv6_egress: true,
+                    resolver: &lookup,
+                },
+                proxy,
+            )
+            .expect("builds");
+            assert_eq!(routes.len(), 2);
+            routes
+                .into_iter()
+                .flat_map(|r| r.backends)
+                .collect::<Vec<_>>()
+        };
+        let proxy = "fd5e:ed11:9000:ff00::2".parse().unwrap();
+        assert_eq!(routed(Some(proxy)), [proxy], "and the raw service by none");
+        assert!(routed(None).is_empty());
     }
 
     // spec: LCY#services

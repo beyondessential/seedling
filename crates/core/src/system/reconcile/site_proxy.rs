@@ -22,7 +22,7 @@ use crate::{
     },
     system::{
         translate::proxy::{RedirectTarget, ServiceUpstream},
-        types::{DtlsRoute, L4Proto, L4Route},
+        types::{DtlsRoute, HttpServiceRef, L4Proto, L4Route},
     },
 };
 
@@ -70,6 +70,7 @@ pub(super) struct SiteL4Entry {
 /// reconcile tick. The collect step is a pure function over this snapshot
 /// so it can run alongside the other phase computations without holding
 /// the DB lock.
+#[cfg_attr(test, derive(Default))]
 pub(super) struct SiteIngressSnapshot {
     pub ingresses: Vec<SiteIngressDef>,
     pub attachments: Vec<SiteIngressAttachment>,
@@ -155,7 +156,7 @@ fn resolve_attachment(
         // spec: SITE#attachments
         match &att.target {
             AttachmentTarget::Forward { app, service } => {
-                match resolve_forward_address(
+                match resolve_forward_stream(
                     app,
                     service,
                     att.protocol,
@@ -164,7 +165,7 @@ fn resolve_attachment(
                     node_prefix,
                     registry,
                 ) {
-                    Ok(upstream) => {
+                    Ok((upstreams, http_service)) => {
                         let proto = match att.protocol {
                             AttachmentProtocol::Tcp => L4Proto::Tcp,
                             AttachmentProtocol::Udp => L4Proto::Udp,
@@ -177,7 +178,8 @@ fn resolve_attachment(
                             route: L4Route {
                                 port: att.port,
                                 proto,
-                                upstreams: vec![upstream],
+                                upstreams,
+                                http_service,
                                 terminate_tls: false,
                                 hostname: None,
                             },
@@ -325,9 +327,10 @@ fn resolve_forward_routes(
     Ok(super::proxy::service_upstream(app, target))
 }
 
-/// The address a `tcp` or `udp` attachment's traffic is delivered to.
+/// Where a `tcp` or `udp` attachment's traffic is delivered: the target
+/// service's address, or the service itself where it is an HTTP service.
 // spec: SITE#attachments
-fn resolve_forward_address(
+fn resolve_forward_stream(
     app: &AppName,
     service: &AppServiceName,
     protocol: AttachmentProtocol,
@@ -335,13 +338,18 @@ fn resolve_forward_address(
     services_by_app: &ServicesByApp,
     node_prefix: &Ipv6Net,
     registry: &dyn InstanceRegistry,
-) -> Result<String, String> {
+) -> Result<(Vec<String>, Option<HttpServiceRef>), String> {
     let target = target_service(app, service, apps, services_by_app)?;
     let name = service.as_str();
-    if protocol == AttachmentProtocol::Udp && target.service.is_http() {
-        return Err(format!(
-            "{app}/{name} is an HTTP service, so a udp attachment cannot forward to it"
-        ));
+    if target.service.is_http() {
+        if protocol == AttachmentProtocol::Udp {
+            return Err(format!(
+                "{app}/{name} is an HTTP service, so a udp attachment cannot forward to it"
+            ));
+        }
+        // spec: PRX#http-service-serving
+        let service = super::proxy::http_service_ref(app, &target.service);
+        return Ok((Vec::new(), Some(service)));
     }
     let instance = registry
         .get_or_create_singleton(app, ResourceKind::Service, Some(name))
@@ -349,7 +357,8 @@ fn resolve_forward_address(
     let address = registry
         .service_address(node_prefix, &instance)
         .map_err(|e| format!("address lookup for {app}/{name} failed: {e}"))?;
-    Ok(format!("[{address}]:{}", target.service.port.get()))
+    let upstream = format!("[{address}]:{}", target.service.port.get());
+    Ok((vec![upstream], None))
 }
 
 /// What the proxy serves for one app ingress.
@@ -917,7 +926,10 @@ mod tests {
             );
             match (data.unresolved.as_slice(), data.l4_routes.as_slice()) {
                 ([refused], []) => Err(refused.reason.clone()),
-                ([], [l4]) => Ok(l4.route.upstreams.join(",")),
+                ([], [l4]) => Ok(match &l4.route.http_service {
+                    Some(service) => format!("the listener of {service}"),
+                    None => l4.route.upstreams.join(","),
+                }),
                 ([], []) => Ok(format!("{} routes", data.forwards[0].2.routes.len())),
                 _ => panic!("one attachment is served or refused, not both"),
             }
@@ -938,7 +950,10 @@ mod tests {
             resolve("web", 443, AttachmentProtocol::Http).unwrap(),
             "1 routes"
         );
-        assert!(resolve("web", 8443, AttachmentProtocol::Tcp).is_ok());
+        assert_eq!(
+            resolve("web", 8443, AttachmentProtocol::Tcp).unwrap(),
+            "the listener of demo/web"
+        );
         assert!(
             resolve("web", 443, AttachmentProtocol::Udp)
                 .unwrap_err()
@@ -966,6 +981,7 @@ mod tests {
                 port: def.port.get(),
                 proto: L4Proto::Tcp,
                 upstreams: vec!["[fd5e::1]:5432".to_owned()],
+                http_service: None,
                 terminate_tls: def.tls,
                 hostname: def.tls.then(|| def.hostname.clone()),
             })
@@ -1036,6 +1052,7 @@ mod tests {
                 port,
                 proto,
                 upstreams: vec!["[fd5e::1]:5432".to_owned()],
+                http_service: None,
                 terminate_tls: false,
                 hostname: None,
             },

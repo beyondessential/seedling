@@ -24,6 +24,12 @@ http.handlers.headers
 # request line, which is a mapping from one to the other.
 http.handlers.map
 
+# An HTTP service's own listener settles the forwarding fields of each request
+# ahead of its route, and is told by the proxy's ingresses who a connection
+# they hand it is from.
+http.handlers.vars
+caddy.listeners.proxy_protocol
+
 # Response encodings offered by the compression handler.
 http.encoders.zstd
 http.encoders.gzip

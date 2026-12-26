@@ -13,13 +13,13 @@ use std::{
 
 use seedling_protocol::names::AppName;
 
-use super::{AppSnapshot, RunningPod};
+use super::{AppSnapshot, RunningPod, rules};
 use crate::{
     defs::{
         app::AppDef,
         pod::PodDef,
         resource::Resource,
-        service::{RouteKind, Service, ServiceId},
+        service::{BoundService, RouteKind, Service, ServiceId},
     },
     system::types::ForwardProto,
 };
@@ -123,7 +123,8 @@ impl AppService {
     }
 }
 
-/// The services an app declares, and the anonymous ones its running pods bind.
+/// The services an app declares, and the anonymous ones its running pods bind
+/// or mount.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AppServices(BTreeMap<ServiceId, AppService>);
 
@@ -163,6 +164,13 @@ impl AppServices {
                     .serves(binding.service.name.as_str())
                     .then_some(((pod.pod_ip, binding.pod_port), pod.observed_healthy));
                 candidates(&binding, backend);
+            }
+        }
+        for mount in running_pods.iter().flat_map(rules::pod_service_mounts) {
+            if let BoundService::App(service) = mount {
+                found
+                    .entry(service.id())
+                    .or_insert_with(|| (service, Candidates::new()));
             }
         }
         Self(

@@ -1210,6 +1210,65 @@ fn an_evaluation_declaring_what_is_recorded_is_published_at_once() {
     ));
 }
 
+// spec: SVC#assigned-ports
+#[test]
+fn a_port_taken_before_it_is_recorded_is_given_up_for_another() {
+    let db = Db::open_in_memory().expect("open");
+    let cipher = crate::runtime::secrets::Cipher::for_tests();
+    let myapp = app("myapp");
+    let bundle = bundle_of(r#"app.service("web").http();"#);
+    stored(&db, &myapp, &bundle);
+    let mut reg = AppRegistry::new();
+    reg.register(
+        myapp.clone(),
+        bundle,
+        Source::unknown_push(),
+        Arc::new(Notify::new()),
+        &crate::ScriptLimits::default(),
+    )
+    .unwrap();
+    let evaluate = |reg: &mut AppRegistry| {
+        let Reevaluated::Unrecorded(evaluated) = reg.reevaluate(
+            &myapp,
+            &BTreeMap::new(),
+            Allocations::recorded(&db, &cipher, &myapp).unwrap(),
+            &Declarations::new(),
+            &crate::ScriptLimits::default(),
+        ) else {
+            panic!("a proposed port is held back for recording");
+        };
+        let recording = Recording::of(&evaluated.app, true);
+        let port = recording.ports.proposals()["web"];
+        (port, recording, *evaluated)
+    };
+
+    let (first, recording, _) = evaluate(&mut reg);
+    // Another evaluation of the app, by a definition with one more service,
+    // gets there first.
+    db.conn
+        .execute(
+            "INSERT INTO service_ports (app, service, port) VALUES (?1, 'rival', ?2)",
+            rusqlite::params![myapp, first],
+        )
+        .unwrap();
+    assert!(matches!(
+        recording.record_all(&db, &cipher, &myapp),
+        Err(RecordError::Taken { .. })
+    ));
+
+    let (second, recording, evaluated) = evaluate(&mut reg);
+    assert_ne!(second, first);
+    recording.record_all(&db, &cipher, &myapp).unwrap();
+    assert!(matches!(
+        reg.adopt_recorded(&myapp, evaluated),
+        ReloadOutcome::Applied
+    ));
+    assert_eq!(
+        crate::runtime::service_ports::recorded(&db, &myapp).unwrap(),
+        BTreeMap::from([("rival".to_owned(), first), ("web".to_owned(), second)])
+    );
+}
+
 /// Load the registry from `db`, as the daemon does when it starts.
 fn restarted(db: &Db) -> AppRegistry {
     AppRegistry::load_from_db(

@@ -256,24 +256,38 @@ pub(super) fn nat64_source_rules(host_prefix: &Ipv6Net) -> Vec<Vec<Statement<'st
     ]
 }
 
-/// Proxy traffic into a pod network keeps the proxy's own address.
+/// Traffic between the proxy and the pod networks keeps its own source: the
+/// proxy's towards a pod, and a pod's towards an HTTP service it mounts, which
+/// the proxy serves.
 ///
 /// The first source translation a connection meets is the one it keeps, so
 /// translating the source to itself here, ahead of the container network
-/// backend's masquerade, leaves the source as the proxy sent it.
+/// backend's masquerade, leaves the source as it was sent.
 // spec: INFRA#forwarding-policy
 pub(super) fn proxy_source_rules() -> Vec<Vec<Statement<'static>>> {
-    vec![vec![
-        match_nfproto(NFPROTO_IPV6),
-        match_meta_eq(MetaKey::Iifname, PROXY_BRIDGE),
-        match_pod_bridge(MetaKey::Oifname),
+    let own_source = || {
         Statement::SNAT(Some(NAT {
             addr: Some(payload_expr("ip6", "saddr")),
             family: Some(NATFamily::IP6),
             port: None,
             flags: None,
-        })),
-    ]]
+        }))
+    };
+    vec![
+        vec![
+            match_nfproto(NFPROTO_IPV6),
+            match_meta_eq(MetaKey::Iifname, PROXY_BRIDGE),
+            match_pod_bridge(MetaKey::Oifname),
+            own_source(),
+        ],
+        vec![
+            match_nfproto(NFPROTO_IPV6),
+            match_pod_bridge(MetaKey::Iifname),
+            match_meta_eq(MetaKey::Oifname, PROXY_BRIDGE),
+            match_ct_translated(),
+            own_source(),
+        ],
+    ]
 }
 
 pub(super) fn forwarding_rules(host_prefix: &Ipv6Net) -> Vec<Vec<Statement<'static>>> {

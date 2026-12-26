@@ -4,8 +4,11 @@ use jiff::Timestamp;
 use seedling_protocol::names::AppName;
 
 use super::{Reconciler, pods, volumes};
-use crate::runtime::{
-    db::Db, faults, identity::ResourceInstance, site_services::resolve::UnroutableReason,
+use crate::{
+    runtime::{
+        db::Db, faults, identity::ResourceInstance, site_services::resolve::UnroutableReason,
+    },
+    system::types::HttpServiceRef,
 };
 
 impl Reconciler {
@@ -135,6 +138,36 @@ impl Reconciler {
                 let scope = faults::FaultScope::AppKind(app.clone(), SERVICE_DEGRADED.to_owned());
                 if let Err(e) = faults::sync_faults(db, &scope, faults) {
                     tracing::warn!(app = %app, "failed to sync service_degraded faults: {e}");
+                }
+            }
+        });
+    }
+
+    /// Hold an `http_service_unserved` fault for each of `unserved`, and clear
+    /// it for every other service of `apps`.
+    // spec: PRX#http-service-serving
+    // spec: FLT#ingress-and-service-faults
+    pub(super) fn reconcile_unserved_http_services(
+        &self,
+        apps: &[super::AppSnapshot],
+        unserved: &[HttpServiceRef],
+    ) {
+        for service in unserved {
+            tracing::error!(%service, "no port is left for the proxy to serve this HTTP service at");
+        }
+        let current: Vec<_> = apps
+            .iter()
+            .map(|app| {
+                let faults = unserved_http_service_faults(&app.name, unserved);
+                (app.name.clone(), faults)
+            })
+            .collect();
+        self.db.call(move |db| {
+            for (app, faults) in &current {
+                let scope =
+                    faults::FaultScope::AppKind(app.clone(), HTTP_SERVICE_UNSERVED.to_owned());
+                if let Err(e) = faults::sync_faults(db, &scope, faults) {
+                    tracing::warn!(app = %app, "failed to sync http_service_unserved faults: {e}");
                 }
             }
         });
@@ -1007,6 +1040,7 @@ impl Reconciler {
         &self,
         app_ingresses: Vec<(AppName, String)>,
         site_ingress_names: Vec<String>,
+        http_services: Vec<HttpServiceRef>,
         description: &str,
     ) {
         let description = description.to_owned();
@@ -1034,6 +1068,14 @@ impl Reconciler {
                     &description,
                 ) {
                     tracing::warn!(app = %app, ingress = %ingress_name, "failed to file proxy_apply_failed fault: {e}");
+                }
+            }
+            for HttpServiceRef { app, service } in &http_services {
+                let service = service.to_string();
+                let key = faults::FaultKey::new(app, "proxy_apply_failed", format!("service {service}"));
+                let meta = faults::FaultMeta::resource("service", &service);
+                if let Err(e) = faults::file_once(db, &key, &meta, &description) {
+                    tracing::warn!(app = %app, service = %service, "failed to file proxy_apply_failed fault: {e}");
                 }
             }
             for site_name in &site_ingress_names {
@@ -1464,6 +1506,34 @@ mod health_check_tests;
 
 #[cfg(test)]
 mod cert_acquisition_tests;
+
+const HTTP_SERVICE_UNSERVED: &str = "http_service_unserved";
+
+/// The faults to hold for `app`: one per HTTP service of it in `unserved`.
+// spec: PRX#http-service-serving
+// spec: FLT#ingress-and-service-faults
+fn unserved_http_service_faults(
+    app: &AppName,
+    unserved: &[HttpServiceRef],
+) -> BTreeMap<faults::FaultKey, (faults::FaultMeta, String)> {
+    unserved
+        .iter()
+        .filter(|service| service.app == *app)
+        .map(|HttpServiceRef { service, .. }| {
+            let service = service.to_string();
+            (
+                faults::FaultKey::new(app, HTTP_SERVICE_UNSERVED, service.as_str()),
+                (
+                    faults::FaultMeta::resource("service", &service),
+                    format!(
+                        "HTTP service '{service}' is not served: the proxy has no port left to \
+                         tell its traffic apart by"
+                    ),
+                ),
+            )
+        })
+        .collect()
+}
 
 const SERVICE_DEGRADED: &str = "service_degraded";
 

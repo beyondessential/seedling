@@ -1,6 +1,7 @@
 use std::sync::Weak;
 
 use rhai::{CustomType, Dynamic, EvalAltResult, Map, TypeBuilder};
+use serde::{Deserialize, Serialize};
 
 use crate::runtime::barrier::runtime::is_in_action_closure;
 
@@ -46,7 +47,7 @@ pub struct ServiceDef {
 }
 
 /// What tells a service from the others of its app.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ServiceId {
     Named(ResourceName),
     // spec: IDN#anonymous-instances

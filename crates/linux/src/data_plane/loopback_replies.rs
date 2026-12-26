@@ -95,15 +95,12 @@ async fn allow_loopback(path: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::{
-        io::{self, Read as _, Write as _},
-        net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket},
-        process::Command,
+        net::{Ipv4Addr, SocketAddr, SocketAddrV4},
         sync::mpsc,
-        time::Duration,
     };
 
     use ipnet::Ipv6Net;
-    use rustix::thread::{UnshareFlags, gettid, unshare_unsafe};
+    use rustix::thread::gettid;
     use seedling_core::system::{
         proxy_bridge_gateway,
         types::{DataPlaneRules, ForwardProto, IngressRule},
@@ -111,7 +108,10 @@ mod tests {
 
     use super::{
         super::{
-            apply_batch, host_addresses::set_elements, isolation::isolation_batch,
+            apply_batch,
+            host_addresses::set_elements,
+            isolation::isolation_batch,
+            test_network::{answer, ask_tcp, ask_udp, ip, own_network},
             translation_batch,
         },
         *,
@@ -120,58 +120,6 @@ mod tests {
     const PORT: u16 = 8080;
     /// A port only the host's own loopback listener is at.
     const HOST_PORT: u16 = 9999;
-    const PATIENCE: Duration = Duration::from_secs(1);
-
-    /// Put the calling thread in a network of its own.
-    fn own_network() {
-        // SAFETY: only the network namespace is unshared, which leaves the
-        // thread's file descriptors and memory shared as they were.
-        unsafe { unshare_unsafe(UnshareFlags::NEWNET) }.unwrap();
-    }
-
-    fn ip(args: &str) {
-        let status = Command::new("ip").args(args.split(' ')).status().unwrap();
-        assert!(status.success(), "ip {args}");
-    }
-
-    /// Answer every connection and datagram at `addr` with `name`.
-    fn answer(addr: SocketAddr, name: &'static str) {
-        let tcp = TcpListener::bind(addr).unwrap();
-        let udp = UdpSocket::bind(addr).unwrap();
-        std::thread::spawn(move || {
-            for conn in tcp.incoming() {
-                let _ = conn.unwrap().write_all(name.as_bytes());
-            }
-        });
-        std::thread::spawn(move || {
-            loop {
-                let (_, from) = udp.recv_from(&mut [0; 8]).unwrap();
-                udp.send_to(name.as_bytes(), from).unwrap();
-            }
-        });
-    }
-
-    fn ask_tcp(addr: SocketAddr) -> io::Result<String> {
-        let mut conn = TcpStream::connect_timeout(&addr, PATIENCE)?;
-        conn.set_read_timeout(Some(PATIENCE))?;
-        let mut answer = String::new();
-        conn.read_to_string(&mut answer)?;
-        Ok(answer)
-    }
-
-    fn ask_udp(addr: SocketAddr) -> io::Result<String> {
-        let any: IpAddr = match addr {
-            SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
-            SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
-        };
-        let socket = UdpSocket::bind((any, 0))?;
-        socket.set_read_timeout(Some(PATIENCE))?;
-        socket.connect(addr)?;
-        socket.send(b"?")?;
-        let mut buf = [0; 32];
-        let len = socket.recv(&mut buf)?;
-        Ok(String::from_utf8_lossy(&buf[..len]).into_owned())
-    }
 
     /// A proxy network as the container network backend makes it, with a
     /// proxy answering on it, in networks of the test's own.
