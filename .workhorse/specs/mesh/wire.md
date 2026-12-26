@@ -214,11 +214,13 @@ An address is an array of a byte string and an unsigned integer: the 4 bytes of 
 A name is an array of a text string and an unsigned integer: a DNS name of at most 253 characters, and then the UDP port.
 A node MUST NOT announce a loopback address, a link-local address or a [mesh address](addresses.md#mesh-address), in either address field.
 A learned address MUST NOT also be in field 5, and its port MUST be the [mesh port](connections.md#mesh-port).
+Any of fields 5, 9 and 10 MAY be empty, and a node MUST act on an announcement that gives no address or name at all.
 A node MUST disregard all but the first 8 addresses in field 9, all but the first 8 names in field 10, and a name that is longer than that or that is not in the form of a DNS name.
 A node MUST disregard an address that a name resolves to and that the node could not itself announce.
 
 > [!NOTE]
 > A name that resolves to a loopback or mesh address would otherwise have a node try to reach a peer on itself.
+> A node that [takes no connections](connections.md#finding-peers) has no address to give.
 
 A node that has a [description](addresses.md#descriptions) MUST give it in its announcement, as a text string with the key 8.
 A description MUST be from 1 to 128 characters long, and MUST NOT hold a control character.
@@ -449,7 +451,7 @@ A node MUST abort the handshake unless all of these hold:
 > TLS has the acceptor show its certificate first.
 > A stranger who has got hold of the stealth secret can therefore learn a node's node ID and mesh ID by connecting to it.
 > The opener checks that certificate before it shows its own, so a stranger who answers in place of a given node learns nothing of the caller.
-> An opener with no given node in mind, such as one following the answer to a [beacon](connections.md#beacons), does show itself to whoever answers.
+> An opener with no given node in mind, such as one following the answer to a [beacon](connections.md#beacons) or trying the addresses of host nodes while it is [connected to none](connections.md#finding-peers), does show itself to whoever answers.
 
 ### Connection checks
 
