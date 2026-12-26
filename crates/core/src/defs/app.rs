@@ -483,7 +483,6 @@ pub struct AppDef {
     // spec: GATE#declaration
     pub gates: BTreeMap<GateName, GateDef>,
     /// Backups declared by the BSL script via `app.backup()`, by backup type.
-    // spec: BKD#declaration
     pub backups: BTreeMap<String, Backup>,
     /// Values the evaluation derived from the app seed, withheld wherever
     /// secret parameter values are.

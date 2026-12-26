@@ -15,7 +15,6 @@ use super::{
 use crate::reserved;
 
 /// What a backup covers, by the names the script declared.
-// spec: BKD#builder-methods
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BackupDef {
     pub volumes: BTreeSet<String>,
