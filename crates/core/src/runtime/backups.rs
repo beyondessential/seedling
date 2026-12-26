@@ -129,13 +129,21 @@ pub struct Paths {
 /// The wall clock, replaceable so back-offs are tested without waiting.
 pub type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 
+/// Where a run in progress stands with the host's one turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Waiting,
+    Taken,
+    /// Given back, with the run's report still to be sent.
+    Over,
+}
+
 /// A run in progress.
 struct LiveRun {
     run_id: String,
     started_at: Timestamp,
     trigger: Trigger,
-    /// Whether the run has yet to have its turn.
-    waiting: bool,
+    turn: Turn,
     upload: Arc<Upload>,
 }
 
@@ -169,6 +177,15 @@ struct Live {
 }
 
 impl Live {
+    // spec: BKPM#status
+    /// The source whose run is being carried out, whether or not it is still
+    /// one of the host's.
+    fn carried_out(&self) -> Option<&BackupSource> {
+        self.runs
+            .iter()
+            .find_map(|(source, run)| (run.turn == Turn::Taken).then_some(source))
+    }
+
     // spec: BKP#registration
     /// The pacing of attempts to register under `registration`, which starts
     /// afresh for each: failures under one that is gone say nothing of the
@@ -358,6 +375,7 @@ impl Backups {
         let staging = self.journal.status();
         let now = self.now();
         let live = self.live.lock();
+        let carried_out = live.carried_out().map(BackupSource::to_status);
         let mut status = StatusResult {
             types: Vec::new(),
             apps: Vec::new(),
@@ -367,7 +385,12 @@ impl Backups {
                 run_id: run.run_id.clone(),
                 started_at: run.started_at,
                 trigger: run.trigger,
-                waiting: run.waiting,
+                waiting: run.turn == Turn::Waiting,
+                // spec: BKPM#status
+                waiting_for: match run.turn {
+                    Turn::Waiting => carried_out.clone(),
+                    Turn::Taken | Turn::Over => None,
+                },
                 progress: run.upload.progress(),
             });
             let SourceRecord {

@@ -41,6 +41,7 @@ Scenarios an automated test covers. What needs a real Canopy, a btrfs host or a 
 - [x] A view that cannot be taken away files `backup_view_left` for its app backup, and is tried again at a doubling wait up to an hour until it is gone, enrolled or not (verifies spec: BKP, FLT)
 - [x] It is not tried again during a run of the same app backup, and a run started during a try waits for it (verifies spec: BKP)
 - [x] A restart tries again, and clears the fault of views that are gone, with the whole staging folder or not, and of no others (verifies spec: BKP, FLT)
+- [x] `backup_view_left` carries the latest failure when a try fails otherwise than the last did (verifies spec: FLT)
 - [x] A live view on Linux can be read and not written, and removing it leaves the volume's files
 - [x] Removing a view that still has something in it fails and deletes nothing
 
@@ -58,6 +59,7 @@ Scenarios an automated test covers. What needs a real Canopy, a btrfs host or a 
 
 - [x] The status lists app backups by app and then type (verifies spec: BKPM)
 - [x] The status says whether a run in progress is waiting its turn, and the Backups page shows it as waiting for another backup (verifies spec: BKPM, UI)
+- [x] A waiting run names the backup being carried out, also once its app is uninstalled, and never one that has ended and is only sending its report (verifies spec: BKPM)
 - [x] Run events and metrics carry the app as their instance, and figures go with the app backup (verifies spec: EVT, MTR)
 - [x] `backups run --app` takes an app name (verifies spec: CLI)
 - [x] The Backups page shows a panel for each app backup, runs the one picked, and follows the upload of one in progress (verifies spec: UI)

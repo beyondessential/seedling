@@ -3,7 +3,7 @@
 use std::fmt;
 
 use bestool_canopy::schema::BackupSourceRef;
-use seedling_protocol::names::AppName;
+use seedling_protocol::{backups::Source, names::AppName};
 
 use super::BACKUP_FAILED;
 use crate::runtime::{canopy::seedling_app, faults::FaultKey};
@@ -81,6 +81,15 @@ impl BackupSource {
             .type_(self.backup_type().to_owned())
             .maybe_instance(self.instance().map(str::to_owned))
             .build()
+    }
+
+    // spec: BKPM#status
+    /// The source as the status names it.
+    pub(super) fn to_status(&self) -> Source {
+        Source {
+            backup_type: self.backup_type().to_owned(),
+            instance: self.instance().map(str::to_owned),
+        }
     }
 
     // spec: BKP#failure-fault

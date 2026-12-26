@@ -15,7 +15,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 use super::{
-    BackupSource, Backups, LiveRun, Refusal,
+    BackupSource, Backups, LiveRun, Refusal, Turn,
     runner::{self, Identity, Snapshot, Upload},
     staging::Stage,
     store::{self, Claim},
@@ -90,8 +90,24 @@ impl Drop for Slot {
     }
 }
 
-/// The host's turn at carrying out a run, given back when dropped.
-type Turn = OwnedSemaphorePermit;
+/// The host's one turn at carrying out a run, which is given back when this is
+/// dropped.
+type Permit = OwnedSemaphorePermit;
+
+/// The run of a source having the host's turn, for as long as it does.
+struct TurnTaken<'a> {
+    backups: &'a Backups,
+    source: &'a BackupSource,
+    _permit: Permit,
+}
+
+impl Drop for TurnTaken<'_> {
+    /// Before the permit goes, so that no two runs are ever said to have the
+    /// turn.
+    fn drop(&mut self) {
+        self.backups.note_turn(self.source, Turn::Over);
+    }
+}
 
 // spec: BKP#starting-a-run
 /// Join the queue for the host's turn, and say whether there is a wait for it.
@@ -99,14 +115,14 @@ type Turn = OwnedSemaphorePermit;
 /// The place in the queue is taken here and not when the future is awaited, so
 /// turns come in the order this is called in, whichever run's task gets going
 /// first. Dropping the future gives the place up.
-pub(super) fn queue_for(turn: &Arc<Semaphore>) -> (BoxFuture<'static, Turn>, bool) {
+pub(super) fn queue_for(turn: &Arc<Semaphore>) -> (BoxFuture<'static, Permit>, bool) {
     // Unconstrained, as a task that has used up its share of the executor
     // would otherwise be told to wait without having joined the queue.
     let mut place = tokio::task::unconstrained(Arc::clone(turn).acquire_owned())
-        .map(|turn| turn.expect("the host's turn is never closed"))
+        .map(|permit| permit.expect("the host's turn is never closed"))
         .boxed();
     match (&mut place).now_or_never() {
-        Some(turn) => (ready(turn).boxed(), false),
+        Some(permit) => (ready(permit).boxed(), false),
         None => (place, true),
     }
 }
@@ -208,7 +224,7 @@ impl Backups {
                     run_id: run_id.to_string(),
                     started_at,
                     trigger,
-                    waiting,
+                    turn: if waiting { Turn::Waiting } else { Turn::Taken },
                     upload: Arc::clone(&upload),
                 },
             );
@@ -236,7 +252,7 @@ impl Backups {
     async fn execute(
         self: Arc<Self>,
         run: Run,
-        place: BoxFuture<'static, Turn>,
+        mut place: BoxFuture<'static, Permit>,
         session: Session,
         upload: Arc<Upload>,
     ) {
@@ -255,18 +271,23 @@ impl Backups {
         // spec: BKP#starting-a-run
         // A run cancelled while it waits gives its place up, having fetched
         // and frozen nothing.
-        let turn = tokio::select! {
+        let permit = tokio::select! {
             biased;
             () = token.cancelled() => None,
-            turn = place => Some(turn),
+            permit = &mut place => Some(permit),
         };
-        let finished = match turn {
-            Some(turn) => {
-                self.carry_out(turn, &source, &claim, &session, run_id, upload)
+        let finished = match permit {
+            Some(permit) => {
+                self.carry_out(permit, &source, &claim, &session, run_id, upload)
                     .await
             }
-            None => None,
+            None => {
+                // The place can already hold the turn, so as in `TurnTaken`.
+                self.note_turn(&source, Turn::Over);
+                None
+            }
         };
+        drop(place);
         let run = run_id.to_string();
 
         // spec: BKP#outcome
@@ -396,22 +417,32 @@ impl Backups {
         self.wake.notify_one();
     }
 
+    /// Note where the run in progress of `source` stands with the host's turn.
+    fn note_turn(&self, source: &BackupSource, turn: Turn) {
+        if let Some(run) = self.live.lock().runs.get_mut(source) {
+            run.turn = turn;
+        }
+    }
+
     // spec: BKP#starting-a-run
     /// Have the run whose turn it is, and give the turn back once nothing of
     /// the run's is left staged: before its report is sent, so that a send that
     /// is slow holds up no other run. `None` for a run that was cancelled.
     async fn carry_out(
         &self,
-        _turn: Turn,
+        permit: Permit,
         source: &BackupSource,
         claim: &Claim,
         session: &Session,
         run_id: Uuid,
         upload: Arc<Upload>,
     ) -> Option<Finished> {
-        if let Some(run) = self.live.lock().runs.get_mut(source) {
-            run.waiting = false;
-        }
+        self.note_turn(source, Turn::Taken);
+        let _turn = TurnTaken {
+            backups: self,
+            source,
+            _permit: permit,
+        };
         self.views_settled(source).await;
         let stage = Stage::new(&self.paths.staging, source);
         let token = session.active().token().clone();

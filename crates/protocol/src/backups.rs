@@ -168,7 +168,22 @@ pub struct Running {
     /// time.
     #[serde(default)]
     pub waiting: bool,
+    /// For a run that is waiting, the source of the run being carried out
+    /// meanwhile, if one is.
+    #[serde(default)]
+    pub waiting_for: Option<Source>,
     pub progress: Progress,
+}
+
+// spec: BKPM#status
+/// A backup source, as it is registered with Canopy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Source {
+    #[serde(rename = "type")]
+    pub backup_type: String,
+    /// What tells the source from others of its type, `None` for one of the
+    /// runtime's own types.
+    pub instance: Option<String>,
 }
 
 // spec: BKPM#status
@@ -311,6 +326,10 @@ mod tests {
             started_at: "2026-01-02T03:04:05Z".parse().unwrap(),
             trigger: Trigger::Canopy,
             waiting: true,
+            waiting_for: Some(Source {
+                backup_type: "media".into(),
+                instance: Some("clinic".into()),
+            }),
             progress: Progress::default(),
         };
         let mut value = serde_json::to_value(&running).unwrap();
@@ -321,13 +340,40 @@ mod tests {
                 "started_at": "2026-01-02T03:04:05Z",
                 "trigger": "canopy",
                 "waiting": true,
+                "waiting_for": { "type": "media", "instance": "clinic" },
                 "progress": { "bytes_uploaded": null, "bytes_estimated": null },
             })
         );
 
         // As a daemon from before runs waited answers.
         value.as_object_mut().unwrap().remove("waiting");
-        assert!(!serde_json::from_value::<Running>(value).unwrap().waiting);
+        value.as_object_mut().unwrap().remove("waiting_for");
+        let earlier = serde_json::from_value::<Running>(value).unwrap();
+        assert!(!earlier.waiting);
+        assert_eq!(earlier.waiting_for, None);
+    }
+
+    // spec: BKPM#status
+    #[test]
+    fn what_a_run_waits_for_is_null_where_there_is_none() {
+        let own = Source {
+            backup_type: "seedling-logs".into(),
+            instance: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&own).unwrap(),
+            json!({ "type": "seedling-logs", "instance": null })
+        );
+        let running = Running {
+            run_id: "r".into(),
+            started_at: "2026-01-02T03:04:05Z".parse().unwrap(),
+            trigger: Trigger::Canopy,
+            waiting: false,
+            waiting_for: None,
+            progress: Progress::default(),
+        };
+        let value = serde_json::to_value(&running).unwrap();
+        assert_eq!(value.get("waiting_for"), Some(&serde_json::Value::Null));
     }
 
     // spec: BKPM#status

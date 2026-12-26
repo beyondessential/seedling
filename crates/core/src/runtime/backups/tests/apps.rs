@@ -120,6 +120,16 @@ impl Harness {
             .unwrap_or_else(|| panic!("no backup {backup_type} of {name}"))
     }
 
+    /// The source the waiting run of `ty` is said to wait for.
+    fn waited_for(&self, ty: OwnType) -> Option<String> {
+        let running = self.status(ty).running.expect("a run is in progress");
+        assert!(running.waiting);
+        running.waiting_for.map(|source| match source.instance {
+            Some(app) => format!("{} of {app}", source.backup_type),
+            None => source.backup_type,
+        })
+    }
+
     fn staged(&self, name: &str, backup_type: &str) -> PathBuf {
         self.paths.staging.join("apps").join(name).join(backup_type)
     }
@@ -635,6 +645,93 @@ async fn a_run_whose_app_is_uninstalled_ends_and_is_reported_but_files_no_fault(
     h.idle().await;
     assert_eq!(h.requests("/backup-report")[0]["outcome"], "failure");
     assert!(h.faults().is_empty());
+}
+
+// spec: BKPM#status
+#[tokio::test(start_paused = true)]
+async fn a_waiting_run_names_the_backup_it_waits_for_even_once_that_is_no_longer_the_hosts() {
+    let h = Harness::enrolled().await;
+    h.clinic().await;
+    h.runner.holding();
+    h.backups
+        .run_now("media", Some(&app("clinic")), None)
+        .unwrap();
+    h.runner.held().await;
+    h.backups.run_now("seedling-config", None, None).unwrap();
+    assert_eq!(
+        h.app_status("clinic", "media").running.unwrap().waiting_for,
+        None
+    );
+    h.phase("clinic", false);
+    h.backups.tick().await;
+    assert!(h.backups.status().unwrap().apps.is_empty());
+    assert_eq!(
+        h.waited_for(OwnType::Config),
+        Some("media of clinic".into())
+    );
+
+    h.runner.release();
+    h.runner.held().await;
+    let running = h.status(OwnType::Config).running.unwrap();
+    assert_eq!((running.waiting, running.waiting_for), (false, None));
+    h.runner.release();
+    h.idle().await;
+}
+
+// spec: BKPM#status
+#[tokio::test(start_paused = true)]
+async fn a_waiting_run_does_not_wait_for_one_that_has_ended_however_it_ended() {
+    let h = Harness::enrolled().await;
+    h.clinic().await;
+    let start = |ty: &str| h.backups.run_now(ty, None, None).unwrap();
+
+    // Each of these leaves the turn to the logs while `seedling-config`, which
+    // comes first of the sources, has yet to give its source back.
+    for panics in [false, true] {
+        let delivering = h.backups.delivering.lock().await;
+        h.runner.holding().inspecting(move |staged| {
+            if panics && staged.ends_with("seedling-config") {
+                panic!("the run driver fell over");
+            }
+        });
+        start("seedling-config");
+        start("seedling-logs");
+        h.backups
+            .run_now("media", Some(&app("clinic")), None)
+            .unwrap();
+        if !panics {
+            h.runner.held().await;
+            assert_eq!(h.waited_for(OwnType::Logs), Some("seedling-config".into()));
+            h.runner.release();
+        }
+        h.runner.held().await;
+        let config = h.status(OwnType::Config).running.expect("still reporting");
+        assert_eq!((config.waiting, config.waiting_for), (false, None));
+        let media = h.app_status("clinic", "media").running.unwrap();
+        assert!(media.waiting);
+        assert_eq!(media.waiting_for.unwrap().backup_type, "seedling-logs");
+        drop(delivering);
+        h.runner.release();
+        h.runner.held().await;
+        h.runner.release();
+        h.idle().await;
+    }
+
+    h.runner.inspecting(|_| ());
+    start("seedling-config");
+    h.runner.held().await;
+    start("seedling-logs");
+    h.link.unenrol().await.unwrap();
+    h.enrol(OTHER).await;
+    h.idle().await;
+    start("seedling-logs");
+    h.runner.held().await;
+    start("seedling-config");
+    assert_eq!(h.waited_for(OwnType::Config), Some("seedling-logs".into()));
+    h.runner.release();
+    h.runner.held().await;
+    h.runner.release();
+    h.idle().await;
 }
 
 // spec: BKP#runs-outliving-their-app-backup
