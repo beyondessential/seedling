@@ -40,6 +40,7 @@ A backup type MUST begin with a lowercase ASCII letter, and MUST consist of one 
 Adding a volume the backup already covers MUST leave the backup as it was.
 `backup.volume` MUST throw when given a [tmpfs](volume.md#storage-options) volume.
 `backup.volume` MUST throw when called in the [action context](app.md#action-context).
+A definition in which a volume a backup covers is a tmpfs volume MUST fail to evaluate, with an error naming the volume, whichever of the two was declared first.
 
 A backup covering an [external volume](volume.md#external-volume) covers whatever the external volume is mapped to when a run freezes it, as [app backup contents](../runtime/backups.md#app-backup-contents) specifies.
 
