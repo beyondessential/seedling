@@ -1,4 +1,4 @@
-/* The proposed trust rules, as one node judges them from the statements it
+/* The Mesh trust spec's rules (MTRU), as one node judges them from the statements it
    holds. There is one kind of statement. It admits nodes, removes nodes, or
    does both, and counts for as long as its signer is trusted.
 
@@ -13,7 +13,7 @@
 
    Nobody can remove what they could not admit, so no layer depends on itself.
 
-   Left out: the year limit, dormancy, and what a phone makes of the servers. */
+   Left out: the year limit, dormancy, and which servers a phone trusts (Phone.tla). */
 abstract sig Bool {}
 one sig True, False extends Bool {}
 

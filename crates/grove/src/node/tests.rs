@@ -306,7 +306,7 @@ async fn a_node_is_refused_while_trust_cannot_be_told() {
     assert!(two.reach(&one).await.is_ok());
 }
 
-// spec: MTRU#distrust-entries
+// spec: MTRU#trusted-nodes
 #[tokio::test(start_paused = true)]
 async fn a_connection_ends_when_its_node_is_no_longer_trusted() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);

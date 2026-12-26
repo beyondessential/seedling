@@ -10,7 +10,7 @@ Applies to the private, encrypted network that the [hosts](../overview.md#host) 
 
 ### Mesh
 
-A set of nodes that trust one another and carry traffic for one another, identified by a [mesh ID](joining.md#mesh-id).
+A set of nodes that [trust](trust.md#trusted-nodes) one another and carry traffic for one another.
 
 ### Node
 
@@ -47,16 +47,14 @@ Another node of the same mesh.
 
 ## Node types
 
-A node's type MUST be set when it is admitted, by the [approval](trust.md#approval) of it, and never by what the node says of itself.
-It MUST NOT change afterwards, and a signer MUST NOT approve a node as any other type than the one it was admitted as.
-Where the approvals of a node that count give it different types, other nodes MUST take it to be a host node if any of them does, and a signer if any of them does.
-
-A host that begins a mesh of one MUST approve itself as a host signer.
-A node's approval of itself MUST count only where no other node admitted it and it is one of the [trust roots](trust.md#trust-roots) of the node judging it.
+A node's type MUST be set when it is admitted, by the [admission](trust.md#admission) of it, and never by what the node says of itself.
+It MUST NOT change afterwards, and a signer MUST NOT admit a node as any other type than the one it was first admitted as.
+Where the admissions of a node that count give it different types, other nodes MUST take it to be a host node if any of them does, and a signer if any of them does.
+A host in a [mesh of one](joining.md#mesh-of-one) MUST be a host signer.
 
 > [!NOTE]
 > A node that is to have another type joins again with a new identity.
-> A stolen phone cannot have a server removed by calling it a device, since the server's own approval as a host node still counts.
+> A stolen phone cannot have a server removed by calling it a device, since the server is still [admitted as a host node](trust.md#trusted-nodes).
 
 A host that joins a mesh MUST join it as a host signer unless the operator admitting it chooses host member.
 Canopy takes part in a mesh as a host signer too, by a [Canopy node](joining.md#canopy-nodes).
@@ -71,16 +69,17 @@ What each node type can do is:
 | [admit](joining.md) a device member | yes | no | yes | no |
 | admit a device signer | yes | no | no | no |
 | admit a host node | yes | no | no | no |
-| [distrust](trust.md#distrust-entries) a device node | yes | no | yes | no |
-| distrust a host node | yes, and each host's operator confirms | no | no | no |
+| [remove](trust.md#removing-a-node) a device member | yes | for itself only | yes | no |
+| remove a device signer | yes | for itself only | no | no |
+| remove a host node | yes, and each host's operator confirms | for itself only | no | no |
+| remove itself, by [leaving](trust.md#departure) | yes | yes | yes | yes |
 | [rotate](connections.md#rotation) the stealth secret, or end a former one | yes | no | no | no |
-| sign a [split or a merge](restructuring.md) | yes, and each host's operator confirms | no | no | no |
 
 Every node MUST refuse what this table does not allow, whichever node asks for it and whichever node passes it on.
 The table is the same for every mesh, and an operator cannot change it.
 
 > [!NOTE]
-> A stolen device signer can therefore let in only device members, and can remove devices but no server.
+> A stolen device signer can therefore let in only device members, and can remove only those.
 > A device node still relays and passes on what it hears, and a device signer admits people in person: only a device's own services are out of other devices' reach.
 
 ## Operators and the mesh
@@ -88,7 +87,7 @@ The table is the same for every mesh, and an operator cannot change it.
 A node MUST sign everything it says to other nodes with its own keys.
 Nothing in the mesh is signed by an [operator](../overview.md#operator), and a node MUST NOT rely on recognising an operator of another host.
 An operator directs the node on their own host, and confirms there what this area leaves to a host's operator.
-The runtime MUST emit an [event](../interface/events.md) and record an [audit log](../runtime/audit-log.md#entries) entry for each change an operator makes to the host's node, and for each statement they confirm or dismiss.
+The runtime MUST emit an [event](../interface/events.md) and record an [audit log](../runtime/audit-log.md#entries) entry for each change an operator makes to the host's node, and for each [removal](trust.md#removing-a-host-node) they confirm or dismiss.
 
 > [!NOTE]
 > Hosts do not necessarily share operators, so another host has no way to check who an operator is.
@@ -102,7 +101,7 @@ An app MUST NOT need to know that its traffic is carried over a mesh.
 ## Mesh process lifetime
 
 The mesh process MUST run apart from the rest of the daemon, and MUST keep its connections open while the rest of the daemon is stopped, restarted or upgraded.
-The mesh process MUST hold its own keys, its [trust and distrust lists](trust.md), its [remembered addresses](connections.md#finding-peers), and the services, links and settings it was last given, so that it can start and rejoin its peers without the rest of the daemon.
+The mesh process MUST hold its own keys, its [membership statements](trust.md#membership-statement), its [remembered addresses](connections.md#finding-peers), and the services, links and settings it was last given, so that it can start and rejoin its peers without the rest of the daemon.
 The runtime MUST start the mesh process and keep it running, and MUST tell it which services to [expose and link](services.md).
 The mesh process MUST go on applying what it was last told until it is told otherwise.
 

@@ -67,9 +67,8 @@ A node MUST accept these stealth secrets, and no others:
 | secret | accepted |
 | --- | --- |
 | the mesh's own | always |
-| one the mesh used before a [rotation](#rotation) | until every node that is not [dormant](trust.md#dormant-node) has a later one, or a host signer ends it |
+| one the node's mesh used before a [rotation](#rotation), or before it [joined another](joining.md#stealth-secrets-of-two-meshes) | until every node that is not [dormant](trust.md#dormant-node) has a later one, or a host signer ends it |
 | one an [invite](joining.md#invites) carries | by the signer the invite names, until it is used, cancelled or expires |
-| one of a mesh that has been [split or merged](restructuring.md#stragglers) | to hand stragglers the statement, until none is left |
 
 A stealth secret MUST NOT be taken as proof that a node is trusted, nor be used to protect traffic.
 A node MUST keep a stealth secret as securely as it keeps its [identity key](identity.md#identity-keys).
@@ -77,7 +76,7 @@ A node that has lost its mesh's stealth secret, or holds only one that is no lon
 
 > [!NOTE]
 > Every device in a mesh holds the secret, so it can be expected to leak in time.
-> Someone holding it can tell the mesh's traffic from other traffic, and can learn a node's node ID, its mesh ID and its public [identity key](identity.md#identity-keys) by connecting to it, since a node presents these before its caller has proven anything.
+> Someone holding it can tell the mesh's traffic from other traffic, and can learn a node's node ID and its public [identity key](identity.md#identity-keys) by connecting to it, since a node presents these before its caller has proven anything.
 > Those last for the node's life, so whoever holds the secret can find and recognise every node they can reach, and the mesh is hidden from them no longer.
 > They can neither read traffic, nor have any node trust them, nor read what is in a recording of a handshake.
 > A node a connection is opened to is named in the packets that open it, so from a recording they can test a node ID they already hold and see that a connection was opened to that node, which is less than they learn by connecting to it themselves.
@@ -88,29 +87,31 @@ A node that has lost its mesh's stealth secret, or holds only one that is no lon
 A mesh's stealth secret MUST stay the same until an operator of a host signer rotates it.
 That node MUST sign a statement of the new secret, with a number one higher than the current secret's, and nodes MUST pass it on to the peers they trust, over encrypted connections only.
 The current secret is the one with the highest number, and of two with the same number, the one that sorts first byte by byte.
+A secret is later than another where it would be the current one of the two.
+A node MUST take a new secret only from a statement by a host signer that it trusts, and MUST go on holding it should it later stop trusting that signer.
 
 A node MUST connect under the current secret, and MUST also try each former secret it accepts where a peer does not answer.
-A node MUST tell its peers the number of the latest secret it holds, and nodes MUST pass this on with its [addresses](#finding-peers).
+A node MUST tell its peers which is the latest secret it holds, by its number and its [secret ID](wire.md#secret-id), and nodes MUST pass this on with its [addresses](#finding-peers).
 A signer MUST stop accepting a former secret, without an operator asking, once every node it trusts, other than those that are [dormant](trust.md#dormant-node), is known to hold a later one.
 The signer MUST then tell the members it connects to, and they MUST stop accepting it too.
 The runtime MUST show the operator which nodes are not known to hold the current secret.
 
 An operator of a host signer MAY end the former secrets before then.
 Before they do, the runtime MUST show them each node not known to hold the current secret, and say that one which has not received it by then can return only with a new invite.
-That host signer MUST sign a statement naming the secrets it ends, and nodes MUST pass it on as they do the [lists](trust.md#passing-on-the-lists).
+That host signer MUST sign a statement naming the secrets it ends, and nodes MUST pass it on as they do [membership statements](trust.md#passing-on-statements).
 A node MUST stop accepting each secret named as soon as it holds a later one.
 
 > [!NOTE]
 > Rotation is for a secret that has leaked.
-> It does not remove a node, which is what a [distrust entry](trust.md#distrust-entries) does, and on a schedule it would only add to the secrets that nodes have to accept.
+> It does not remove a node, which is what a [removal](trust.md#removing-a-node) does, and on a schedule it would only add to the secrets that nodes have to accept.
 > A connection that is already open no longer depends on the secret, so a rotation interrupts nothing.
-> A phone that is switched off keeps a former secret in use for at most 30 days, unless someone distrusts it sooner.
+> A phone that is switched off keeps a former secret in use for at most 30 days, unless someone removes it sooner.
 > A server cut off for longer than that while the secret was rotated needs a new invite to return, which [Canopy](joining.md#bringing-hosts-together) gives it where it is enrolled and an operator otherwise, and that is one reason to rotate only a secret that has leaked.
 
 ## Finding peers
 
 A node MUST remember the addresses at which it has reached each peer it keeps a record of.
-A node MUST announce its own addresses to its peers, in a statement signed by its identity key, and nodes MUST pass these on as they do the [lists](trust.md#passing-on-the-lists).
+A node MUST announce its own addresses to its peers, in a statement signed by its identity key, and nodes MUST pass these on as they do [membership statements](trust.md#passing-on-statements).
 Each announcement MUST carry a number higher than the node's last, and MUST replace every earlier one.
 A node MUST make a new announcement when what it announces changes, and whenever it is connected to a peer and its last is more than 7 days old.
 An operator MAY give a host further addresses for a peer.
@@ -124,11 +125,11 @@ A node MUST look a DNS name up afresh each time it tries the peer, and MUST trea
 
 To reach a peer, a node MUST try, at the same time, every address it holds for that peer from any of these, together with any [beacon](#beacons) answered on its local network.
 An address is only a hint: a node MUST NOT take having reached an address as evidence of which node is there.
-A node that is trying to reach host nodes and is connected to none MUST also try the addresses and DNS names it holds for host nodes, those it distrusts and those that have departed included, with [no given node in mind](wire.md#first-packets), and MUST then judge the node that answers as it would any other.
+A node that is trying to reach host nodes and is connected to none MUST also try the addresses and DNS names it holds for host nodes, those that have been removed and those that have departed included, with [no given node in mind](wire.md#first-packets), and MUST then judge the node that answers as it would any other.
 
 > [!NOTE]
 > A server that replaces another is a new node, and often has the old one's address or name.
-> A phone that was away while that happened finds it this way, and trusts it through the approvals it presents.
+> A phone that was away while that happened finds it this way, and trusts it through the admission it presents.
 
 Finding peers MUST go on working without DNS and without DHCP, over link-local addresses where a node has no others.
 
@@ -189,7 +190,7 @@ What two nodes send each other on connecting MUST depend on how far the statemen
 > Holding a connection open means sending something every few seconds, which runs down a phone's battery, and a mesh can have many more devices than hosts.
 > A node with a great many peers, such as a [Canopy node](joining.md#canopy-nodes), can let go of those it is doing nothing for, and is not taken to have failed.
 > A host behind address translation can be reached only over a connection it opened itself, so a relay that let go of its last one would cut it off.
-> The daily connection is how a device that nobody is using hears of distrust entries and a new [stealth secret](#rotation), and does not become dormant.
+> The daily connection is how a device that nobody is using hears of removals and a new [stealth secret](#rotation), and does not become dormant.
 > It is not a requirement because a phone's system decides when an app that is not on screen may run.
 
 ## Blocked port
@@ -197,7 +198,7 @@ What two nodes send each other on connecting MUST depend on how far the statemen
 When a host can reach an address that a trusted [host node](overview.md#host-node-and-device-node) that is not [dormant](trust.md#dormant-node) currently [announces](#finding-peers) as its own, and that node does not answer there at the mesh port for 15 minutes, the runtime MUST hold a [`mesh_port_blocked`](../runtime/faults.md#mesh-faults) fault.
 While a host is [enrolled](../runtime/canopy.md#enrolled) in Canopy, the runtime MUST hold the same fault when the host can reach Canopy's API address, and for 15 minutes nothing has answered at the mesh port at any address or DNS name of a [Canopy node](joining.md#canopy-nodes) that the host trusts or holds a [ticket](joining.md#bringing-hosts-together) from.
 The runtime MUST count only attempts that the host made in that time, and MUST NOT count a peer as failing to answer because the two have [no connection open](#open-connections).
-The fault MUST say that a firewall between the two may be blocking the port, and that the peer may instead have stopped its mesh, distrusted this host or stopped accepting the [stealth secret](#rotation) this host uses.
+The fault MUST say that a firewall between the two may be blocking the port, and that the peer may instead have stopped its mesh, removed this host or stopped accepting the [stealth secret](#rotation) this host uses.
 
 > [!NOTE]
 > A node says nothing to those it does not answer, so the host cannot tell these apart.

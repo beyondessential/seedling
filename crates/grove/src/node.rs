@@ -370,7 +370,7 @@ impl Node {
     ///
     /// Where it could not be told whether some node is trusted, its connections
     /// are left as they are and this returns the error, to be called again.
-    // spec: MTRU#distrust-entries
+    // spec: MTRU#trusted-nodes
     pub fn trust_changed(&self) -> Result<(), CannotTell> {
         let connections: Vec<_> = {
             let changing = self.inner.changing.lock().unwrap();

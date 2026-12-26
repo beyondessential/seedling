@@ -387,10 +387,11 @@ It MUST list every other node the host knows of in its mesh, host nodes apart fr
 It MUST show a node that has [no connection open](../mesh/connections.md#open-connections) because none is in use with when it was last connected, and MUST NOT show it as out of reach.
 It MUST list [dormant](../mesh/trust.md#dormant-node) nodes apart from the others, each with when it was last heard from and, for a device node, when it [stops being trusted](../mesh/trust.md#devices-not-heard-from-for-a-year).
 While a former stealth secret is still accepted, it MUST say so, with the nodes not known to hold the current one.
-It MUST mark each node that was admitted by a node the host distrusts.
+It MUST mark each node that was admitted by a [revoked](../mesh/trust.md#revoking-a-signer) signer.
+It MUST show the [environment](../mesh/joining.md#canopy-nodes) the mesh is of, by the description of its Canopy node, where it has one.
 It MUST list the services the host exposes, with who can use each and whether its traffic is [compressed](../mesh/services.md#compression), and the [invites](../mesh/joining.md#invites) the host has issued that are neither used nor expired.
 While the host is in a [mesh of one](../mesh/joining.md#mesh-of-one), the page MUST offer issuing an invite and joining with a ticket in place of the lists of nodes.
-While the runtime cannot reach the [mesh process](../mesh/overview.md#mesh-process-lifetime), or the mesh process cannot read an [identity key](../mesh/identity.md#identity-keys) or the lists and stealth secrets kept beside it, the page MUST say so, with the reason, in place of everything else.
+While the runtime cannot reach the [mesh process](../mesh/overview.md#mesh-process-lifetime), or the mesh process cannot read an [identity key](../mesh/identity.md#identity-keys) or the membership statements and stealth secrets kept beside it, the page MUST say so, with the reason, in place of everything else.
 
 The console MUST let the operator:
 
@@ -405,9 +406,8 @@ The console MUST let the operator:
 | [rotate](../mesh/connections.md#rotation) the stealth secret | `write` |
 | end a former stealth secret | `dangerous` |
 | cancel an invite, or stop exposing a service | `dangerous` |
-| [distrust](../mesh/trust.md#distrust-entries) a node | `dangerous` |
-| confirm or dismiss a statement awaiting an operator | `dangerous` |
-| [split or merge](../mesh/restructuring.md) meshes, and write off stragglers | `dangerous` |
+| [remove](../mesh/trust.md#removing-a-node) a node | `dangerous` |
+| confirm or dismiss another host's [removal of a host node](../mesh/trust.md#removing-a-host-node) | `dangerous` |
 | [leave](../mesh/joining.md#leaving) the mesh, or give an identity up | `dangerous` |
 | [discard an identity](../mesh/identity.md#identity-keys) that cannot be read | `dangerous` |
 
@@ -417,17 +417,18 @@ Before it discards an identity that cannot be read, the console MUST ask the ope
 The console MUST NOT offer an action that the host's [node type](../mesh/overview.md#node-types) does not allow.
 The console MUST show a ticket, invite link or PIN it has issued, with a control to copy it, only until the operator closes it.
 The console MUST let the operator show an invite link as a QR code in place of its text, with the PIN beside it, for a person to scan from the screen.
-It MUST show each statement [awaiting an operator](../mesh/trust.md#distrust-entries) above everything else on the page, with who signed it and what confirming does.
+It MUST show each removal [awaiting an operator](../mesh/trust.md#removing-a-host-node) above everything else on the page, with who signed it and what confirming does.
+Before redeeming a ticket [joins two meshes that each have other hosts](../mesh/joining.md#joining-two-hosts), it MUST list the hosts of the other one, with how many devices it has, and ask the operator to confirm.
 
-Before the console distrusts a node, it MUST ask the operator to confirm, stating the consequence:
+Before the console removes a node, it MUST ask the operator to confirm, stating the consequence:
 
 | node | consequence |
 | --- | --- |
 | a device node | every node stops trusting it, and it can return only as a new node |
 | a host node | this host stops trusting it at once, and each other host does once its own operator confirms |
 
-Where the node is a signer, the confirmation MUST also list [the nodes it let in](../mesh/trust.md#nodes-let-in-by-a-distrusted-signer), whether the operator is asking for the entry or confirming another signer's.
-Where the operator is asking for it, the confirmation MUST list [the nodes it distrusted](../mesh/trust.md#entries-by-a-distrusted-signer) too, each of which the operator MAY leave out, and MUST let the operator [keep](../mesh/trust.md#approvals-by-a-distrusted-signer) the nodes it let in, all at once or one by one.
+Where the node is a signer, the console MUST have the operator choose whether it is [retired or revoked](../mesh/trust.md#retired-and-revoked-signers), in words that ask whether someone else may have it, and MUST NOT choose for them.
+Where it is revoked, the console MUST list [the nodes it let in and the devices it removed](../mesh/trust.md#revoking-a-signer), and MUST let the operator keep or undo each, all at once or one by one.
 
 The console MUST let the operator search the host's [connection log](../mesh/services.md#connection-log) by node, service and time, and export what it finds.
 Where the operator adds an endpoint to a site service, the console MUST offer the services that the host's peers offer it, and fill in the endpoint from the one chosen.

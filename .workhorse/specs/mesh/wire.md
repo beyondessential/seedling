@@ -46,7 +46,6 @@ Nodes MUST write these values in these forms:
 | --- | --- | --- |
 | public key of any kind | its SubjectPublicKeyInfo | none |
 | [node ID](identity.md#node-id) | the 32 bytes of the SHA-256 digest of the public identity key's SubjectPublicKeyInfo | 64 lowercase hexadecimal digits |
-| [mesh ID](joining.md#mesh-id) | 16 bytes | 32 lowercase hexadecimal digits |
 | stealth secret | 32 bytes | none |
 | [secret ID](#secret-id) | 16 bytes, [derived from the secret](#keys-derived-from-a-stealth-secret) | none |
 | algorithm | its signature scheme | none |
@@ -85,8 +84,11 @@ Every body MUST have these fields:
 | key | field | type |
 | --- | --- | --- |
 | 1 | the kind of statement | unsigned integer |
-| 2 | the mesh ID of the mesh the statement is about | byte string |
 | 3 | the node ID of the signer | byte string |
+
+> [!NOTE]
+> A statement does not say which mesh it is about.
+> A node has a separate [identity](identity.md#several-identities) in each mesh, so its signer already does.
 
 The kinds are:
 
@@ -155,7 +157,7 @@ A statement of a new stealth secret, made on a [rotation](connections.md#rotatio
 | 4 | the number of the secret | unsigned integer |
 | 5 | the secret | byte string |
 
-The stealth secret a mesh begins with has the number 0, and has no statement.
+The stealth secret a mesh begins with has the number 0, and has no statement unless the mesh [joins another](joining.md#stealth-secrets-of-two-meshes).
 
 A node MUST keep at most 16 statements of a stealth secret that it has [disregarded](#unknown-fields) for a field it does not know, and MUST discard first those it has held longest.
 
@@ -253,8 +255,6 @@ A node MUST NOT send a version negotiation packet, a retry packet or a stateless
 ## Node certificates
 
 A node MUST have a node certificate for each of its mesh keys.
-The statement in it MUST name the mesh the node is in.
-While a node answers [stragglers](restructuring.md#stragglers) of a mesh it has left, it MUST also have certificates whose statements name that mesh, and MUST present those on a connection under that mesh's stealth secret.
 It MUST be an X.509 version 3 certificate whose public key is the mesh key, signed by that mesh key, with these contents:
 
 | part | value |
@@ -303,12 +303,11 @@ A node MUST abort the handshake unless all of these hold:
 - the identity key in the certificate is of an algorithm the node accepts;
 - the statement is a valid [signed statement](#signed-statements), signed by that identity key;
 - the mesh key in the statement is the certificate's public key;
-- where the connection is under a stealth secret of a mesh the node is in or has left, the statement names that mesh;
 - where the opener meant to reach a given node, the acceptor is that node.
 
 > [!NOTE]
 > TLS has the acceptor show its certificate first.
-> A stranger who has got hold of the stealth secret can therefore learn a node's node ID and mesh ID by connecting to it.
+> A stranger who has got hold of the stealth secret can therefore learn a node's node ID by connecting to it.
 > The opener checks that certificate before it shows its own, so a stranger who answers in place of a given node learns nothing of the caller.
 > An opener with no given node in mind, such as one following the answer to a [beacon](connections.md#beacons), does show itself to whoever answers.
 
