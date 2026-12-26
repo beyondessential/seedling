@@ -6,17 +6,17 @@ use std::{future::ready, panic::AssertUnwindSafe, sync::Arc};
 use bestool_canopy::{CanopyClient, schema::ReportArgs};
 use futures_util::{FutureExt as _, future::BoxFuture};
 use jiff::Timestamp;
-use parking_lot::{Mutex, MutexGuard};
+use parking_lot::MutexGuard;
 use seedling_protocol::{
     actor::Actor,
-    backups::{Ending, Outcome, Progress, Trigger},
+    backups::{Ending, Outcome, Trigger},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 use super::{
     BackupSource, Backups, LiveRun, Refusal,
-    runner::{self, Identity, Snapshot},
+    runner::{self, Identity, Snapshot, Upload},
     staging::Stage,
     store::{self, Claim},
 };
@@ -160,7 +160,7 @@ impl Backups {
         let respect_backoff = trigger != Trigger::Operator;
         let run_id = Uuid::new_v4();
         let started_at = self.now();
-        let progress = Arc::new(Mutex::new(Progress::default()));
+        let upload = Arc::new(Upload::default());
         let (claim, place) = {
             let mut live = self.live.lock();
             let claim = loop {
@@ -209,7 +209,7 @@ impl Backups {
                     started_at,
                     trigger,
                     waiting,
-                    progress: Arc::clone(&progress),
+                    upload: Arc::clone(&upload),
                 },
             );
             (claim, place)
@@ -229,7 +229,7 @@ impl Backups {
             started_at,
             trigger,
         };
-        tokio::spawn(async move { this.execute(run, place, session, progress).await });
+        tokio::spawn(async move { this.execute(run, place, session, upload).await });
         Ok(run_id.to_string())
     }
 
@@ -238,7 +238,7 @@ impl Backups {
         run: Run,
         place: BoxFuture<'static, Turn>,
         session: Session,
-        progress: Arc<Mutex<Progress>>,
+        upload: Arc<Upload>,
     ) {
         let Run {
             source,
@@ -262,7 +262,7 @@ impl Backups {
         };
         let finished = match turn {
             Some(turn) => {
-                self.carry_out(turn, &source, &claim, &session, run_id, progress)
+                self.carry_out(turn, &source, &claim, &session, run_id, upload)
                     .await
             }
             None => None,
@@ -407,7 +407,7 @@ impl Backups {
         claim: &Claim,
         session: &Session,
         run_id: Uuid,
-        progress: Arc<Mutex<Progress>>,
+        upload: Arc<Upload>,
     ) -> Option<Finished> {
         if let Some(run) = self.live.lock().runs.get_mut(source) {
             run.waiting = false;
@@ -418,7 +418,7 @@ impl Backups {
         // A run that panics has still been started, so it fails like any
         // other rather than vanishing with nothing recorded or held back.
         let performed =
-            AssertUnwindSafe(self.perform(source, claim, &stage, session, run_id, progress))
+            AssertUnwindSafe(self.perform(source, claim, &stage, session, run_id, upload))
                 .catch_unwind()
                 .map(|performed| {
                     performed.unwrap_or_else(|panic| {
@@ -447,7 +447,7 @@ impl Backups {
         stage: &Stage,
         session: &Session,
         run_id: Uuid,
-        progress: Arc<Mutex<Progress>>,
+        upload: Arc<Upload>,
     ) -> Finished {
         let registration = session.active().registration();
         let identity = Identity {
@@ -469,27 +469,36 @@ impl Backups {
         let mut taken_at = None;
         let mut config_seq = None;
         let mut seal = None;
-        let outcome: Result<Snapshot, String> =
-            match self.stage(source, claim.covers.as_ref(), stage).await {
-                Ok(staged) => {
-                    // spec: BKP#freezing-app-volumes
-                    // Volumes read live have no moment to give.
-                    if let Some(at) = staged.taken_at {
-                        run.set_taken_at(at);
-                    }
-                    taken_at = staged.taken_at;
-                    config_seq = staged.config_seq;
-                    seal = staged.seal;
-                    let snapshot = run.snapshot(&staged.source, progress).await;
-                    // The staged copy goes as soon as it has been read.
-                    drop(staged);
-                    snapshot.and_then(|snapshot| match snapshot.id {
-                        Some(_) => Ok(snapshot),
-                        None => Err("kopia did not report the snapshot it made".to_owned()),
-                    })
+        let outcome: Result<Snapshot, String> = match self
+            .stage(source, claim.covers.as_ref(), stage)
+            .await
+        {
+            Ok(staged) => {
+                // spec: BKP#freezing-app-volumes
+                // Volumes read live have no moment to give.
+                if let Some(at) = staged.taken_at {
+                    run.set_taken_at(at);
                 }
-                Err(error) => Err(error),
-            };
+                taken_at = staged.taken_at;
+                config_seq = staged.config_seq;
+                seal = staged.seal;
+                // spec: BKP#stalled-runs
+                let snapshot = tokio::select! {
+                    biased;
+                    snapshot = run.snapshot(&staged.source, Arc::clone(&upload)) => snapshot,
+                    () = upload.stalled() => Err(
+                        "the backup stopped making progress: nothing more was read, hashed or uploaded for an hour".to_owned(),
+                    ),
+                };
+                // The staged copy goes as soon as it has been read.
+                drop(staged);
+                snapshot.and_then(|snapshot| match snapshot.id {
+                    Some(_) => Ok(snapshot),
+                    None => Err("kopia did not report the snapshot it made".to_owned()),
+                })
+            }
+            Err(error) => Err(error),
+        };
         // spec: BKP#staging-retention
         // The journal logs the snapshot holds are no longer kept on the host.
         if let (Ok(_), Some(seal)) = (&outcome, seal) {

@@ -22,9 +22,10 @@ use bestool_kopia::{
 use jiff::Timestamp;
 use parking_lot::Mutex;
 use seedling_protocol::backups::Progress;
+use tokio::sync::watch;
 use uuid::Uuid;
 
-use super::BackupSource;
+use super::{BackupSource, STALLED_AFTER};
 use crate::runtime::canopy::link::Session;
 
 #[cfg(test)]
@@ -54,6 +55,81 @@ pub struct Snapshot {
     pub bytes_uploaded: Option<i64>,
 }
 
+/// What kopia has got through, as far as its progress line tells it. Any of it
+/// changing is the upload getting on.
+///
+/// Kopia repeats the line whether or not it has got any further, so a line
+/// arriving says nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Covered {
+    hashed_files: i64,
+    hashed_bytes: i64,
+    cached_files: i64,
+    cached_bytes: i64,
+    uploaded_bytes: i64,
+    /// The share of its estimate kopia has got through, as it writes it. It
+    /// rounds bytes to a tenth of their unit, which past a terabyte is more
+    /// than a slow upload gets through in an hour, and this is finer.
+    percent: Option<String>,
+}
+
+/// The percentage in the tail of a progress line, `estimated 5 GB (24.0%) 1m
+/// left`.
+fn percent(line: &str) -> Option<String> {
+    let (_, estimate) = line.split_once("estimated ")?;
+    let (percent, _) = estimate.split_once('(')?.1.split_once("%)")?;
+    Some(percent.to_owned())
+}
+
+/// How far a run's upload has got.
+#[derive(Default)]
+pub struct Upload {
+    progress: Mutex<Progress>,
+    covered: watch::Sender<Covered>,
+}
+
+impl Upload {
+    /// Take in a line kopia printed, where it is one of its progress.
+    // spec: BKP#progress
+    pub fn line(&self, line: &str) {
+        let Some(parsed) = parse_progress(line) else {
+            return;
+        };
+        *self.progress.lock() = Progress {
+            bytes_uploaded: u64::try_from(parsed.uploaded_bytes).ok(),
+            bytes_estimated: parsed.estimated_bytes.and_then(|b| u64::try_from(b).ok()),
+        };
+        let covered = Covered {
+            hashed_files: parsed.hashed_files,
+            hashed_bytes: parsed.hashed_bytes,
+            cached_files: parsed.cached_files,
+            cached_bytes: parsed.cached_bytes,
+            uploaded_bytes: parsed.uploaded_bytes,
+            percent: percent(line),
+        };
+        self.covered.send_if_modified(|held| {
+            let moved = *held != covered;
+            *held = covered;
+            moved
+        });
+    }
+
+    /// What an operator is shown of it.
+    pub fn progress(&self) -> Progress {
+        *self.progress.lock()
+    }
+
+    // spec: BKP#stalled-runs
+    /// Wait until [`STALLED_AFTER`] passes with nothing more covered, counted
+    /// from when this is first awaited.
+    pub async fn stalled(&self) {
+        let mut covered = self.covered.subscribe();
+        while let Ok(changed) = tokio::time::timeout(STALLED_AFTER, covered.changed()).await {
+            changed.expect("the upload outlives what watches it");
+        }
+    }
+}
+
 /// Starts runs under a Canopy registration.
 #[async_trait]
 pub trait Runner: Send + Sync {
@@ -70,12 +146,8 @@ pub trait Running: Send {
     /// Record the moment what is snapshotted was frozen.
     fn set_taken_at(&self, at: Timestamp);
 
-    /// Snapshot `source`, keeping `progress` as far as the upload has got.
-    async fn snapshot(
-        &mut self,
-        source: &Path,
-        progress: Arc<Mutex<Progress>>,
-    ) -> Result<Snapshot, String>;
+    /// Snapshot `source`, keeping `upload` as far as it has got.
+    async fn snapshot(&mut self, source: &Path, upload: Arc<Upload>) -> Result<Snapshot, String>;
 
     /// Stop the run and build the report of its outcome, without sending it.
     async fn report(self: Box<Self>, outcome: Result<Snapshot, String>) -> ReportArgs;
@@ -152,19 +224,8 @@ impl Running for KopiaRun {
     }
 
     // spec: BKP#progress
-    async fn snapshot(
-        &mut self,
-        source: &Path,
-        progress: Arc<Mutex<Progress>>,
-    ) -> Result<Snapshot, String> {
-        let lines: ProgressLines = Arc::new(move |line| {
-            if let Some(parsed) = parse_progress(line) {
-                *progress.lock() = Progress {
-                    bytes_uploaded: u64::try_from(parsed.uploaded_bytes).ok(),
-                    bytes_estimated: parsed.estimated_bytes.and_then(|b| u64::try_from(b).ok()),
-                };
-            }
-        });
+    async fn snapshot(&mut self, source: &Path, upload: Arc<Upload>) -> Result<Snapshot, String> {
+        let lines: ProgressLines = Arc::new(move |line| upload.line(line));
         let snapshot = self
             .run
             .snapshot(

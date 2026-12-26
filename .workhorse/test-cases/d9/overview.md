@@ -26,6 +26,8 @@ Scenarios an automated test covers. What needs a real Canopy, a btrfs host or a 
 - [x] The host carries out one run at a time, in the order they were started, and fetches nothing for a run before its turn (verifies spec: BKP)
 - [x] A run whose report is slow to send does not hold up the next (verifies spec: BKP)
 - [x] A run waiting its turn is cancelled when the registration is discarded, and gives its place up (verifies spec: BKP)
+- [x] A run whose upload gets no further for an hour fails, whether kopia prints nothing or the same line over and over, is reported, and lets the next have its turn (verifies spec: BKP)
+- [x] An upload that gets on by any count within each hour is not stalled, however slowly (verifies spec: BKP)
 - [x] An app backup's back-off survives a restart (verifies spec: BKP)
 - [x] Snapshottable volumes are read from snapshots taken when the run froze them (verifies spec: BKP)
 - [x] Volumes that cannot be snapshotted are read live, with no snapshot moment (verifies spec: BKP)

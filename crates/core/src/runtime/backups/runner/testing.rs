@@ -12,9 +12,8 @@ use bestool_canopy::{
 };
 use jiff::Timestamp;
 use parking_lot::Mutex;
-use seedling_protocol::backups::Progress;
 
-use super::{Identity, Runner, Running, Snapshot, Start};
+use super::{Identity, Runner, Running, Snapshot, Start, Upload};
 use crate::runtime::canopy::link::Session;
 
 /// How starting a run comes out.
@@ -32,7 +31,8 @@ pub type Inspect = Arc<dyn Fn(&Path) + Send + Sync>;
 struct State {
     starting: VecDeque<Starting>,
     snapshots: VecDeque<Result<Snapshot, String>>,
-    progress: Option<Progress>,
+    line: Option<String>,
+    uploading: Option<Arc<Upload>>,
     inspect: Option<Inspect>,
     held: bool,
     started: Vec<Identity>,
@@ -72,10 +72,16 @@ impl FakeRunner {
         self
     }
 
-    /// Every snapshot reports `progress` while it is being made.
-    pub fn with_progress(&self, progress: Progress) -> &Self {
-        self.state.lock().progress = Some(progress);
+    /// Kopia prints `line` as every snapshot starts.
+    pub fn printing(&self, line: &str) -> &Self {
+        self.state.lock().line = Some(line.to_owned());
         self
+    }
+
+    /// Kopia prints `line` during the latest snapshot.
+    pub fn print(&self, line: &str) {
+        let uploading = self.state.lock().uploading.clone();
+        uploading.expect("a snapshot is being made").line(line);
     }
 
     /// Every snapshot calls `inspect` with what it was asked to snapshot,
@@ -145,18 +151,15 @@ impl Running for FakeRun {
         self.taken_at.lock().get_or_insert(at);
     }
 
-    async fn snapshot(
-        &mut self,
-        source: &Path,
-        progress: Arc<Mutex<Progress>>,
-    ) -> Result<Snapshot, String> {
-        let (inspect, reported, held, next, count) = {
+    async fn snapshot(&mut self, source: &Path, upload: Arc<Upload>) -> Result<Snapshot, String> {
+        let (inspect, line, held, next, count) = {
             let mut state = self.runner.state.lock();
             state.sources.push(source.to_path_buf());
             state.count += 1;
+            state.uploading = Some(Arc::clone(&upload));
             (
                 state.inspect.clone(),
-                state.progress,
+                state.line.clone(),
                 state.held,
                 state.snapshots.pop_front(),
                 state.count,
@@ -165,8 +168,8 @@ impl Running for FakeRun {
         if let Some(inspect) = inspect {
             inspect(source);
         }
-        if let Some(reported) = reported {
-            *progress.lock() = reported;
+        if let Some(line) = line {
+            upload.line(&line);
         }
         if held {
             self.runner.entered.add_permits(1);

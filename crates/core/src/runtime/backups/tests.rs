@@ -424,10 +424,9 @@ async fn each_run_has_an_identifier_of_its_own() {
 #[tokio::test(start_paused = true)]
 async fn a_type_has_one_run_at_a_time_and_another_types_waits_its_turn() {
     let h = Harness::enrolled().await;
-    h.runner.holding().with_progress(Progress {
-        bytes_uploaded: Some(10),
-        bytes_estimated: None,
-    });
+    h.runner
+        .holding()
+        .printing(" | 1 hashing, 0 hashed (20 B), 0 cached (0 B), uploaded 10 B, estimating...");
     let session = h.session();
     h.backups.host_reported(&session, &[named("seedling-logs")]);
     h.runner.held().await;
@@ -471,6 +470,123 @@ async fn a_type_has_one_run_at_a_time_and_another_types_waits_its_turn() {
     h.runner.release();
     h.idle().await;
     assert!(h.status(OwnType::Logs).running.is_none());
+}
+
+/// A progress line of kopia's that has hashed `hashed`.
+fn line(hashed: &str) -> String {
+    format!(" / 1 hashing, 0 hashed ({hashed}), 0 cached (0 B), uploaded 0 B, estimating...")
+}
+
+// spec: BKP#stalled-runs
+#[tokio::test(start_paused = true)]
+async fn a_run_that_gets_no_further_for_an_hour_fails_and_the_next_has_its_turn() {
+    for printed in [None, Some(line("5 MB"))] {
+        let h = Harness::enrolled().await;
+        h.runner.holding();
+        h.backups.run_now("seedling-logs", None, None).unwrap();
+        h.runner.held().await;
+        h.backups.run_now("seedling-config", None, None).unwrap();
+        if let Some(line) = &printed {
+            h.runner.print(line);
+        }
+        settled().await;
+        for _ in 0..59 {
+            h.advance(MINUTE).await;
+            // As kopia does whether or not it has got any further.
+            if let Some(line) = &printed {
+                h.runner.print(line);
+            }
+            settled().await;
+        }
+        assert!(
+            h.status(OwnType::Logs).running.is_some(),
+            "not within the hour"
+        );
+        h.advance(MINUTE).await;
+        // The run that waited has been waiting for longer than that already.
+        h.runner.held().await;
+
+        let status = h.status(OwnType::Logs);
+        let last = status.last_run.expect("the stalled run ended");
+        assert_eq!(last.outcome, Outcome::Failure);
+        let error = last.error.unwrap();
+        assert!(error.contains("stopped making progress"), "{error}");
+        assert!(status.retry_after.is_some());
+        assert_eq!(h.faults().len(), 1);
+        h.until("Canopy did not hear of it", || {
+            h.requests("/backup-report").len() == 1
+        })
+        .await;
+        let report = &h.requests("/backup-report")[0];
+        assert_eq!(report["outcome"], "failure");
+        assert_eq!(report["error"], error);
+
+        h.advance(59 * MINUTE).await;
+        settled().await;
+        h.runner.release();
+        h.idle().await;
+        assert_eq!(
+            h.status(OwnType::Config).last_run.unwrap().outcome,
+            Outcome::Success,
+            "the wait for its turn did not count"
+        );
+    }
+}
+
+// spec: BKP#stalled-runs
+#[tokio::test(start_paused = true)]
+async fn an_upload_that_gets_on_at_all_within_each_hour_is_not_stalled() {
+    let h = Harness::enrolled().await;
+    h.runner.holding();
+    h.backups.run_now("seedling-logs", None, None).unwrap();
+    h.runner.held().await;
+    let tail = "estimated 5 TB (24.0%) 90h0m0s left";
+    for line in [
+        "2 hashing, 0 hashed (1 KB), 0 cached (0 B), uploaded 0 B, estimating...",
+        "2 hashing, 1 hashed (1 KB), 0 cached (0 B), uploaded 0 B, estimating...",
+        "2 hashing, 1 hashed (1 KB), 1 cached (0 B), uploaded 0 B, estimating...",
+        "2 hashing, 1 hashed (1 KB), 1 cached (1 B), uploaded 0 B, estimating...",
+        "2 hashing, 1 hashed (1 KB), 1 cached (1 B), uploaded 1 B, estimating...",
+        &format!("2 hashing, 1 hashed (1.2 TB), 1 cached (1 B), uploaded 1 TB, {tail}"),
+        &format!(
+            "2 hashing, 1 hashed (1.2 TB), 1 cached (1 B), uploaded 1 TB, {}",
+            tail.replace("24.0", "24.1")
+        ),
+    ] {
+        h.advance(50 * MINUTE).await;
+        h.runner.print(&format!(" - {line}"));
+        settled().await;
+        assert!(h.status(OwnType::Logs).running.is_some(), "before {line}");
+    }
+    h.runner.release();
+    h.idle().await;
+    assert_eq!(
+        h.status(OwnType::Logs).last_run.unwrap().outcome,
+        Outcome::Success
+    );
+}
+
+// spec: BKP#stalled-runs
+#[tokio::test(start_paused = true)]
+async fn a_line_that_only_starts_a_file_or_guesses_again_at_the_time_left_is_no_progress() {
+    let h = Harness::enrolled().await;
+    h.runner.holding();
+    h.backups.run_now("seedling-logs", None, None).unwrap();
+    h.runner.held().await;
+    let counters = "0 hashed (1 MB), 0 cached (0 B), uploaded 1 MB, estimated 5 GB (24.0%)";
+    for minute in 0..70 {
+        h.runner.print(&format!(
+            " - {} hashing, {counters} {minute}m left",
+            minute % 2
+        ));
+        settled().await;
+        h.advance(MINUTE).await;
+    }
+    h.idle().await;
+    assert_eq!(
+        h.status(OwnType::Logs).last_run.unwrap().outcome,
+        Outcome::Failure
+    );
 }
 
 // spec: BKP#starting-a-run

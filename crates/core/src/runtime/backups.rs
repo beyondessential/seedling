@@ -33,7 +33,7 @@ use jiff::{SignedDuration, Timestamp};
 use parking_lot::Mutex;
 use seedling_protocol::{
     actor::Actor,
-    backups::{AppStatus, LastRun, Outcome, Progress, Running, StatusResult, Trigger, TypeStatus},
+    backups::{AppStatus, LastRun, Outcome, Running, StatusResult, Trigger, TypeStatus},
     events::EventSender,
     names::AppName,
 };
@@ -43,7 +43,11 @@ use tokio::{
 };
 
 pub use self::source::{BackupSource, OwnType, POSTGRES_TYPE};
-use self::{journal::JournalStaging, runner::Runner, store::SourceRecord};
+use self::{
+    journal::JournalStaging,
+    runner::{Runner, Upload},
+    store::SourceRecord,
+};
 use crate::{
     runtime::{
         canopy::link::{CanopyError, CanopyLink, Session, Standing},
@@ -85,6 +89,11 @@ const BACKOFF_BASE: Duration = Duration::from_secs(60);
 /// The longest a back-off grows to.
 const BACKOFF_CAP: Duration = Duration::from_secs(60 * 60);
 
+// spec: BKP#stalled-runs
+/// How long an upload may go without reading, hashing or uploading any more
+/// before its run is ended as stalled.
+const STALLED_AFTER: Duration = Duration::from_secs(60 * 60);
+
 /// How often the task that starts runs for changes and registers the sources
 /// looks at what has to be done.
 const POLL: Duration = Duration::from_secs(5);
@@ -122,7 +131,7 @@ struct LiveRun {
     trigger: Trigger,
     /// Whether the run has yet to have its turn.
     waiting: bool,
-    progress: Arc<Mutex<Progress>>,
+    upload: Arc<Upload>,
 }
 
 /// A change to the configuration waiting to settle.
@@ -331,7 +340,7 @@ impl Backups {
                 started_at: run.started_at,
                 trigger: run.trigger,
                 waiting: run.waiting,
-                progress: *run.progress.lock(),
+                progress: run.upload.progress(),
             });
             let SourceRecord {
                 last_run,
