@@ -362,8 +362,12 @@ async fn blocking<const N: usize, T: Send + 'static>(
         .map_err(std::io::Error::other)?
 }
 
-/// Bind the directory at `source` over the one at `dest`, read-only and seen
-/// by no other mount namespace. Nothing is left mounted where it fails.
+/// Bind the directory at `source` over the one at `dest`, read-only in this
+/// mount namespace. Nothing is left mounted where it fails.
+///
+/// Where the mount holding `dest` is shared, each of its peers in another
+/// namespace gets a bind of `source` there too, which is as writable as
+/// `source` is. Unmounting this one takes those away with it.
 fn mount_read_only(source: &Path, dest: &Path) -> std::io::Result<()> {
     use rustix::mount::{
         MountFlags, MountPropagationFlags, mount_bind, mount_change, mount_remount,
