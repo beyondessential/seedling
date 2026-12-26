@@ -1,7 +1,7 @@
 //! The mesh directory: what is in it, and what to make of it on starting.
 
 use std::{
-    fs, io,
+    fmt, fs, io,
     path::{Path, PathBuf},
 };
 
@@ -9,7 +9,7 @@ use grove::{
     id::NodeId,
     key::IdentityKey,
     node::{begin, begin_again},
-    state::{Asker, Saved, State, StateError},
+    state::{Asker, State, StateError},
 };
 use seedling_core::runtime::{
     mesh::control::SOCKET,
@@ -120,48 +120,45 @@ impl Directory {
     /// neither an identity key nor any state.
     // spec: MPRC#unreadable-state
     pub fn open(&self, sealed: Option<bool>) -> Result<Option<Kept>, Fault> {
-        let of_state = |problem: String| Fault::of_state(problem);
-        let identities = self
-            .identities()
-            .map_err(|error| of_state(format!("the mesh directory cannot be read: {error}")))?;
+        let identities = self.identities().map_err(|error| {
+            Fault::of_state(format!("the mesh directory cannot be read: {error}"))
+        })?;
         // There may be some without its being possible to tell what's in it.
-        if !private_files::exists(&self.state()).map_err(|error| of_state(error.to_string()))? {
+        if !private_files::exists(&self.state()).map_err(Fault::of_state)? {
             return match identities.is_empty() {
                 true => Ok(None),
-                false => Err(of_state("it is missing".into())),
+                false => Err(Fault::missing_state()),
             };
         }
 
-        let read = |error: StoreError| of_state(error.to_string());
-        let store = Store::open(&self.state()).map_err(read)?;
+        let store = Store::open(&self.state()).map_err(Fault::of_state)?;
         self.sweep_with(&store);
-        if !store.has_identity().map_err(read)? {
+        if !store.has_identity().map_err(Fault::of_state)? {
             // The process stopped as it was beginning, before anything was
             // known of the mesh that it had in mind.
-            let left = self
-                .identities()
-                .map_err(|error| of_state(error.to_string()))?;
+            let left = self.identities().map_err(Fault::of_state)?;
             return match left.is_empty() {
                 true => Ok(None),
-                false => Err(of_state("it holds no identity".into())),
+                false => Err(Fault::of_state("it holds no identity")),
             };
         }
 
         let sealed = match sealed {
             Some(sealed) => sealed,
-            None => store.told().map_err(read)?.is_none_or(|told| told.sealed),
+            None => store
+                .told()
+                .map_err(Fault::of_state)?
+                .is_none_or(|told| told.sealed),
         };
         let key = self.load(&self.state_key(), sealed)?;
-        let store = Unlocked::new(store, &key).map_err(read)?;
+        let store = Unlocked::new(store, &key).map_err(Fault::of_state)?;
         let keys = self.keys(&store, sealed)?;
         Ok(Some(Kept { store, keys }))
     }
 
     /// The key of every identity in use.
     pub fn keys(&self, store: &Unlocked, sealed: bool) -> Result<Vec<IdentityKey>, Fault> {
-        let saved: Saved = store
-            .load()
-            .map_err(|error| Fault::of_state(error.to_string()))?;
+        let saved = store.load().map_err(Fault::of_state)?;
         let keys = saved.identities.iter().map(|node| {
             let files = self.identity_key(*node);
             let key = identity(&self.load(&files, sealed)?);
@@ -289,11 +286,17 @@ fn name_of(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.file, self.problem)
+    }
+}
+
 impl Fault {
-    pub fn of_state(problem: impl Into<String>) -> Self {
+    pub fn of_state(problem: impl fmt::Display) -> Self {
         Self {
             file: STATE.into(),
-            problem: problem.into(),
+            problem: problem.to_string(),
         }
     }
 

@@ -206,10 +206,8 @@ impl Process {
             // spec: MJN#meshes-of-one
             (None, Some(told)) => {
                 let sealed = told.sealed;
-                let begun = self.blocking(move |own| own.directory.begin(sealed));
-                begun
-                    .await
-                    .map_err(|error| Fault::of_state(error.to_string()))?
+                let begun = self.blocking(move |own| own.directory.begin(sealed)).await;
+                begun.map_err(Fault::of_state)?
             }
         };
         self.start(kept, told).await
@@ -234,7 +232,7 @@ impl Process {
             Some(told) => store.store.hold_told(&told).map(|()| Some(told)),
             None => store.store.told(),
         };
-        let Some(told) = told.map_err(|error| Fault::of_state(error.to_string()))? else {
+        let Some(told) = told.map_err(Fault::of_state)? else {
             return Ok(false);
         };
         // What it first announces would otherwise be that it is nowhere.
@@ -271,8 +269,7 @@ impl Process {
             networks: self.networks(),
             finds_hosts: true,
         };
-        let (node, events) = Node::start(self.port.socket(), config)
-            .map_err(|error| Fault::of_state(error.to_string()))?;
+        let (node, events) = Node::start(self.port.socket(), config).map_err(Fault::of_state)?;
         self.directory.sweep(&store);
         node.try_also(self.given());
         info!(node = %node.identities()[0], alone = node.is_alone(), "in a mesh");

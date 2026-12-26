@@ -182,8 +182,12 @@ async fn a_mesh_is_begun_only_where_none_was() {
     assert_eq!(file, "mesh.db");
     let status = host.status().await;
     assert_eq!(status.state, mesh::MeshState::Unreadable);
-    assert!(status.problem.unwrap().contains("mesh.db"));
-    assert_eq!(host.refuses("/mesh/leave", Value::Null).await, unavailable);
+    assert_eq!(status.problem.unwrap(), "mesh.db: it is missing");
+    let refused = host.try_to::<Value>("/mesh/leave", Value::Null).await;
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.code, unavailable);
+    let said = "the mesh process cannot read mesh.db: it is missing";
+    assert_eq!(refused.message, said);
     assert!(!host.process.port.is_open());
 
     // spec: MSHM#discarding-an-unreadable-node

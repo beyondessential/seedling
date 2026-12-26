@@ -184,12 +184,7 @@ impl Process {
         let problem = match self.state() {
             State::Running(live) => return Ok(live),
             State::Waiting => "the mesh process is starting".into(),
-            State::Unreadable(fault) => {
-                format!(
-                    "the mesh process cannot read {}: {}",
-                    fault.file, fault.problem
-                )
-            }
+            State::Unreadable(fault) => format!("the mesh process cannot read {fault}"),
         };
         Err(OiError::new(ErrorCode::MeshUnavailable, problem))
     }
@@ -213,21 +208,17 @@ impl Process {
     // spec: MSHM#status
     fn status(&self) -> Answer<StatusResult> {
         let told = self.told().unwrap_or_default();
+        let without = |state, problem: &str| {
+            let description = told.description.clone();
+            Ok(StatusResult::without_a_node(state, problem, description))
+        };
         let live = match self.state() {
             State::Running(live) => live,
             State::Waiting => {
-                return Ok(StatusResult::without_a_node(
-                    MeshState::Unavailable,
-                    "the mesh process is starting",
-                    told.description,
-                ));
+                return without(MeshState::Unavailable, "the mesh process is starting");
             }
             State::Unreadable(fault) => {
-                return Ok(StatusResult::without_a_node(
-                    MeshState::Unreadable,
-                    format!("{}: {}", fault.file, fault.problem),
-                    told.description,
-                ));
+                return without(MeshState::Unreadable, &fault.to_string());
             }
         };
         let node = &live.node;
@@ -686,7 +677,7 @@ impl Process {
                 "the mesh process has yet to be told what to go by",
             )),
             Err(fault) => {
-                let problem = format!("{}: {}", fault.file, fault.problem);
+                let problem = fault.to_string();
                 self.fail(fault);
                 Err(OiError::internal(problem))
             }
