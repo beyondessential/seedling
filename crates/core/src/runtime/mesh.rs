@@ -63,6 +63,9 @@ const GRACE: Duration = Duration::from_secs(30);
 /// most.
 const AGAIN: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(60));
 
+/// How long the mesh process has to say what it is while an operator waits.
+const TO_SAY: Duration = Duration::from_secs(2);
+
 /// How long a new mesh process has to answer an operator who asked for it.
 // spec: MSHM#replacing-the-mesh-process
 const TO_REPLACE: Duration = Duration::from_secs(30);
@@ -416,6 +419,18 @@ impl Mesh {
                 started_at: hello.started_at,
             }),
         }
+    }
+
+    /// The libraries the mesh process uses that have been replaced since it
+    /// started, or nothing where that cannot be told. They change while it runs,
+    /// so it is asked each time.
+    // spec: MPRC#versions
+    pub async fn replaced_libraries(&self) -> Option<Vec<String>> {
+        self.ask_for::<Hello>(HELLO, &(), TO_SAY)
+            .await
+            .inspect_err(|e| warn!("cannot tell which libraries the mesh process uses: {e}"))
+            .ok()?
+            .replaced_libraries
     }
 
     // spec: STS#infrastructure-status

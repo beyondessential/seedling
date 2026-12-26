@@ -563,6 +563,8 @@ export interface InfraInstance {
   version: string | null;
   image: string | null;
   started_at: string | null;
+  /** The libraries the mesh process uses that were updated since it started. */
+  replaced_libraries?: string[] | null;
 }
 
 /** A `null` member is one the daemon could not determine. */

@@ -33,7 +33,8 @@ fn status() -> InfraStatus {
             "state": "running", "software": "Seedling", "version": null, "image": null,
             "instances": [
                 { "name": null, "serving": true, "version": "0.25.0",
-                  "image": null, "started_at": "2026-12-01T00:00:00Z" },
+                  "image": null, "started_at": "2026-12-01T00:00:00Z",
+                  "replaced_libraries": ["libc.so.6", "libgcc_s.so.1"] },
             ],
         },
     }))
@@ -59,6 +60,7 @@ daemon    running       Seedling 0.26.0
 web       disconnected  Seedling 0.26.0
 mesh      running       Seedling undetermined
     instance  version 0.25.0  serving  started 2026-12-01T00:00:00Z
+        uses an earlier copy of libc.so.6, libgcc_s.so.1
 "
     );
 }
@@ -75,6 +77,7 @@ fn what_the_server_says_cannot_drive_the_terminal() {
         version: None,
         image: Some("example.com/web\u{1b}]0;x\u{7}".to_owned()),
         started_at: None,
+        replaced_libraries: None,
     }]);
     status.web.image = Some("example.com/web\u{1b}[31m".to_owned());
     let mut out = Vec::new();

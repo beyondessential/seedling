@@ -96,6 +96,7 @@ impl Software {
                         version: c.image.as_deref().and_then(|i| self.version_in(i)),
                         image: c.image,
                         started_at: c.started_at.and_then(|t| Timestamp::try_from(t).ok()),
+                        replaced_libraries: None,
                     });
                 }
                 Ok(_) => {}
@@ -228,6 +229,7 @@ fn seedling_instance(version: String, started_at: Timestamp) -> Instance {
         version: Some(version),
         image: None,
         started_at: Some(started_at),
+        replaced_libraries: None,
     }
 }
 
@@ -260,13 +262,18 @@ async fn mesh(state: &OiState) -> Component {
         .inspect_err(|error| tracing::warn!("cannot tell whether the mesh process runs: {error}"))
         .ok();
     let instances = match (state.mesh.running(), runs) {
-        (Ok(running), _) => Some(vec![seedling_instance(running.version, running.started_at)]),
+        (Ok(running), _) => Some(vec![Instance {
+            // spec: MESH#mesh-process-lifetime
+            replaced_libraries: state.mesh.replaced_libraries().await,
+            ..seedling_instance(running.version, running.started_at)
+        }]),
         (Err(_), Some(true)) => Some(vec![Instance {
             name: None,
             serving: None,
             version: None,
             image: None,
             started_at: None,
+            replaced_libraries: None,
         }]),
         (Err(_), Some(false)) => Some(Vec::new()),
         (Err(_), None) => None,

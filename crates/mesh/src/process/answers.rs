@@ -25,12 +25,13 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::{RwLockReadGuard, RwLockWriteGuard};
+use tracing::warn;
 
 use super::{Live, Process, State};
 use crate::{
     files::FilesError,
     forms::{self, Named, summary},
-    invalid,
+    invalid, libraries,
     store::StoreError,
 };
 
@@ -94,6 +95,10 @@ impl Process {
                 version: env!("CARGO_PKG_VERSION").into(),
                 revision: REVISION,
                 started_at: self.started_at,
+                replaced_libraries: libraries::replaced()
+                    .inspect_err(|e| warn!("cannot tell which libraries have been replaced: {e}"))
+                    .ok()
+                    .map(Vec::from_iter),
             }),
             TELL => {
                 self.tell(read(params)?).await.map_err(internal)?;

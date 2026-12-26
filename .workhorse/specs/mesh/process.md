@@ -103,6 +103,7 @@ It MUST keep each connection that still works, connect again to each peer whose 
 ## Versions
 
 The mesh process MUST tell the runtime its own version, and the revision of the control interface it offers, before the runtime directs it.
+Whenever the runtime asks, the mesh process MUST also tell it which libraries it uses have been replaced on the host since it started.
 
 Each release of Seedling MUST be able to direct the mesh process of the release before it.
 A mesh process MUST ignore a member of a request that it does not know, and the runtime MUST ignore a member of a response that it does not know.

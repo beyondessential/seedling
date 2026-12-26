@@ -182,7 +182,10 @@ to it. Connections over the mesh can drop as it does. The mesh process is also
 replaced when the host restarts, and when it is too old for the daemon to direct.
 Where `needrestart` is installed, the package also keeps it from restarting
 `seedling-mesh.service`, through `/etc/needrestart/conf.d/seedling.conf`. It then
-lists the unit among the restarts it has deferred.
+lists the unit among the restarts it has deferred. A security update to a library
+such as libc then reaches the mesh process only once you replace it, so the
+Infrastructure page and `seedling-ctl infra status` name any library that was
+updated since it started.
 
 A `mesh_port_blocked` fault names a server that can be reached but whose mesh port
 does not answer, which is nearly always a firewall. The other mesh faults say what

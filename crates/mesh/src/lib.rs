@@ -7,6 +7,7 @@ use seedling_protocol::error::{ErrorCode, OiError};
 
 pub mod files;
 pub mod forms;
+pub mod libraries;
 pub mod networks;
 pub mod port;
 pub mod probe;

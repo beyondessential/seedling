@@ -238,6 +238,7 @@ impl StubMesh {
                 version,
                 revision,
                 started_at: Timestamp::now(),
+                replaced_libraries: Some(Vec::new()),
             });
         });
     }

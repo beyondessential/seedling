@@ -130,7 +130,15 @@ fn render_instance(
                 .map_or_else(|| UNDETERMINED.to_owned(), one_line)
         )?;
     }
-    writeln!(out)
+    writeln!(out)?;
+    match &instance.replaced_libraries {
+        Some(libraries) if !libraries.is_empty() => writeln!(
+            out,
+            "        uses an earlier copy of {}",
+            one_line(&libraries.join(", "))
+        ),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]

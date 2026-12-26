@@ -68,6 +68,10 @@ pub struct Hello {
     pub revision: u32,
     /// When this process started, which tells it from another.
     pub started_at: Timestamp,
+    /// The file names of the libraries it uses that the host has replaced since
+    /// then, or nothing where it cannot tell.
+    #[serde(default)]
+    pub replaced_libraries: Option<Vec<String>>,
 }
 
 /// Everything the runtime tells the mesh process.

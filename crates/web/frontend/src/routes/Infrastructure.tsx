@@ -114,7 +114,7 @@ function ComponentRows({
   id: InfraComponentKey;
   label: string;
   component: InfraComponent;
-  outdated: boolean;
+  outdated: string | null;
   onReplace: () => void;
 }) {
   const navigate = useNavigate();
@@ -142,7 +142,7 @@ function ComponentRows({
           )}
           {outdated && (
             <Typography variant="caption" sx={{ ...secondary, display: "block" }}>
-              {component.version} installed
+              {outdated}
             </Typography>
           )}
         </TableCell>
@@ -188,12 +188,26 @@ function ComponentRows({
   );
 }
 
-/** The version of the running mesh process, where another is installed. */
+/** How the running mesh process is behind what the host has installed, and what
+ *  replacing it would do. */
 // spec: UI#infrastructure
-function outdatedMesh(status: InfraStatus | null): string | null {
-  const running = status?.mesh.instances?.[0]?.version;
+function outdatedMesh(status: InfraStatus | null): { shown: string; replacing: string } | null {
+  const running = status?.mesh.instances?.[0];
   const installed = status?.mesh.version;
-  return running && installed && running !== installed ? running : null;
+  if (running?.version && installed && running.version !== installed) {
+    return {
+      shown: `${installed} installed`,
+      replacing: `Version ${installed} takes over from ${running.version}.`,
+    };
+  }
+  const libraries = running?.replaced_libraries;
+  if (libraries?.length) {
+    return {
+      shown: `${libraries.join(", ")} updated since it started`,
+      replacing: `The new process uses the updated ${libraries.join(", ")}.`,
+    };
+  }
+  return null;
 }
 
 // spec: UI#infrastructure
@@ -256,7 +270,7 @@ export default function Infrastructure() {
                   id={id}
                   label={label}
                   component={data[id]}
-                  outdated={id === "mesh" && outdated !== null}
+                  outdated={id === "mesh" && outdated ? outdated.shown : null}
                   onReplace={() => {
                     replace.clearError();
                     setReplacing(true);
@@ -271,9 +285,7 @@ export default function Infrastructure() {
         <ConfirmDialog
           title="Replace the mesh process?"
           consequence={
-            outdated
-              ? `Version ${data.mesh.version} takes over from ${outdated}. Connections over the mesh can drop.`
-              : "The installed version is running already. Connections over the mesh can drop."
+            `${outdated?.replacing ?? "The installed version is running already."} Connections over the mesh can drop.`
           }
           confirmLabel="Replace"
           safety="dangerous"

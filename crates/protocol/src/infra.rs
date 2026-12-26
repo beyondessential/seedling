@@ -59,6 +59,10 @@ pub struct Instance {
     pub version: Option<String>,
     pub image: Option<String>,
     pub started_at: Option<Timestamp>,
+    /// The file names of the libraries it uses that have been replaced since it
+    /// started, which only the mesh process tells.
+    #[serde(default)]
+    pub replaced_libraries: Option<Vec<String>>,
 }
 
 /// Parameters of `/server/web-listeners`.

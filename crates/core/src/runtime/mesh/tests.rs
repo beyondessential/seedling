@@ -343,6 +343,7 @@ async fn only_one_that_cannot_be_directed_is_replaced_unasked() {
                 version: version.into(),
                 revision,
                 started_at: Timestamp::UNIX_EPOCH,
+                replaced_libraries: None,
             });
         });
         let mut daemon = Daemon::start(&db, &process);

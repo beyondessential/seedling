@@ -257,6 +257,23 @@ fn the_mesh_process_is_given_as_it_runs_and_as_it_is_installed() {
     assert_eq!(instance.started_at, Some(running.started_at));
 }
 
+// spec: MESH#mesh-process-lifetime
+#[test]
+fn a_library_replaced_beneath_the_mesh_process_is_named() {
+    let oi = TestOi::with_mesh();
+    let replaced = || {
+        let instances = read(&oi).mesh.instances.unwrap();
+        instances[0].replaced_libraries.clone()
+    };
+    assert_eq!(replaced(), Some(vec![]));
+    for said in [Some(vec!["libc.so.6".to_owned()]), None] {
+        oi.mesh_process.change(|so| {
+            so.running.as_mut().unwrap().replaced_libraries = said.clone();
+        });
+        assert_eq!(replaced(), said);
+    }
+}
+
 // spec: STS#infrastructure-status
 #[test]
 fn a_mesh_process_that_runs_and_cannot_be_reached_is_not_stopped() {
