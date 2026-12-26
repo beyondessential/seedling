@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use seedling_protocol::{
-    error::{ErrorCode, HandlerResult, OiError},
+    error::{ErrorCode, HandlerResult, OiError, Response},
     events::EventSenderWithActor,
 };
 
@@ -158,19 +158,8 @@ where
 }
 
 /// Wrap a handler outcome in the response envelope and serialise it.
-fn envelope(result: HandlerResult) -> Vec<u8> {
-    let response = match result {
-        // spec: WIRE#control-requests
-        Ok(result) => json!({ "result": result }),
-        // spec: WIRE#control-requests
-        Err(e) => json!({
-            "error": {
-                "code": e.code,
-                "message": e.message,
-            }
-        }),
-    };
-    serde_json::to_vec(&response).expect("response serialisation never fails")
+pub(super) fn envelope(result: HandlerResult) -> Vec<u8> {
+    serde_json::to_vec(&Response::from(result)).expect("response serialisation never fails")
 }
 
 /// Answer a mesh management request, which waits on the mesh process and so is

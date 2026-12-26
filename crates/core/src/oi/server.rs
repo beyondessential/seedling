@@ -21,7 +21,7 @@ use super::{
         Delivery,
         session::{forward_port_session, handle_forward_stream},
     },
-    handler::{RequestCtx, dispatch, dispatch_mesh},
+    handler::{RequestCtx, dispatch, dispatch_mesh, envelope},
     shells::{open_shell_session, open_volume_shell_session},
     state::OiState,
 };
@@ -105,12 +105,6 @@ fn resolve_actor(
         Some(actor) => Arc::new(actor),
         None => synthesise_actor(state, extract_client_fp(conn).as_deref()),
     })
-}
-
-/// Serialise an error response.
-fn error_response(e: &OiError) -> Vec<u8> {
-    serde_json::to_vec(&json!({ "error": { "code": e.code, "message": e.message } }))
-        .expect("response serialisation never fails")
 }
 
 // spec: WIRE#actor-attribution
@@ -406,14 +400,11 @@ async fn handle_bidi_stream(
             seedling_protocol::relay::abort_forward_stream(&mut send, &mut recv);
             return;
         }
-        let resp = json!({
-            "error": {
-                "code": "server_busy",
-                "message": "stream concurrency limit reached; retry after a delay",
-            }
-        });
-        let bytes = serde_json::to_vec(&resp).expect("response serialisation never fails");
-        let _ = send.write_all(&bytes).await;
+        let refusal = OiError::new(
+            ErrorCode::ServerBusy,
+            "stream concurrency limit reached; retry after a delay",
+        );
+        let _ = send.write_all(&envelope(Err(refusal))).await;
         let _ = send.finish();
         return;
     };
@@ -434,8 +425,7 @@ async fn handle_bidi_stream(
     if maybe_method.as_deref() == Some("/events/subscribe") {
         drop(stream_permit);
         // Send the response on the bidi stream first.
-        let response = serde_json::to_vec(&serde_json::json!({ "result": {} }))
-            .expect("response serialisation never fails");
+        let response = envelope(Ok(json!({})));
         if let Err(e) = send.write_all(&response).await {
             tracing::warn!("subscribe: write error: {e}");
             return;
@@ -472,10 +462,7 @@ async fn handle_bidi_stream(
             }) {
             Ok(p) => p,
             Err(e) => {
-                let resp = serde_json::to_vec(&json!({
-                    "error": { "code": "requirements_invalid", "message": e }
-                }))
-                .expect("serialisation");
+                let resp = envelope(Err(OiError::invalid(e)));
                 let _ = send.write_all(&resp).await;
                 let _ = send.finish();
                 return;
@@ -485,10 +472,7 @@ async fn handle_bidi_stream(
         let opts = match super::logs::validate_params(&state, params) {
             Ok(o) => o,
             Err(e) => {
-                let resp = serde_json::to_vec(&json!({
-                    "error": { "code": e.code, "message": e.message }
-                }))
-                .expect("serialisation");
+                let resp = envelope(Err(e));
                 let _ = send.write_all(&resp).await;
                 let _ = send.finish();
                 return;
@@ -501,17 +485,16 @@ async fn handle_bidi_stream(
             Err(e) => {
                 tracing::error!("failed to open journal: {e}");
                 // spec: LOG#log-stream-request
-                let resp = error_response(&OiError::new(
-                    ErrorCode::Internal,
-                    format!("cannot open the host's log store: {e}"),
-                ));
+                let resp = envelope(Err(OiError::internal(format!(
+                    "cannot open the host's log store: {e}"
+                ))));
                 let _ = send.write_all(&resp).await;
                 let _ = send.finish();
                 return;
             }
         };
 
-        let response = serde_json::to_vec(&json!({ "result": {} })).expect("serialisation");
+        let response = envelope(Ok(json!({})));
         if let Err(e) = send.write_all(&response).await {
             tracing::warn!("logs: write error: {e}");
             return;
@@ -543,7 +526,7 @@ async fn handle_bidi_stream(
         match resolve_actor(&state, &conn, &first_obj) {
             Ok(actor) => Some(EventSenderWithActor::new(state.event_tx.clone(), actor)),
             Err(refusal) => {
-                let mut response = error_response(&refusal);
+                let mut response = envelope(Err(refusal));
                 response.push(b'\n');
                 let _ = send.write_all(&response).await;
                 let _ = send.finish();
@@ -570,14 +553,7 @@ async fn handle_bidi_stream(
 
     // spec: STS#infrastructure-status
     if maybe_method.as_deref() == Some("/infra/status") {
-        let result = super::handler::infra_status(&state).await;
-        let response = match result {
-            Ok(v) => serde_json::to_vec(&json!({ "result": v })).expect("serialisation"),
-            Err(e) => serde_json::to_vec(&json!({
-                "error": { "code": e.code, "message": e.message }
-            }))
-            .expect("serialisation"),
-        };
+        let response = envelope(super::handler::infra_status(&state).await);
         if let Err(e) = send.write_all(&response).await {
             tracing::warn!("stream write error: {e}");
         }
@@ -603,7 +579,7 @@ async fn handle_bidi_stream(
                 ErrorCode::RequirementsInvalid,
                 format!("request cannot be read whole, or exceeds {MAX_REQUEST_SIZE} bytes: {e}"),
             );
-            let _ = send.write_all(&error_response(&refusal)).await;
+            let _ = send.write_all(&envelope(Err(refusal))).await;
             let _ = send.finish();
             return;
         }
@@ -615,7 +591,7 @@ async fn handle_bidi_stream(
     let actor = match resolve_actor(&state, &conn, &request) {
         Ok(actor) => actor,
         Err(refusal) => {
-            let _ = send.write_all(&error_response(&refusal)).await;
+            let _ = send.write_all(&envelope(Err(refusal))).await;
             let _ = send.finish();
             return;
         }

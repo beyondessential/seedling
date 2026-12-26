@@ -7,8 +7,10 @@
 use std::{io, path::Path, sync::Arc, time::Duration};
 
 use seedling_core::runtime::mesh::control::{AskError, Request};
-use seedling_protocol::{REQUEST_LIMIT, error::OiError};
-use serde::{Deserialize, Serialize};
+use seedling_protocol::{
+    REQUEST_LIMIT,
+    error::{OiError, Response},
+};
 use serde_json::Value;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
@@ -22,13 +24,6 @@ const TO_ASK: Duration = Duration::from_secs(10);
 
 /// How long to leave it when a connection can't be taken.
 const PAUSE: Duration = Duration::from_millis(500);
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Response {
-    Result(Value),
-    Error(OiError),
-}
 
 /// Make a request of whatever listens on a socket, and wait for its answer
 /// however long that takes.
@@ -136,13 +131,10 @@ where
 {
     let asked = tokio::time::timeout(TO_ASK, read_all(&mut stream)).await??;
     let response = match serde_json::from_slice(&asked) {
-        Ok(request) => match answer(request).await {
-            Ok(result) => Response::Result(result),
-            Err(error) => Response::Error(error),
-        },
-        Err(error) => Response::Error(OiError::invalid(format!("not a request: {error}"))),
+        Ok(request) => answer(request).await,
+        Err(error) => Err(OiError::invalid(format!("not a request: {error}"))),
     };
-    let response = serde_json::to_vec(&response).map_err(io::Error::other)?;
+    let response = serde_json::to_vec(&Response::from(response)).map_err(io::Error::other)?;
     stream.write_all(&response).await?;
     stream.shutdown().await
 }

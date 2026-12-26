@@ -115,6 +115,22 @@ impl OiError {
 
 pub type HandlerResult = Result<Value, OiError>;
 
+/// What a request is answered with, on the operator interface and between the
+/// daemon and its own processes.
+// spec: WIRE#control-requests
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Response {
+    Result(Value),
+    Error(OiError),
+}
+
+impl From<HandlerResult> for Response {
+    fn from(answered: HandlerResult) -> Self {
+        answered.map_or_else(Self::Error, Self::Result)
+    }
+}
+
 /// Read the params of a request, where none at all are an empty object.
 pub fn read_params<T: DeserializeOwned>(params: Value) -> Result<T, OiError> {
     let params = match params {
@@ -132,6 +148,21 @@ pub fn to_answer(result: impl Serialize) -> HandlerResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // spec: WIRE#control-requests
+    #[test]
+    fn a_response_holds_a_result_or_an_error() {
+        for (answered, expected) in [
+            (Ok(json!({"n": 1})), r#"{"result":{"n":1}}"#),
+            (
+                Err(OiError::not_found("no")),
+                r#"{"error":{"code":"not_found","message":"no"}}"#,
+            ),
+        ] {
+            let written = serde_json::to_string(&Response::from(answered)).unwrap();
+            assert_eq!(written, expected);
+        }
+    }
 
     // spec: WIRE#error-codes
     #[test]
