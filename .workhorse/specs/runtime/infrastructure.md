@@ -166,6 +166,7 @@ The translation MUST NOT pass through the service's own address.
 The runtime MUST scope each translation to the mounting pod's network prefix.
 Several pods MAY mount services at the same port, each reaching its own mounted service.
 Where translation is to a backend and the mounted service has several, the runtime MUST distribute new connections across them.
+TCP traffic from a pod to an HTTP service it mounts MUST reach the proxy whether or not the service has a backend.
 
 The runtime MUST translate traffic from a pod to the mount endpoint, at the port of a Postgres database it mounts, to the cluster the database is mapped to, scoped to the mounting pod's network prefix.
 The runtime MUST NOT let a pod reach a cluster other than through such a translation.
