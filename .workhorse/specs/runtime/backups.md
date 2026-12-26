@@ -197,11 +197,24 @@ The runtime's app backups are the [backups](../language/backup.md#app-backup) de
 
 ### App backup contents
 
-An app backup's snapshot is a directory tree holding, for each volume the backup covers, a directory named by the volume's name, holding the volume's contents as they stood when the run froze it.
+An app backup's snapshot is a directory tree holding the contents of each volume the backup covers, as they stood when the run froze it.
+
+| path | holds |
+| --- | --- |
+| `volumes/<name>/` | the app's volume `<name>` |
+| `external/<name>/` | what the app's external volume `<name>` is mapped to |
+
+A run MUST resolve each external volume the backup covers against the host's [external mappings](site-resources.md#external-mappings) when it freezes the volumes.
+An external volume mapped to a managed or snapshot [site volume](site-resources.md#site-volumes), or to another app's exported volume, is backed up as that volume.
+A run MUST fail, naming the external volume, where one the backup covers is unmapped or mapped to a bind site volume.
+
+> [!NOTE]
+> A bind site volume is a host path the operator supplies and keeps, so it is the operator's to back up.
+> A site volume mapped into several apps that each back it up is in each of their snapshots.
 
 ### Freezing app volumes
 
-Where every volume an app backup covers is stored as a [snapshottable volume](actuation.md#volume-storage), a run MUST freeze them by taking a read-only snapshot of each, and MUST read the backup's contents from those snapshots alone.
+Where every volume an app backup covers, external volumes resolved, is stored as a [snapshottable volume](actuation.md#volume-storage), a run MUST freeze them by taking a read-only snapshot of each, and MUST read the backup's contents from those snapshots alone.
 The run's snapshot moment is the moment it began taking them.
 The runtime MUST remove a run's read-only snapshots when the run ends, and MUST remove any it finds left behind when it starts.
 
@@ -317,4 +330,5 @@ A run so cancelled MUST NOT be recorded or reported.
 ## Failure fault
 
 When a run fails, the runtime MUST file a [`backup_failed`](faults.md#reporting-faults) fault whose subject is the run's type, or for a source with an instance its instance, and MUST log the failure.
-The fault MUST carry the latest failure of that source, and MUST clear when a run of that source succeeds, when a cluster whose source it is is deleted, or on a [deregistration](canopy.md#deregistration).
+For an app backup, the runtime MUST instead file `backup_failed` against the app, as an [app fault](faults.md#app-faults) whose subject is the backup type.
+The fault MUST carry the latest failure of that source, and MUST clear when a run of that source succeeds, when a cluster whose source it is is deleted, when the app backup whose source it is is no longer one of the [app backups](#app-backups), or on a [deregistration](canopy.md#deregistration).

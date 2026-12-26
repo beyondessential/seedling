@@ -167,6 +167,7 @@ The runtime MUST file and clear the faults below against the app, with an empty 
 | `postgres_upgrade_failed` | none | filed against a cluster's key: a [major upgrade](postgres/clusters.md#major-upgrades) of the cluster is rolled back | a later upgrade of the cluster succeeds, or an operator clears it | event |
 | `postgres_connections_unsustainable` | none | filed against a cluster's key: a change to the host's memory or processors, or a re-evaluation of an app's definition the runtime made of its own accord, leaves the cluster unable to sustain the sum of the connection minimums of the Postgres databases mapped to it, as [resource parts](postgres/clusters.md#resource-parts) specifies | the cluster can sustain that sum, or is deleted | condition |
 | `postgres_upgrade_rollback_failed` | none | filed against a cluster's key: the rollback of a failed [major upgrade](postgres/clusters.md#major-upgrades) of the cluster fails | the cluster runs again after an operator restarts it | condition |
+| `backup_failed` | the backup type | a run of one of the app's [app backups](backups.md#app-backups) [fails](backups.md#failure-fault) | a run of that app backup succeeds, the app backup is no longer one of the host's app backups, or a [deregistration](canopy.md#deregistration) | condition |
 | `canopy_not_enrolled` | none | the app [relies on Canopy](canopy-reporting.md#relying-on-canopy) and the host is [not enrolled](canopy.md#not-enrolled-fault) in Canopy | the host is enrolled, or the app stops relying on Canopy | condition |
 | `evaluation_runaway` | the action, shell or gate whose closure the breaker is for, or none for the definition | an evaluation trips its [breaker](engine-limits.md#breakers) | the breaker resets, the definition no longer declares the closure, or an operator clears it | latched |
 | `breaker_state_unreadable` | the action, shell or gate whose closure the breaker is for, or none for the definition | the runtime cannot read whether the [breaker](engine-limits.md#breakers) is tripped | the runtime next reads it, or the definition no longer declares the closure | condition |
@@ -316,6 +317,7 @@ A `canopy_report_failed` fault MUST carry the latest failure.
 A `check_reports_unreadable` fault MUST carry the failure.
 A `canopy_registration_unreadable` fault MUST carry the failure.
 The runtime MUST file `backup_failed` with the backup type as its subject, or for a [Postgres cluster](postgres/clusters.md#backups)'s backup source with the source's instance, and the fault MUST carry the latest failure of that type or source.
+An app backup's `backup_failed` is an [app fault](#app-faults) instead.
 A `canopy_unreachable` fault MUST say what [unreachable](canopy.md#unreachable-fault) requires.
 An `audit_lag` fault MUST state how many events were dropped.
 A `log_staging_failed` fault MUST carry the latest failure.

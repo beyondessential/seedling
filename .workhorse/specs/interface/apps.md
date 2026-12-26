@@ -158,7 +158,7 @@ The server MUST refuse it with `not_found` if the app is not registered.
 | `unknown_params` | array | its [unknown parameters](params.md#unknown-parameter) |
 | `actions` | array | its [actions](#actions) |
 | `gates` | array | its [gates](#gates) |
-| `backups` | array | its declared [app backups](../language/backup.md), each `{ "type": <string>, "volumes": [<string>, ...] }`, the backup type and the names of the volumes it covers, ordered by type |
+| `backups` | array | its declared [app backups](../language/backup.md), each `{ "type": <string>, "volumes": [<string>, ...], "external_volumes": [<string>, ...] }`, the backup type and the names of the volumes and external volumes it covers, ordered by type |
 | `current_operation` | object | present only while an operation runs for the app, as [current operation](#current-operation) specifies |
 
 If the server cannot read the state a member reports, it MUST refuse the request with `internal`, rather than report the member empty, absent or `null`, except where a member's description gives it a value for that case.
