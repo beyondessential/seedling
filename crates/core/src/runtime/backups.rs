@@ -356,27 +356,30 @@ impl Backups {
     /// Each source's figures for the metrics, as far as they can be read.
     pub fn figures(&self) -> Vec<Figures> {
         let now = self.now();
-        let sources = self.db.call(sources).unwrap_or_else(|e| {
-            tracing::warn!("cannot read the app backups for the metrics: {e}");
-            own_sources().collect()
+        let records: Vec<_> = self.db.call(|db| {
+            let sources = sources(db).unwrap_or_else(|e| {
+                tracing::warn!("cannot read the app backups for the metrics: {e}");
+                own_sources().collect()
+            });
+            sources
+                .into_iter()
+                .map(|source| {
+                    let record = store::load(db, &source)
+                        .inspect_err(|e| {
+                            tracing::warn!(
+                                backup_type = source.backup_type(),
+                                instance = source.instance(),
+                                "cannot read the backup record for the metrics: {e}"
+                            )
+                        })
+                        .ok();
+                    (source, record)
+                })
+                .collect()
         });
-        sources
+        records
             .into_iter()
-            .map(|source| {
-                let record = self
-                    .db
-                    .call({
-                        let source = source.clone();
-                        move |db| store::load(db, &source)
-                    })
-                    .inspect_err(|e| {
-                        tracing::warn!(
-                            backup_type = source.backup_type(),
-                            instance = source.instance(),
-                            "cannot read the backup record for the metrics: {e}"
-                        )
-                    })
-                    .ok();
+            .map(|(source, record)| {
                 let live = self.live.lock();
                 let outcomes = live.outcomes.get(&source);
                 Figures {
