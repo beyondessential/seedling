@@ -47,7 +47,7 @@ Canopy is a full node of each environment's mesh. Félix's intent is that a mesh
 - **It keeps a mesh recoverable.** With every other host signer gone, Canopy can still admit a replacement server to the same mesh.
 - **What it costs.** Canopy holds an identity key and the current stealth secret for each mesh. It could already have a host admitted with no operator asking, but a stolen key goes on working after a breach is closed, until the hosts distrust that Canopy node. To the other nodes the key is a host signer's, so the limits above hold only while Canopy itself holds it.
 - **Sites have to allow UDP 6374 out to Canopy** for all this. An enrolled host holds `mesh_port_blocked` where they don't, including one that has not managed to join yet. A host that isn't enrolled holds nothing about Canopy. Enrolment, monitoring and backups go on over HTTPS regardless.
-- **Many meshes behind one port.** A packet that opens a connection has to be tried against the stealth secret of each environment, and a load balancer has to keep a connection on the instance that holds it. The Canopy node card settles both.
+- **Many meshes behind one port,** served by one process or several, as [Connections on demand](#connections-on-demand) sets out.
 - **One mesh for each environment.** Canopy has no record called a deployment. Its groups hold environments, such as production and test, and the note in its Groups spec says that others call an environment a deployment. One mesh for a whole group would let test servers reach production's services.
 - **Hosts join as host signers.** If they joined as members, nothing could join while Canopy was out of reach, and a type can't be changed later.
 
@@ -266,6 +266,28 @@ Félix settled the last four on 26 December 2026:
 If every host signer of a mesh is lost, the nodes that are left go on trusting each other. Where Canopy takes part, the replacement server is enrolled in Canopy, which admits it to the same mesh, and no device has to join again. Without Canopy, nobody is left who can admit a server or sign a merge, so the replacement starts a mesh of its own and each device joins that one with a new invite. A second host signer avoids this.
 
 A phone that was away while a server was replaced knows only the old one's addresses. It tries them without expecting a particular node, and so finds the new server where that has taken over the address or DNS name.
+
+### Connections on demand
+
+Félix raised on 26 December 2026 that Canopy won't want a process for each mesh. All its connections should arrive in one place and be spread out from there, while it still looks like an ordinary node. Phones shouldn't hold a connection to it when they have no use for one, and a busy server might want to let some go too.
+
+**What had to change now.** Nothing said when a node may let a connection go, and #L11 planned to keep one open to every trusted peer, devices included. Meshes in use would have made that hard to change, since an older node would take a closed connection for a failure and connect again at once.
+
+- **Devices connect when they have a use for it,** and about once a day besides. Hosts keep a path to each other and don't go looking for devices.
+- **Either end can close a connection that isn't in use,** and says so, which is different from refusing and from stopping. Two hosts keep their last path to each other, because one behind address translation can be reached only over a connection it opened.
+- **A node that is stopping, or moving load, says that instead,** and the peer connects again at once. Canopy uses this to deploy and to move connections between processes. Without it, a peer notices only when the old connection times out, which is 30 seconds in grove.
+- **Connecting again has to be cheap.** The wire formats have each end list every trust statement it holds, at 16 bytes each, and send every announcement it holds, at about 3.5 KB each. With 20 servers and 1,000 devices, that is up to 320 KB and 3.5 MB to a phone each time it connects. #L11 settles how the two ends compare what they hold.
+
+**What needs no change to the wire formats:**
+
+- **One port for every mesh.** The first packet is tried against each mesh's stealth secret. Where it is for a given node, which it nearly always is, that is one short hash for each mesh, and a packet that matches none is dropped.
+- **Several processes behind it.** Only the node that issued a connection ID reads it, so each Canopy process can put an encrypted mark of its own in those it issues, and a packet that reaches the wrong process is passed to the right one. First packets can go to any process, as long as the packets of one opening go to the same one.
+- **Several processes as one node.** They share the node's identity, its mesh key statement and its lists in Canopy's database, and only one of them at a time renews the statement or makes an announcement. Two that did so separately would look like a cloned server to the other nodes.
+- **Relaying between two nodes connected to different processes** is passed along inside Canopy.
+
+One DNS name serves every mesh. A name for each would let whoever watches DNS lookups tell meshes apart.
+
+Grove has one node to a socket today, and keeps the node's whole state in memory. A work card of its own lets many nodes share one port, and Canopy's node depends on it. Spreading them over several processes can come later, since none of it shows from outside.
 
 ### Learning a public address
 

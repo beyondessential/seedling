@@ -124,7 +124,7 @@ A node MUST look a DNS name up afresh each time it tries the peer, and MUST trea
 
 To reach a peer, a node MUST try, at the same time, every address it holds for that peer from any of these, together with any [beacon](#beacons) answered on its local network.
 An address is only a hint: a node MUST NOT take having reached an address as evidence of which node is there.
-A node that is connected to no host node MUST also try the addresses and DNS names it holds for host nodes, those it distrusts and those that have departed included, with [no given node in mind](wire.md#first-packets), and MUST then judge the node that answers as it would any other.
+A node that is trying to reach host nodes and is connected to none MUST also try the addresses and DNS names it holds for host nodes, those it distrusts and those that have departed included, with [no given node in mind](wire.md#first-packets), and MUST then judge the node that answers as it would any other.
 
 > [!NOTE]
 > A server that replaces another is a new node, and often has the old one's address or name.
@@ -153,6 +153,7 @@ It MUST hold at most 8 learned addresses, and MUST discard first those it was to
 A node MUST listen for beacons on its local networks, and MUST answer one from its own mesh.
 A node MUST send beacons when it starts, when its network changes, and while it cannot reach a peer it expects to reach, and MUST NOT send them otherwise.
 The peers a node expects to reach are the trusted host nodes that are not [dormant](trust.md#dormant-node) and that it last reached at an address on one of its local networks, or every trusted host node while it is connected to none of them.
+A device node MUST expect to reach a peer only while it is trying to [open a connection](#open-connections).
 A node in a [mesh of one](joining.md#mesh-of-one) MUST NOT send beacons or answer them.
 A beacon and its answer MUST be encrypted and authenticated under a key [derived from the stealth secret](wire.md#keys-derived-from-a-stealth-secret).
 A beacon and its answer MUST carry nothing that identifies the node or the mesh, which the nodes tell each other over the connection that follows.
@@ -164,10 +165,38 @@ A beacon and its answer MUST carry nothing that identifies the node or the mesh,
 > A node that follows an answer to its own beacon has not chosen whom it is calling, so it shows who it is to whoever answered.
 > That gives away no more than [stealth secrets](#stealth-secrets) already concedes, since whoever holds the secret could learn as much by connecting to the node themselves.
 
+## Open connections
+
+A connection is in use while it carries an app's connection to a [service](services.md), while it is part of a [path](relaying.md#path) that two other nodes are using or holding as a backup, or while either end has statements still to send on it.
+
+A host node MUST keep a path open to every trusted host node that is not [dormant](trust.md#dormant-node), whether direct or through relays, and MUST go on trying to reach each one it has no path to.
+A device node MUST open a connection when it has a use for one, and MUST close it once it has been out of use for 5 minutes.
+A device node SHOULD also connect to a host node at least once a day.
+A node MUST NOT open a connection to a device node unless it has a use for one, or has no path to any host node.
+
+Either end MAY close a connection that is not in use, except that a host node MUST NOT close one with another host node unless the two have another path to each other.
+A node that closes a connection for being out of use MUST tell the other end that this is why.
+The other end MUST go on taking that node to be within reach, and MUST NOT open another connection to it until it has a use for one.
+A node MUST NOT act on anything that reaches it on a connection after it has closed that connection for being out of use.
+An end that had begun something there MUST begin it again on a new connection.
+
+A node that closes a connection so that the other end opens it again, as when it is about to stop or is moving load, MUST tell the other end so.
+The other end MUST then connect again without waiting for the old connection to time out, where it still has a use for one.
+
+What two nodes send each other on connecting MUST depend on how far the statements they hold differ, and MUST NOT grow with the size of the mesh where they hold the same ones.
+
+> [!NOTE]
+> Holding a connection open means sending something every few seconds, which runs down a phone's battery, and a mesh can have many more devices than hosts.
+> A node with a great many peers, such as a [Canopy node](joining.md#canopy-nodes), can let go of those it is doing nothing for, and is not taken to have failed.
+> A host behind address translation can be reached only over a connection it opened itself, so a relay that let go of its last one would cut it off.
+> The daily connection is how a device that nobody is using hears of distrust entries and a new [stealth secret](#rotation), and does not become dormant.
+> It is not a requirement because a phone's system decides when an app that is not on screen may run.
+
 ## Blocked port
 
 When a host can reach an address that a trusted [host node](overview.md#host-node-and-device-node) that is not [dormant](trust.md#dormant-node) currently [announces](#finding-peers) as its own, and that node does not answer there at the mesh port for 15 minutes, the runtime MUST hold a [`mesh_port_blocked`](../runtime/faults.md#mesh-faults) fault.
 While a host is [enrolled](../runtime/canopy.md#enrolled) in Canopy, the runtime MUST hold the same fault when the host can reach Canopy's API address, and for 15 minutes nothing has answered at the mesh port at any address or DNS name of a [Canopy node](joining.md#canopy-nodes) that the host trusts or holds a [ticket](joining.md#bringing-hosts-together) from.
+The runtime MUST count only attempts that the host made in that time, and MUST NOT count a peer as failing to answer because the two have [no connection open](#open-connections).
 The fault MUST say that a firewall between the two may be blocking the port, and that the peer may instead have stopped its mesh, distrusted this host or stopped accepting the [stealth secret](#rotation) this host uses.
 
 > [!NOTE]

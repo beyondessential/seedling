@@ -24,7 +24,8 @@ A number each node gives itself for relaying, by which paths are compared.
 
 A node that cannot reach a peer directly MUST reach it through relays where any path exists, through as many as are needed.
 A relay MUST be able to read neither the contents of what it carries nor which [service](services.md) it is for.
-Nodes MUST tell one another which peers they can reach, for others to find paths by.
+Nodes MUST tell one another which peers they can reach, for others to find paths by, including those they have [no connection open](connections.md#open-connections) with but can open one to.
+A relay MUST open the connections that a path through it needs.
 
 Every node MUST relay by default.
 An operator, or the holder of a device, MAY turn relaying off on their own node.

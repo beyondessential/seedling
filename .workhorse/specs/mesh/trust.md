@@ -170,7 +170,6 @@ A node MUST measure how long it has not heard from another by the time it has it
 
 A [dormant node](#dormant-node) MUST stay trusted, and MUST stop being dormant as soon as it is heard from.
 A node MAY try to reach a dormant host node less often than others, and MUST still try at least once an hour.
-A node MAY stop trying to reach a dormant device node.
 
 > [!NOTE]
 > A phone in a drawer, or a server that left when no peer could hear it say so, goes dormant.

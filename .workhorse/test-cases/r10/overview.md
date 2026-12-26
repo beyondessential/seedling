@@ -106,6 +106,16 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 - [ ] The connection log records accepted and refused connections, and nothing of their contents (verifies spec: MSVC)
 - [ ] A transfer over the mesh carries on through an upgrade of the daemon (verifies spec: MESH)
 
+## Connections on demand
+
+- [ ] A device with nothing to send closes its connection after 5 minutes, and opens one again as soon as an app uses a service (verifies spec: MCON)
+- [ ] Hosts do not go on trying to reach devices that are not connected (verifies spec: MCON)
+- [ ] A connection closed for being out of use is not opened again until it is needed, files no fault, and does not show the peer as out of reach (verifies spec: MCON, UI)
+- [ ] A host does not close its last path to another host, and a host behind address translation stays reachable through a relay that has let other connections go (verifies spec: MCON)
+- [ ] A node that is stopping says so, and its peers connect again without waiting for a time-out (verifies spec: MCON)
+- [ ] An app connection begun just as the other end closes an idle connection is begun again on a new one (verifies spec: MCON)
+- [ ] Two nodes that already hold the same statements send about as much on connecting in a mesh of 1,000 nodes as in one of ten (verifies spec: MCON)
+
 ## Relaying
 
 - [ ] A host with no route to another reaches it through one peer, and through several (verifies spec: MRLY)

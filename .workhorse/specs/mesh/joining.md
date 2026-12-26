@@ -172,6 +172,7 @@ While a host is [enrolled](../runtime/canopy.md#enrolled) in Canopy, the runtime
 Canopy MUST run a [Canopy node](#canopy-node) for each [environment](#borrowed-terms) that has an enrolled host, each with an [identity key](identity.md#identity-keys) of its own and beginning in a mesh of its own.
 A Canopy node is a [host signer](overview.md#node-types), and its operator is an administrator of Canopy.
 What is required of a host node is required of it too, except as this area sets out for Canopy nodes.
+A Canopy node MUST appear to its peers as one node, however many of Canopy's processes serve it.
 
 A Canopy node MUST accept mesh connections from the internet, and MUST [announce](connections.md#finding-peers) a DNS name at which it does.
 Canopy MUST NOT relay from one mesh to another, nor tell the nodes of one that it is in another.
