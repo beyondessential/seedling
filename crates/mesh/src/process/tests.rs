@@ -334,7 +334,7 @@ async fn a_ticket_nobody_answers_says_what_was_tried() {
             json!({"addresses": ["192.0.2.7", "clinic.example"]}),
         )
         .await;
-    let refused = answers::of_join(JoinError::NoAnswer, &issued.ticket.0.parse().unwrap());
+    let refused = refusals::of_join(JoinError::NoAnswer, &issued.ticket.0.parse().unwrap());
     assert_eq!(refused.code, ErrorCode::MeshUnreachable);
     for said in [
         "192.0.2.7:6374",

@@ -8,10 +8,12 @@ use grove::{
     node::{HeldRemoval, Node, RemovalState},
     state::Happening,
     statement::Reason,
-    trust::NodeType,
+    trust::{self, NodeType},
 };
 use jiff::Timestamp;
 use seedling_protocol::{error::OiError, events::mesh::MeshChange, mesh};
+use serde_json::json;
+use sha2::{Digest, Sha256};
 
 const _: () = assert!(MESH_PORT == mesh::MESH_PORT);
 
@@ -83,6 +85,49 @@ pub fn removal(of: &Node, held: &HeldRemoval) -> mesh::Removal {
         reason: held.reason.map(reason),
         keep: ids(&held.choices.keep),
         undo: ids(&held.choices.undo),
+    }
+}
+
+/// A value for what an operator was shown, and for what they had chosen.
+// spec: MSHM#reviewing-a-removal
+pub fn stands_for(choices: &trust::Choices, review: &trust::Review) -> String {
+    let texts =
+        |nodes: &BTreeSet<NodeId>| -> Vec<String> { nodes.iter().map(NodeId::to_string).collect() };
+    let admitted = review.admitted.iter().map(|let_in| {
+        json!([
+            let_in.node.to_string(),
+            let_in.admitted_by.to_string(),
+            let_in.kept,
+        ])
+    });
+    let removed = review.removed.iter().map(|dropped| {
+        json!([
+            dropped.node.to_string(),
+            dropped.removed_by.to_string(),
+            dropped.undone,
+            dropped.trusted_after,
+        ])
+    });
+    let said = json!([
+        review.node.to_string(),
+        choices.reason.map(|given| reason(given).as_str()),
+        texts(&choices.keep),
+        texts(&choices.undo),
+        admitted.collect::<Vec<_>>(),
+        removed.collect::<Vec<_>>(),
+    ]);
+    let digest = Sha256::digest(said.to_string());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+// spec: MSHM#listing-invites
+pub fn entry_of(node: &Node, invite: &grove::state::Invite) -> mesh::Invite {
+    mesh::Invite {
+        invite_id: invite.id.to_string(),
+        node_type: node_type(invite.node_type),
+        issued_at: timestamp(invite.issued_at),
+        expires_at: timestamp(invite.expires_at),
+        held_for: invite.held_for.map(|held_for| summary(node, held_for)),
     }
 }
 

@@ -6,10 +6,10 @@ use grove::{
     address::Place,
     id::{InviteId, NodeId},
     key::IdentityKey,
-    node::{ChangeError, InviteError, JoinError, Left, Node, NodeError, Offer, Outcome, Refusal},
+    node::{Left, Node, Offer, Outcome},
     state::Asker,
     ticket::Ticket,
-    trust::{self, ReviewError},
+    trust,
 };
 use seedling_core::runtime::mesh::control::{HELLO, Hello, REVISION, Request, TELL, WATCH};
 use seedling_protocol::{
@@ -24,15 +24,19 @@ use seedling_protocol::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio::sync::{RwLockReadGuard, RwLockWriteGuard};
 use tracing::warn;
 
-use super::{Live, Process, State};
+use super::{
+    Live, Process, State,
+    refusals::{
+        busy, cannot_listen, of_change, of_invite, of_join, of_node, of_review, of_store,
+        unreadable_ticket,
+    },
+};
 use crate::{
-    forms::{self, Named, summary},
+    forms::{self, Named, entry_of, stands_for, summary},
     libraries,
-    store::StoreError,
 };
 
 /// How long a change that takes a moment is waited for by one that has to be
@@ -40,14 +44,6 @@ use crate::{
 const TO_BE_ALONE: Duration = Duration::from_secs(1);
 
 type Answer<T = Value> = Result<T, OiError>;
-
-fn refused(message: impl Into<String>) -> OiError {
-    OiError::new(ErrorCode::MeshRefused, message)
-}
-
-fn busy() -> OiError {
-    refused("this server is leaving its mesh, or an operator is changing something else about it")
-}
 
 /// Read parameters that hold a ticket. What's wrong with them isn't quoted, as
 /// it may be the ticket.
@@ -727,204 +723,4 @@ fn chosen(node: &Node, choices: &Choices) -> Answer<trust::Choices> {
         keep: nodes(&choices.keep)?,
         undo: nodes(&choices.undo)?,
     })
-}
-
-/// A value for what an operator was shown, and for what they had chosen.
-// spec: MSHM#reviewing-a-removal
-fn stands_for(choices: &trust::Choices, review: &trust::Review) -> String {
-    let texts =
-        |nodes: &BTreeSet<NodeId>| -> Vec<String> { nodes.iter().map(NodeId::to_string).collect() };
-    let admitted = review.admitted.iter().map(|let_in| {
-        json!([
-            let_in.node.to_string(),
-            let_in.admitted_by.to_string(),
-            let_in.kept,
-        ])
-    });
-    let removed = review.removed.iter().map(|dropped| {
-        json!([
-            dropped.node.to_string(),
-            dropped.removed_by.to_string(),
-            dropped.undone,
-            dropped.trusted_after,
-        ])
-    });
-    let said = json!([
-        review.node.to_string(),
-        choices.reason.map(|reason| forms::reason(reason).as_str()),
-        texts(&choices.keep),
-        texts(&choices.undo),
-        admitted.collect::<Vec<_>>(),
-        removed.collect::<Vec<_>>(),
-    ]);
-    let digest = Sha256::digest(said.to_string());
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-// spec: MSHM#listing-invites
-fn entry_of(node: &Node, invite: &grove::state::Invite) -> Invite {
-    Invite {
-        invite_id: invite.id.to_string(),
-        node_type: forms::node_type(invite.node_type),
-        issued_at: forms::timestamp(invite.issued_at),
-        expires_at: forms::timestamp(invite.expires_at),
-        held_for: invite.held_for.map(|held_for| summary(node, held_for)),
-    }
-}
-
-fn unreadable_ticket(error: grove::ticket::ParseTicketError) -> OiError {
-    OiError::invalid(format!("the ticket cannot be read: {error}"))
-}
-
-fn cannot_listen(error: std::io::Error) -> OiError {
-    OiError::internal(format!(
-        "this server cannot listen on the mesh port: {error}"
-    ))
-}
-
-fn of_store(error: StoreError) -> OiError {
-    OiError::internal(format!("the state of the mesh could not be saved: {error}"))
-}
-
-fn of_node(error: NodeError) -> OiError {
-    match error {
-        NodeError::NotHostSigner => refused(
-            "this server is a host member, and only a host signer changes the stealth secret",
-        ),
-        other => OiError::internal(other),
-    }
-}
-
-fn of_invite(error: InviteError) -> OiError {
-    match error {
-        InviteError::NotAllowed => {
-            refused("this server is a host member, which cannot let others in")
-        }
-        InviteError::Lasts | InviteError::NowhereToGo => OiError::invalid(error.to_string()),
-        InviteError::State { source } => OiError::internal(source),
-    }
-}
-
-fn of_review(on: &Node, error: ReviewError) -> OiError {
-    let called = |node| summary(on, node).called();
-    match error {
-        ReviewError::UnknownNode { node } => {
-            OiError::not_found(format!("this server knows of no node {}", called(node)))
-        }
-        ReviewError::Itself { node } => {
-            OiError::invalid(format!("{} is this server itself", called(node)))
-        }
-        ReviewError::Gone { node } => OiError::invalid(format!(
-            "{} has been removed already, or has left",
-            called(node)
-        )),
-        ReviewError::NotAllowed { node } => {
-            refused(format!("this server may not remove {}", called(node)))
-        }
-        ReviewError::NoReason { node } => OiError::invalid(format!(
-            "{} can let others in, so say whether it was replaced or returned (retired), or lost \
-             or stolen (revoked)",
-            called(node)
-        )),
-        ReviewError::NeedlessReason { node } => OiError::invalid(format!(
-            "{} cannot let others in, so it is removed as neither retired nor revoked",
-            called(node)
-        )),
-        ReviewError::NoSuchChoice { node } => OiError::invalid(format!(
-            "this removal leaves nothing to choose about {}",
-            called(node)
-        )),
-    }
-}
-
-fn of_change(on: &Node, error: ChangeError) -> OiError {
-    let called = |node| summary(on, node).called();
-    match error {
-        ChangeError::Review { source } => of_review(on, source),
-        ChangeError::Outdated => OiError::invalid(
-            "what this comes to has changed since it was reviewed, so review it again",
-        ),
-        ChangeError::NotHostSigner => {
-            refused("this server is a host member, which cannot let in an identity, even its own")
-        }
-        ChangeError::NotPending { node } => OiError::invalid(format!(
-            "no other server's removal of {} awaits a decision here",
-            called(node)
-        )),
-        ChangeError::NotSpare { node } => OiError::invalid(format!(
-            "{} is not an identity that this server can do without",
-            called(node)
-        )),
-        ChangeError::State { source } => OiError::internal(source),
-    }
-}
-
-/// Say why a ticket came to nothing, and which of the two hosts it was that
-/// refused.
-// spec: MSHM#joining
-pub(super) fn of_join(error: JoinError, ticket: &Ticket) -> OiError {
-    match error {
-        JoinError::Own => OiError::invalid("this server issued that ticket itself"),
-        JoinError::NoAnswer => unreachable(ticket, "nothing answered at"),
-        JoinError::CutOff => unreachable(ticket, "the exchange was cut off with the server at"),
-        JoinError::RefusedByPeer { refusal } => {
-            refused(format!("the other server refused: {}", why(refusal, "it")))
-        }
-        JoinError::RefusedHere {
-            refusal: Refusal::Busy,
-        } => busy(),
-        JoinError::RefusedHere { refusal } => refused(format!(
-            "this server refused: {}",
-            why(refusal, "this server")
-        )),
-        JoinError::Unacceptable { reason } => refused(format!(
-            "this server refused the one that answered: {reason}"
-        )),
-        JoinError::State { source } => OiError::internal(source),
-        JoinError::Node { source } => of_node(source),
-        other => OiError::internal(other),
-    }
-}
-
-// spec: MSHM#joining
-fn unreachable(ticket: &Ticket, what: &str) -> OiError {
-    let addresses = ticket.addresses.iter().map(ToString::to_string);
-    let names = ticket.names.iter().map(ToString::to_string);
-    let tried: Vec<_> = addresses.chain(names).collect();
-    let port = grove::address::MESH_PORT;
-    let message = format!(
-        "{what} {}. Any firewall on the way has to allow UDP port {port}. \
-         A ticket that has expired, or that was used or cancelled, gets no answer either.",
-        tried.join(", ")
-    );
-    OiError::new(ErrorCode::MeshUnreachable, message)
-}
-
-fn why(refusal: Refusal, whoever: &str) -> String {
-    match refusal {
-        Refusal::Ticket => {
-            "the ticket has been used, or no longer lets in a server of this type".into()
-        }
-        Refusal::OtherEnvironment => {
-            "the two are in meshes of different Canopy environments".into()
-        }
-        Refusal::Removed => format!(
-            "the other has left the mesh, or was removed by {whoever} or by one that {whoever} \
-             trusts"
-        ),
-        Refusal::AddressTaken => "another node has the same mesh address".into(),
-        Refusal::Busy => format!("{whoever} is joining another, or is leaving its mesh"),
-        Refusal::HostMember => {
-            "it trusts other nodes already, and is a host member, which cannot let others in".into()
-        }
-        Refusal::ForHostMember => {
-            "the ticket is for a host member, and this server trusts other nodes already".into()
-        }
-        Refusal::NotInMesh => {
-            "only a server of the same mesh can let in another identity, and the two do not \
-             trust each other"
-                .into()
-        }
-        Refusal::Unexplained => "it gave no reason that this version knows".into(),
-    }
 }
