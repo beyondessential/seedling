@@ -170,9 +170,16 @@ connection, and carry nothing of the application outside that encryption
 only a hint, and reaching one is never evidence of which node answered
 ([MCON#finding-peers](../.workhorse/specs/mesh/connections.md#finding-peers)).
 
-Which nodes a node then trusts, and what they may ask of each other, are not
-yet described here: they arrive with the work on membership, relaying and
-services.
+The port is open to the network on every interface, since other nodes connect
+from there, so the code that reads what arrives at it is the first thing an
+attacker meets. Everything before a packet is known to be under an accepted
+stealth secret is therefore kept small, and is fuzzed.
+
+A **node that has been taken over**, such as a stolen phone or a compromised
+server, holds a key that others trust. What it can do depends on its
+[node type](../.workhorse/specs/mesh/overview.md#node-types), and is described
+under [mesh trust](#mesh-trust-and-membership). Relaying and the services carried
+over the mesh are separate work and are not described here yet.
 
 ## What we do not defend against
 
@@ -357,6 +364,13 @@ that named its node would let a holder of the secret gather node IDs by
 listening, without connecting to anyone, so neither a beacon nor its answer
 carries anything that identifies the node or the mesh.
 
+Someone who records a beacon can send it again, and a node that accepts its secret
+answers. They learn that a node is there, and nothing else. A holder of the secret
+can answer a beacon with an address of their choosing, and the node then opens a
+connection to it. It checks who answered as it would anywhere else, and goes no
+further with a node it does not trust, so what the answer gets out of it is one
+handshake ([MWIR#beacon-datagrams](../.workhorse/specs/mesh/wire.md#beacon-datagrams)).
+
 Nor is the size or timing of mesh traffic hidden. An onlooker who knows the
 mesh is there can tell a busy node from an idle one, and when a transfer
 starts and stops.
@@ -477,9 +491,9 @@ builders enumerated in the [language specs](../.workhorse/specs/language/).
 ### Mesh identity and connections
 
 This covers how a node proves which node it is and how two nodes that
-already trust each other connect. Admission, trust lists, relaying and the
-services carried over the mesh are separate work and are not described here
-yet.
+already trust each other connect. How it comes to trust one is under
+[mesh trust](#mesh-trust-and-membership). Relaying and the services carried over
+the mesh are separate work and are not described here yet.
 
 - **Two keys, not one.** A long-lived post-quantum identity key (ML-DSA-65)
   signs short-lived mesh keys, and never takes part in TLS itself. A node ID
@@ -529,6 +543,53 @@ yet.
   claiming it, and TCP 6374 is reserved with nothing listening
   ([MCON#port-reservation](../.workhorse/specs/mesh/connections.md#port-reservation),
   [PRX#shared-ports](../.workhorse/specs/runtime/proxy.md#shared-ports)).
+
+### Mesh trust and membership
+
+Every node works out for itself which others it trusts, from statements that
+others have signed. There is no server that decides, and no vote.
+
+- **Joining takes a ticket.** A ticket works once, lasts a day by default and 30 at
+  most, and can be cancelled. It is a secret: whoever redeems it first joins. It
+  names the node it leads to, so redeeming one never reaches an impostor, and its
+  issuer keeps only what it needs to recognise it
+  ([MJN#invites](../.workhorse/specs/mesh/joining.md#invites),
+  [MWIR#tickets](../.workhorse/specs/mesh/wire.md#tickets)). The runtime shows a
+  ticket once, never lists it, and never writes it to a log.
+- **Two servers joining trust each other's servers.** An operator is shown the
+  servers that come with the other one, and nothing changes until they agree
+  ([MJN#joining-two-hosts](../.workhorse/specs/mesh/joining.md#joining-two-hosts)).
+- **A node type is given on joining and never changes.** Only a signer can let
+  others in, only a host can let in a host, and what a host member signs counts for
+  that host alone ([MESH#node-types](../.workhorse/specs/mesh/overview.md#node-types),
+  [MTRU#trusted-nodes](../.workhorse/specs/mesh/trust.md#trusted-nodes)).
+- **A stolen phone** that is a signer can let in further devices, and remove device
+  members, until a host signer removes it. It can do nothing to a server or to
+  another signer. The operator who removes it as lost or stolen is shown every node
+  it let in and every device it removed, and chooses what of that stays. What it
+  did that no one here had heard of stops counting
+  ([MTRU#revoking-a-signer](../.workhorse/specs/mesh/trust.md#revoking-a-signer)).
+- **A compromised server** can let in any node, remove any device, and stop
+  trusting any server. It cannot cut two other servers off from each other, since
+  each server goes on trusting a host until its own operator confirms its removal
+  ([MTRU#removing-a-host-node](../.workhorse/specs/mesh/trust.md#removing-a-host-node)).
+  Removing it takes an operator at every other server, and what it lets in counts
+  at each until then.
+- **A removal cannot be held back by a relay**, only delayed: every node passes on
+  every statement it holds, to a node it is refusing as well, and a statement stands
+  on its signature whoever brought it. A node that is cut off from everyone who has
+  heard of a removal goes on trusting the node that was removed until it next
+  meets one of them.
+- **Lost state is not a first start.** A node that finds its keys or state missing,
+  where the runtime has a record of them, stays out of the mesh and says so. It
+  begins again only when an operator asks, so losing a file never quietly brings
+  back a node with no memory of what was removed
+  ([MPRC#unreadable-state](../.workhorse/specs/mesh/process.md#unreadable-state)).
+- **A control interface for one user.** The mesh process takes requests over a
+  socket in its own directory, and refuses a process of any user but its own
+  ([MPRC#direction](../.workhorse/specs/mesh/process.md#direction)). An operator's
+  request reaches it with who asked, and each change it makes is in the event
+  history, those made while the daemon was away included.
 
 ### Metadata endpoint and identity tokens
 
