@@ -340,7 +340,7 @@ pub(super) fn compute_nftables_rules(
         },
         degraded_services_by_app: degraded_by_app,
         backends,
-        listeners: rules::listeners_named(services_by_app, &targets),
+        listeners: targets.listeners_named(),
         // spec: SITE#unreadable-site-ingresses
         // spec: SITE#unreadable-site-services
         // The ingress rules are the proxy build's, which is partial when an
@@ -395,7 +395,7 @@ pub(super) struct ProxyBuildResult {
     /// that has just moved off a port an ingress claims is served at both, and
     /// this is the one the rules follow.
     // spec: INFRA#service-translation
-    pub service_ports: HashMap<HttpServiceRef, u16>,
+    pub service_ports: BTreeMap<HttpServiceRef, u16>,
     /// The HTTP services there is no way to have the proxy serve. `None`
     /// unless `coverage` is complete.
     // spec: PRX#http-service-serving
@@ -658,7 +658,7 @@ struct ServedHttpServices {
     /// The services the configuration serves.
     services: Vec<HttpServiceRef>,
     /// Where each of them is to be sent traffic.
-    ports: HashMap<HttpServiceRef, u16>,
+    ports: BTreeMap<HttpServiceRef, u16>,
     /// Those there is no way to have the proxy serve.
     unserved: Vec<HttpServiceRef>,
 }
@@ -708,7 +708,7 @@ fn serve_http_services(
     config.service_listeners = assignment.listeners;
     ServedHttpServices {
         services,
-        ports: assignment.ports.into_iter().collect(),
+        ports: assignment.ports,
         unserved: assignment.unserved,
     }
 }

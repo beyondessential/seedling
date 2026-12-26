@@ -167,8 +167,11 @@ Where an ingress comes to claim the port at which the proxy serves an HTTP servi
 It MUST leave the ingress out of the proxy's configuration while the rules it last applied still [send the service's traffic](infrastructure.md#service-translation) to the claimed port, as it leaves out an ingress whose claim is lost.
 It MUST serve the ingress once those rules no longer send traffic there.
 
+Where the runtime serves an HTTP service at more than one port, it MUST serve the service the same at each of them.
+
 > [!NOTE]
 > The proxy's server for the ingress would otherwise answer traffic the rules in force still send to the service, which for an ingress forwarding to another app is that app's.
+> A port kept for the rules in force would otherwise go on reaching the pods of the iteration in which the service moved off it.
 
 ## Route emission
 

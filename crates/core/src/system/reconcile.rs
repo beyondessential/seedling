@@ -2254,7 +2254,7 @@ impl Reconciler {
                     unresolved_site_attachments,
                     dtls_ingresses,
                     http_services,
-                    service_ports: _,
+                    service_ports,
                     unserved_services,
                 } = proxy_build;
                 // spec: SITE#unreadable-site-ingresses
@@ -2379,7 +2379,7 @@ impl Reconciler {
                             apply_proxy_then_rules(
                                 &*self.driver.proxy,
                                 &*self.driver.data_plane,
-                                (&proxy_config, proxy_coverage),
+                                (&proxy_config, &service_ports, proxy_coverage),
                                 (&dp_rules, rules_coverage),
                                 rule_listeners,
                                 ledger,
@@ -4098,7 +4098,11 @@ async fn apply_rules_plane(
 async fn apply_proxy_then_rules(
     proxy: &dyn super::NetworkProxy,
     data_plane: &dyn super::DataPlane,
-    (config, proxy_coverage): (&crate::system::types::ProxyConfig, Coverage),
+    (config, serving, proxy_coverage): (
+        &crate::system::types::ProxyConfig,
+        &BTreeMap<crate::system::types::HttpServiceRef, u16>,
+        Coverage,
+    ),
     (rules, rules_coverage): (&crate::system::types::DataPlaneRules, Coverage),
     named: BTreeSet<listeners::ListenerPort>,
     ledger: &mut listeners::Ledger,
@@ -4108,7 +4112,7 @@ async fn apply_proxy_then_rules(
 ) {
     let proxy_res = apply_proxy_plane(proxy, config, proxy_coverage).await;
     if matches!(proxy_res, Some(Ok(()))) {
-        ledger.proxy_took(config);
+        ledger.proxy_took(config, serving);
     }
     if !ledger.proxy_serves(&named) {
         warn!(
@@ -9756,7 +9760,7 @@ mod tests {
         let mut ledger = listeners::Ledger::default();
         let first = proxy_config_for(&app(r#"app.service("web", 80).http();"#), &ledger);
         let port = first.config.service_listeners[0].port;
-        ledger.proxy_took(&first.config);
+        ledger.proxy_took(&first.config, &first.service_ports);
         ledger.rules_took(
             first
                 .service_ports
@@ -9796,7 +9800,7 @@ mod tests {
             "and the proxy still serves it where the rules in force send it"
         );
 
-        ledger.proxy_took(&held.config);
+        ledger.proxy_took(&held.config, &held.service_ports);
         ledger.rules_took(
             held.service_ports
                 .iter()
@@ -9814,6 +9818,42 @@ mod tests {
                 .service_listeners
                 .iter()
                 .any(|l| l.port == port)
+        );
+    }
+
+    // spec: INFRA#service-translation
+    // A service that stops being HTTP keeps its listener until the proxy is
+    // given a configuration without it. No rule sends traffic there in the
+    // meantime, so naming it would have the listener kept against rules that
+    // do not exist, and kept for ever.
+    #[test]
+    fn a_listener_no_rule_sends_to_is_not_named() {
+        let app = |script: &str| {
+            [snapshot_with_priorities(
+                "shop",
+                AppPriority::default(),
+                script,
+            )]
+        };
+        let mut ledger = listeners::Ledger::default();
+        let http = proxy_config_for(&app(r#"app.service("web", 80).http();"#), &ledger);
+        let port = http.config.service_listeners[0].port;
+        ledger.proxy_took(&http.config, &http.service_ports);
+        ledger.rules_took(
+            http.service_ports
+                .iter()
+                .map(|(service, port)| (service.clone(), *port))
+                .collect(),
+        );
+
+        let raw = proxy_config_for(&app(r#"app.service("web", 80);"#), &ledger);
+        assert!(
+            raw.config.service_listeners.iter().any(|l| l.port == port),
+            "the proxy goes on serving it while the rules in force name it"
+        );
+        assert!(
+            raw.service_ports.is_empty(),
+            "but no rule sends the service's traffic to the proxy any more"
         );
     }
 
@@ -9857,7 +9897,7 @@ mod tests {
             let (config, rules) = oi.block_on(apply_proxy_then_rules(
                 &planes,
                 &planes,
-                (&proxy.config, proxy.coverage),
+                (&proxy.config, &proxy.service_ports, proxy.coverage),
                 (&nft.rules, nft.coverage),
                 nft.listeners,
                 &mut ledger,

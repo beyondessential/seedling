@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4},
 };
 
@@ -43,7 +43,7 @@ pub(crate) type AppBackendMap = HashMap<(ServiceId, ForwardProto), Vec<(Ipv6Addr
 #[derive(Debug, Clone)]
 pub(crate) struct ProxyTargets {
     proxy: Ipv6Addr,
-    ports: HashMap<HttpServiceRef, u16>,
+    ports: BTreeMap<HttpServiceRef, u16>,
 }
 
 impl ProxyTargets {
@@ -54,11 +54,27 @@ impl ProxyTargets {
     /// listeners, which hold a service that has just moved at the port it is
     /// leaving as well as the one it is taking.
     // spec: INFRA#service-translation
-    pub fn of(proxy: Ipv6Addr, ports: &HashMap<HttpServiceRef, u16>) -> Self {
+    pub fn of(proxy: Ipv6Addr, ports: &BTreeMap<HttpServiceRef, u16>) -> Self {
         Self {
             proxy,
             ports: ports.clone(),
         }
+    }
+
+    /// The listeners rules built over these targets send traffic to.
+    ///
+    /// Every service here is an HTTP service of a served app, from this tick's
+    /// assignment, and [`backend_map`] translates each of them to its listener
+    /// and no other. A service that is no longer HTTP may still hold a
+    /// listener the proxy serves, and is absent here: no rule sends traffic
+    /// there, so naming it would have it kept for rules that do not exist, and
+    /// kept for ever.
+    // spec: INFRA#service-translation
+    pub fn listeners_named(&self) -> BTreeSet<ListenerPort> {
+        self.ports
+            .iter()
+            .map(|(service, port)| (service.clone(), *port))
+            .collect()
     }
 
     fn port(&self, app: &AppName, service: &ServiceId) -> Option<u16> {
@@ -94,31 +110,6 @@ fn backend_map(app: &AppName, services: &AppServices, targets: &ProxyTargets) ->
     map
 }
 
-/// The listeners rules for these services send traffic to: those of the HTTP
-/// services [`backend_map`] translates to the proxy, and no other.
-///
-/// A service that is no longer HTTP may still hold a listener the proxy
-/// serves. No rule sends traffic there, so naming it would have it kept for
-/// rules that do not exist, and kept for ever.
-// spec: INFRA#service-translation
-pub(super) fn listeners_named(
-    services_by_app: &ServicesByApp,
-    targets: &ProxyTargets,
-) -> BTreeSet<ListenerPort> {
-    services_by_app
-        .iter()
-        .flat_map(|(app, services)| services.iter().map(move |(id, service)| (app, id, service)))
-        .filter(|(_, _, service)| service.service.is_http())
-        .filter_map(|(app, id, _)| {
-            let service = HttpServiceRef {
-                app: app.clone(),
-                service: id.clone(),
-            };
-            targets.ports.get(&service).map(|port| (service, *port))
-        })
-        .collect()
-}
-
 /// The redirection of each port the proxy serves to the proxy: TCP for what it
 /// listens for over TCP, UDP for what it listens for over UDP, and both where
 /// it listens for both.
@@ -134,8 +125,6 @@ pub(super) fn build_ingress_rules(
     caddy_ip: Ipv6Addr,
     caddy_v4: Ipv4Addr,
 ) -> Vec<IngressRule> {
-    use std::collections::BTreeMap;
-
     let mut by_port: BTreeMap<u16, (bool, bool)> = BTreeMap::new();
     let mut serve = |port: u16, tcp: bool, udp: bool| {
         let served = by_port.entry(port).or_default();
@@ -1073,7 +1062,7 @@ mod tests {
                 Some(&snap),
                 &ctx(&empty_resolver()),
             );
-            assert_eq!(listeners_named(&services_by_app, &targets).len(), 1);
+            assert_eq!(targets.listeners_named().len(), 1);
 
             let registry = crate::runtime::registry::EphemeralInstanceRegistry::new();
             let dnat = |app: &AppName, pods: &[RunningPod]| {
@@ -1135,28 +1124,8 @@ mod tests {
         let services_by_app = HashMap::from([(shop.clone(), AppServices::collect(&def, &pods))]);
         let targets = targets(&[]);
         let view = BackendView::collect(&services_by_app, &targets, None, &ctx(&empty_resolver()));
-        assert!(listeners_named(&services_by_app, &targets).is_empty());
+        assert!(targets.listeners_named().is_empty());
         assert!(build_mount_rules(&pods, &shop, &view).is_empty());
-    }
-
-    // spec: INFRA#service-translation
-    // A service that stops being HTTP keeps its listener until the proxy is
-    // given a configuration without it. No rule sends traffic there in the
-    // meantime, so naming it would have the listener kept against rules that
-    // do not exist, and kept for ever.
-    #[test]
-    fn a_listener_no_rule_sends_to_is_not_named() {
-        let shop = AppName::new_unchecked("shop");
-        let def = definition(
-            r#"
-            let raw = app.service("web", 80);
-            app.deployment("site").image("docker.io/library/nginx:1").tcp(8080, raw);
-        "#,
-        );
-        let services_by_app = HashMap::from([(shop, AppServices::collect(&def, &[]))]);
-        let targets = targets(&[("shop", ServiceId::named("web"), 61000)]);
-
-        assert!(listeners_named(&services_by_app, &targets).is_empty());
     }
 
     // spec: APP#anonymous-resources

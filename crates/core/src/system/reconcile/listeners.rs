@@ -21,6 +21,11 @@ pub(super) struct Ledger {
     /// The listeners of the configuration the proxy last took, whichever run
     /// of the daemon gave it.
     applied: Vec<ServiceListener>,
+    /// The port each service's traffic was last to be sent to. A service that
+    /// has moved holds a listener at the port it is leaving as well, and this
+    /// is the other one, so that the service is not moved back to it.
+    // spec: INFRA#service-translation
+    serving: BTreeMap<HttpServiceRef, u16>,
     /// The listeners the rules last applied send traffic to. `None` until this
     /// run has applied any, as those of the run before are not known.
     ruled: Option<BTreeSet<ListenerPort>>,
@@ -48,17 +53,30 @@ pub(super) struct Assignment {
 
 impl Ledger {
     /// The ledger of a daemon that has applied nothing yet, over the listeners
-    /// the one before it last gave the proxy.
+    /// the proxy serves as it takes it over.
+    ///
+    /// Which of two listeners of one service that run was sending traffic to
+    /// is not known, so the higher is taken, which is where a service that had
+    /// just moved is served. Either answers: with no rules of this run's own
+    /// applied, both listeners are kept whichever is chosen.
     pub fn resumed(applied: Vec<ServiceListener>) -> Self {
+        let mut serving: BTreeMap<HttpServiceRef, u16> = BTreeMap::new();
+        for listener in &applied {
+            let port = serving.entry(listener.service.clone()).or_insert(0);
+            *port = (*port).max(listener.port);
+        }
         Self {
             applied,
+            serving,
             ruled: None,
         }
     }
 
-    /// The proxy took `config`.
-    pub fn proxy_took(&mut self, config: &ProxyConfig) {
+    /// The proxy took `config`, serving each of `serving`'s services at its
+    /// port.
+    pub fn proxy_took(&mut self, config: &ProxyConfig, serving: &BTreeMap<HttpServiceRef, u16>) {
         self.applied.clone_from(&config.service_listeners);
+        self.serving.clone_from(serving);
     }
 
     /// The host took rules sending traffic to `named`.
@@ -79,40 +97,37 @@ impl Ledger {
     /// Give each of `wanted` a port, and keep the listeners the rules in force
     /// may still send traffic to.
     ///
-    /// A service keeps the port it had. No service is served at a port in
-    /// `claimed`, which ingresses are served at: one that was takes another,
-    /// and the one it had is kept, and the port held back from the ingress,
-    /// while the rules in force still send the service's traffic there.
+    /// A service keeps the port it is served at. No service is served at a
+    /// port in `claimed`, which ingresses are served at: one that was takes
+    /// another, and the one it was at is kept, and the port held back from the
+    /// ingress, while the rules in force may still send the service's traffic
+    /// there.
     // spec: PRX#http-service-serving
     // spec: INFRA#service-translation
     pub fn assign(&self, wanted: Vec<WantedListener>, claimed: &BTreeSet<u16>) -> Assignment {
+        // Where each service is served now, unless an ingress has come to
+        // claim that port.
         let held: BTreeMap<&HttpServiceRef, u16> = self
-            .applied
+            .serving
             .iter()
-            .filter(|l| !claimed.contains(&l.port))
-            .map(|l| (&l.service, l.port))
+            .filter(|(_, port)| !claimed.contains(port))
+            .map(|(service, port)| (service, *port))
             .collect();
-        let services: BTreeSet<&HttpServiceRef> = wanted.iter().map(|w| &w.service).collect();
-        // Every listener the rules in force may still send traffic to whose
-        // service is not served at it below: one of a service that is gone,
-        // and one whose port an ingress has come to claim. Dropping either
-        // would leave the rules sending that service's traffic to whatever
-        // takes the port next, an ingress's own server among them.
-        let kept: Vec<ServiceListener> = self
+        // spec: INFRA#service-translation
+        // Every listener the rules in force may still send traffic to, kept
+        // whatever this tick would otherwise stop serving it for: its port
+        // claimed by an ingress, its service gone, or its service moved off
+        // it and the ingress that made it move gone again. Dropping one would
+        // leave the rules sending that service's traffic to whatever takes
+        // the port next, an ingress's own server among them.
+        let kept: Vec<&ServiceListener> = self
             .applied
             .iter()
-            .filter(|l| claimed.contains(&l.port) || !services.contains(&l.service))
             .filter(|l| {
                 self.ruled
                     .as_ref()
                     .is_none_or(|ruled| ruled.contains(&(l.service.clone(), l.port)))
             })
-            .cloned()
-            .collect();
-        let held_back: BTreeSet<u16> = kept
-            .iter()
-            .map(|l| l.port)
-            .filter(|port| claimed.contains(port))
             .collect();
 
         let mut taken: BTreeSet<u16> = claimed.clone();
@@ -120,33 +135,68 @@ impl Ledger {
         taken.extend(wanted.iter().filter_map(|w| held.get(&w.service)));
         let mut free = PORTS.filter(|port| !taken.contains(port));
 
-        let mut assignment = Assignment {
-            listeners: kept,
-            ports: BTreeMap::new(),
-            unserved: Vec::new(),
-            held_back,
-        };
+        let mut ports: BTreeMap<HttpServiceRef, u16> = BTreeMap::new();
+        let mut unserved: Vec<HttpServiceRef> = Vec::new();
+        for want in &wanted {
+            match held.get(&want.service).copied().or_else(|| free.next()) {
+                Some(port) => {
+                    ports.insert(want.service.clone(), port);
+                }
+                // spec: PRX#http-service-serving
+                None => unserved.push(want.service.clone()),
+            }
+        }
+
+        let wanted_by_service: BTreeMap<&HttpServiceRef, &WantedListener> =
+            wanted.iter().map(|want| (&want.service, want)).collect();
+        let mut listeners: Vec<ServiceListener> = Vec::new();
+        for listener in kept {
+            if ports.get(&listener.service) == Some(&listener.port) {
+                // Served below, from this tick's declaration.
+                continue;
+            }
+            // spec: PRX#http-service-serving
+            // A kept listener of a service still served answers for what that
+            // service is this tick, not for what it was when the proxy was
+            // given the listener: the pods it reached may be gone.
+            listeners.push(match wanted_by_service.get(&listener.service) {
+                Some(want) => ServiceListener {
+                    service: listener.service.clone(),
+                    port: listener.port,
+                    service_port: want.service_port,
+                    routes: want.routes.clone(),
+                },
+                None => listener.clone(),
+            });
+        }
+        let held_back: BTreeSet<u16> = listeners
+            .iter()
+            .map(|l| l.port)
+            .filter(|port| claimed.contains(port))
+            .collect();
+
         for WantedListener {
             service,
             service_port,
             routes,
         } in wanted
         {
-            match held.get(&service).copied().or_else(|| free.next()) {
-                Some(port) => {
-                    assignment.ports.insert(service.clone(), port);
-                    assignment.listeners.push(ServiceListener {
-                        service,
-                        port,
-                        service_port,
-                        routes,
-                    });
-                }
-                None => assignment.unserved.push(service),
+            if let Some(&port) = ports.get(&service) {
+                listeners.push(ServiceListener {
+                    service,
+                    port,
+                    service_port,
+                    routes,
+                });
             }
         }
-        assignment.listeners.sort_by_key(|l| l.port);
-        assignment
+        listeners.sort_by_key(|l| l.port);
+        Assignment {
+            listeners,
+            ports,
+            unserved,
+            held_back,
+        }
     }
 }
 
@@ -192,10 +242,13 @@ mod tests {
     }
 
     fn took(ledger: &mut Ledger, assignment: Assignment) {
-        ledger.proxy_took(&ProxyConfig {
-            service_listeners: assignment.listeners,
-            ..Default::default()
-        });
+        ledger.proxy_took(
+            &ProxyConfig {
+                service_listeners: assignment.listeners,
+                ..Default::default()
+            },
+            &assignment.ports,
+        );
     }
 
     fn named(assignment: &Assignment) -> BTreeSet<ListenerPort> {
@@ -311,6 +364,82 @@ mod tests {
     }
 
     // spec: INFRA#service-translation
+    // The rules' coverage is weaker than the proxy's, so a tick that applies
+    // the configuration and withholds the rules is ordinary. The listener the
+    // service moved off is the one the rules in force still send its traffic
+    // to, and it stays until rules that do not name it are applied, whatever
+    // becomes of the ingress whose claim made the service move.
+    #[test]
+    fn a_listener_the_rules_still_name_stays_when_the_claim_is_withdrawn() {
+        let mut ledger = Ledger::default();
+        let first = ledger.assign(wanted(&["web"]), &BTreeSet::new());
+        let rules = named(&first);
+        took(&mut ledger, first);
+        ledger.rules_took(rules);
+
+        // The proxy takes the move; the rules are withheld this tick.
+        let moved = ledger.assign(wanted(&["web"]), &BTreeSet::from([61000]));
+        assert_eq!(moved.ports, BTreeMap::from([(service("web"), 61001)]));
+        took(&mut ledger, moved);
+
+        let withdrawn = ledger.assign(wanted(&["web"]), &BTreeSet::new());
+        assert_eq!(
+            withdrawn.ports,
+            BTreeMap::from([(service("web"), 61001)]),
+            "the service stays where this tick's rules were to send it"
+        );
+        assert_eq!(
+            withdrawn
+                .listeners
+                .iter()
+                .map(|l| l.port)
+                .collect::<Vec<_>>(),
+            [61000, 61001],
+            "and the port the rules in force still name is not given up"
+        );
+    }
+
+    // spec: PRX#http-service-serving
+    // A kept listener answers for what its service is now: an ingress served
+    // at the port it is leaving would otherwise be served stale routes, and a
+    // service that moved off a claimed port would go on reaching the pods of
+    // the tick it moved in.
+    #[test]
+    fn a_kept_listener_of_a_served_service_takes_this_tick_s_routes() {
+        use crate::system::types::{ProxyRoute, ProxyRouteHandler};
+
+        let route = |prefix: &str| ProxyRoute {
+            prefix: prefix.to_owned(),
+            handler: ProxyRouteHandler::Redirect {
+                url: "https://example.net".to_owned(),
+                code: 308,
+                preserve_path: false,
+            },
+        };
+        let with_routes = |service_port, prefix: &str| {
+            vec![WantedListener {
+                service: service("web"),
+                service_port,
+                routes: vec![route(prefix)],
+            }]
+        };
+
+        let mut ledger = Ledger::default();
+        let first = ledger.assign(with_routes(80, "/old"), &BTreeSet::new());
+        let rules = named(&first);
+        took(&mut ledger, first);
+        ledger.rules_took(rules);
+
+        let moved = ledger.assign(with_routes(8080, "/new"), &BTreeSet::from([61000]));
+        let kept = moved.listeners.iter().find(|l| l.port == 61000).unwrap();
+        assert_eq!(kept.service_port, 8080);
+        assert_eq!(
+            kept.routes.iter().map(|r| &r.prefix).collect::<Vec<_>>(),
+            ["/new"]
+        );
+    }
+
+    // spec: INFRA#service-translation
     // A service that is gone keeps its listener while the rules name it, port
     // claimed or not: the claim is what makes dropping it dangerous.
     #[test]
@@ -340,7 +469,7 @@ mod tests {
             service_listeners: both.listeners.clone(),
             ..Default::default()
         };
-        before.proxy_took(&config);
+        before.proxy_took(&config, &both.ports);
 
         let mut ledger = Ledger::resumed(config.service_listeners.clone());
         assert!(ledger.proxy_serves(&named(&both)));
