@@ -231,6 +231,20 @@ Such a run has no snapshot moment, and MUST NOT report one or record one on its 
 
 The app's workloads MUST go on running while a run freezes and uploads its volumes.
 
+### Runs outliving their app backup
+
+An app backup stops being one of the runtime's app backups when its app is uninstalled, or when a new generation of the app no longer declares it.
+A run in progress at that moment MUST go on to its end, covering the volumes the backup declared when the run started.
+The uninstall, the new generation, or a [deregistration of the app](app-teardown.md#deregistration) MUST NOT wait for the run.
+
+The runtime MUST report such a run's outcome to Canopy as it does any other run's, and MUST NOT file `backup_failed` when the run fails.
+When the app is deregistered, the runtime MUST keep any report of its backups' runs still waiting to be sent, and MUST NOT record the outcome of a run that ends afterwards.
+
+> [!NOTE]
+> A run that has frozen its volumes no longer depends on the app, so letting it finish leaves a last backup of data that is going away.
+> A run that has yet to freeze them, or that reads them live, can fail as they go.
+> An outcome recorded under a deregistered app's name would be inherited by the next app registered under it.
+
 ## Registration
 
 While the host is [enrolled](canopy.md#enrolled), the runtime MUST register every backup source with Canopy, naming each in Canopy's `sources`.
@@ -335,4 +349,4 @@ A run so cancelled MUST NOT be recorded or reported.
 
 When a run fails, the runtime MUST file a [`backup_failed`](faults.md#reporting-faults) fault whose subject is the run's type, or for a source with an instance its instance, and MUST log the failure.
 For an app backup, the runtime MUST instead file `backup_failed` against the app, as an [app fault](faults.md#app-faults) whose subject is the backup type.
-The fault MUST carry the latest failure of that source, and MUST clear when a run of that source succeeds, when a cluster whose source it is is deleted, when the app backup whose source it is is no longer one of the [app backups](#app-backups), or on a [deregistration](canopy.md#deregistration).
+The fault MUST carry the latest failure of that source, and MUST clear when a run of that source succeeds, when a cluster whose source it is is deleted, when the app backup whose source it is stops being one of the [app backups](#app-backups), or on a [deregistration](canopy.md#deregistration).
