@@ -59,6 +59,10 @@ An evaluation whose definition does not take effect, such as one for [change pla
 > A service that only an ingress reaches needs no port in its script.
 > A script that mounts a service with an assigned port reads the number with `port()` to tell the pod where to connect, so a number that changed would restart the pod.
 
+> [!NOTE]
+> An assigned port can equal one the script gives to another service, or to a Postgres database, and a pod that mounts both throws.
+> A script avoids this by giving ports below 49152.
+
 ## Routing
 
 Traffic reaches a service through a [mount](pod.md#service-mounts), an [ingress](ingress.md#declaration), or from the host, as [host infrastructure](../runtime/infrastructure.md#service-translation) admits it.
