@@ -10,7 +10,7 @@ use super::{
     AppSnapshot, Coverage, RunningPod,
     listeners::{Ledger, ListenerPort, WantedListener},
     pods, proxy, routes, rules,
-    services::AppServices,
+    services::{AppServices, ServicesByApp},
     site_proxy, volumes,
 };
 use crate::{
@@ -101,10 +101,11 @@ pub(super) struct RoutesBuild {
         &'static str,
         serde_json::Value,
     )>,
-    /// `Partial` when an app's routes could not be built, or the site
-    /// services and external service mappings could not be read. Their
-    /// routes are absent from `routes`, which replaces the host's whole route
-    /// set.
+    /// `Partial` when an app's routes could not be built, the site services
+    /// and external service mappings could not be read, or an HTTP service is
+    /// declared while the proxy's address is unknown. Their routes are absent
+    /// from `routes`, or hold no backend, and `routes` replaces the host's
+    /// whole route set.
     pub coverage: Coverage,
 }
 
@@ -150,8 +151,31 @@ pub(super) fn compute_routes(
         routes: all_routes,
         observations: all_obs,
         // spec: SITE#unreadable-site-services
-        coverage: Coverage::of(dropped).and(Coverage::of_read(ext_snapshot)),
+        // spec: INFRA#service-translation
+        // An HTTP service's route is the proxy's address and nothing else, so
+        // not knowing that address is not "no backends": applied, the route
+        // blackholes every connection the host makes to the service.
+        coverage: Coverage::of(dropped)
+            .and(Coverage::of_read(ext_snapshot))
+            .and(
+                match proxy.is_none() && declares_http_service(apps, &services_by_app) {
+                    true => Coverage::Partial,
+                    false => Coverage::Complete,
+                },
+            ),
     }
+}
+
+/// Whether any app whose contributions are served declares an HTTP service.
+fn declares_http_service(apps: &[AppSnapshot], services_by_app: &ServicesByApp) -> bool {
+    apps.iter()
+        .filter(|app| app.is_served())
+        .filter_map(|app| services_by_app.get(&app.name))
+        .any(|services| {
+            services
+                .iter()
+                .any(|(_, service)| service.service.is_http())
+        })
 }
 
 /// Per-tick classification of every site-service endpoint into the kinds of

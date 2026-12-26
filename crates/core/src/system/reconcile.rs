@@ -2435,9 +2435,11 @@ impl Reconciler {
                 self.observe_warm_certs(&apps).await;
             }
             None => {
-                // Caddy unavailable — still apply routes (they don't need
-                // caddy), unless this tick's route set is missing a
-                // contributor.
+                // The proxy is unavailable, so neither its configuration nor
+                // the rules sending traffic to it are applied. The routes
+                // still are, unless this tick's route set is missing a
+                // contributor, which an HTTP service declared while the
+                // proxy's address is unknown makes it.
                 let routes_res =
                     apply_routes_plane(&*self.driver.data_plane, &all_routes, routes_coverage)
                         .await;
@@ -4478,10 +4480,14 @@ mod tests {
     }
 
     fn snapshot_with_service(name: &str) -> AppSnapshot {
+        snapshot_with_service_script(name, r#"app.service("api", 8080).http();"#)
+    }
+
+    fn snapshot_with_service_script(name: &str, script: &str) -> AppSnapshot {
         let app_name = AppName::new(name).unwrap();
         let (app, err) = crate::runtime::apps::evaluate_script(
             &app_name,
-            r#"app.service("api", 8080).http();"#,
+            script,
             &std::collections::BTreeMap::new(),
             &crate::ScriptLimits::default(),
         );
@@ -11035,7 +11041,7 @@ mod tests {
             &registry,
             Some(&crate::runtime::external_service_mappings::ExternalServiceSnapshot::default()),
             &resolve_ctx,
-            None,
+            Some("fd5e:ed11:9000:fffd::2".parse().unwrap()),
         );
 
         assert_eq!(
@@ -11114,11 +11120,59 @@ mod tests {
             &registry,
             Some(&crate::runtime::external_service_mappings::ExternalServiceSnapshot::default()),
             &resolve_ctx,
-            None,
+            Some("fd5e:ed11:9000:fffd::2".parse().unwrap()),
         );
 
         assert_eq!(build.coverage, Coverage::Complete);
         assert_eq!(build.routes.len(), 2);
+    }
+
+    // spec: INFRA#service-translation
+    // spec: RCN#applying-absolute-state
+    // An HTTP service's route holds the proxy's address alone, so a tick that
+    // does not know it would apply a blackhole for every HTTP service on the
+    // host: the proxy not having come up yet in this run of the daemon is
+    // enough for that. A host with no HTTP service has nothing to withhold
+    // for.
+    #[test]
+    fn routes_are_withheld_while_an_http_service_s_proxy_is_unknown() {
+        let registry = crate::runtime::registry::EphemeralInstanceRegistry::new();
+        let empty_lookup = crate::runtime::site_services::resolve::EmptyLookup;
+        let resolve_ctx = ResolveCtx {
+            nat64_active: false,
+            has_ipv6_egress: true,
+            resolver: &empty_lookup,
+        };
+        let build = |apps: &[AppSnapshot], proxy: Option<Ipv6Addr>| {
+            phases::compute_routes(
+                apps,
+                &HashMap::new(),
+                &"fd5e:ed11:9000::/48".parse().unwrap(),
+                &registry,
+                Some(
+                    &crate::runtime::external_service_mappings::ExternalServiceSnapshot::default(),
+                ),
+                &resolve_ctx,
+                proxy,
+            )
+        };
+
+        let http = [snapshot_with_service("shop")];
+        assert_eq!(build(&http, None).coverage, Coverage::Partial);
+        assert_eq!(
+            build(&http, Some("fd5e:ed11:9000:fffd::2".parse().unwrap())).coverage,
+            Coverage::Complete
+        );
+
+        let raw = [snapshot_with_service_script(
+            "depot",
+            r#"app.service("depot-db", 5432);"#,
+        )];
+        assert_eq!(
+            build(&raw, None).coverage,
+            Coverage::Complete,
+            "a service routed to its own backends does not wait on the proxy"
+        );
     }
 
     // spec: NAT64#translator-lifecycle
