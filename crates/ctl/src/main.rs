@@ -26,6 +26,7 @@ mod logs;
 mod mesh;
 mod metrics;
 mod op;
+mod output;
 mod postgres;
 mod range;
 mod restarts;

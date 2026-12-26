@@ -9,7 +9,10 @@ use seedling_protocol::{
 };
 use serde_json::json;
 
-use super::{logs::one_line, request};
+use super::{
+    output::{UNDETERMINED, one_line, time},
+    request,
+};
 
 #[derive(Subcommand)]
 pub(super) enum InfraCommand {
@@ -51,8 +54,6 @@ pub(super) async fn dispatch(client: &OiClient, command: InfraCommand) -> Result
         }
     }
 }
-
-const UNDETERMINED: &str = "undetermined";
 
 // spec: CLI#infrastructure-status
 fn render(status: &InfraStatus, out: &mut impl Write) -> io::Result<()> {
@@ -117,10 +118,9 @@ fn render_instance(
             Some(false) => "not serving",
             None => "serving undetermined",
         },
-        instance.started_at.map_or_else(
-            || UNDETERMINED.to_owned(),
-            |t| t.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
-        ),
+        instance
+            .started_at
+            .map_or_else(|| UNDETERMINED.to_owned(), time),
     )?;
     // Seedling's own programs run from no image.
     if component.image.is_some() {

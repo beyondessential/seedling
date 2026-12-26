@@ -15,7 +15,11 @@ use seedling_protocol::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{input::given_or_stdin, logs::one_line, refuse, request};
+use super::{
+    input::given_or_stdin,
+    output::{UNDETERMINED, one_line},
+    refuse, request,
+};
 
 mod show;
 
@@ -314,7 +318,7 @@ pub(super) async fn dispatch(client: &OiClient, command: MeshCommand) -> Result<
                  whatever is carried over them.",
             );
             let now: Value = request(client, "/mesh/process/replace", json!({})).await?;
-            let version = now["version"].as_str().unwrap_or("undetermined");
+            let version = now["version"].as_str().unwrap_or(UNDETERMINED);
             println!("The mesh process is running version {}", one_line(version));
             Ok(())
         }

@@ -2,15 +2,12 @@
 
 use std::io::{self, Write};
 
-use jiff::Timestamp;
 use seedling_protocol::mesh::{
     Invite, IssuedInvite, JoinOutcome, JoinResult, LeaveResult, MeshState, Node, NodeSummary,
     NodeType, Reason, Removal, RemovalState, Review, Route, StatusResult,
 };
 
-use crate::logs::one_line;
-
-const UNDETERMINED: &str = "undetermined";
+use crate::output::{UNDETERMINED, one_line, time};
 
 /// How a node is called: its description where it has one, and always the name
 /// that commands take.
@@ -28,10 +25,6 @@ fn node_type(of: Option<NodeType>) -> String {
         || "unknown type".to_owned(),
         |of| of.as_str().replace('_', " "),
     )
-}
-
-fn time(at: Timestamp) -> String {
-    at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
 // spec: MSHM#status

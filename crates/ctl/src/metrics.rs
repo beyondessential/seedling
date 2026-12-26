@@ -14,7 +14,7 @@ use seedling_protocol::{
 };
 use serde_json::json;
 
-use super::{range, request};
+use super::{output::time, range, request};
 
 #[derive(Subcommand)]
 pub(super) enum MetricsCommand {
@@ -156,7 +156,7 @@ fn render(result: &MetricsResult, out: &mut impl Write) -> io::Result<()> {
             writeln!(
                 out,
                 "  {:20}  {:>14}  {:>14}  {:>14}",
-                point.at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                time(point.at),
                 number(point.min),
                 number(point.max),
                 number(point.avg)
