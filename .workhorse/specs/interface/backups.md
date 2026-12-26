@@ -8,7 +8,9 @@ Applies to the [Operator Interface](../overview.md#operator-interface) methods b
 
 ## Status
 
-`/backups/status` takes no parameters and returns `{ "types": [...] }`, one entry per [own backup type](../runtime/backups.md#own-backup-type), ordered by type.
+`/backups/status` takes no parameters and returns `{ "types": [...], "apps": [...] }`.
+`types` holds one entry per [own backup type](../runtime/backups.md#own-backup-type), ordered by type.
+`apps` holds one entry per [app backup](../runtime/backups.md#app-backups), ordered by app and then by type, with the members `app`, the app's name, `type`, `running`, `last_run`, `last_success` and `retry_after`, each as for an own backup type.
 
 | member | type | meaning |
 | --- | --- | --- |
@@ -34,19 +36,21 @@ Timestamps are [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) strings.
 
 ## Running a backup
 
-`/backups/run` [starts a run](../runtime/backups.md#starting-a-run) of a backup type.
+`/backups/run` [starts a run](../runtime/backups.md#starting-a-run) of an own backup type, or of an app backup.
 
 | member | type | required | meaning |
 | --- | --- | --- | --- |
 | `type` | string | yes | the backup type to run |
+| `app` | string | no | the app whose backup of `type` to run; absent for an own backup type |
 
 The result is `{ "run_id": <string> }`, the identifier of the run started.
 The server MUST answer once the run has started, without waiting for it to end.
 On success, the server MUST emit a `BackupStarted` [event](events.md#server-events).
 
-The server MUST refuse a `type` that is not an own backup type with `requirements_invalid`.
+Without `app`, the server MUST refuse a `type` that is not an own backup type with `requirements_invalid`.
+With `app`, the server MUST refuse the request with `not_found` where the app is not registered, and with `requirements_invalid` where `type` names none of the app's app backups.
 It MUST refuse the request with `not_enrolled` while the host is not [enrolled](../runtime/canopy.md#enrolled).
-It MUST refuse the request with `operation_in_progress` while a run of the type is in progress, naming that run.
+It MUST refuse the request with `operation_in_progress` while a run of the same backup source is in progress, naming that run.
 
 > [!NOTE]
 > Canopy refuses credentials for a type that is neither enabled for the machine nor queued in Canopy, so such a run starts and then fails, and its failure says so.
