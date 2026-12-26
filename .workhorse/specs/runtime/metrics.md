@@ -114,10 +114,12 @@ The Seedling metrics describe what Seedling runs for the host as a whole rather 
 | `seedling_dns_cache_hits_total` | counter | | queries the resolver answered from its cache |
 | `seedling_dns_latency_seconds` | gauge | `quantile` | the 50th, 95th and 99th percentiles of the time the resolver took to answer over the sampling interval, as for `ingress_latency_seconds` |
 | `seedling_site_volume_used_bytes` | gauge | `volume` | space a [managed site volume](site-resources.md#site-volumes) uses, labelled with its name |
-| `seedling_backup_runs_total` | counter | `type`, `outcome` | runs of each [own backup type](backups.md#own-backup-type) that ended with an [outcome](backups.md#outcome), by that outcome: `success`, `failure` or `skipped` |
-| `seedling_backup_last_success_age_seconds` | gauge | `type` | time since the latest successful run of the type ended, as the runtime records it; no sample while the type has never succeeded |
-| `seedling_backup_duration_seconds` | gauge | `type` | how long the latest run of the type to end took, as the runtime records it; no sample while none has ended |
-| `seedling_backup_uploaded_bytes_total` | counter | `type` | bytes successful runs of the type uploaded, as each reported them |
+| `seedling_backup_runs_total` | counter | `type`, `instance`, `outcome` | runs of each [own backup type](backups.md#own-backup-type) and each [app backup](backups.md#app-backups) that ended with an [outcome](backups.md#outcome), by that outcome: `success`, `failure` or `skipped` |
+| `seedling_backup_last_success_age_seconds` | gauge | `type`, `instance` | time since the latest successful run of the type ended, as the runtime records it; no sample while the type has never succeeded |
+| `seedling_backup_duration_seconds` | gauge | `type`, `instance` | how long the latest run of the type to end took, as the runtime records it; no sample while none has ended |
+| `seedling_backup_uploaded_bytes_total` | counter | `type`, `instance` | bytes successful runs of the type uploaded, as each reported them |
+
+The backup metrics MUST label an app backup's series `instance` with the app's name, and MUST leave an own backup type's series without the label.
 
 ## App metrics
 

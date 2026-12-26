@@ -212,7 +212,7 @@ In `PostgresDatabaseMapped`, `restored` is present where the mapping restored a 
 `via` in `CanopyEnrolled` is `"enrol"` or `"import"`, naming how the registration was made.
 `server_id` in `CanopyUnenrolled` is that of the registration discarded.
 `enabled` and `addresses` in `CanopyDnsChanged` are DNS publishing and the DNS addresses after the change.
-`instance` is present for a run of a [Postgres cluster](../runtime/postgres/clusters.md#backups)'s backup source, giving the source's instance.
+`instance` is present for a run of a [Postgres cluster](../runtime/postgres/clusters.md#backups)'s backup source or of an [app backup](../runtime/backups.md#app-backups), giving the source's instance.
 `trigger` in `BackupStarted` is as `running` carries it in the [backup status](backups.md#status), and `outcome` in `BackupEnded` is `"success"`, `"failure"`, `"skipped"` or `"cancelled"`.
 
 ## Ordering
