@@ -242,6 +242,6 @@ Grove comes first, since everything else stands on it and its simulated network 
 - [x] `docs/deploying.md`: the port, that the rule opens it to the network, forwarding it at a central site, and joining two hosts by ticket
 - [x] `docs/threat-model.md`: the open port, trust and membership, replayed beacons, what an opener following a beacon's answer can be asked for, tickets as secrets, and that lost state isn't taken for a first start
 - [x] `docs/networking.md` and `docs/skill/debugging-runtime.md`: the mesh process, its unit, its files and its logs
-- [ ] Manual test cases on the card for what needs real hosts: two sites with address translation between them, and restoring or cloning a sealed host with a TPM
+- [x] Manual test cases on the card for what needs real hosts: two sites with address translation between them, and restoring or cloning a sealed host with a TPM
 - [x] Check that MWIR, MPRC, MSHM, MTRU and MJN are each cited in the code, section by section, apart from what other cards build
 - [ ] The final run of clippy, fmt, every test and both spec checks

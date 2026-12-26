@@ -600,6 +600,7 @@ fn request(
 
 /// The event that something the mesh process reports is of.
 // spec: EVT#mesh-events
+// spec: MESH#operators-and-the-mesh
 fn change(what: Happened) -> Option<MeshChange> {
     Some(match what {
         Happened::InviteIssued {
