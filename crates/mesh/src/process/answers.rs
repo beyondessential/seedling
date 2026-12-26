@@ -827,7 +827,7 @@ fn of_invite(error: InviteError) -> OiError {
 }
 
 fn of_review(on: &Node, error: ReviewError) -> OiError {
-    let called = |node| forms::called(on, node);
+    let called = |node| summary(on, node).called();
     match error {
         ReviewError::UnknownNode { node } => {
             OiError::not_found(format!("this server knows of no node {}", called(node)))
@@ -859,7 +859,7 @@ fn of_review(on: &Node, error: ReviewError) -> OiError {
 }
 
 fn of_change(on: &Node, error: ChangeError) -> OiError {
-    let called = |node| forms::called(on, node);
+    let called = |node| summary(on, node).called();
     match error {
         ChangeError::Review { source } => of_review(on, source),
         ChangeError::Outdated => OiError::invalid(

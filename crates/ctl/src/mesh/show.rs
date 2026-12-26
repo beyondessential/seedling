@@ -15,11 +15,7 @@ const UNDETERMINED: &str = "undetermined";
 /// How a node is called: its description where it has one, and always the name
 /// that commands take.
 fn name(node: &NodeSummary) -> String {
-    let mesh_name = one_line(&node.mesh_name);
-    match &node.description {
-        Some(description) => format!("{} ({mesh_name})", one_line(description)),
-        None => mesh_name,
-    }
+    one_line(&node.called())
 }
 
 fn names(nodes: &[NodeSummary]) -> String {

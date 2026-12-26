@@ -22,17 +22,9 @@ pub const REMOVED: &str = "mesh_removed";
 pub const ENVIRONMENTS_MIXED: &str = "mesh_environments_mixed";
 pub const PORT_BLOCKED: &str = "mesh_port_blocked";
 
-/// The mesh name of a node, after its description where it has one.
 // spec: FLT#mesh-faults
-fn name(node: &NodeSummary) -> String {
-    match &node.description {
-        Some(description) => format!("{description} ({})", node.mesh_name),
-        None => node.mesh_name.clone(),
-    }
-}
-
 fn names<'a>(nodes: impl IntoIterator<Item = &'a NodeSummary>) -> String {
-    let names: Vec<_> = nodes.into_iter().map(name).collect();
+    let names: Vec<_> = nodes.into_iter().map(NodeSummary::called).collect();
     names.join(" and ")
 }
 
@@ -102,14 +94,14 @@ pub fn settle(db: &Db, standing: &Standing, so: &Conditions) -> rusqlite::Result
             "another machine uses this server's mesh identity {}, as one restored or cloned from \
              this server would; give one of the two machines a new identity, by having it leave \
              the mesh and join again",
-            name(node)
+            node.called()
         );
         (node.node_id.clone(), description)
     });
     sync(db, IDENTITY_SHARED, shared.collect())?;
 
     let pending = so.pending.iter().map(|removal| {
-        let node = name(&removal.node);
+        let node = removal.node.called();
         let let_in = match removal.reason {
             Some(Reason::Revoked) => " and whatever it let in that is not kept",
             Some(Reason::Retired) | None => "",
@@ -129,7 +121,7 @@ pub fn settle(db: &Db, standing: &Standing, so: &Conditions) -> rusqlite::Result
              has cut it off; it can come back only as a new node, by leaving the mesh and joining \
              again with a new invite",
             names(&removal.signers),
-            name(&removal.node)
+            removal.node.called()
         );
         (removal.node.node_id.clone(), description)
     });
@@ -150,7 +142,7 @@ pub fn settle(db: &Db, standing: &Standing, so: &Conditions) -> rusqlite::Result
         let description = format!(
             "the server of {} can be reached, but nothing answers at its mesh port, {address}; a \
              firewall on or between the two servers has to allow UDP port {port}",
-            name(node)
+            node.called()
         );
         (node.node_id.clone(), description)
     });

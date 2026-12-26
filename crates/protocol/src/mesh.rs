@@ -50,6 +50,18 @@ pub struct NodeSummary {
     pub dormant: bool,
 }
 
+impl NodeSummary {
+    /// What a person knows the node by: its mesh name, after its description
+    /// where it has one.
+    // spec: MADR#descriptions
+    pub fn called(&self) -> String {
+        match &self.description {
+            Some(description) => format!("{description} ({})", self.mesh_name),
+            None => self.mesh_name.clone(),
+        }
+    }
+}
+
 // spec: MSHM#status
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
