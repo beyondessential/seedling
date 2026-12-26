@@ -176,7 +176,9 @@ export function HostPanel({
           )}
           <Row
             term="DNS names"
-            action={<Edit what="DNS names" onClick={() => show("names", status.names.join("\n"))} />}
+            action={
+              <Edit what="DNS names" onClick={() => show("names", status.names.join("\n"))} />
+            }
           >
             {status.names.length > 0 ? (
               <Mono>{status.names.join(", ")}</Mono>

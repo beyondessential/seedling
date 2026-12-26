@@ -244,7 +244,8 @@ export function RemoveDialog({
           }
           rows={review.admitted.map((n) => ({
             node: n,
-            by: n.admitted_by.node_id === node.node_id ? null : `let in by ${nameOf(n.admitted_by)}`,
+            by:
+              n.admitted_by.node_id === node.node_id ? null : `let in by ${nameOf(n.admitted_by)}`,
             result: n.kept ? "stays" : "removed",
             action: (
               <ChoiceButton
