@@ -1,4 +1,7 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::{
+    convert::Infallible,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use jiff::Timestamp;
 use serde::Serialize;
@@ -7,6 +10,7 @@ use tokio::sync::broadcast::{
     error::{RecvError, TryRecvError},
 };
 
+use self::mesh::{MeshChange, MeshEvent};
 use crate::{
     actor::Actor,
     names::{
@@ -15,6 +19,8 @@ use crate::{
         SiteIngressName, TemplateName, VolumeRef,
     },
 };
+
+pub mod mesh;
 
 /// One parameter whose stored value a change moved. An absent value is an
 /// unset one; an entry for a secret parameter carries neither value and sets
@@ -789,6 +795,9 @@ pub enum OiEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         actor: Option<Arc<Actor>>,
     },
+    // spec: EVT#mesh-events
+    #[serde(untagged)]
+    Mesh(MeshEvent),
 }
 
 /// A change to the host catalog, as `PostgresCatalogChanged` reports it.
@@ -874,6 +883,9 @@ impl From<AttachmentTargetRef<'_>> for AttachmentTargetFields {
 #[derive(Debug, Clone, Serialize)]
 pub struct PublishedEvent {
     pub event_id: u64,
+    /// Whether it was in the event history before it was published.
+    #[serde(skip)]
+    pub recorded: bool,
     #[serde(flatten)]
     pub event: OiEvent,
 }
@@ -993,17 +1005,66 @@ impl EventSender {
     // spec: EVT#event-objects
     // spec: EVT#ordering
     fn emit_with(&self, stamp: impl FnOnce(Timestamp) -> OiEvent) {
+        let Ok(()) = self.emit_after(stamp, false, |_| Ok::<_, Infallible>(()));
+    }
+
+    /// Publish an event as [`Self::emit_with`] does once `first` has been done
+    /// with it, and not at all where that fails.
+    fn emit_after<E>(
+        &self,
+        stamp: impl FnOnce(Timestamp) -> OiEvent,
+        recorded: bool,
+        first: impl FnOnce(&PublishedEvent) -> Result<(), E>,
+    ) -> Result<(), E> {
         let mut last_id = self.last_id.lock().unwrap_or_else(PoisonError::into_inner);
         let now = u64::try_from(now().as_microsecond()).unwrap_or(0);
-        *last_id = now.max(*last_id + 1);
-        let at = i64::try_from(*last_id)
+        let event_id = now.max(*last_id + 1);
+        let at = i64::try_from(event_id)
             .ok()
             .and_then(|at| Timestamp::from_microsecond(at).ok())
             .unwrap_or(Timestamp::MAX);
-        let _ = self.tx.send(PublishedEvent {
-            event_id: *last_id,
+        let event = PublishedEvent {
+            event_id,
+            recorded,
             event: stamp(at),
+        };
+        first(&event)?;
+        *last_id = event_id;
+        let _ = self.tx.send(event);
+        Ok(())
+    }
+
+    // spec: EVT#mesh-events
+    pub fn mesh(&self, what: MeshChange, actor: Option<Arc<Actor>>) {
+        self.emit_with(|timestamp| {
+            OiEvent::Mesh(MeshEvent {
+                what,
+                timestamp,
+                actor,
+            })
         });
+    }
+
+    /// Publish a mesh event that `record` puts in the event history first, so
+    /// that it's there together with whatever else is recorded of it.
+    ///
+    /// No other event is published until that returns, so it must wait for
+    /// nothing that may publish one.
+    // spec: MPRC#reports
+    pub fn mesh_recorded<E>(
+        &self,
+        what: MeshChange,
+        actor: Option<Arc<Actor>>,
+        record: impl FnOnce(&PublishedEvent) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let stamp = |timestamp| {
+            OiEvent::Mesh(MeshEvent {
+                what,
+                timestamp,
+                actor,
+            })
+        };
+        self.emit_after(stamp, true, record)
     }
 
     pub fn app_registered(&self, app: &AppName, generation: u64, actor: Option<Arc<Actor>>) {

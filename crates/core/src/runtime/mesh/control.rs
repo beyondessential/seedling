@@ -4,16 +4,18 @@
 //! can answer by itself goes to it as it is, and its answer comes back the same
 //! way. The methods here are the ones the two have between themselves.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, io};
 
 use ipnet::IpNet;
 use jiff::Timestamp;
 use seedling_protocol::{
     actor::Actor,
+    error::OiError,
     mesh::{NodeSummary, NodeType, Statement},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use snafu::Snafu;
 
 /// The form of these messages. It goes up only with a change that a process of
 /// the earlier form could not take, since members that one end doesn't know are
@@ -38,6 +40,16 @@ pub const WATCH: &str = "/process/watch";
 /// nothing to say.
 pub const WATCH_FOR: std::time::Duration = std::time::Duration::from_secs(20);
 
+#[derive(Debug, Snafu)]
+pub enum AskError {
+    #[snafu(context(false), display("the mesh process does not answer: {source}"))]
+    Unreachable { source: io::Error },
+    #[snafu(display("the mesh process gave an answer that cannot be read: {reason}"))]
+    Unreadable { reason: String },
+    #[snafu(display("{}", error.message))]
+    Refused { error: OiError },
+}
+
 /// A request on the control interface, in the form of a control request.
 // spec: MPRC#direction
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,6 +66,8 @@ pub struct Request {
 pub struct Hello {
     pub version: String,
     pub revision: u32,
+    /// When this process started, which tells it from another.
+    pub started_at: Timestamp,
 }
 
 /// Everything the runtime tells the mesh process.

@@ -9,6 +9,11 @@ use std::fmt;
 use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize};
 
+/// The port every node takes mesh connections at, on UDP. The runtime keeps it
+/// on TCP as well.
+// spec: MCON#port-reservation
+pub const MESH_PORT: u16 = 6374;
+
 // spec: MSHM#shared-forms
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

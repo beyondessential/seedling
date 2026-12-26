@@ -16,6 +16,7 @@ use grove::{
     node::{Announces, Config, Event, Events, Node, SystemResolver},
 };
 use ipnet::IpNet;
+use jiff::Timestamp;
 use seedling_core::runtime::{mesh::control::Told, retry::RetryGate};
 use tokio::sync::{RwLock, watch};
 use tracing::{debug, error, info, warn};
@@ -69,6 +70,7 @@ enum State {
 }
 
 pub struct Process {
+    started_at: Timestamp,
     directory: Directory,
     port: Port,
     state: watch::Sender<State>,
@@ -113,6 +115,7 @@ impl Process {
         own_networks: watch::Sender<Vec<IpNet>>,
     ) -> Arc<Self> {
         Arc::new(Self {
+            started_at: Timestamp::now(),
             directory,
             port,
             state: watch::Sender::new(State::Waiting),

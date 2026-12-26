@@ -15,6 +15,8 @@ use seedling_protocol::{error::OiError, mesh};
 
 use crate::invalid;
 
+const _: () = assert!(MESH_PORT == mesh::MESH_PORT);
+
 pub fn timestamp(time: SystemTime) -> Timestamp {
     Timestamp::try_from(time).unwrap_or(Timestamp::MAX)
 }

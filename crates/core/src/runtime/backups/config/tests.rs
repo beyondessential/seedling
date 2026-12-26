@@ -254,7 +254,9 @@ fn the_hosts_own_configuration_is_under_host() {
                  INSERT INTO revoked_keys (fingerprint, revoked_at) VALUES ('fp0', 2);
                  UPDATE restart_settings SET threshold = 9;
                  INSERT INTO canopy_dns_settings (singleton, enabled, addresses, updated_at)
-                    VALUES (1, 1, '[\"203.0.113.7\",\"2001:db8::7\"]', '2026-12-01T00:00:00Z');",
+                    VALUES (1, 1, '[\"203.0.113.7\",\"2001:db8::7\"]', '2026-12-01T00:00:00Z');
+                 UPDATE mesh_settings SET description = 'Clinic', names = '[\"clinic.example\"]';
+                 INSERT INTO mesh_peer_addresses (node_id, addresses) VALUES ('n1', '[\"203.0.113.9\"]');",
             )?;
             db.conn.execute(
                 "INSERT INTO tls_dns_providers (name, kind, config_ciphertext, created_at, updated_at)
@@ -289,6 +291,15 @@ fn the_hosts_own_configuration_is_under_host() {
     assert_eq!(
         json_at(&tree, "host/tls/policies.json")[0]["strategy"],
         "canopy"
+    );
+    // The whole of what is kept of the mesh, none of which is a secret.
+    assert_eq!(
+        json_at(&tree, "host/mesh.json"),
+        json!({
+            "description": "Clinic",
+            "names": ["clinic.example"],
+            "peer_addresses": {"n1": ["203.0.113.9"]},
+        })
     );
     assert_eq!(
         json_at(&tree, "host/tls/settings.json")[0]["contact_email"],
@@ -509,6 +520,7 @@ fn a_snapshot_reads_every_column_of_the_tables_it_reads() {
         // The key of a table holding one row.
         ("restart_settings", &["singleton"]),
         ("canopy_dns_settings", &["singleton"]),
+        ("mesh_settings", &["singleton"]),
         ("tls_settings", &["singleton"]),
     ]);
     let mut unread = BTreeMap::new();

@@ -932,7 +932,28 @@ async fn main() {
             node_prefix,
         ))
     };
+    let mesh_process: Arc<dyn seedling_core::runtime::mesh::MeshProcess> = if args.stub_backends {
+        Arc::new(seedling_core::runtime::mesh::stub::StubMesh::default())
+    } else {
+        Arc::new(
+            seedling_linux::mesh_unit::MeshUnit::new(Arc::clone(&driver.process), &data_dir)
+                .unwrap_or_else(|e| fatal!("cannot set up the mesh process: {e}")),
+        )
+    };
+    // spec: MESH#mesh-process-lifetime
+    let mesh = seedling_core::runtime::mesh::Mesh::new(
+        mesh_process,
+        engine.db.clone(),
+        engine.event_tx.clone(),
+        secret_key == seedling_core::runtime::secrets::key_file::KeyForm::Sealed,
+        vec![
+            node_prefix.into(),
+            seedling_core::system::proxy_ipv4_subnet().into(),
+            seedling_core::system::resolver::resolver_ipv4_subnet().into(),
+        ],
+    );
     let oi_state = Arc::new(OiState {
+        mesh,
         registry: Arc::clone(&engine.registry),
         postgres_clusters: parking_lot::Mutex::default(),
         spki_fingerprint: std::sync::OnceLock::new(),
@@ -1124,6 +1145,9 @@ async fn main() {
             ),
         ))
         .await;
+
+    // spec: MESH#mesh-process-lifetime
+    let _mesh_handle = tokio::spawn(Arc::clone(&oi_state.mesh).keep_running());
 
     // spec: BKP#registration
     // spec: BKP#configuration-changes

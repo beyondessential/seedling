@@ -177,6 +177,17 @@ trait Systemd1Manager {
 
     fn start_unit(&self, name: &str, mode: &str) -> zbus::Result<OwnedObjectPath>;
 
+    fn restart_unit(&self, name: &str, mode: &str) -> zbus::Result<OwnedObjectPath>;
+
+    /// Returns whether the unit files say how to install them, and the links
+    /// made or removed, as `(type, link, target)`.
+    fn enable_unit_files(
+        &self,
+        files: &[&str],
+        runtime: bool,
+        force: bool,
+    ) -> zbus::Result<(bool, Vec<(String, String, String)>)>;
+
     fn get_unit(&self, name: &str) -> zbus::Result<OwnedObjectPath>;
 
     fn reload(&self) -> zbus::Result<()>;
@@ -694,8 +705,15 @@ impl SystemdManager {
         Ok(result)
     }
 
-    async fn write_unit_impl(&self, name: &str, content: &str) -> Result<(), SystemdError> {
+    async fn write_unit_impl(&self, name: &str, content: &str) -> Result<bool, SystemdError> {
         validate_unit_name(name)?;
+        let path = std::path::Path::new(UNIT_DIR).join(name);
+        match tokio::fs::read(&path).await {
+            Ok(held) if held == content.as_bytes() => return Ok(false),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(IoSnafu.into_error(e)),
+        }
         crate::confined::write_async(
             std::path::Path::new(UNIT_DIR),
             name,
@@ -710,7 +728,19 @@ impl SystemdManager {
             }
             .build(),
         })?;
-        Ok(())
+        Ok(true)
+    }
+
+    async fn enable_unit_impl(&self, name: &str) -> Result<bool, SystemdError> {
+        validate_unit_name(name)?;
+        let proxy = Systemd1ManagerProxy::new(&self.conn)
+            .await
+            .context(DBusSnafu)?;
+        let (_, links) = proxy
+            .enable_unit_files(&[name], false, false)
+            .await
+            .context(DBusSnafu)?;
+        Ok(!links.is_empty())
     }
 
     async fn remove_unit_impl(&self, name: &str) -> Result<(), SystemdError> {
@@ -737,6 +767,18 @@ impl SystemdManager {
             .await
             .context(DBusSnafu)?;
         proxy.start_unit(name, "replace").await.context(DBusSnafu)?;
+        Ok(())
+    }
+
+    async fn restart_unit_impl(&self, name: &str) -> Result<(), SystemdError> {
+        validate_unit_name(name)?;
+        let proxy = Systemd1ManagerProxy::new(&self.conn)
+            .await
+            .context(DBusSnafu)?;
+        proxy
+            .restart_unit(name, "replace")
+            .await
+            .context(DBusSnafu)?;
         Ok(())
     }
 }
@@ -875,12 +917,16 @@ impl ProcessManager for SystemdManager {
         &'a self,
         name: &'a str,
         content: &'a str,
-    ) -> BoxFuture<'a, Result<(), BoxError>> {
+    ) -> BoxFuture<'a, Result<bool, BoxError>> {
         Box::pin(async move {
             self.write_unit_impl(name, content)
                 .await
                 .map_err(Into::into)
         })
+    }
+
+    fn enable_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, BoxError>> {
+        Box::pin(async move { self.enable_unit_impl(name).await.map_err(Into::into) })
     }
 
     fn remove_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
@@ -893,6 +939,10 @@ impl ProcessManager for SystemdManager {
 
     fn start_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
         Box::pin(async move { self.start_unit_impl(name).await.map_err(Into::into) })
+    }
+
+    fn restart_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
+        Box::pin(async move { self.restart_unit_impl(name).await.map_err(Into::into) })
     }
 }
 

@@ -502,6 +502,10 @@ port and transport, and each claim's hostname:
   attachment on the redirect's port: the redirect and the attachment are
   left out, and the ingress itself is still served.
 
+Port 6374 is the mesh's, on both UDP and TCP. An app ingress, an HTTP
+redirect or a site ingress attachment that claims it is left out of the
+proxy, with an `ingress_conflict` fault against it.
+
 A stopped ingress (`/apps/resource/stop`, or `rt.stop` in an action) makes
 no claim, so another app's ingress takes its port. It is left out of the
 proxy configuration with its HTTP redirect, and its ports are no longer

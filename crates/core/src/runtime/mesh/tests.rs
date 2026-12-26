@@ -1,0 +1,382 @@
+use seedling_protocol::{
+    events::{EventReceiver, OiEvent, new_event_channel},
+    mesh::{NodeSummary, NodeType, Statement, StatementState},
+    names::AppName,
+};
+use serde_json::json;
+
+use super::{
+    control::{Blocked, REVISION},
+    stub::StubMesh,
+    *,
+};
+use crate::runtime::faults::list_active_faults;
+
+struct Daemon {
+    mesh: Arc<Mesh>,
+    events: EventReceiver,
+    following: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        self.following.abort();
+    }
+}
+
+impl Daemon {
+    /// A daemon that takes up a database and a mesh process as they are.
+    fn start(db: &DbHandle, process: &Arc<StubMesh>) -> Self {
+        let events = new_event_channel();
+        let heard = events.subscribe();
+        let mesh = Mesh::new(process.clone(), db.clone(), events, true, Vec::new());
+        Self {
+            following: tokio::spawn(mesh.clone().keep_running()),
+            events: heard,
+            mesh,
+        }
+    }
+
+    /// The next event of the mesh.
+    async fn event(&mut self) -> (MeshChange, Option<Arc<Actor>>) {
+        loop {
+            let event = timeout(Duration::from_secs(60), self.events.recv());
+            if let OiEvent::Mesh(event) = event.await.expect("an event").unwrap() {
+                return (event.what, event.actor);
+            }
+        }
+    }
+
+    fn has_no_event(&mut self) -> bool {
+        self.events.try_recv().is_err()
+    }
+}
+
+fn db() -> DbHandle {
+    DbHandle::open_in_memory().unwrap()
+}
+
+fn actor() -> Arc<Actor> {
+    Arc::new(Actor {
+        id: Some("operator".into()),
+        ..Actor::default()
+    })
+}
+
+fn node(id: &str, description: Option<&str>) -> NodeSummary {
+    NodeSummary {
+        node_id: id.into(),
+        mesh_name: format!("{id}.mesh.internal"),
+        description: description.map(str::to_owned),
+        node_type: Some(NodeType::HostSigner),
+        dormant: false,
+    }
+}
+
+/// The kind, subject and description of each mesh fault that is held.
+fn held(db: &DbHandle) -> Vec<(String, String, String)> {
+    let system = AppName::new_unchecked("_system");
+    let faults = db.call(move |db| list_active_faults(db, Some(&system)));
+    let mut held: Vec<_> = faults
+        .unwrap()
+        .into_iter()
+        .map(|fault| (fault.kind, fault.subject, fault.description))
+        .collect();
+    held.sort();
+    held
+}
+
+async fn until(what: &str, so: impl Fn() -> bool) {
+    let waited = timeout(Duration::from_secs(120), async {
+        while !so() {
+            sleep(Duration::from_millis(50)).await;
+        }
+    });
+    assert!(waited.await.is_ok(), "never came: {what}");
+}
+
+// spec: MESH#mesh-process-lifetime
+// spec: MPRC#unreadable-state
+#[tokio::test(start_paused = true)]
+async fn the_mesh_process_is_started_and_told_what_is_set() {
+    let (db, process) = (db(), Arc::new(StubMesh::default()));
+    db.call(|db| store::set_names(db, &["clinic.example".into()]))
+        .unwrap();
+    let mut daemon = Daemon::start(&db, &process);
+    assert!(daemon.mesh.running().is_err());
+    until("it is told that a mesh of one was begun", || {
+        process.now().told.is_some_and(|told| told.begun)
+    })
+    .await;
+    assert!(db.call(store::begun).unwrap());
+    let told = process.now().told.unwrap();
+    assert_eq!(told.names, ["clinic.example"]);
+    assert!(told.sealed);
+
+    // spec: MSHM#setting-the-description
+    let clinic = json!({"description": "Clinic"});
+    let set = daemon.mesh.describe(clinic, &actor()).await;
+    assert_eq!(set.unwrap(), json!({}));
+    let told = process.now().told.unwrap();
+    assert_eq!(told.description.as_deref(), Some("Clinic"));
+    let changed = MeshChange::DescriptionChanged {
+        text: Some("Clinic".into()),
+    };
+    assert_eq!(daemon.event().await, (changed, Some(actor())));
+    let refused = daemon.mesh.describe(json!({}), &actor()).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::RequirementsInvalid);
+
+    // Another that starts in its place hears it all as well.
+    process.change(|so| so.running = None);
+    until("it is told again", || {
+        process.now().told.is_some_and(|told| {
+            told.description.as_deref() == Some("Clinic") && told.names.len() == 1
+        })
+    })
+    .await;
+    assert!(held(&db).is_empty());
+}
+
+// spec: MPRC#reports
+#[tokio::test(start_paused = true)]
+async fn each_report_is_recorded_once_whoever_dies_in_between() {
+    let (db, process) = (db(), Arc::new(StubMesh::default()));
+    let by = actor();
+    process.change(|so| {
+        so.report(Some((*by).clone()), Happened::SecretRotated);
+        so.report(None, Happened::Unknown);
+        so.report(
+            None,
+            Happened::PrimaryChanged {
+                node_id: "n".into(),
+            },
+        );
+    });
+    let kept = process.now().reports;
+    let mut daemon = Daemon::start(&db, &process);
+    assert_eq!(daemon.event().await, (MeshChange::SecretRotated, Some(by)));
+    let (second, asked_by) = daemon.event().await;
+    assert!(matches!(second, MeshChange::PrimaryIdentityChanged { .. }));
+    assert_eq!(asked_by, None);
+    until("they are taken", || process.now().reports.is_empty()).await;
+    drop(daemon);
+
+    // The daemon recorded them, and died before it said so.
+    process.change(|so| so.reports.clone_from(&kept));
+    let mut daemon = Daemon::start(&db, &process);
+    until("they are taken again", || process.now().reports.is_empty()).await;
+    assert!(daemon.has_no_event());
+
+    // The numbers of another node's reports mean something else.
+    process.change(|so| {
+        so.series += 1;
+        so.reports.clone_from(&kept);
+    });
+    assert_eq!(daemon.event().await.0, MeshChange::SecretRotated);
+    let recorded: Vec<String> = db.call(|db| {
+        let mut listed = db
+            .conn
+            .prepare("SELECT type FROM event_history ORDER BY event_id")
+            .unwrap();
+        let types = listed.query_map([], |r| r.get(0)).unwrap();
+        types.collect::<rusqlite::Result<_>>().unwrap()
+    });
+    assert_eq!(
+        recorded[..3],
+        [
+            "MeshSecretRotated",
+            "MeshPrimaryIdentityChanged",
+            "MeshSecretRotated"
+        ]
+    );
+}
+
+// spec: MPRC#reports
+#[tokio::test(start_paused = true)]
+async fn a_report_that_cannot_be_recorded_is_not_taken() {
+    let (db, process) = (db(), Arc::new(StubMesh::default()));
+    process.change(|so| so.report(None, Happened::SecretRotated));
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON event_history
+                  BEGIN SELECT RAISE(ABORT, 'no room'); END";
+    db.call(move |db| db.conn.execute_batch(refuse)).unwrap();
+    let mut daemon = Daemon::start(&db, &process);
+    until("it is up", || daemon.mesh.running().is_ok()).await;
+    sleep(Duration::from_secs(300)).await;
+    assert_eq!(process.now().reports.len(), 1);
+    assert_eq!(db.call(store::taken).unwrap(), None);
+    assert!(daemon.has_no_event());
+
+    db.call(|db| db.conn.execute_batch("DROP TRIGGER refuse"))
+        .unwrap();
+    assert_eq!(daemon.event().await.0, MeshChange::SecretRotated);
+    until("it is taken", || process.now().reports.is_empty()).await;
+}
+
+// spec: FLT#mesh-faults
+#[tokio::test(start_paused = true)]
+async fn the_faults_are_as_the_mesh_process_says_and_stay_while_it_cannot() {
+    let (db, process) = (db(), Arc::new(StubMesh::default()));
+    let entry = |id: &str, node: NodeSummary, state| Statement {
+        statement_id: id.into(),
+        node,
+        signer: node_named("signer"),
+        state,
+        applied_by: Vec::new(),
+    };
+    fn node_named(name: &str) -> NodeSummary {
+        node(name, Some("Central"))
+    }
+    process.change(|so| {
+        so.conditions = control::Conditions {
+            shared: vec![node("own", None)],
+            pending: vec![entry("s1", node("old", None), StatementState::Pending)],
+            distrusted: vec![
+                entry("s2", node("own", None), StatementState::AgainstSelf),
+                entry("s3", node("own", None), StatementState::AgainstSelf),
+            ],
+            blocked: vec![Blocked {
+                node: node("far", Some("Clinic")),
+                address: "192.0.2.7:6374".into(),
+            }],
+        };
+    });
+    let daemon = Daemon::start(&db, &process);
+    until("the faults are held", || held(&db).len() == 4).await;
+    let faults = held(&db);
+    let subjects: Vec<_> = faults
+        .iter()
+        .map(|f| (f.0.as_str(), f.1.as_str()))
+        .collect();
+    assert_eq!(
+        subjects,
+        [
+            ("mesh_confirmation_pending", "s1"),
+            ("mesh_distrusted", "own"),
+            ("mesh_identity_shared", "own"),
+            ("mesh_port_blocked", "far"),
+        ]
+    );
+    let says = |n: usize, what: &str| assert!(faults[n].2.contains(what), "{}", faults[n].2);
+    says(0, "Central (signer.mesh.internal)");
+    says(0, "old.mesh.internal");
+    says(1, "Central (signer.mesh.internal)");
+    says(1, "only as a new node");
+    says(2, "new identity");
+    says(3, "Clinic (far.mesh.internal)");
+    says(3, "192.0.2.7:6374");
+    says(3, "UDP port 6374");
+
+    // One that is gone, and stays gone, has not said that anything is over.
+    process.change(|so| {
+        so.running = None;
+        so.conditions = control::Conditions::default();
+        so.installed.1 = REVISION + 1;
+    });
+    until("it is out of reach", || held(&db).len() == 5).await;
+    assert!(held(&db).iter().any(|f| f.0 == "mesh_unavailable"));
+    assert!(daemon.mesh.running().is_err());
+    let status = daemon.mesh.status().await.unwrap();
+    assert_eq!(status["state"], "unavailable");
+    let refused = daemon.mesh.ask("/mesh/nodes/list", Value::Null, None).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::MeshUnavailable);
+
+    process.change(|so| {
+        so.installed.1 = REVISION;
+        so.running = None;
+    });
+    until("they clear", || held(&db).is_empty()).await;
+    assert!(daemon.mesh.running().is_ok());
+}
+
+// spec: MPRC#unreadable-state
+// spec: FLT#mesh-faults
+#[tokio::test(start_paused = true)]
+async fn what_cannot_be_read_is_named_and_says_nothing_of_the_rest() {
+    let (db, process) = (db(), Arc::new(StubMesh::default()));
+    process.change(|so| so.conditions.shared = vec![node("own", None)]);
+    let daemon = Daemon::start(&db, &process);
+    until("a fault is held", || held(&db).len() == 1).await;
+    process.change(|so| {
+        so.conditions = control::Conditions::default();
+        so.standing = Standing::Unreadable {
+            file: "mesh.db".into(),
+            problem: "it is damaged".into(),
+        };
+    });
+    until("another is", || held(&db).len() == 2).await;
+    let unreadable = held(&db)
+        .into_iter()
+        .find(|f| f.0 == "mesh_identity_unreadable");
+    let (_, subject, description) = unreadable.unwrap();
+    assert_eq!(subject, "mesh.db");
+    assert!(description.contains("it is damaged"), "{description}");
+    assert_eq!(daemon.mesh.status().await.unwrap()["state"], "unreadable");
+
+    let discarded = daemon.mesh.ask("/mesh/discard", Value::Null, None).await;
+    assert_eq!(discarded.unwrap(), json!({}));
+    until("both clear", || held(&db).is_empty()).await;
+}
+
+// spec: MPRC#versions
+#[tokio::test(start_paused = true)]
+async fn only_one_that_cannot_be_directed_is_replaced_unasked() {
+    for (revision, version, replaced) in [
+        (REVISION, "0.1.0", false),
+        (REVISION - 1, "0.1.0", true),
+        (REVISION + 1, "9.0.0", true),
+    ] {
+        let (db, process) = (db(), Arc::new(StubMesh::default()));
+        process.change(|so| {
+            so.running = Some(Hello {
+                version: version.into(),
+                revision,
+                started_at: Timestamp::UNIX_EPOCH,
+            });
+        });
+        let mut daemon = Daemon::start(&db, &process);
+        until("it is up", || daemon.mesh.running().is_ok()).await;
+        let running = daemon.mesh.running().unwrap().version;
+        let installed = daemon.mesh.installed().await.unwrap();
+        if replaced {
+            assert_eq!(running, installed);
+            let event = MeshChange::ProcessReplaced {
+                version: installed,
+                previous_version: Some(version.into()),
+            };
+            assert_eq!(daemon.event().await, (event, None));
+            continue;
+        }
+        assert_eq!(running, version);
+        sleep(Duration::from_secs(300)).await;
+        assert!(daemon.has_no_event());
+
+        // spec: MSHM#replacing-the-mesh-process
+        let answer = daemon.mesh.replace(&actor()).await.unwrap();
+        assert_eq!(answer, json!({"version": installed}));
+        assert_eq!(daemon.mesh.running().unwrap().version, installed);
+        let (event, by) = daemon.event().await;
+        assert!(matches!(event, MeshChange::ProcessReplaced { .. }));
+        assert_eq!(by, Some(actor()));
+        // The same version over again is not another.
+        daemon.mesh.replace(&actor()).await.unwrap();
+        assert!(daemon.has_no_event());
+    }
+}
+
+// spec: MPRC#versions
+#[tokio::test(start_paused = true)]
+async fn an_installed_one_that_cannot_be_directed_is_left_running() {
+    let (db, process) = (db(), Arc::new(StubMesh::default()));
+    process.change(|so| so.installed.1 = REVISION + 1);
+    let daemon = Daemon::start(&db, &process);
+    until("a fault is held", || held(&db).len() == 1).await;
+    let started_at = process.now().running.unwrap().started_at;
+    sleep(Duration::from_secs(600)).await;
+    assert_eq!(process.now().running.unwrap().started_at, started_at);
+    assert!(held(&db)[0].2.contains("cannot direct"));
+
+    // spec: MSHM#replacing-the-mesh-process
+    let refused = daemon.mesh.replace(&actor()).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::MeshUnavailable);
+    assert!(refused.message.contains("cannot direct"), "{refused:?}");
+}

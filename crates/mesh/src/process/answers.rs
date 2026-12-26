@@ -86,6 +86,7 @@ impl Process {
             HELLO => answer(Hello {
                 version: env!("CARGO_PKG_VERSION").into(),
                 revision: REVISION,
+                started_at: self.started_at,
             }),
             TELL => {
                 self.tell(read(params)?).await.map_err(internal)?;

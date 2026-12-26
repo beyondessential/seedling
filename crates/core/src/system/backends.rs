@@ -269,9 +269,14 @@ impl ProcessManager for Switchable<dyn ProcessManager> {
         &'a self,
         name: &'a str,
         content: &'a str,
-    ) -> BoxFuture<'a, Result<(), BoxError>> {
+    ) -> BoxFuture<'a, Result<bool, BoxError>> {
         let inner = self.get();
         async move { inner.write_unit(name, content).await }.boxed()
+    }
+
+    fn enable_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, BoxError>> {
+        let inner = self.get();
+        async move { inner.enable_unit(name).await }.boxed()
     }
 
     fn remove_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
@@ -287,6 +292,11 @@ impl ProcessManager for Switchable<dyn ProcessManager> {
     fn start_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
         let inner = self.get();
         async move { inner.start_unit(name).await }.boxed()
+    }
+
+    fn restart_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
+        let inner = self.get();
+        async move { inner.restart_unit(name).await }.boxed()
     }
 }
 

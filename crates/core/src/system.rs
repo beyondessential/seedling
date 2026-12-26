@@ -324,14 +324,22 @@ pub trait ProcessManager: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<(), BoxError>>;
 
     // Persistent units — written to the unit drop-in path.
+    /// Have a unit's file hold `content`, and say whether that changed it.
+    /// A change is read at the next [`Self::daemon_reload`], and leaves a unit
+    /// that is running as it is.
     fn write_unit<'a>(
         &'a self,
         name: &'a str,
         content: &'a str,
-    ) -> BoxFuture<'a, Result<(), BoxError>>;
+    ) -> BoxFuture<'a, Result<bool, BoxError>>;
+    /// Have a unit start with the host, and say whether that changed anything.
+    fn enable_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, BoxError>>;
     fn remove_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>>;
     fn daemon_reload<'a>(&'a self) -> BoxFuture<'a, Result<(), BoxError>>;
     fn start_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>>;
+    /// Stop a unit and start it afresh, or start one that isn't running.
+    /// Returns without waiting for either.
+    fn restart_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>>;
 }
 
 pub trait NetworkProxy: Send + Sync + 'static {

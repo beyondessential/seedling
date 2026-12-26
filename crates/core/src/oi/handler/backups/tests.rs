@@ -281,7 +281,11 @@ fn the_backup_events_are_written_to_the_audit_log() {
         )
     })
     .map(|event| {
-        let published = PublishedEvent { event_id: 1, event };
+        let published = PublishedEvent {
+            event_id: 1,
+            recorded: false,
+            event,
+        };
         entry(&published).expect("the event can be written")
     })
     .collect();

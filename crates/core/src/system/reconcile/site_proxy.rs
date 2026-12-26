@@ -1,7 +1,10 @@
 use std::collections::BTreeSet;
 
 use ipnet::Ipv6Net;
-use seedling_protocol::names::{AppName, SiteIngressName};
+use seedling_protocol::{
+    mesh::MESH_PORT,
+    names::{AppName, SiteIngressName},
+};
 
 use super::AppSnapshot;
 use crate::{
@@ -560,6 +563,58 @@ pub(super) struct ServedClaim {
     pub claim: Claim,
 }
 
+/// The claim of `claims` that is on the port the runtime keeps for the mesh.
+// spec: MCON#port-reservation
+// spec: PRX#shared-ports
+fn on_mesh_port(claims: impl IntoIterator<Item = Claim>) -> Option<Claim> {
+    let kept = [ClaimTransport::Udp, ClaimTransport::Tcp]
+        .map(|transport| Claim::whole_port(MESH_PORT, transport));
+    claims
+        .into_iter()
+        .find(|claim| kept.iter().any(|mesh| claim.conflicts_with(mesh)))
+}
+
+/// An app ingress, or its HTTP redirect alone, left out of the proxy because
+/// it claims the port the runtime keeps for the mesh.
+// spec: MCON#port-reservation
+#[derive(Debug, Clone)]
+pub(super) struct AppOnMeshPort {
+    pub app: AppName,
+    pub ingress: String,
+    pub redirect: bool,
+    pub claim: Claim,
+}
+
+/// Leave out the app ingresses that claim the port kept for the mesh, and
+/// report them. This comes before any claim is weighed against another's, so
+/// that one which can't be served takes nothing from one that can.
+// spec: MCON#port-reservation
+// spec: PRX#shared-ports
+pub(super) fn keep_mesh_port_from_apps(
+    ingresses: Vec<AppIngress>,
+) -> (Vec<AppIngress>, Vec<AppOnMeshPort>) {
+    let mut left_out = Vec::new();
+    let kept = ingresses
+        .into_iter()
+        .filter_map(|mut ingress| {
+            let whole = on_mesh_port(ingress.def.claims());
+            let redirect = whole.is_none();
+            let Some(claim) = whole.or_else(|| on_mesh_port(ingress.def.redirect_claim())) else {
+                return Some(ingress);
+            };
+            left_out.push(AppOnMeshPort {
+                app: ingress.app.clone(),
+                ingress: ingress.name(),
+                redirect,
+                claim,
+            });
+            ingress.def.redirect = None;
+            redirect.then_some(ingress)
+        })
+        .collect();
+    (kept, left_out)
+}
+
 /// Keep, of the app ingresses making conflicting claims, those of the app whose
 /// install completed first, and report the rest.
 ///
@@ -751,6 +806,36 @@ impl SiteProxyData {
     }
 }
 
+/// A site ingress attachment left out of the proxy because it claims the port
+/// the runtime keeps for the mesh.
+// spec: MCON#port-reservation
+#[derive(Debug, Clone)]
+pub(super) struct SiteOnMeshPort {
+    pub site_ingress: SiteIngressName,
+    pub claim: Claim,
+}
+
+/// As [`keep_mesh_port_from_apps`], for site ingress attachments.
+// spec: MCON#port-reservation
+// spec: PRX#shared-ports
+pub(super) fn keep_mesh_port_from_sites(
+    mut data: SiteProxyData,
+) -> (SiteProxyData, Vec<SiteOnMeshPort>) {
+    let mut left_out = Vec::new();
+    let mut dropped: BTreeSet<SiteEntry> = BTreeSet::new();
+    for claimant in data.entries() {
+        if let Some(claim) = on_mesh_port(claimant.claims) {
+            dropped.insert(claimant.entry);
+            left_out.push(SiteOnMeshPort {
+                site_ingress: claimant.site_ingress,
+                claim,
+            });
+        }
+    }
+    data.retain_entries(|entry| !dropped.contains(&entry));
+    (data, left_out)
+}
+
 /// Keep, of the attachments making conflicting claims, those created first,
 /// whether of one site ingress or of two, and report the rest.
 ///
@@ -817,6 +902,12 @@ pub(super) struct ConflictReport {
     /// ingress, created first, makes a conflicting claim.
     // spec: SITE#ingress-conflicts
     pub site_claims: Vec<LostSiteClaim>,
+    /// App ingresses left out for claiming the port kept for the mesh.
+    // spec: MCON#port-reservation
+    pub apps_on_mesh_port: Vec<AppOnMeshPort>,
+    /// Site ingress attachments left out for the same.
+    // spec: MCON#port-reservation
+    pub sites_on_mesh_port: Vec<SiteOnMeshPort>,
     /// App ingresses left out whole because of a site attachment.
     dropped_ingresses: BTreeSet<(AppName, String)>,
     /// App ingresses whose redirect alone is left out because of a site
@@ -1160,6 +1251,75 @@ mod tests {
             "second" => Some(2),
             _ => None,
         }
+    }
+
+    // spec: MCON#port-reservation
+    // spec: PRX#shared-ports
+    #[test]
+    fn no_app_ingress_is_served_on_the_port_kept_for_the_mesh() {
+        let app = AppName::new("first").unwrap();
+        let elsewhere = def("shop.example.com", 443);
+        let redirecting = |port: u16| IngressDef {
+            redirect: Some(crate::defs::ingress::RedirectDef {
+                port: Port::new(i64::from(port)).unwrap(),
+                code: 308,
+            }),
+            ..def("other.example.com", 8443)
+        };
+        let (kept, left_out) = keep_mesh_port_from_apps(vec![
+            app_ingress(&app, def("mesh.example.com", MESH_PORT)),
+            app_ingress(&app, tls_def("raw.example.com", MESH_PORT)),
+            app_ingress(&app, elsewhere),
+            app_ingress(&app, redirecting(MESH_PORT)),
+        ]);
+        let served: Vec<_> = kept
+            .iter()
+            .map(|i| (i.def.hostname.as_str(), i.def.redirect.is_some()))
+            .collect();
+        assert_eq!(
+            served,
+            [("shop.example.com", false), ("other.example.com", false)],
+            "an ingress whose redirect alone is on the port is served without it"
+        );
+        let faulted: Vec<_> = left_out
+            .iter()
+            .map(|l| (l.ingress.as_str(), l.redirect))
+            .collect();
+        assert_eq!(
+            faulted,
+            [
+                ("mesh.example.com:6374", false),
+                ("raw.example.com:6374", false),
+                ("other.example.com:8443", true),
+            ]
+        );
+        let (kept, left_out) = keep_mesh_port_from_apps(vec![app_ingress(&app, redirecting(80))]);
+        assert!(kept[0].def.redirect.is_some() && left_out.is_empty());
+    }
+
+    // spec: MCON#port-reservation
+    // spec: PRX#shared-ports
+    #[test]
+    fn no_site_attachment_is_served_on_the_port_kept_for_the_mesh() {
+        let data = site_data(
+            vec![
+                ("edge", def("edge.example.com", MESH_PORT)),
+                ("edge", def("edge.example.com", 443)),
+            ],
+            vec![
+                l4_entry("tcp", MESH_PORT, L4Proto::Tcp),
+                l4_entry("udp", MESH_PORT, L4Proto::Udp),
+                l4_entry("udp", 5432, L4Proto::Tcp),
+            ],
+        );
+        let (kept, left_out) = keep_mesh_port_from_sites(data);
+        assert_eq!(kept.forwards.len(), 1);
+        assert_eq!(kept.forwards[0].1.port.get(), 443);
+        assert_eq!(kept.l4_routes.len(), 1);
+        assert_eq!(kept.l4_routes[0].route.port, 5432);
+        let names: Vec<_> = left_out.iter().map(|l| l.site_ingress.as_str()).collect();
+        assert_eq!(names, ["edge", "tcp", "udp"]);
+        assert!(left_out.iter().all(|l| l.claim.port == MESH_PORT));
     }
 
     // spec: ING#claims-across-apps

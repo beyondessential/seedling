@@ -79,6 +79,7 @@ pub(crate) struct TestOi {
     pub ctx: RequestCtx,
     /// What the state's backups run through, which snapshots nothing.
     pub backup_runner: Arc<FakeRunner>,
+    pub mesh_process: Arc<crate::runtime::mesh::stub::StubMesh>,
     /// Handlers spawn tokio tasks (lifecycle operations, re-evaluations), so
     /// keep a runtime alive and enter it around every dispatch.
     rt: tokio::runtime::Runtime,
@@ -319,6 +320,7 @@ impl TestOi {
             Arc::clone(&backup_runner) as _,
             Arc::new(jiff::Timestamp::now),
         );
+        let mesh_process = Arc::new(crate::runtime::mesh::stub::StubMesh::default());
         let state = Arc::new(OiState {
             registry: Arc::clone(&engine.registry),
             postgres_clusters: parking_lot::Mutex::default(),
@@ -350,6 +352,13 @@ impl TestOi {
             definition_registry: Arc::clone(&registry) as _,
             gate_runtime: Arc::clone(&engine.gate_runtime),
             metrics: Arc::new(crate::runtime::metrics::MetricsState::in_memory()),
+            mesh: crate::runtime::mesh::Mesh::new(
+                Arc::clone(&mesh_process) as _,
+                engine.db.clone(),
+                engine.event_tx.clone(),
+                true,
+                Vec::new(),
+            ),
             host: crate::runtime::host::HostReporting::new(
                 host_source.unwrap_or_else(|| Arc::new(crate::system::stub::StubHostSource)),
                 console.unwrap_or_else(|| {
@@ -388,6 +397,7 @@ impl TestOi {
             registry,
             ctx,
             backup_runner,
+            mesh_process,
             rt,
             _data_dir: data_dir,
         }

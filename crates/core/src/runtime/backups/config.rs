@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 
 use crate::runtime::{
     db::Db,
-    generations,
+    generations, mesh,
     private_files::{create_private_dir_all, write_private_file},
     secrets::Cipher,
     templates,
@@ -633,6 +633,17 @@ fn host(db: &Db, tree: &mut Tree) -> Result<(), ExportError> {
             }),
         );
     }
+
+    // spec: BKP#configuration-contents
+    let mesh = part("the mesh settings", mesh::store::settings(db))?;
+    tree.json(
+        host.join("mesh.json"),
+        &json!({
+            "description": mesh.description,
+            "names": mesh.names,
+            "peer_addresses": mesh.addresses,
+        }),
+    );
     Ok(())
 }
 

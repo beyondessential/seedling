@@ -6,14 +6,13 @@
 
 use std::{io, path::Path, sync::Arc, time::Duration};
 
-use seedling_core::runtime::mesh::control::Request;
+use seedling_core::runtime::mesh::control::{AskError, Request};
 use seedling_protocol::{
     REQUEST_LIMIT,
     error::{ErrorCode, OiError},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use snafu::{ResultExt, Snafu};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
@@ -26,16 +25,6 @@ const TO_ASK: Duration = Duration::from_secs(10);
 
 /// How long to leave it when a connection can't be taken.
 const PAUSE: Duration = Duration::from_millis(500);
-
-#[derive(Debug, Snafu)]
-pub enum AskError {
-    #[snafu(display("the mesh process does not answer: {source}"))]
-    Unreachable { source: io::Error },
-    #[snafu(display("the mesh process gave an answer that cannot be read: {reason}"))]
-    Unreadable { reason: String },
-    #[snafu(display("{}", error.message))]
-    Refused { error: OiError },
-}
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,20 +48,17 @@ pub async fn ask(socket: &Path, request: &Request) -> Result<Value, AskError> {
     let mut stream = tokio::time::timeout(TO_ASK, sent)
         .await
         .map_err(io::Error::from)
-        .flatten()
-        .context(UnreachableSnafu)?;
-    let answer = read_all(&mut stream).await.context(UnreachableSnafu)?;
+        .flatten()?;
+    let answer = read_all(&mut stream).await?;
     if answer.is_empty() {
-        let source = io::Error::from(io::ErrorKind::UnexpectedEof);
-        return Err(AskError::Unreachable { source });
+        return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
     }
     match serde_json::from_slice(&answer) {
         Ok(Response::Result(result)) => Ok(result),
-        Ok(Response::Error(error)) => RefusedSnafu { error }.fail(),
-        Err(error) => UnreadableSnafu {
+        Ok(Response::Error(error)) => Err(AskError::Refused { error }),
+        Err(error) => Err(AskError::Unreadable {
             reason: error.to_string(),
-        }
-        .fail(),
+        }),
     }
 }
 

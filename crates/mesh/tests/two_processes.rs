@@ -11,8 +11,8 @@ use std::{
     time::Duration,
 };
 
-use seedling_core::runtime::mesh::control::{Happened, Request, WATCH, Watched};
-use seedling_linux::mesh_control::{AskError, ask};
+use seedling_core::runtime::mesh::control::{AskError, Happened, Request, WATCH, Watched};
+use seedling_linux::mesh_control::ask;
 use seedling_protocol::mesh;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
