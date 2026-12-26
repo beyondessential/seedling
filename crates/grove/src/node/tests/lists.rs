@@ -412,6 +412,23 @@ async fn former_secrets_are_ended_whoever_still_needs_one() {
 }
 
 // spec: MCON#rotation
+#[tokio::test(start_paused = true)]
+async fn a_secret_that_was_ended_goes_even_if_the_node_stopped_just_then() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_MEMBER]);
+    let one = mesh.node(1);
+    one.node.rotate_secret(&Asker::NOBODY).unwrap();
+    let mut saved = one.state.snapshot();
+    one.node.end_former_secrets(&Asker::NOBODY).unwrap();
+    // The ending is saved before the secret goes.
+    for (_, statement) in one.state.snapshot().statements.into_values() {
+        saved.apply(&Change::Statement(statement));
+    }
+    assert_eq!(saved.secrets.len(), 2);
+    drop(one);
+    assert_eq!(mesh.restored(1, saved).holds(), 1);
+}
+
+// spec: MCON#rotation
 // spec: MTRU#dormant-nodes
 #[tokio::test(start_paused = true)]
 async fn a_dormant_node_holds_no_former_secret_open() {

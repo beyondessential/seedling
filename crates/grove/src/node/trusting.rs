@@ -216,6 +216,7 @@ impl Inner {
             }
         }
         self.changed();
+        self.retire_ended();
         self.retire_outdated();
     }
 
