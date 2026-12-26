@@ -37,3 +37,13 @@ Noted, not filed: an app whose definition row cannot be read shows its provenanc
 `b844a1aa7` is a Workhorse auto-commit of mid-flight work, superseded by `405b8d069`.
 
 Next: checkpoint, then round 2 with all six reviewers (every one found something).
+
+## Round 2
+
+Six reviewers again, briefed with round 1's fixes and the four rejections, and told to try breaking them. 2 critical, 11 suggestions, 4 nits. Most of it is in round 1's own new code, so two of the three themes are a rework of their area rather than another patch, per the loop's guard on findings returning to one place.
+
+- The handover and the cached configuration: a listener the rules still name is dropped once the ingress withdraws its claim (found by the bugs and security lenses, cross-app delivery), and the cached row has two readers that disagree, so an unreadable one holds every apply for ever while the replay restores nothing. With them: kept listeners serving stale routes, held-back ingresses still reported ready and still owning DTLS routes, the cache written after the rules, and a filter that re-tests what its argument guarantees.
+- An app whose record cannot be read: round 1 keeps it rather than letting it read as deleted, but nothing marks the half-loaded state, so parameters can be set on it, a reload evaluates the placeholder bundle and buries the real error, showing it reports the placeholder as the definition, re-pushing keeps corrupt bytes, and the cluster rebuild's write can stop the daemon.
+- Specs, docs and citations: the bounded apply is in no criterion, the withholding criterion does not name the proxy's address, networking.md and debugging-runtime.md miss the new behaviour, citations went back onto internal fields, and the held-back warning has a run of spaces.
+
+Checkpoint after round 1 was green: clippy, fmt, the three spec scripts, 4192 core tests and 213 linux tests.
