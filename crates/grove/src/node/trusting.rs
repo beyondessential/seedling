@@ -186,13 +186,9 @@ impl Node {
             // comes of that only while it is the primary one.
             // spec: MSHM#listing-invites
             let mut changes = changing.book.cancelling(asked_by);
+            let nodes = identities.iter().map(|identity| identity.node_id());
             changes.extend([
-                Change::Identities(
-                    identities
-                        .iter()
-                        .map(|identity| identity.node_id())
-                        .collect(),
-                ),
+                Change::Identities(nodes.collect()),
                 Change::happened(Happening::PrimaryChanged { node }, asked_by),
             ]);
             let judging = Judging {

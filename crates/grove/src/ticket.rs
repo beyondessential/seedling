@@ -115,27 +115,7 @@ impl Ticket {
         URL_SAFE_NO_PAD.encode_string(&*map, &mut text);
         text
     }
-}
 
-impl FromStr for Ticket {
-    type Err = ParseTicketError;
-
-    // spec: MWIR#tickets
-    fn from_str(text: &str) -> Result<Self, ParseTicketError> {
-        let text: Zeroizing<String> =
-            Zeroizing::new(text.chars().filter(|c| !c.is_whitespace()).collect());
-        let encoded = text.strip_prefix(PREFIX).context(PrefixSnafu)?;
-        let mut map = URL_SAFE_NO_PAD
-            .decode(encoded)
-            .ok()
-            .context(ContentsSnafu)?;
-        let read = Self::decode(&map);
-        map.zeroize();
-        read
-    }
-}
-
-impl Ticket {
     /// Read the map that is inside the text.
     pub(crate) fn decode(map: &[u8]) -> Result<Self, ParseTicketError> {
         let fields = Fields::decode(map).ok().context(ContentsSnafu)?;
@@ -159,6 +139,24 @@ impl Ticket {
             NowhereToGoSnafu
         );
         Ok(ticket)
+    }
+}
+
+impl FromStr for Ticket {
+    type Err = ParseTicketError;
+
+    // spec: MWIR#tickets
+    fn from_str(text: &str) -> Result<Self, ParseTicketError> {
+        let text = text.chars().filter(|c| !c.is_whitespace());
+        let text = Zeroizing::new(text.collect::<String>());
+        let encoded = text.strip_prefix(PREFIX).context(PrefixSnafu)?;
+        let mut map = URL_SAFE_NO_PAD
+            .decode(encoded)
+            .ok()
+            .context(ContentsSnafu)?;
+        let read = Self::decode(&map);
+        map.zeroize();
+        read
     }
 }
 

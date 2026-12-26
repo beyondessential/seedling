@@ -762,11 +762,6 @@ pub(crate) fn encode_names(out: &mut Encoder<&mut Vec<u8>>, names: &[NamedPort])
     Ok(())
 }
 
-fn encode_number(out: &mut Encoder<&mut Vec<u8>>, number: AnnouncementNumber) -> Encoding {
-    out.array(2)?.u64(number.counter)?.u64(number.sequence)?;
-    Ok(())
-}
-
 // spec: MWIR#membership-statements
 fn encode_admission(out: &mut Encoder<&mut Vec<u8>>, said: &Admission) -> Encoding {
     out.map(2 + u64::from(said.invited_by.is_some()))?;
@@ -825,7 +820,8 @@ fn encode_body(signer: NodeId, content: &Content) -> Vec<u8> {
                 out.i64(field::SECRET)?.bytes(said.secret.as_bytes())?;
             }
             Content::Announcement(said) => {
-                encode_number(out.i64(field::ANNOUNCEMENT_NUMBER)?, said.number)?;
+                out.i64(field::ANNOUNCEMENT_NUMBER)?.array(2)?;
+                out.u64(said.number.counter)?.u64(said.number.sequence)?;
                 encode_addresses(out.i64(field::ADDRESSES)?, &said.addresses)?;
                 out.i64(field::LATEST_NUMBER)?
                     .u64(said.latest_secret.number)?;

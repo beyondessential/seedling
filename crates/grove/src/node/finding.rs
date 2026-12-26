@@ -18,7 +18,6 @@ use crate::{
     book::ConnectionNumber,
     id::NodeId,
     node::Connection,
-    state::StateError,
 };
 
 /// How long to wait after failing to reach a node, at first and at most.
@@ -431,7 +430,6 @@ impl Changing {
             .map(|ip| SocketAddr::new(*ip, MESH_PORT))
             .collect();
         let seen: Vec<_> = seen.into_iter().collect();
-        let changed: Result<bool, StateError> = self.book.see_at(&seen);
-        Ok(changed?)
+        Ok(self.book.see_at(&seen)?)
     }
 }

@@ -232,11 +232,10 @@ impl Connection {
     // spec: MIDN#counters
     pub(super) fn accept_counter(&self, book: &mut Book) -> Result<bool, StateError> {
         let peer = self.0.peer;
-        let counter = |signed: &Signed| match signed.statement.unlimited() {
+        let shown = match self.0.presented.statement.unlimited() {
             Content::MeshKey(said) => said.counter,
             _ => 0,
         };
-        let shown = counter(&self.0.presented);
         let highest = book.highest_seen(peer).map(|(highest, _)| highest);
         if highest.is_some_and(|highest| shown < highest) {
             return Ok(false);
