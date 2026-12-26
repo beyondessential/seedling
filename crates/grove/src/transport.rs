@@ -217,21 +217,17 @@ impl Transport {
 // spec: MWIR#closing-connections
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Closing {
-    Refused,
-    OutOfUse,
+    Refused = 1,
+    OutOfUse = 2,
     /// The other end is to connect again if it has a use for a connection.
-    Again,
+    Again = 3,
 }
 
 impl Closing {
     pub(crate) const ALL: [Self; 3] = [Self::Refused, Self::OutOfUse, Self::Again];
 
     pub(crate) const fn code(self) -> VarInt {
-        VarInt::from_u32(match self {
-            Self::Refused => 1,
-            Self::OutOfUse => 2,
-            Self::Again => 3,
-        })
+        VarInt::from_u32(self as u32)
     }
 }
 

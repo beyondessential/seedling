@@ -190,8 +190,8 @@ pub struct Removal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Reason {
     /// Nobody else can have had its key, so what it did goes on counting.
-    Retired,
-    Revoked,
+    Retired = 1,
+    Revoked = 2,
 }
 
 /// Which of Canopy's environments a mesh is of.
@@ -593,9 +593,9 @@ impl<'a> Fields<'a> {
                 node_type: removal
                     .node_type(field::NODE_TYPE)?
                     .unwrap_or(NodeType::DEVICE_MEMBER),
-                reason: reason.map(|reason| match reason {
-                    REASON_RETIRED => Reason::Retired,
-                    _ => Reason::Revoked,
+                reason: reason.map(|reason| match reason == Reason::Retired as u64 {
+                    true => Reason::Retired,
+                    false => Reason::Revoked,
                 }),
             });
         }
@@ -762,10 +762,6 @@ fn encode_number(out: &mut Encoder<&mut Vec<u8>>, number: AnnouncementNumber) ->
 }
 
 // spec: MWIR#membership-statements
-const REASON_RETIRED: u64 = 1;
-const REASON_REVOKED: u64 = 2;
-
-// spec: MWIR#membership-statements
 fn encode_admission(out: &mut Encoder<&mut Vec<u8>>, said: &Admission) -> Encoding {
     out.map(2 + u64::from(said.invited_by.is_some()))?;
     out.i64(field::NODE)?.bytes(said.node.as_bytes())?;
@@ -782,10 +778,7 @@ fn encode_removal(out: &mut Encoder<&mut Vec<u8>>, said: &Removal) -> Encoding {
     out.i64(field::NODE)?.bytes(said.node.as_bytes())?;
     out.i64(field::NODE_TYPE)?.u64(said.node_type.number())?;
     if let Some(reason) = said.reason {
-        out.i64(field::REASON)?.u64(match reason {
-            Reason::Retired => REASON_RETIRED,
-            Reason::Revoked => REASON_REVOKED,
-        })?;
+        out.i64(field::REASON)?.u64(reason as u64)?;
     }
     Ok(())
 }

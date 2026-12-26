@@ -18,21 +18,13 @@ const HASH: usize = 16;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Asks {
     /// Its own admissions alone.
-    Admissions,
-    Main,
-    Both,
+    Admissions = 0,
+    Main = 1,
+    Both = 2,
 }
 
 impl Asks {
     const ALL: [Self; 3] = [Self::Admissions, Self::Main, Self::Both];
-
-    fn number(self) -> u64 {
-        match self {
-            Self::Admissions => 0,
-            Self::Main => 1,
-            Self::Both => 2,
-        }
-    }
 }
 
 /// The hashes of a set of statements, one for each bucket.
@@ -152,7 +144,7 @@ impl Summary {
         let joined = |hashes: &Option<Hashes>| hashes.as_deref().unwrap_or_default().concat();
         cbor::encode(|out| {
             out.array(3)?
-                .u64(self.asks.number())?
+                .u64(self.asks as u64)?
                 .bytes(&joined(&self.hashes[0]))?
                 .bytes(&joined(&self.hashes[1]))
                 .map(drop)
@@ -173,7 +165,7 @@ fn read_summary(encoded: &[u8]) -> Option<Summary> {
         return None;
     }
     let number = decoder.u64().ok()?;
-    let asks = Asks::ALL.into_iter().find(|asks| asks.number() == number)?;
+    let asks = Asks::ALL.into_iter().find(|asks| *asks as u64 == number)?;
     let mut hashes = |given: bool| {
         let (hashes, over) = decoder.bytes().ok()?.as_chunks();
         let expected = if given { BUCKETS } else { 0 };
