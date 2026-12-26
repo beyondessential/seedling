@@ -450,6 +450,10 @@ impl Inner {
             reception: watch::Sender::new(Reception::Waiting),
             compared: watch::Sender::default(),
         }));
+        let refuse = || {
+            connection.close_as(Closing::Refused);
+            Err(Failure::NotTrusted { peer })
+        };
         match standing {
             Standing::Trusted(_) => {}
             // spec: MWIR#untrusted-nodes
@@ -464,19 +468,14 @@ impl Inner {
                 if streams::hand_over(&connection, &removals).await {
                     let _ = timeout(READING_LIMIT, connection.closed()).await;
                 }
-                connection.close_as(Closing::Refused);
-                return Err(Failure::NotTrusted { peer });
+                return refuse();
             }
-            Standing::Departed => {
-                connection.close_as(Closing::Refused);
-                return Err(Failure::NotTrusted { peer });
-            }
+            Standing::Departed => return refuse(),
             Standing::Unknown => {
                 let changing = self.changing.lock().unwrap();
                 let strangers = changing.connections.values();
                 if strangers.filter(|other| !other.is_trusted()).count() >= MAX_STRANGERS {
-                    connection.close_as(Closing::Refused);
-                    return Err(Failure::NotTrusted { peer });
+                    return refuse();
                 }
             }
         }
@@ -488,10 +487,7 @@ impl Inner {
                 self.met(&connection);
                 Ok(opened)
             }
-            Ok(false) | Err(_) => {
-                connection.close_as(Closing::Refused);
-                Err(Failure::NotTrusted { peer })
-            }
+            Ok(false) | Err(_) => refuse(),
         }
     }
 
