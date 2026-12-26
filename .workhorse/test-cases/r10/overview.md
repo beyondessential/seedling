@@ -74,6 +74,8 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 - [ ] Two nodes that only approve each other are not trusted (verifies spec: MTRU)
 - [ ] Once a signer is distrusted, only those of its distrust entries that the entry against it lists stay in force (verifies spec: MTRU)
 - [ ] Two signers that distrust each other are both distrusted (verifies spec: MTRU)
+- [ ] After a signer is distrusted, new signers approved with its key can remove no device, and raise no request about a host, on any node and in whatever order the statements arrive (verifies spec: MTRU)
+- [ ] A device removed by a signer that a distrusted signer had let in stays removed, unless the person distrusting that signer chose otherwise in the review (verifies spec: MTRU)
 - [ ] A device signer with no server in reach distrusts a device, and the entry spreads once it next meets a peer (verifies spec: MTRU)
 - [ ] A distrust entry against a device applies at once, and closes its open connections (verifies spec: MTRU)
 - [ ] A distrust entry against a host node waits on each host for an operator, so one compromised server cannot cut the others off (verifies spec: MTRU)

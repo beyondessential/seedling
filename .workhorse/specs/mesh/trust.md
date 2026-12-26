@@ -86,7 +86,7 @@ A node that hears of a distrust entry against a device node MUST apply it at onc
 A host node that hears of a distrust entry against a host node MUST pass it on, and MUST NOT apply it until an operator of its own host confirms it.
 Until then, the runtime MUST hold a [`mesh_confirmation_pending`](../runtime/faults.md#mesh-faults) fault.
 An operator who asks for a distrust entry has confirmed it for their own host.
-A host that already applies a distrust entry against the same node MUST apply another without asking its operator, unless applying it would bring into force an [entry made by that node](#entries-by-a-distrusted-signer) that the host does not already apply, or would stop an [approval made by that node](#approvals-by-a-distrusted-signer) from counting.
+A host that already applies a distrust entry against the same node MUST apply another without asking its operator, unless applying it would bring into force an entry made [by that node](#entries-by-a-distrusted-signer) or [by a signer it let in](#entries-by-signers-that-a-distrusted-signer-let-in) that the host does not already apply, or would stop an [approval made by that node](#approvals-by-a-distrusted-signer) from counting.
 An operator MAY instead dismiss an entry, which MUST NOT withdraw it from other hosts, and MAY confirm it later.
 A host that hears of a distrust entry against itself MUST NOT ask its operator to confirm it, and the runtime MUST hold a [`mesh_distrusted`](../runtime/faults.md#mesh-faults) fault instead.
 A device that hears of one against itself MUST tell its holder.
@@ -102,7 +102,7 @@ A device node with no such host node among its trust roots MUST apply it once it
 > A second entry against a server the host already distrusts changes nothing for the host, except where it would put back in force something that server did and the operator chose to undo, or cut off a node that the operator chose to keep.
 
 A distrust entry overrides every approval of the node.
-It is permanent, including after the signer that made it departs, except as [entries by a distrusted signer](#entries-by-a-distrusted-signer) and [devices not heard from for a year](#devices-not-heard-from-for-a-year) set out.
+It is permanent, including after the signer that made it departs, except as [entries by a distrusted signer](#entries-by-a-distrusted-signer), [entries by signers it let in](#entries-by-signers-that-a-distrusted-signer-let-in) and [devices not heard from for a year](#devices-not-heard-from-for-a-year) set out.
 A person whose device was distrusted by mistake joins again with a new identity.
 
 When a node stops trusting a peer, whether by an entry against that peer or against a signer above it, it MUST close every connection it has with that peer.
@@ -117,12 +117,28 @@ While a node applies distrust entries against a signer, it MUST apply an entry m
 - one of the entries against the signer lists it;
 - it is against the signer of each of the entries against the signer.
 
-A signer MUST show its operator or holder each entry it disregards under this rule, and they MAY make the same entry themselves.
+A signer MUST show its operator or holder each entry it disregards under this rule or [the next](#entries-by-signers-that-a-distrusted-signer-let-in), and they MAY make the same entry themselves.
 
 > [!NOTE]
 > A stolen phone can remove other devices until it is itself removed, and what it did can then be undone.
 > If every entry lapsed along with its signer, a stolen phone would be let back in by the removal of the phone that had removed it.
 > Two signers that distrust each other are both distrusted, until a third settles it.
+
+### Entries by signers that a distrusted signer let in
+
+This section applies to an entry whose signer the node does not trust, applies no distrust entry against, and would trust if there were no distrust entries.
+
+A node MUST apply such an entry only where a distrust entry that it applies against another signer lists it, whenever either was made.
+A host node MUST NOT ask its operator to confirm one that is not listed.
+
+A distrust entry against a signer MUST therefore also list the distrust entries that are to stay in force of each signer that will stop being trusted because of it.
+Before signing it, the node MUST show those to the person asking for it, and MUST list all of them except those the person leaves out, as for the signer's own.
+
+> [!NOTE]
+> Whoever holds a removed signer's key can go on approving new signers with it.
+> Without this rule, each of those could remove any device in the mesh, since nothing would be against it by name.
+> When an entry was made cannot be told from the entry itself, so those made in good faith are the ones that are listed.
+> A signer that others have approved as well stays trusted, and so do its entries.
 
 ### Approvals by a distrusted signer
 
