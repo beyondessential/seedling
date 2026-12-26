@@ -35,7 +35,7 @@ Several ports made every consumer match numbers, and an ingress matched its own.
 `svc.port()` now returns the number, as `db.port()` does for a Postgres database. The `ServicePort` type goes.
 
 - **`pod.tcp(8080, svc)` changes meaning without failing.** It meant port 8080 of the service, and now means the service's port. A definition that also names the port elsewhere fails on that, so the release note should say to change both.
-- **Assigned ports are recorded, not derived.** The number goes into environment variables, so it has to stay the same, and two assigned ports in one app must differ or a pod mounting both would fail on some hosts only. This needs a table keyed by app and service, written before the definition takes effect, and removed when the app is deregistered. An evaluation that is only a check does not write to it.
+- **Assigned ports are recorded, not derived.** The number goes into environment variables, so it has to stay the same, and two assigned ports in one app must differ or a pod mounting both would fail on some hosts only. This needs a table keyed by app and service, written before the definition takes effect, and removed when the app is deregistered. An evaluation that is only a check does not write to it, but one for a registered app, such as a change plan, reads it, so that a plan does not show ports changing. The recorded ports are also an input to the evaluation breaker.
 - **They come from 49152 to 65535.** A script can still give a service a number in that range that another has been assigned. That only matters to a pod mounting both, where the mount already throws and names the clash.
 - **An external service has to give its port.** Site services are still matched by number, so an assigned port would never match one. Card W11 removes the reason.
 - **An app's service mapped to an external service needs no matching number.** The rule keys on the external service's port and translates to the backend or listener of the target.
@@ -127,7 +127,7 @@ The PRX notes saying the proxy trusts nothing in front of it, and that a pod lea
 - **Unclaimed requests get a 404.** The proxy currently answers an empty 200 for a path no route claims. This applies to HTTPS ingresses too, since the code is shared.
 - **A bound route with no running pods answers 503,** as PRX already says, and never falls to a shorter prefix.
 - **Prefer healthy pods per route.** HTTP routes currently take every running pod and ignore health, while service translation prefers healthy ones. Moving service traffic onto routes would lose that, so each route's pool applies LCY's rule: the healthy pods, or all of them if none is healthy. It applies to HTTPS ingresses too. `service_degraded` is filed when any route's pool falls back.
-- **The fallback route is removed.** It served services whose pods bind no route, which means pods bound with `pod.tcp`, or a service that is not HTTP. Decisions 4 and 5 rule out both. An HTTP service whose pods bind nothing answers its redirects, and 404 for the rest.
+- **The fallback route is removed.** It served services whose pods bind no route, which means pods bound with `pod.tcp`, or a service that is not HTTP. Decisions 4 and 5 rule out both. An HTTP service whose pods bind nothing answers its redirects, and 404 for the rest. One with only redirects counts as `Ready`, and site ingresses and port forwards reach it.
 
 ## Definitions that fail
 
@@ -155,6 +155,7 @@ Removing it therefore changes nothing for traffic. HTTPS clients can still use H
 
 - Proxy configuration and rules are applied concurrently today. Rules that point at a listener have to wait until the proxy holds it, so the proxy goes first.
 - If the proxy refuses a configuration, rules naming listeners it does not hold are withheld and the previous rules stay, with the fault left in place. This follows the repository's rule for state applied wholesale.
+- A service with no listener, because none could be allocated, is left out of the rules and files `http_service_unserved`. It does not withhold the rules of the rest.
 - When a listener is removed, the rules go first or the old listener stays for one more tick.
 - **Long-lived connections.** Reloading the proxy closes open WebSockets on its routes, even for an unrelated change. Mounts did not pass through the proxy before, so installing any app would cut connections between pods. Proxied routes set a stream close delay to prevent it. HTTPS ingresses gain the same.
 
