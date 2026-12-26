@@ -103,6 +103,8 @@ Exactly three pairings are valid:
 | `Terminate.Dtls` | `Output.Udp` | DTLS over UDP | the plaintext datagrams inside the DTLS session, as [DTLS-terminating ingresses](../runtime/proxy.md#dtls-terminating-ingresses) specifies |
 | `Terminate.Https` | `Output.Http1` | HTTP/1.1 and HTTP/2 over TLS on TCP, and HTTP/3 on UDP | plaintext HTTP/1.1 |
 
+Where the Service is an [HTTP service](http-service.md#http-service), the runtime serves what the table gives the Service through the Service's routes, as [declaration](#declaration) specifies.
+
 Any other pairing MUST throw.
 The error MUST name the pairing supplied and the three valid pairings.
 A second `tls()` call MUST replace the first.
@@ -114,11 +116,12 @@ The order in which the script declares the ingress and makes the Service an HTTP
 An ingress terminating TLS or HTTPS MUST accept both TLS 1.2 and TLS 1.3 on TCP.
 An ingress terminating DTLS MUST accept both DTLS 1.2 and DTLS 1.3.
 An ingress terminating DTLS MUST present the certificate for its own hostname, whatever SNI the client sends, and whether or not it sends one.
-An ingress terminating TLS or DTLS MUST NOT interpret the application protocol inside it.
+An ingress terminating TLS or DTLS MUST NOT interpret the application protocol inside it, unless its Service is an HTTP service.
 An ingress with a termination MUST reject traffic that is not of the protocol it accepts.
 An ingress terminating DTLS MUST discard a datagram that is not DTLS, without replying to it.
 
-An ingress on which `tls()` is never called MUST forward TCP connections to its Service unmodified, and MUST NOT forward UDP traffic.
+An ingress on which `tls()` is never called MUST forward TCP connections to its Service without terminating TLS, and MUST NOT forward UDP traffic.
+It MUST forward those connections unmodified, unless its Service is an HTTP service.
 
 ### Terminate
 

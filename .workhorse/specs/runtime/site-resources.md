@@ -227,14 +227,14 @@ An attachment's protocol is one of:
 
 | protocol | the attachment accepts | a forward target's service receives |
 | --- | --- | --- |
-| `tcp` | TCP connections, passed through without TLS termination | the TCP stream as it arrived |
+| `tcp` | TCP connections, passed through without TLS termination | the TCP stream as it arrived, or its requests where the service is an [HTTP service](../language/http-service.md#http-service) |
 | `udp` | UDP datagrams, passed through without DTLS termination | the datagrams as they arrived |
 | `http` | HTTP, over TLS unless the site ingress's mode is `none` | plaintext HTTP/1.1 |
 
 The runtime MUST serve a redirect target only on an `http` attachment.
 
 An `http` forward target's requests are routed to the target service as for any HTTP-terminating ingress, as [route emission](proxy.md#route-emission) specifies.
-A `tcp` or `udp` forward target's traffic is delivered to the target service, and through its routes where a `tcp` attachment's target is an [HTTP service](../language/http-service.md#http-service), as for an app's [ingress](../language/ingress.md#declaration).
+A `tcp` or `udp` forward target's traffic is delivered to the target service, and through its routes where a `tcp` attachment's target is an HTTP service, as for an app's [ingress](../language/ingress.md#declaration).
 
 The runtime MUST leave out of the proxy configuration a forward attachment that any of these describes:
 
