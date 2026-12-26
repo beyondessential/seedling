@@ -16,6 +16,7 @@ Applies to the `seedling` package that installs Seedling on a Debian or Ubuntu [
 | drop-in | A file that adds settings to a unit without replacing its unit file, [systemd.unit(5)](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html). |
 | AppArmor | A Linux security module that confines a program by a named profile, [AppArmor](https://apparmor.net/). |
 | bestool | BES's deployment and host tooling, packaged as `bestool`, whose host daemon runs as the unit `bestool-alertd.service` and is also packaged on its own as `bestool-alertd`, [bestool](https://github.com/beyondessential/bestool). |
+| needrestart | A tool that, after packages are installed or upgraded, restarts the services still running an old copy of a program or library, [needrestart](https://github.com/liske/needrestart). |
 | ufw | A front end for the Linux packet filter, which keeps an ordered list of rules and applies them while it is enabled, [ufw(8)](https://manpages.ubuntu.com/manpages/noble/en/man8/ufw.8.html). |
 
 ## Publication
@@ -48,6 +49,7 @@ The package MUST install these units:
 
 The package MUST create `/var/lib/seedling` and `/var/log/seedling`, owned by root and closed to other users.
 The package MUST install `/etc/seedling/web.toml`, holding the web interface's [configuration](../web/serving.md#configuration) with every setting at its default, and a log rotation policy for the audit log, both as conffiles.
+The package MUST install `/etc/needrestart/conf.d/seedling.conf` as a conffile, leaving the unit of the [mesh process](linux.md#mesh-process) out of the services needrestart restarts.
 
 The package MUST install a [copyright file](https://www.debian.org/doc/debian-policy/ch-docs.html#copyright-information) at `/usr/share/doc/seedling/copyright`, holding the [licence notice](../licensing.md#licence-notice), the address of Seedling's [source](../licensing.md#seedlings-licence), the [infrastructure software](../licensing.md#infrastructure-software-credits), and every entry of the [package listing](../licensing.md#package-listing) with its texts.
 For the full text of Seedling's licence, the copyright file MUST refer to the host's copy at `/usr/share/common-licenses/GPL-3`.
@@ -121,9 +123,11 @@ In either case the package MUST print a warning naming the rule.
 
 On upgrade, the package MUST restart `seedling.service` and `seedling-web.service` where they are running, and MUST leave whether each is enabled as the operator set it.
 The package MUST NOT restart or stop the unit of the [mesh process](linux.md#mesh-process) on upgrade, since the runtime [replaces it](../mesh/overview.md#mesh-process-lifetime) only when an operator asks or when it cannot direct it.
+Where needrestart is installed, the package MUST keep it from restarting that unit, whether after an upgrade of Seedling or of a library the mesh process uses.
 
 > [!NOTE]
 > Workloads keep running while the daemon restarts, so an upgrade does not interrupt the host's apps.
+> Hosts on the BES Linux image run needrestart after every install, set to restart outdated services without asking, which would otherwise drop every mesh connection on each upgrade.
 
 ## Removal
 

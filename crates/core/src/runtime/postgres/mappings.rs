@@ -22,9 +22,11 @@ pub struct Mapping {
     /// Whether the mapping took over a database the cluster already held.
     pub adopted: bool,
     pub created_at: String,
+    /// Whether that takeover has yet to finish.
+    pub adopting: bool,
 }
 
-const COLUMNS: &str = "app, database, cluster, adopted, created_at";
+const COLUMNS: &str = "app, database, cluster, adopted, created_at, adopting";
 
 fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Mapping> {
     Ok(Mapping {
@@ -33,6 +35,7 @@ fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Mapping> {
         cluster: row.get(2)?,
         adopted: row.get::<_, i64>(3)? != 0,
         created_at: row.get(4)?,
+        adopting: row.get(5)?,
     })
 }
 
@@ -89,8 +92,9 @@ pub fn insert(
     adopted: bool,
 ) -> rusqlite::Result<bool> {
     let written = db.conn.execute(
-        "INSERT INTO postgres_database_mappings (app, database, cluster, adopted, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (app, database) DO NOTHING",
+        "INSERT INTO postgres_database_mappings \
+             (app, database, cluster, adopted, created_at, adopting) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?4) ON CONFLICT (app, database) DO NOTHING",
         params![
             app,
             database,
@@ -102,27 +106,31 @@ pub fn insert(
     Ok(written == 1)
 }
 
-/// Move a mapping to `cluster`, in the caller's transaction, recording
-/// whether the move took over a database the cluster already held. `false`
-/// where the Postgres database has none.
-///
-/// `adopted` is the caller's to say, so that moving a mapping back where a
-/// remapping failed restores the flag it had rather than claiming a takeover
-/// that never happened.
+/// Move a mapping to `cluster` by adopting the database it holds, in the
+/// caller's transaction. `false` where the Postgres database has none.
 // spec: PGDA#remapping
 pub fn move_to(
     db: &Db,
     app: &AppName,
     database: &str,
     cluster: &PostgresClusterName,
-    adopted: bool,
 ) -> rusqlite::Result<bool> {
     let changed = db.conn.execute(
-        "UPDATE postgres_database_mappings SET cluster = ?3, adopted = ?4 \
+        "UPDATE postgres_database_mappings SET cluster = ?3, adopted = 1, adopting = 1 \
          WHERE app = ?1 AND database = ?2",
-        params![app, database, cluster, adopted],
+        params![app, database, cluster],
     )?;
     Ok(changed == 1)
+}
+
+/// Record that the database a mapping adopted has been taken over.
+// spec: PGDA#adoption-of-placed-databases
+pub fn end_adoption(db: &Db, app: &AppName, database: &str) -> rusqlite::Result<()> {
+    db.conn.execute(
+        "UPDATE postgres_database_mappings SET adopting = 0 WHERE app = ?1 AND database = ?2",
+        params![app, database],
+    )?;
+    Ok(())
 }
 
 /// Remove a mapping, in the caller's transaction, with the objects recorded
@@ -147,14 +155,42 @@ pub fn describe(mappings: &[Mapping]) -> String {
         .join(", ")
 }
 
-/// Whether `app` has any mapping.
+/// Put `mapping` back as it was, in the caller's transaction, whatever the
+/// Postgres database's mapping is now.
+// spec: PGDA#held-databases
+pub fn put_back(db: &Db, mapping: &Mapping) -> rusqlite::Result<()> {
+    db.conn.execute(
+        "INSERT INTO postgres_database_mappings \
+             (app, database, cluster, adopted, created_at, adopting) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+         ON CONFLICT (app, database) DO UPDATE SET \
+             cluster = excluded.cluster, adopted = excluded.adopted, \
+             created_at = excluded.created_at, adopting = excluded.adopting",
+        params![
+            mapping.app,
+            mapping.database,
+            mapping.cluster,
+            mapping.adopted,
+            mapping.created_at,
+            mapping.adopting,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Remove every mapping of `app`'s databases and every object recorded for
+/// them, in the caller's transaction.
 // spec: TRD#deregistration
-pub fn app_has_any(db: &Db, app: &AppName) -> rusqlite::Result<bool> {
-    db.conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM postgres_database_mappings WHERE app = ?1)",
+pub fn delete_app(db: &Db, app: &AppName) -> rusqlite::Result<()> {
+    db.conn.execute(
+        "DELETE FROM postgres_database_objects WHERE app = ?1",
         [app],
-        |row| row.get(0),
-    )
+    )?;
+    db.conn.execute(
+        "DELETE FROM postgres_database_mappings WHERE app = ?1",
+        [app],
+    )?;
+    Ok(())
 }
 
 /// The roles of `app`'s Postgres database `database` the runtime has recorded
@@ -239,18 +275,17 @@ mod tests {
     fn a_mapping_moves_to_another_cluster() {
         let db = db();
         insert(&db, &app(), "orders", &cluster("main"), false).unwrap();
-        assert!(move_to(&db, &app(), "orders", &cluster("other"), true).unwrap());
+        let before = get(&db, &app(), "orders").unwrap().expect("mapped");
+        assert!(move_to(&db, &app(), "orders", &cluster("other")).unwrap());
         let mapping = get(&db, &app(), "orders").unwrap().expect("mapped");
         assert_eq!(mapping.cluster, cluster("other"));
-        assert!(mapping.adopted);
-        assert!(!move_to(&db, &app(), "missing", &cluster("other"), true).unwrap());
+        assert!(mapping.adopted && mapping.adopting);
+        assert!(!move_to(&db, &app(), "missing", &cluster("other")).unwrap());
 
-        // Moving it back says what it was, so an undone remapping does not
+        // Putting it back says what it was, so an undone remapping does not
         // leave the record claiming a takeover.
-        assert!(move_to(&db, &app(), "orders", &cluster("main"), false).unwrap());
-        let back = get(&db, &app(), "orders").unwrap().expect("mapped");
-        assert_eq!(back.cluster, cluster("main"));
-        assert!(!back.adopted);
+        put_back(&db, &before).unwrap();
+        assert_eq!(get(&db, &app(), "orders").unwrap(), Some(before));
     }
 
     // spec: PGDA#removing-a-mapping

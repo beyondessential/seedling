@@ -331,10 +331,29 @@ pub fn build(parts: &[&str]) -> String {
 /// `name` with `suffix` on the end, shortened so that the whole still fits
 /// the identifier limit.
 fn with_suffix(name: &str, suffix: u32) -> String {
-    let tail = format!("_{suffix}");
+    with_tail(name, &format!("_{suffix}"))
+}
+
+/// `name` with `tail` on the end, shortened so that the whole still fits the
+/// identifier limit.
+fn with_tail(name: &str, tail: &str) -> String {
     let mut head = name.to_owned();
     truncate(&mut head, IDENTIFIER_LIMIT - tail.len());
     format!("{head}{tail}")
+}
+
+/// The first name for something held that `taken` does not hold, built from
+/// `parts` as a recorded name is and marked and numbered as held.
+///
+/// The names tried are all different and `taken` answers for finitely many
+/// names, so the search ends.
+// spec: PGDA#held-databases
+pub fn held(parts: &[&str], taken: impl Fn(&str) -> bool) -> String {
+    let base = build(parts);
+    (1u64..)
+        .map(|n| with_tail(&base, &format!("_held_{n}")))
+        .find(|name| !taken(name))
+        .expect("the search ends at the first name that is free")
 }
 
 /// Shorten `name` to at most `limit` bytes.
@@ -426,6 +445,23 @@ mod tests {
         let suffixed = with_suffix(&name, 2);
         assert_eq!(suffixed.len(), IDENTIFIER_LIMIT);
         assert!(suffixed.ends_with("_2"));
+    }
+
+    // spec: PGDA#held-databases
+    #[test]
+    fn a_held_name_is_free_and_fits_the_identifier_limit() {
+        assert_eq!(held(&["shop", "orders"], |_| false), "shop_orders_held_1");
+        assert_eq!(
+            held(&["shop", "orders"], |name| name == "shop_orders_held_1"),
+            "shop_orders_held_2"
+        );
+        let long = "a".repeat(IDENTIFIER_LIMIT);
+        let first = held(&[&long], |_| false);
+        let second = held(&[&long], |name| name == first);
+        assert_eq!(first.len(), IDENTIFIER_LIMIT);
+        assert_eq!(second.len(), IDENTIFIER_LIMIT);
+        assert_ne!(first, second);
+        assert!(second.ends_with("_held_2"), "{second}");
     }
 
     // spec: PGDA#allocation

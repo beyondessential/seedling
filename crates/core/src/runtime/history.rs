@@ -22,12 +22,20 @@ fn now_ms() -> i64 {
 // Instance registry
 // ---------------------------------------------------------------------------
 
+/// Record `instance`, unless it is already recorded.
+///
+/// The insert gives way to the instance's own record alone. An instance that
+/// clashes with another of the same resource is reported rather than dropped:
+/// one recorded as the instance its resource keeps where that resource keeps
+/// another is a caller claiming an identity that is taken, and ignoring the
+/// clash left it observed but unheld, with its observations swept as orphans.
 // spec: IDN#instance-identity
 pub fn insert_instance(db: &Db, instance: &ResourceInstance) -> rusqlite::Result<()> {
     db.conn.execute(
-        "INSERT OR IGNORE INTO resource_instances
+        "INSERT INTO resource_instances
              (id, app, kind, name, is_scaled, display_name, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT (id) DO NOTHING",
         params![
             instance.id.to_hex(),
             instance.app,

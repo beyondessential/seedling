@@ -339,7 +339,6 @@ impl TestOi {
         let mesh_process = Arc::new(crate::runtime::mesh::stub::StubMesh::default());
         let state = Arc::new(OiState {
             registry: Arc::clone(&engine.registry),
-            postgres_clusters: parking_lot::Mutex::default(),
             spki_fingerprint: OnceLock::new(),
             start_time: Instant::now(),
             started_at: jiff::Timestamp::now(),

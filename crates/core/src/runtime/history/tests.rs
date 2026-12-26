@@ -489,6 +489,105 @@ fn get_or_create_singleton_returns_same_id_on_second_call() {
 }
 
 // spec: IDN#instance-identity
+// spec: IDN#job-instances
+// Every static Job had the nil id, which is the registry's primary key, so
+// the second one on a host was never recorded and could not be resolved.
+#[test]
+fn every_static_job_on_a_host_is_recorded_with_an_id_it_keeps() {
+    let db = Db::open_in_memory().unwrap();
+    let resolve = |app: &str, name: &str| {
+        get_or_create_singleton(&db, &app_name(app), ResourceKind::Job, Some(name)).unwrap()
+    };
+    let jobs = [("one", "migrate"), ("two", "migrate"), ("two", "seed")];
+    let created = jobs.map(|(app, name)| resolve(app, name));
+
+    let ids: std::collections::HashSet<_> = created.iter().map(|job| job.id).collect();
+    assert_eq!(ids.len(), jobs.len());
+    assert_eq!(jobs.map(|(app, name)| resolve(app, name)), created);
+}
+
+// spec: IDN#instance-identity
+// A static Job recorded before static Jobs had ids of their own holds the nil
+// id, and an instance's id and display name never change.
+#[test]
+fn a_static_job_already_recorded_keeps_its_id_beside_new_ones() {
+    let db = Db::open_in_memory().unwrap();
+    let recorded = ResourceInstance {
+        id: InstanceId(uuid::Uuid::nil()),
+        app: app_name("one"),
+        kind: ResourceKind::Job,
+        name: Some("migrate".to_owned()),
+        variant: InstanceVariant::Singleton,
+        display_name: "one-migrate-00000000".to_owned(),
+    };
+    insert_instance(&db, &recorded).unwrap();
+
+    let resolve = |app: &str| {
+        get_or_create_singleton(&db, &app_name(app), ResourceKind::Job, Some("migrate")).unwrap()
+    };
+    assert_eq!(resolve("one"), recorded);
+    assert_ne!(resolve("two").id, recorded.id);
+}
+
+// spec: IDN#job-instances
+// The instance an action starts of a Job the definition also declares is
+// another instance of that Job. Recorded as the one the Job keeps, it was
+// dropped wherever the Job already had one, and its observations were held
+// against an instance the registry did not have.
+#[test]
+fn a_job_an_operation_starts_is_recorded_beside_the_one_the_job_keeps() {
+    let db = Db::open_in_memory().unwrap();
+    let kept =
+        get_or_create_singleton(&db, &app_name("one"), ResourceKind::Job, Some("migrate")).unwrap();
+    let id = InstanceId::generate();
+    let started = ResourceInstance {
+        id,
+        app: app_name("one"),
+        kind: ResourceKind::Job,
+        name: Some("migrate".to_owned()),
+        variant: InstanceVariant::Scaled,
+        display_name: format!("one-migrate-{}", id.display_suffix()),
+    };
+
+    insert_observation(&db, &started, "container_running", &serde_json::json!({})).unwrap();
+
+    assert_eq!(find_instance(&db, id).unwrap().as_ref(), Some(&started));
+    assert_eq!(query_observations(&db, &started).unwrap().len(), 1);
+    assert!(query_observations(&db, &kept).unwrap().is_empty());
+    assert_eq!(
+        get_or_create_singleton(&db, &app_name("one"), ResourceKind::Job, Some("migrate")).unwrap(),
+        kept,
+        "the Job keeps the instance it had"
+    );
+}
+
+// spec: IDN#instance-identity
+// Recording an instance as the one its resource keeps, where the resource
+// keeps another, is a caller claiming an identity that is taken: it is
+// reported, where it used to be dropped without a word.
+#[test]
+fn an_instance_recorded_in_place_of_one_a_resource_keeps_is_reported() {
+    let db = Db::open_in_memory().unwrap();
+    let kept =
+        get_or_create_singleton(&db, &app_name("one"), ResourceKind::Job, Some("migrate")).unwrap();
+    let id = InstanceId::generate();
+    let claimant = ResourceInstance {
+        id,
+        display_name: format!("one-migrate-{}", id.display_suffix()),
+        ..kept.clone()
+    };
+
+    let error = insert_instance(&db, &claimant).unwrap_err();
+
+    assert!(
+        matches!(error, rusqlite::Error::SqliteFailure(..)),
+        "a clash is reported as the constraint failure it is, not as {error}"
+    );
+    assert!(find_instance(&db, id).unwrap().is_none());
+    assert_eq!(find_instance(&db, kept.id).unwrap().as_ref(), Some(&kept));
+}
+
+// spec: IDN#instance-identity
 #[test]
 fn find_instances_for_group_returns_all_scaled() {
     let db = Db::open_in_memory().unwrap();

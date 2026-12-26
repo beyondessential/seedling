@@ -67,15 +67,33 @@ describe("awaitingRestart", () => {
     expect(awaitingRestart(cluster())).toEqual({ known: true, waiting: false });
   });
   it("reports what waits", () => {
-    const what = { settings: ["shared_buffers"], extensions: ["vector"] };
+    const what = { settings: ["shared_buffers"], extensions: ["vector"], shared_memory: false };
     expect(awaitingRestart(cluster({ awaiting_restart: what }))).toEqual({
       known: true,
       waiting: true,
       what,
     });
   });
+  it("reports shared memory waiting by itself", () => {
+    const what = { settings: [], extensions: [], shared_memory: true };
+    expect(awaitingRestart(cluster({ awaiting_restart: what }))).toEqual({
+      known: true,
+      waiting: true,
+      what,
+    });
+  });
+  it("keeps an unread shared memory limit apart from nothing waiting", () => {
+    const what = { settings: [], extensions: [], shared_memory: null };
+    expect(awaitingRestart(cluster({ awaiting_restart: what }))).toEqual({ known: false });
+    const alongside = { settings: ["work_mem"], extensions: [], shared_memory: null };
+    expect(awaitingRestart(cluster({ awaiting_restart: alongside }))).toEqual({
+      known: true,
+      waiting: true,
+      what: alongside,
+    });
+  });
   it("treats empty lists as nothing waiting", () => {
-    const what = { settings: [], extensions: [] };
+    const what = { settings: [], extensions: [], shared_memory: false };
     expect(awaitingRestart(cluster({ awaiting_restart: what }))).toEqual({
       known: true,
       waiting: false,

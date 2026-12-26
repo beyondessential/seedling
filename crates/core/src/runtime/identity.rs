@@ -83,32 +83,19 @@ impl ResourceInstance {
     // spec: IDN#job-instances
     pub fn new_singleton(app: AppName, kind: ResourceKind, name: impl Into<String>) -> Self {
         let name = name.into();
-        // Jobs use a fixed all-zero instance ID so that their identity is
-        // fully deterministic without persisting state.  Their display name
-        // includes the ID suffix (always "00000000") to match the format used
+        // A Job's display name includes the ID suffix to match the format used
         // by operation-derived and shell instances of the same Job definition,
         // and to avoid clashing with Deployment display names.
         //
         // Deployments keep the flat "{app}-{name}" form because they are
         // managed as singletons whose display name must be stable across
         // upgrades.  All other resource kinds include the kind slug.
-        let (id, display_name) = match kind {
-            ResourceKind::Job => {
-                let id = InstanceId(uuid::Uuid::nil());
-                let dn = format!("{}-{}-{}", app.name_component(), name, id.display_suffix());
-                (id, dn)
-            }
-            ResourceKind::Deployment => {
-                let id = InstanceId::generate();
-                (id, format!("{}-{}", app.name_component(), name))
-            }
-            _ => {
-                let id = InstanceId::generate();
-                (
-                    id,
-                    format!("{}-{}-{}", app.name_component(), kind_slug(kind), name),
-                )
-            }
+        let id = InstanceId::generate();
+        let app_part = app.name_component();
+        let display_name = match kind {
+            ResourceKind::Job => format!("{app_part}-{name}-{}", id.display_suffix()),
+            ResourceKind::Deployment => format!("{app_part}-{name}"),
+            _ => format!("{app_part}-{}-{name}", kind_slug(kind)),
         };
         Self {
             id,
@@ -311,19 +298,16 @@ mod tests {
 
     // spec: IDN#job-instances
     #[test]
-    fn static_job_has_all_zero_instance_id() {
-        let j = ResourceInstance::new_singleton(name("myapp"), ResourceKind::Job, "worker");
-        assert_eq!(j.id, InstanceId(uuid::Uuid::nil()));
-        assert_eq!(j.display_name, "myapp-worker-00000000");
-    }
-
-    // spec: IDN#job-instances
-    #[test]
-    fn static_job_display_name_is_deterministic_across_constructions() {
-        let a = ResourceInstance::new_singleton(name("myapp"), ResourceKind::Job, "worker");
-        let b = ResourceInstance::new_singleton(name("myapp"), ResourceKind::Job, "worker");
-        assert_eq!(a.id, b.id);
-        assert_eq!(a.display_name, b.display_name);
+    fn static_jobs_have_ids_of_their_own_and_names_that_carry_them() {
+        // The two display names differ by their suffix alone.
+        let a = ResourceInstance::new_singleton(name("one"), ResourceKind::Job, "app-worker");
+        let b = ResourceInstance::new_singleton(name("one-app"), ResourceKind::Job, "worker");
+        assert_ne!(a.id, b.id);
+        assert_ne!(a.display_name, b.display_name);
+        assert_eq!(
+            b.display_name,
+            format!("one-app-worker-{}", b.id.display_suffix())
+        );
     }
 
     // spec: IDN#anonymous-instances

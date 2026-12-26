@@ -638,6 +638,56 @@ fn the_cleanup_does_not_give_up_on_a_resource_that_is_slow_to_go() {
     assert_eq!(cleanup_stalled(&oi, "op-1"), 0, "cleared once torn down");
 }
 
+// spec: OPS#completion
+// spec: LCY#runs
+// A start made since the host was last seen sets up a container nothing on
+// record shows, which a cleanup ending there would leave with no record.
+#[test]
+fn the_cleanup_waits_for_a_start_in_flight_to_be_observed() {
+    let oi = crate::oi::test_support::TestOi::new();
+    let job = recorded_dynamic_job(&oi, "op-1");
+    let start = crate::runtime::autonomous_ops::record(
+        &oi.state.db,
+        &job,
+        crate::runtime::autonomous_ops::START,
+        "test",
+    )
+    .expect("the start is recorded");
+    let progress = RwLock::new(None);
+    let notify = Notify::new();
+
+    let app = app();
+    with_paused_clock(async {
+        let cleanup = crate::runtime::dynamic_cleanup::cleanup_dynamic_resources(
+            &oi.state.db,
+            &oi.state.driver,
+            &app,
+            "op-1",
+            &progress,
+            &notify,
+        );
+        tokio::pin!(cleanup);
+        tokio::select! {
+            () = &mut cleanup => panic!("the cleanup ended with a start in flight"),
+            () = tokio::time::sleep(std::time::Duration::from_secs(30)) => {}
+        }
+
+        start.complete(crate::runtime::autonomous_ops::OK);
+        // A start is told from what follows it by a clock of milliseconds.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        oi.state.db.call(move |db| {
+            for kind in ["start_issued", "container_removed", "unit_inactive"] {
+                crate::runtime::history::insert_observation(db, &job, kind, &serde_json::json!({}))
+                    .unwrap();
+            }
+        });
+        tokio::time::timeout(TEN_MINUTES, cleanup)
+            .await
+            .expect("the cleanup ends once what was started is gone");
+    });
+    assert_eq!(dynamic_records(&oi, "op-1"), 0);
+}
+
 // spec: APP#dynamic-resource-lifetime
 // spec: SUSP#abandoned-replay
 // A record that could not be written was logged and the start went ahead, so

@@ -7,7 +7,7 @@
 //! workloads beside the server taken once from the host rather than from each
 //! cluster's part.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, num::NonZeroU64};
 
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * KIB;
@@ -120,6 +120,24 @@ fn shared_buffers_kib(part: Part) -> u64 {
     part.memory / KIB / 4
 }
 
+/// The `shared_buffers` computed for `part`, which PostgreSQL does not take
+/// below 128 kB.
+fn computed_shared_buffers_kib(part: Part) -> u64 {
+    shared_buffers_kib(part).max(128)
+}
+
+/// The most shared memory, in bytes, a cluster with `part` can hold beside
+/// its shared buffers.
+///
+/// Never zero, which the container runtime takes as no limit.
+// spec: PGCL#shared-memory
+pub fn shared_memory_limit(part: Part) -> NonZeroU64 {
+    let left = part
+        .memory
+        .saturating_sub(computed_shared_buffers_kib(part) * KIB);
+    NonZeroU64::new(left).unwrap_or(NonZeroU64::MIN)
+}
+
 /// How many connections the cluster's databases can have within `part`, once
 /// the connections the runtime keeps are taken.
 // spec: PGCL#computed-settings
@@ -197,7 +215,10 @@ pub fn compute(part: Part, major: u32, max_connections: u32) -> Vec<(&'static st
 
     let mut out = vec![
         ("max_connections", max_connections.to_string()),
-        ("shared_buffers", render_kib(shared.max(128))),
+        (
+            "shared_buffers",
+            render_kib(computed_shared_buffers_kib(part)),
+        ),
         ("effective_cache_size", render_kib((ram_kib * 3 / 4).max(8))),
         ("maintenance_work_mem", render_kib(maintenance.max(KIB))),
         ("checkpoint_completion_target", "0.9".to_owned()),
@@ -363,6 +384,25 @@ mod tests {
         assert_eq!(get(&settings, "max_worker_processes"), Some("4"));
         assert_eq!(get(&settings, "huge_pages"), Some("try"));
         assert_eq!(get(&settings, "max_connections"), Some("100"));
+    }
+
+    // spec: PGCL#shared-memory
+    #[test]
+    fn the_shared_memory_limit_is_the_part_less_its_computed_shared_buffers() {
+        let part = parts(budget(host(16, 8), OperatorBudget::default()), &[1.0])[0];
+        assert_eq!(get(&compute(part, 18, 100), "shared_buffers"), Some("3GB"));
+        assert_eq!(shared_memory_limit(part).get(), 9 * GIB);
+    }
+
+    #[test]
+    fn the_smallest_part_still_has_a_shared_memory_limit() {
+        for memory in [0, 1, 128 * KIB] {
+            let part = Part {
+                memory,
+                processors: 1.0,
+            };
+            assert_eq!(shared_memory_limit(part), NonZeroU64::MIN);
+        }
     }
 
     // spec: PGCL#computed-settings

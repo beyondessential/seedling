@@ -210,7 +210,7 @@ app.deployment("api")
 
 Every database has an owner role, `orders.owner()`, and any number of roles declared with `role(name)`. The connection details are methods: `dbname()`, `host()` (always `localmount`) and `port()` on the database, `name()`, `password()` and `url()` on a role, with `orders.url()` short for `orders.owner().url()`. A pod mounts the database to reach it, at `localmount` on its port.
 
-The database and role names, and each role's password, are the runtime's own. The first registration, update or parameter change whose definition declares a database or role allocates them, and they stay the same from then on: every evaluation, action closure and validator sees the same values, and they are kept after the definition stops declaring the database, until the app is removed. A password is treated as a secret wherever it appears.
+The database and role names, and each role's password, are the runtime's own. The first registration, update or parameter change whose definition declares a database or role allocates them, and they stay the same from then on: every evaluation, action closure and validator sees the same values, and they are kept after the definition stops declaring the database, until the app is removed. Uninstalling the app sets its database aside on the cluster, so an app installed again starts with an empty one under the same names. A password is treated as a secret wherever it appears.
 
 `seedling-ctl definitions check` has no host to allocate from, so it gives placeholder names and passwords of the same form, the same on every run.
 

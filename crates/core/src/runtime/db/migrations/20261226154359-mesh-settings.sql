@@ -1,3 +1,4 @@
+-- spec: BKP#configuration-contents
 -- What an operator has set of the host's place in a mesh. The mesh process
 -- keeps the rest.
 CREATE TABLE mesh_settings (
@@ -15,6 +16,8 @@ CREATE TABLE mesh_peer_addresses (
     addresses TEXT NOT NULL
 );
 
+-- spec: MPRC#unreadable-state
+-- spec: MPRC#reports
 -- Where the runtime has got to with the mesh process.
 CREATE TABLE mesh_progress (
     singleton     INTEGER PRIMARY KEY DEFAULT 1 CHECK (singleton = 1),

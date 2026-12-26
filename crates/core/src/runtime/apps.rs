@@ -985,6 +985,17 @@ fn encode_phase(phase: &AppPhase) -> (bool, bool) {
 }
 
 /// Inverse of [`encode_phase`].
+/// The apps that are being uninstalled.
+// spec: TRD#teardown
+pub fn uninstalling_apps(
+    db: &crate::runtime::db::Db,
+) -> rusqlite::Result<std::collections::BTreeSet<AppName>> {
+    let mut stmt = db
+        .conn
+        .prepare("SELECT name FROM registered_apps WHERE uninstalling = 1")?;
+    stmt.query_map([], |row| row.get(0))?.collect()
+}
+
 fn decode_phase(installed: bool, uninstalling: bool) -> AppPhase {
     if uninstalling {
         AppPhase::Uninstalling

@@ -19,6 +19,14 @@ pub trait WorldStateOracle: Send + Sync {
     /// read. A barrier is not decided on an undetermined instance.
     fn lifecycle_state(&self, resource: &ResourceInstance) -> Result<LifecycleState, Undetermined>;
 
+    /// The lifecycle state the instance's own run has reached, or
+    /// [`Undetermined`] while it cannot be read: what a barrier on a `Started`
+    /// waits on. See [`derive_run_state`].
+    // spec: RT#barriers
+    fn run_state(&self, resource: &ResourceInstance) -> Result<LifecycleState, Undetermined> {
+        self.lifecycle_state(resource)
+    }
+
     /// Returns true if a TLS certificate has been observed valid for the given
     /// ingress resource. Used by `rt.warm_certs(...).ready()` to wait on cert
     /// validity without coupling to the standard ingress `Ready` lifecycle
@@ -187,6 +195,26 @@ impl WorldStateOracle for DbWorldOracle {
         )
     }
 
+    // spec: RT#barriers
+    fn run_state(&self, resource: &ResourceInstance) -> Result<LifecycleState, Undetermined> {
+        if !matches!(resource.kind, ResourceKind::Deployment | ResourceKind::Job) {
+            return self.lifecycle_state(resource);
+        }
+        let resource = resource.clone();
+        self.db.call(
+            move |db| match crate::runtime::history::query_observations(db, &resource) {
+                Ok(observations) => Ok(derive_run_state(&resource, &observations)),
+                Err(e) => {
+                    tracing::warn!(
+                        instance = %resource.display_name,
+                        "cannot read what an instance's run has reached; it is undetermined: {e}"
+                    );
+                    Err(Undetermined)
+                }
+            },
+        )
+    }
+
     // spec: IMG#image-warming
     fn image_present(&self, reference: &str) -> bool {
         let reference = reference.to_owned();
@@ -337,20 +365,51 @@ fn drive_observations_with(
 // Lifecycle derivation — public API
 // ---------------------------------------------------------------------------
 
+/// Where a container's latest run begins in `observations`: the later of the
+/// last start the runtime recorded and the last observation of the container
+/// running, or its first observed exit where neither is on record. `None`
+/// where the instance has not run.
+// spec: LCY#runs
+fn run_start(observations: &[WorldObservation]) -> Option<usize> {
+    observations
+        .iter()
+        .rposition(|obs| matches!(obs.obs_kind.as_str(), "start_issued" | "container_running"))
+        .or_else(|| {
+            observations
+                .iter()
+                .position(|obs| obs.obs_kind == "container_exited")
+        })
+}
+
+/// The lifecycle state a Deployment or Job instance's own run has reached.
+///
+/// This is its lifecycle state, except that one which has not run is
+/// `Pending` rather than ended: the removal on record for an instance whose
+/// start is still held, or is being made, is the absence that start answers.
+// spec: LCY#runs
+pub fn derive_run_state(
+    resource: &ResourceInstance,
+    observations: &[WorldObservation],
+) -> LifecycleState {
+    let state = derive_lifecycle_state(resource, observations);
+    if state.has_reached(LifecycleState::Terminated) && run_start(observations).is_none() {
+        return LifecycleState::Pending;
+    }
+    state
+}
+
 /// How a container's latest run ended: `Some(true)` when it succeeded,
-/// `Some(false)` when it failed, and `None` while it has not ended.
+/// `Some(false)` when it failed, and `None` while it has not ended or has not
+/// begun.
 // spec: RT#termination
+// spec: LCY#runs
 pub fn container_run_succeeded(observations: &[WorldObservation]) -> Option<bool> {
     // Find the terminal marker for the current run: the most
-    // recent container_exited or container_removed. Anything
-    // after the most recent container_running is what we care
-    // about — an earlier failed run followed by a successful
-    // retry must report success.
-    let last_run_start = observations
-        .iter()
-        .rposition(|obs| obs.obs_kind == "container_running")
-        .unwrap_or(0);
-    let tail = &observations[last_run_start..];
+    // recent container_exited or container_removed. Only what was
+    // recorded from the latest run's start counts — an earlier failed run
+    // followed by a successful retry must report success, and the absence
+    // observed before a start is not that start's run ending.
+    let tail = &observations[run_start(observations)?..];
 
     // Primary signal: if we captured container_exited with a
     // known exit code, trust it.
@@ -458,16 +517,49 @@ fn derive_lifecycle_with_ms(
 // Per-kind derivation functions
 // ---------------------------------------------------------------------------
 
+/// What has been observed of an instance since it was started, while nothing
+/// has been observed of the container that start sets up.
+#[derive(Default)]
+struct ComingUp {
+    container_missing: bool,
+    unit_ended: bool,
+}
+
 // spec: LCY#containers
 fn derive_container_lifecycle(observations: &[WorldObservation]) -> (LifecycleState, Option<i64>) {
     let mut state = LifecycleState::Pending;
     let mut transition_ms: Option<i64> = None;
+    // spec: LCY#runs
+    // What has been seen since a start of which no container has been seen
+    // yet. The container is missing until the supervisor has set it up, so
+    // the run is over only once the supervisor has ended it as well.
+    let mut coming_up: Option<ComingUp> = None;
 
     for obs in observations {
+        let mut obs_kind = obs.obs_kind.as_str();
+        match obs_kind {
+            "start_issued" => coming_up = Some(ComingUp::default()),
+            "container_created" | "container_running" | "container_exited" => coming_up = None,
+            _ => {}
+        }
+        if let Some(seen) = &mut coming_up {
+            match obs_kind {
+                "container_removed" => seen.container_missing = true,
+                "unit_inactive" | "unit_failed" | "unit_start_limit_hit" => seen.unit_ended = true,
+                _ => {}
+            }
+            if seen.container_missing && seen.unit_ended {
+                coming_up = None;
+                obs_kind = "container_removed";
+            } else if obs_kind == "container_removed" {
+                continue;
+            }
+        }
+
         // spec: LCY#containers
         // Health demotion: Ready containers observed as unhealthy drop back to
         // Running, and only to Running — other states are unaffected.
-        if obs.obs_kind == "health_check_fail" {
+        if obs_kind == "health_check_fail" {
             if state == LifecycleState::Ready {
                 state = LifecycleState::Running;
                 transition_ms = Some(obs.recorded_at);
@@ -475,7 +567,12 @@ fn derive_container_lifecycle(observations: &[WorldObservation]) -> (LifecycleSt
             continue;
         }
 
-        let next = match obs.obs_kind.as_str() {
+        let next = match obs_kind {
+            // spec: LCY#containers
+            // The runtime has started the instance and the host has accepted
+            // it, so the unit exists even though nothing has been observed of
+            // its container yet.
+            "start_issued" => LifecycleState::Scheduled,
             "container_created" | "image_pull_started" => LifecycleState::Scheduled,
             "container_running" => LifecycleState::Running,
             "health_check_pass" => LifecycleState::Ready,

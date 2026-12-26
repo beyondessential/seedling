@@ -16,7 +16,7 @@ use super::{
     clusters::ClusterRecord,
     databases,
     declarations::{self, Declared},
-    mappings,
+    held, mappings,
     names::{Allocation, Key},
     running::Databases,
 };
@@ -249,8 +249,8 @@ pub async fn pass(
             .hold_for_start(&database.app, &database.database)
             .await;
         let (app, name) = (database.app.clone(), database.database.clone());
-        match db.call(move |db| mappings::get(db, &app, &name)) {
-            Ok(Some(mapping)) if mapping.cluster == cluster.name => {}
+        let adopting = match db.call(move |db| mappings::get(db, &app, &name)) {
+            Ok(Some(mapping)) if mapping.cluster == cluster.name => mapping.adopting,
             Ok(_) => continue,
             Err(e) => {
                 standings.insert(
@@ -259,11 +259,20 @@ pub async fn pass(
                 );
                 continue;
             }
-        }
-        let standing = match ready(sockets, &admin, cluster, db, database, &available).await {
-            Ok(standing) => standing,
-            Err(e) => Standing::NotReady(format!("it could not be made ready: {e}")),
         };
+        let standing = match unfinished(cluster, db, database) {
+            // spec: PGDA#adoption-of-placed-databases
+            // What a restart or a lost connection left of a takeover is gone
+            // on with, as every step of one can be made again.
+            Ok(None) if adopting => match adopt(sockets, cluster, db, database).await {
+                Ok(()) => Ok(Standing::Ready),
+                Err(e) => not_ready(e.reason()),
+            },
+            Ok(None) => ready(sockets, &admin, cluster, db, database, &available).await,
+            Ok(Some(reason)) => not_ready(reason),
+            Err(e) => Err(e),
+        }
+        .unwrap_or_else(|e| Standing::NotReady(format!("it could not be made ready: {e}")));
         standings.insert((database.app.clone(), database.database.clone()), standing);
     }
     Ok(standings)
@@ -281,21 +290,26 @@ async fn restrict_default_databases(admin: &Session) -> Result<(), String> {
     Ok(())
 }
 
-/// Why `cluster` cannot hold the database `live`, where it cannot. These are
-/// the checks that read the cluster and change nothing, so an adoption makes
-/// them before it takes anything over.
+/// Why `cluster` runs too old a major version for a database declared as
+/// `declared`, where it does.
 // spec: PGDA#readiness
-fn cannot_hold(
+pub fn too_old(cluster: &ClusterRecord, declared: &Declared) -> Option<String> {
+    (cluster.major < declared.min_major).then(|| {
+        format!(
+            "cluster {} runs major version {}, and the database needs at least {}",
+            cluster.name, cluster.major, declared.min_major
+        )
+    })
+}
+
+/// Which extension the database declares `cluster` cannot create, where there
+/// is one, as why the database is not ready.
+// spec: PGDA#readiness
+fn missing_extension(
     cluster: &ClusterRecord,
     live: &Live,
     available: &BTreeSet<String>,
 ) -> Option<String> {
-    if cluster.major < live.declared.min_major {
-        return Some(format!(
-            "cluster {} runs major version {}, and the database needs at least {}",
-            cluster.name, cluster.major, live.declared.min_major
-        ));
-    }
     live.declared
         .extensions
         .iter()
@@ -306,6 +320,34 @@ fn cannot_hold(
                 cluster.name
             )
         })
+}
+
+/// Why nothing is made on `cluster` for the database `live` yet, where a hold
+/// or a restore of it there has not finished.
+///
+/// An object under a recorded name can still be the one being held or the one
+/// being restored, and one made beside it would stand in its way.
+// spec: PGDA#held-databases
+fn unfinished(
+    cluster: &ClusterRecord,
+    db: &DbHandle,
+    live: &Live,
+) -> Result<Option<String>, String> {
+    let (app, database, on) = (
+        live.app.clone(),
+        live.database.clone(),
+        cluster.name.clone(),
+    );
+    let unfinished = db
+        .call(move |db| held::unfinished_of(db, &app, &database, &on))
+        .map_err(|e| format!("reading the held databases: {e}"))?;
+    Ok(unfinished.map(|one| {
+        let what = match one.state {
+            held::State::Restoring => "restoring it",
+            _ => "holding its previous database",
+        };
+        format!("{what} on cluster {} has not finished", cluster.name)
+    }))
 }
 
 fn not_ready(reason: impl Into<String>) -> Result<Standing, String> {
@@ -320,7 +362,9 @@ async fn ready(
     live: &Live,
     available: &BTreeSet<String>,
 ) -> Result<Standing, String> {
-    if let Some(reason) = cannot_hold(cluster, live, available) {
+    if let Some(reason) =
+        too_old(cluster, &live.declared).or_else(|| missing_extension(cluster, live, available))
+    {
         return not_ready(reason);
     }
 
@@ -426,27 +470,6 @@ pub async fn placement(sockets: &Path, dbname: &str) -> Result<Placement, String
     })
 }
 
-/// What the cluster, whose socket is in `sockets`, holds of `live` under its
-/// recorded names, as a phrase naming it, and `None` where it holds nothing.
-///
-/// A pass records and creates the roles before the database, so a pass that
-/// stopped between the two leaves the roles on the cluster without it. They
-/// are the database's as much as the database is, so whoever must hold what
-/// the cluster holds asks about both.
-// spec: PGDA#held-databases
-pub async fn held_of(sockets: &Path, live: &Live) -> Result<Option<String>, String> {
-    let admin = Session::connect(sockets, "postgres").await?;
-    if admin.database_exists(&live.dbname).await? {
-        return Ok(Some(format!("the database {}", live.dbname)));
-    }
-    for role in &live.roles {
-        if admin.role_attributes(&role.name).await?.is_some() {
-            return Ok(Some(format!("the role {}", role.name)));
-        }
-    }
-    Ok(None)
-}
-
 /// Take over the database `live` names on its cluster, which an operator
 /// placed there: the objects under the recorded names are `live`'s, the roles
 /// are brought into line, the owner role owns the database and everything in
@@ -473,9 +496,11 @@ pub async fn adopt(
     // spec: PGDA#adoption-of-placed-databases
     // Asked before anything is taken over: the takeover sets the roles'
     // passwords and hands over what they own, neither of which can be put
-    // back, so a cluster that cannot hold the database is found while the
-    // database is still the operator's.
-    if let Some(reason) = cannot_hold(cluster, live, &available) {
+    // back, so a cluster too old for the database is found while the database
+    // is still the operator's. An extension the cluster cannot create yet does
+    // not stop it, since a cluster gains an extension only once a database
+    // that declares it is mapped there.
+    if let Some(reason) = too_old(cluster, &live.declared) {
         return Err(NotAdopted::Untouched(reason));
     }
 
@@ -501,6 +526,9 @@ pub async fn adopt(
             inside.reassign_owned(&previous, &owner.name).await?;
         }
         inside.take_ownership(&owner.name).await?;
+        let (app, database) = (live.app.clone(), live.database.clone());
+        db.call(move |db| mappings::end_adoption(db, &app, &database))
+            .map_err(|e| format!("recording that the database is taken over: {e}"))?;
         match ready(sockets, &admin, cluster, db, live, &available).await? {
             Standing::Ready => Ok(()),
             Standing::NotReady(reason) => Err(reason),

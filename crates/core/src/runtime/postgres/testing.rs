@@ -58,6 +58,8 @@ impl Server {
             .arg("-k")
             .arg(&sockets)
             .args(["-c", "listen_addresses=", "-c", "port=5432"])
+            // A prepared transaction is how a test keeps a database busy.
+            .args(["-c", "max_prepared_transactions=2"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()

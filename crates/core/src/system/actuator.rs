@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     net::Ipv6Addr,
+    num::NonZeroU64,
     path::Path,
     sync::Arc,
 };
@@ -1293,8 +1294,10 @@ impl Actuator {
 /// missing or not the cluster's; one that finds it as it should be writes
 /// nothing, so the per-pass cost of the check is a look.
 ///
+/// Returns the shared memory limit the cluster's container is to start with.
+///
 /// An app that keys no recorded cluster has no such directory and is left
-/// alone. A lookup that fails is not that answer: it fails the start, which
+/// alone, with no limit. A lookup that fails is not that answer: it fails the start, which
 /// the caller reports, rather than passing for an app that is no cluster.
 // spec: PGCL#reaching-a-cluster
 pub(crate) async fn ensure_cluster_socket_dir(
@@ -1302,13 +1305,13 @@ pub(crate) async fn ensure_cluster_socket_dir(
     vol_store: &VolumeStore,
     tuner: &crate::runtime::postgres::tuner::Tuner,
     app: &AppName,
-) -> Result<(), ActuateError> {
+) -> Result<Option<NonZeroU64>, ActuateError> {
     let lookup = app.clone();
     let cluster = db
         .call(move |db| crate::runtime::postgres::clusters::by_key(db, &lookup))
         .context(ClusterLookupSnafu)?;
     let Some(cluster) = cluster else {
-        return Ok(());
+        return Ok(None);
     };
     // spec: PGCL#extensions
     // Two images that set a variable differently are not run together.
@@ -1337,10 +1340,10 @@ pub(crate) async fn ensure_cluster_socket_dir(
     // spec: PGCL#settings
     // The configuration file is the cluster's to read when it starts, and on
     // the host it does not outlive a restart any more than the socket does.
-    if let Err(message) = tuner.prepare(db, vol_store, &cluster.name).await {
-        return ClusterSettingsSnafu { message }.fail();
+    match tuner.prepare(db, vol_store, &cluster.name).await {
+        Ok(shared_memory) => Ok(Some(shared_memory)),
+        Err(message) => ClusterSettingsSnafu { message }.fail(),
     }
-    Ok(())
 }
 
 /// Resolve the external-volume mappings for an app into concrete

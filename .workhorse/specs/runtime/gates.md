@@ -123,6 +123,7 @@ The runtime MUST check a gate that declares a check:
 The runtime MUST count each interval from when a check of the gate last ran to an outcome, as the gate's record holds it, whether or not the runtime has restarted since.
 
 To check a gate, the runtime MUST start an instance of the check's Job and wait for it to terminate.
+The runtime MUST judge the check by the [run](lifecycle.md#runs) its own start began.
 The Job's definition is that of the run's generation for the check that ends a run, and that of the app's current generation otherwise.
 The runtime MUST run a check whatever other lifecycle operation is in progress.
 A gate MUST have at most one check in progress at a time.

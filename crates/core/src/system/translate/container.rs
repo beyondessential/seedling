@@ -213,6 +213,10 @@ pub fn podman_args(spec: &ContainerSpec) -> Vec<String> {
     if let Some(mem) = &spec.memory {
         args.push(format!("--memory={mem}"));
     }
+    // spec: PGCL#shared-memory
+    if let Some(size) = spec.shm_size {
+        args.push(format!("--shm-size={size}"));
+    }
     if let Some(cpus) = spec.cpus {
         args.push(format!("--cpus={cpus}"));
     }
@@ -338,12 +342,18 @@ pub fn podman_args(spec: &ContainerSpec) -> Vec<String> {
 ///
 /// The ID range the container is started on is left out: it is not part of
 /// the definition, and is compared on its own through [`ID_RANGE_LABEL`].
+///
+/// So is the shared memory size: it follows a cluster's memory part, and a
+/// changed one waits for an operator's restart rather than replacing the
+/// container.
 pub fn spec_hash(spec: &ContainerSpec) -> String {
     use sha2::{Digest, Sha256};
     let mut hashable = spec.clone();
     hashable.labels.remove(SPEC_HASH_LABEL);
     hashable.labels.remove(ID_RANGE_LABEL);
     hashable.id_range = None;
+    // spec: PGCL#applying-settings
+    hashable.shm_size = None;
     let mut args = podman_args(&hashable);
 
     // `stop_signal` and `stop_timeout_secs` are applied as systemd unit
@@ -551,6 +561,7 @@ fn spec_from_pod(
         hosts,
         dns_servers: dns_servers.to_vec(),
         memory: container.memory,
+        shm_size: None,
         cpus: container.cpus,
         extra_caps: container.extra_caps.clone(),
         writable_rootfs: container.writable_rootfs,

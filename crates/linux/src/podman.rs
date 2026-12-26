@@ -30,7 +30,7 @@ use seedling_core::system::{
     types::{
         Confinement, ContainerFilter, ContainerHealth, ContainerSpec, ContainerState,
         ContainerStatus, ContainerSummary, ExecHandle, ExecOutput, ID_RANGE_LABEL, ImageSummary,
-        ImageUserFiles, NetworkSummary, SPEC_HASH_LABEL,
+        ImageUserFiles, NetworkSummary, SPEC_HASH_LABEL, VERSION_LABEL,
     },
     volume_store::VolumeOwner,
 };
@@ -228,10 +228,18 @@ impl PodmanRuntime {
             image: data.image_name.clone().filter(|name| !name.is_empty()),
             image_id: data.image.clone(),
             spec_hash: labels.and_then(|l| l.get(SPEC_HASH_LABEL)).cloned(),
+            // spec: STS#infrastructure-status
+            version: labels.and_then(|l| l.get(VERSION_LABEL)).cloned(),
             // spec: ACTU#user-namespaces
             id_range: labels
                 .and_then(|l| l.get(ID_RANGE_LABEL))
                 .and_then(|v| v.parse().ok()),
+            // spec: PGCL#applying-settings
+            shm_size: data
+                .host_config
+                .as_ref()
+                .and_then(|h| h.shm_size)
+                .and_then(|size| u64::try_from(size).ok()),
         }))
     }
 

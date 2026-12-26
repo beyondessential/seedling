@@ -58,7 +58,11 @@ pub fn derive_health(
     let mut health = None;
     for obs in observations {
         match obs.obs_kind.as_str() {
-            "container_created" | "container_exited" | "container_removed" => health = None,
+            // spec: LCY#runs
+            // A start begins a run with no health observed of it yet.
+            "start_issued" | "container_created" | "container_exited" | "container_removed" => {
+                health = None;
+            }
             "health_check_starting" => health = Some(InstanceHealth::Starting),
             "health_check_pass" => health = Some(InstanceHealth::Passing),
             "health_check_fail" => health = Some(InstanceHealth::Failing),

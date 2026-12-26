@@ -266,7 +266,9 @@ fn running(image: &str, hash: &str) -> ContainerState {
         image: None,
         image_id: Some(image.to_owned()),
         spec_hash: Some(hash.to_owned()),
+        version: None,
         id_range: None,
+        shm_size: None,
     }
 }
 
@@ -387,12 +389,16 @@ async fn set_up_routes_the_device_and_starts_the_container() {
     let held = fx.host().link(TRANSLATOR_LINK).await.unwrap().unwrap();
     assert!(held.up);
     assert_eq!(held.routes, translator_routes(&fx.prefix));
-    assert!(
-        fx.container
-            .inspect(TRANSLATOR_CONTAINER)
-            .await
-            .unwrap()
-            .is_some()
+    let started = fx
+        .container
+        .inspect(TRANSLATOR_CONTAINER)
+        .await
+        .unwrap()
+        .expect("the container runs");
+    // spec: STS#infrastructure-status
+    assert_eq!(
+        started.version.as_deref(),
+        seedling_licences::infrastructure_version("Tayga")
     );
     assert!(fx.dir.path().join("tayga.conf").exists());
     assert!(matches!(

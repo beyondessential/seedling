@@ -12,6 +12,7 @@ Applies to the PostgreSQL servers the [runtime](../../overview.md#runtime) runs 
 | --- | --- |
 | major version, minor version | the first and second components of a PostgreSQL version number, as [PostgreSQL's versioning policy](https://www.postgresql.org/support/versioning/) defines |
 | superuser | a PostgreSQL role that bypasses every permission check, as [PostgreSQL](https://www.postgresql.org/docs/18/role-attributes.html) defines |
+| dynamic shared memory | memory PostgreSQL's processes allocate while running to share with each other, mostly for parallel queries, as [PostgreSQL](https://www.postgresql.org/docs/18/runtime-config-resource.html#GUC-DYNAMIC-SHARED-MEMORY-TYPE) defines |
 | extension image | a container image holding one PostgreSQL extension's files, laid out as CloudNativePG's [image volume extensions](https://cloudnative-pg.io/docs/current/imagevolume_extensions) define |
 | image catalog | a list of PostgreSQL base images by major version, each with its extension images, in CloudNativePG's [`ClusterImageCatalog`](https://cloudnative-pg.io/docs/current/image_catalog) form |
 | backup source, instance | a backup type with an optional instance that a machine agent registers, as Canopy's [device backups](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/backup.md#capabilities) (BAK) define |
@@ -37,6 +38,10 @@ The memory and processors of a host that its clusters share.
 ### Budget weight
 
 A positive number setting a cluster's part of the Postgres budget, against the other clusters' weights.
+
+### Shared memory limit
+
+The most memory a cluster's container can hold in shared memory segments, which is where PostgreSQL keeps its dynamic shared memory.
 
 ## Clusters
 
@@ -98,11 +103,18 @@ The runtime MUST keep that directory beneath directories only the runtime can tr
 
 ### Cluster deletion
 
-The runtime MUST reject the deletion of a cluster while any [mapping](databases.md#mappings) names it, whether or not its Postgres database is live.
-Checking that no mapping names the cluster and deleting it MUST be one indivisible step.
+The runtime MUST reject the deletion of a cluster while any [mapping](databases.md#mappings) names it, whether or not its Postgres database is live, unless the operator asks for the cluster to be deleted with its mappings.
+The runtime MUST reject a deletion with its mappings unless it has determined that the cluster is not running.
+On a deletion with its mappings, the runtime MUST remove every mapping that names the cluster without [holding](databases.md#held-databases) its database, and MUST emit a `PostgresDatabaseUnmapped` event with no held database for each.
+Checking the mappings that name the cluster, removing them and deleting the cluster MUST be one indivisible step.
 When it deletes a cluster, the runtime MUST stop it and [hold](../actuation.md#held-volumes) its data as a held volume, with the app name that is its cluster key and the volume name `data`.
 When it deletes a cluster, the runtime MUST clear every fault filed against the cluster's key and the `backup_failed` fault of its backup source, and MUST stop reporting it to Canopy.
 The cluster's [held databases](databases.md#held-databases) go with that data: the held volume's reason MUST name each of them, with its app and Postgres database, and the runtime MUST then discard their records.
+On a deletion with its mappings, the held volume's reason MUST also name each Postgres database whose mapping was removed, with its app.
+
+> [!NOTE]
+> A cluster that never runs again cannot have a database held on it, so without this its mappings could not be removed and its apps' uninstalls would wait on it forever.
+> Its data is held whole, so a restored cluster can take its databases back by [adoption](databases.md#adoption-of-placed-databases).
 
 ## Images
 
@@ -186,6 +198,16 @@ The runtime MUST run each cluster with its connection count as `max_connections`
 > [!NOTE]
 > The default headroom, and the computation, start from the values [bestool's tuning](https://github.com/beyondessential/bestool/tree/main/crates/postgres) gives a PostgreSQL server, with its headroom for co-located workloads taken once from the host rather than from each cluster's part.
 
+### Shared memory
+
+The runtime MUST run each cluster with a [shared memory limit](#shared-memory-limit) of its memory part less the `shared_buffers` it computes for that part, whether or not an override of `shared_buffers` is in force.
+The limit reserves nothing: the shared memory a cluster holds counts towards its use of its memory part.
+
+> [!NOTE]
+> A query that needs more shared memory than the limit leaves fails, and only that query.
+> Shared memory in use is hard to reclaim, so with the computed shared buffers it is kept within the part, where a larger limit would let one query slow every app on the cluster.
+> How much parallel queries need cannot be worked out from a cluster's settings: each join in each session takes its own, and a session can raise its own `work_mem`.
+
 ### Overrides
 
 An operator MAY override a cluster's computed value for a setting, and MAY remove an override.
@@ -205,10 +227,13 @@ The runtime MUST run every cluster with `ALTER SYSTEM` turned off, so that the r
 
 When a cluster's part or settings change, the runtime MUST apply them to the running cluster without restarting it.
 A setting PostgreSQL applies only on a restart takes effect when the cluster next restarts, and until then the runtime MUST report the cluster as awaiting a restart, naming the setting.
+A change to a cluster's [shared memory limit](#shared-memory) MUST take effect no later than when an operator next restarts the cluster, and until it does the runtime MUST report the cluster as awaiting a restart, naming its shared memory.
+Where the runtime cannot tell whether the limit the cluster runs with is the one its part gives it, it MUST report that, and MUST NOT report the limit as waiting or as not waiting; what the settings and the extensions await MUST be reported all the same.
 An operator MAY restart a cluster.
 
 > [!NOTE]
 > A host's resources change rarely, but the number of clusters changes each cluster's part, and mapping a database changes a cluster's connection count, so either can leave a cluster awaiting a restart.
+> The shared memory limit changes only with a cluster's part, as its computed `shared_buffers` does, so one restart brings both.
 
 ## Major upgrades
 
@@ -238,7 +263,7 @@ Once an operator restarts the cluster and it runs, the runtime MUST start again 
 
 After a successful upgrade, the runtime MUST hold the snapshot as a [held volume](../actuation.md#held-volumes), with the app name that is its cluster key and the volume name `pre-upgrade-` followed by the previous major version, and MUST emit a `PostgresClusterUpgraded` event.
 
-While an upgrade of a cluster is in progress or awaits an operator after a failed rollback, the runtime MUST reject another upgrade of it, its deletion, a restart other than the one after a failed rollback, a change to its base image, budget weight or settings, a run of its backup source, a new database shell on it, and every [mapping](databases.md#mappings) change that names it.
+While an upgrade of a cluster is in progress or awaits an operator after a failed rollback, the runtime MUST reject another upgrade of it, its deletion, a restart other than the one after a failed rollback, a change to its base image, budget weight or settings, a run of its backup source, a new database shell on it, every [mapping](databases.md#mappings) change that names it, and dropping a [held database](databases.md#held-databases) on it.
 A hold that an uninstall needs on the cluster MUST wait until the upgrade ends.
 
 > [!NOTE]

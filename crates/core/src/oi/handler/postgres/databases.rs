@@ -3,27 +3,33 @@
 
 use seedling_protocol::{
     error::{HandlerResult, OiError},
-    names::{AppName, PostgresClusterName},
+    names::{AppName, HeldDatabaseId, PostgresClusterName},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{cluster_name, existing, invalid, tuning};
+use super::{
+    cluster_name, existing,
+    held::{self, Worked, settle_unfinished},
+    hold_cluster, invalid, tuning,
+};
 use crate::{
     oi::{handler::RequestCtx, handler::definition::block_on, state::OiState},
     runtime::postgres::{
         clusters::ClusterRecord,
-        databases::recorded as recorded_names,
+        databases::{RecordError, recorded as recorded_names},
         declarations::{self, Declared},
+        held::{
+            Cause, MappingChange, Owned, Restoring, State, begin_restore, change_mapping, owned,
+            put_mapping_back,
+        },
+        holding::{self, NotDone, Settled},
         mappings::{self, Mapping},
         readiness::{self, Placement},
         tuning::Connections,
     },
     system::types::{APP_LABEL, ContainerFilter, ContainerStatus, POSTGRES_DATABASES_LABEL},
 };
-
-/// What an operator is told where holding is asked of, until it is available.
-const HOLDING_UNAVAILABLE: &str = "holding a database is not available yet";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -63,9 +69,8 @@ fn read_error(what: &str, e: impl std::fmt::Display) -> OiError {
     OiError::internal(format!("reading {what}: {e}"))
 }
 
-/// Whether `app` is registered. An app with a mapping cannot be deregistered,
-/// so a mapping always belongs to a registered app, an uninstalled one
-/// included.
+/// Whether `app` is registered. Deregistering an app removes its mappings, so
+/// a mapping always belongs to a registered app, an uninstalled one included.
 // spec: PGM#requests
 fn registered(state: &OiState, app: &AppName) -> Result<(), OiError> {
     if state.registry.read().is_registered(app.as_str()) {
@@ -198,13 +203,10 @@ pub(crate) fn admit_declarations(
 /// the cluster runs an older major version than it needs.
 // spec: PGDA#mappings
 fn check_major(cluster: &ClusterRecord, declared: &Declared) -> Result<(), OiError> {
-    if cluster.major < declared.min_major {
-        return Err(invalid(format!(
-            "cluster {} runs major version {}, and the database needs at least {}",
-            cluster.name, cluster.major, declared.min_major
-        )));
+    match readiness::too_old(cluster, declared) {
+        Some(reason) => Err(invalid(reason)),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Refuse an adoption onto `cluster` unless it holds a database under the
@@ -266,14 +268,16 @@ pub(crate) fn map_database(state: &OiState, params: MapParams, ctx: &RequestCtx)
     registered(state, &params.app)?;
     recorded(state, &params.app, &database)?;
     let _ = existing(state, &cluster_name)?;
-    if params.held_database_id.is_some() {
-        return Err(invalid(format!(
-            "restoring a held database is not available yet: {HOLDING_UNAVAILABLE}"
-        )));
+    let restoring = params
+        .held_database_id
+        .as_deref()
+        .map(held::held_id)
+        .transpose()?;
+    if let Some(id) = restoring {
+        held::existing_held(state, id)?;
     }
 
-    let lock = state.postgres_cluster_lock(&cluster_name);
-    let _cluster = lock.lock();
+    let _cluster = hold_cluster(state, &cluster_name);
     let _database = block_on(
         state
             .driver
@@ -298,6 +302,13 @@ pub(crate) fn map_database(state: &OiState, params: MapParams, ctx: &RequestCtx)
         )));
     }
     check_major(&record, &declared)?;
+    let worked = Worked::new(state, record.clone());
+    if params.adopt || restoring.is_some() {
+        settle_unfinished(state, &worked, &params.app, &database, ctx)?;
+    }
+    if let Some(id) = restoring {
+        return restore_database(state, &worked, &params.app, &database, &declared, id, ctx);
+    }
 
     let live = live_of(state, &params.app, &database, declared.clone())?;
     // A cluster connect, which the cluster's own lock is enough to keep the
@@ -404,30 +415,120 @@ pub(crate) fn map_database(state: &OiState, params: MapParams, ctx: &RequestCtx)
     Ok(json!({ "mapped": true }))
 }
 
-/// Whether the cluster holds anything of `live` under its recorded names,
-/// answering with why where that is not something an unmapping or a remapping
-/// can go on from until holding is available.
-// spec: PGDA#removing-a-mapping
-fn refuse_while_held(
+/// Restore the held database `id` into `app`'s unmapped Postgres database
+/// `database`, whose cluster and guard the caller holds.
+// spec: PGM#mapping-a-database
+// spec: PGDA#held-databases
+fn restore_database(
     state: &OiState,
-    cluster: &PostgresClusterName,
-    live: &readiness::Live,
-    what: &str,
-) -> Result<(), OiError> {
-    let sockets = state.driver.volume_store.postgres_socket_dir(cluster);
-    match block_on(readiness::held_of(&sockets, live)) {
-        Ok(None) => Ok(()),
-        Ok(Some(held)) => Err(invalid(format!(
-            "cluster {cluster} holds {held}, which {what} would have to hold, \
-             and {HOLDING_UNAVAILABLE}"
-        ))),
-        // The check could not be made, which is not the request's fault.
-        Err(e) => Err(OiError::internal(format!(
-            "what cluster {cluster} holds of Postgres database {} could not be determined, \
-             which {what} needs to know before holding it: {e}",
-            live.database
-        ))),
+    worked: &Worked,
+    app: &AppName,
+    database: &str,
+    declared: &Declared,
+    id: HeldDatabaseId,
+    ctx: &RequestCtx,
+) -> HandlerResult {
+    let cluster = &worked.record.name;
+    let held = held::existing_held(state, id)?;
+    if held.app != *app || held.database != database || held.cluster != *cluster {
+        return Err(invalid(format!(
+            "held database {id} is {} on cluster {}, which does not restore into {app}/{database} \
+             on cluster {cluster}",
+            held.who(),
+            held.cluster
+        )));
     }
+    match held.state {
+        State::Held => {}
+        State::Dropping => {
+            return Err(invalid(format!("held database {id} is being dropped")));
+        }
+        State::Holding | State::Restoring => {
+            return Err(OiError::internal(format!(
+                "earlier work on held database {id} has not finished"
+            )));
+        }
+    }
+    let place = worked.place(state);
+    let names = block_on(holding::on_cluster(&place)).map_err(|e| {
+        OiError::internal(format!(
+            "what cluster {cluster} holds could not be determined: {e}"
+        ))
+    })?;
+
+    let (one, cipher) = (held.clone(), std::sync::Arc::clone(&state.cipher));
+    // spec: PGDA#mappings
+    // As for any mapping, the tuning hold covers the admission and the write
+    // it admits.
+    let restoring = {
+        let _changes = state.driver.postgres_tuner.hold_changes();
+        admit(
+            state,
+            &[(cluster, Connections::default(), bounds(declared))],
+        )?;
+        state
+            .db
+            .call(move |db| -> Result<Restoring, RecordError> {
+                let tx = db.conn.unchecked_transaction()?;
+                let restoring = begin_restore(db, &cipher, &one, &names)?;
+                tx.commit()?;
+                Ok(restoring)
+            })
+            .map_err(|e| OiError::internal(format!("recording the restore: {e}")))?
+    };
+    let restoring = match restoring {
+        Restoring::Recorded(restoring) => restoring,
+        // spec: PGDA#held-databases
+        Restoring::Occupied(object) => {
+            return Err(invalid(format!(
+                "cluster {cluster} already has {object}, which the restored database would take \
+                 the name of; remove or rename it first"
+            )));
+        }
+        Restoring::AlreadyMapped => {
+            return Err(invalid(format!(
+                "Postgres database {database} of app {app} already has a mapping"
+            )));
+        }
+        Restoring::NoDatabase => {
+            return Err(OiError::not_found(format!(
+                "app {app} has no Postgres database named {database}"
+            )));
+        }
+    };
+    let not_ready = block_on(holding::restore(&place, &restoring))
+        .map_err(|e| held::not_done("restoring the held database", &e))?;
+    if let Some(reason) = not_ready {
+        tracing::warn!(%app, %database, %cluster, "the held database was restored and is not ready: {reason}");
+    }
+
+    tracing::info!(%app, %database, %cluster, %id, "restored a held Postgres database");
+    holding::announce_settled(&state.event_tx, &held, &Settled::Restored, held::actor(ctx));
+    state.tick_notify.notify_one();
+    Ok(json!({ "mapped": true }))
+}
+
+/// What is recorded on its cluster of `app`'s Postgres database, `None` where
+/// nothing is.
+// spec: PGDA#removing-a-mapping
+fn owned_by(state: &OiState, app: &AppName, database: &str) -> Result<Option<Owned>, OiError> {
+    let (a, d) = (app.clone(), database.to_owned());
+    state
+        .db
+        .call(move |db| owned(db, &a, &d))
+        .map_err(|e| read_error("what is recorded of the database on its cluster", e))
+}
+
+/// Refuse to go on where the mapping has moved off the cluster this request
+/// `locked` while it waited for the lock.
+fn require_same_cluster(mapping: &Mapping, locked: &PostgresClusterName) -> Result<(), OiError> {
+    if mapping.cluster == *locked {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "Postgres database {} of app {} was remapped to cluster {} meanwhile; ask again",
+        mapping.database, mapping.app, mapping.cluster
+    )))
 }
 
 fn require_idle(state: &OiState, app: &AppName, database: &str) -> Result<(), OiError> {
@@ -459,8 +560,8 @@ pub(crate) fn unmap_database(
             params.app
         ))
     })?;
-    let lock = state.postgres_cluster_lock(&mapping.cluster);
-    let _cluster = lock.lock();
+    let locked = mapping.cluster;
+    let _cluster = hold_cluster(state, &locked);
     let _database = block_on(
         state
             .driver
@@ -473,26 +574,49 @@ pub(crate) fn unmap_database(
             params.app
         ))
     })?;
+    require_same_cluster(&mapping, &locked)?;
     require_idle(state, &params.app, &database)?;
-    let live = live_of(
-        state,
-        &params.app,
-        &database,
-        recorded(state, &params.app, &database)?,
-    )?;
-    refuse_while_held(state, &mapping.cluster, &live, "unmapping")?;
+    let worked = Worked::existing(state, &mapping.cluster)?;
+    settle_unfinished(state, &worked, &params.app, &database, ctx)?;
 
-    let (app, db_name) = (params.app.clone(), database.clone());
-    state
-        .db
-        .call(move |db| db.atomically(|db| mappings::remove(db, &app, &db_name)))
-        .map_err(|e| OiError::internal(format!("removing the mapping: {e}")))?;
+    let commit = |job: holding::Commit| {
+        state
+            .db
+            .call(move |db| db.atomically(job))
+            .map_err(|e| format!("removing the mapping: {e}"))
+    };
+    let held = match owned_by(state, &params.app, &database)? {
+        Some(owned) => block_on(holding::hold(
+            &worked.place(state),
+            &owned,
+            Cause::Unmapping,
+            MappingChange::Remove,
+            commit,
+        ))
+        .map_err(|e| held::not_done("unmapping the database", &e))?,
+        None => {
+            let mapping = mapping.clone();
+            commit(Box::new(move |db| {
+                change_mapping(db, &mapping, &MappingChange::Remove)?;
+                Ok(None)
+            }))
+            .map_err(OiError::internal)?;
+            None
+        }
+    };
+    let held_id = held.as_ref().map(|hold| hold.held.id);
+    match &held {
+        // Announces the unmapping with the hold.
+        Some(hold) => held::finish(state, hold, ctx)?,
+        None => {
+            ctx.events
+                .postgres_database_unmapped(&params.app, &database, &mapping.cluster, None);
+        }
+    }
 
-    tracing::info!(app = %params.app, %database, cluster = %mapping.cluster, "unmapped a Postgres database");
-    ctx.events
-        .postgres_database_unmapped(&params.app, &database, &mapping.cluster, None);
+    tracing::info!(app = %params.app, %database, cluster = %mapping.cluster, ?held_id, "unmapped a Postgres database");
     state.tick_notify.notify_one();
-    Ok(json!({ "unmapped": true, "held_database_id": Value::Null }))
+    Ok(json!({ "unmapped": true, "held_database_id": held_id }))
 }
 
 // spec: PGM#remapping-a-database
@@ -526,10 +650,9 @@ pub(crate) fn remap_database(
     } else {
         (&target_name, &mapping.cluster)
     };
-    let first_lock = state.postgres_cluster_lock(first);
-    let _first = first_lock.lock();
-    let second_lock = state.postgres_cluster_lock(second);
-    let _second = second_lock.lock();
+    let locked = mapping.cluster.clone();
+    let _first = hold_cluster(state, first);
+    let _second = hold_cluster(state, second);
     let _database = block_on(
         state
             .driver
@@ -545,6 +668,7 @@ pub(crate) fn remap_database(
         ))
     })?;
 
+    require_same_cluster(&mapping, &locked)?;
     require_idle(state, &params.app, &database)?;
     check_major(&target, &declared)?;
     let moved = if declared.declared {
@@ -554,71 +678,95 @@ pub(crate) fn remap_database(
     };
 
     let live = live_of(state, &params.app, &database, declared)?;
+    let previous = Worked::existing(state, &mapping.cluster)?;
+    let onto = Worked::new(state, target.clone());
+    settle_unfinished(state, &previous, &params.app, &database, ctx)?;
+    settle_unfinished(state, &onto, &params.app, &database, ctx)?;
     check_placed(state, &target, &live.dbname)?;
-    refuse_while_held(state, &mapping.cluster, &live, "remapping")?;
 
-    let wanted: Vec<Option<String>> = live.roles.iter().map(|r| r.declared.clone()).collect();
-    let (app, db_name, to) = (params.app.clone(), database.clone(), target_name.clone());
+    let change = MappingChange::MoveTo {
+        cluster: target_name.clone(),
+        roles: live.roles.iter().map(|r| r.declared.clone()).collect(),
+    };
     // spec: PGDA#mappings
-    // As for a mapping: the hold is taken for the admission and the write it
-    // admits, and the adoption that follows runs without it.
-    let changed = {
+    // As for a mapping: the tuning hold is taken for the admission and the
+    // write it admits, and the work on the clusters runs without it.
+    let mut refused = None;
+    let mut commit = |job: holding::Commit| {
         let _changes = state.driver.postgres_tuner.hold_changes();
-        admit(
+        if let Err(e) = admit(
             state,
             &[
                 (&mapping.cluster, moved, Connections::default()),
                 (&target_name, Connections::default(), moved),
             ],
-        )?;
+        ) {
+            let reason = e.message.clone();
+            refused = Some(e);
+            return Err(reason);
+        }
         state
             .db
-            .call(move |db| {
-                db.atomically(|db| {
-                    // A remapping adopts the database on the target cluster.
-                    if !mappings::move_to(db, &app, &db_name, &to, true)? {
-                        return Ok(false);
-                    }
-                    mappings::forget_objects(db, &app, &db_name)?;
-                    mappings::record_objects(db, &app, &db_name, &wanted)?;
-                    Ok(true)
-                })
-            })
-            .map_err(|e| OiError::internal(format!("recording the new mapping: {e}")))?
+            .call(move |db| db.atomically(job))
+            .map_err(|e| format!("recording the new mapping: {e}"))
     };
-    if !changed {
-        return Err(OiError::not_found(format!(
-            "Postgres database {database} of app {} has no mapping",
-            params.app
-        )));
-    }
+    // spec: PGDA#remapping
+    // The previous cluster's database is held before the target's is taken
+    // over: a hold can be undone, and a takeover that has begun cannot.
+    let owned = owned_by(state, &params.app, &database)?;
+    let held = match &owned {
+        Some(owned) => block_on(holding::hold(
+            &previous.place(state),
+            owned,
+            Cause::Remapping(target_name.clone()),
+            change,
+            commit,
+        )),
+        None => {
+            let mapping = mapping.clone();
+            commit(Box::new(move |db| {
+                change_mapping(db, &mapping, &change)?;
+                Ok(None)
+            }))
+            .map(|_| None)
+            .map_err(NotDone::Unchanged)
+        }
+    };
+    let held = match (held, refused) {
+        (_, Some(refused)) => return Err(refused),
+        (Err(e), None) => return Err(held::not_done("remapping the database", &e)),
+        (Ok(held), None) => held,
+    };
 
-    let sockets = state.driver.volume_store.postgres_socket_dir(&target.name);
-    match block_on(readiness::adopt(&sockets, &target, &state.db, &live)) {
+    match block_on(readiness::adopt(&onto.sockets, &target, &state.db, &live)) {
         Ok(()) => {}
         // spec: PGDA#adoption-of-placed-databases
-        // Nothing on the target was taken over, so the mapping goes back as
-        // it was.
+        // Nothing on the target was taken over, so the previous database and
+        // the mapping go back as they were.
         Err(readiness::NotAdopted::Untouched(reason)) => {
-            let (app, db_name, back, was_adopted) = (
-                params.app.clone(),
-                database.clone(),
-                mapping.cluster.clone(),
-                mapping.adopted,
-            );
-            let undone = state.db.call(move |db| {
-                db.atomically(|db| {
-                    mappings::move_to(db, &app, &db_name, &back, was_adopted)?;
-                    Ok(())
-                })
-            });
-            if let Err(undo) = undone {
-                tracing::error!(app = %params.app, %database, "restoring a mapping whose remapping failed: {undo}");
-            }
-            return Err(OiError::internal(format!(
-                "adopting the database on cluster {} failed, so it stays mapped to {}: {reason}",
-                target.name, mapping.cluster
-            )));
+            let undone = match &held {
+                Some(hold) => block_on(holding::undo(&previous.place(state), hold)),
+                None => {
+                    let mapping = mapping.clone();
+                    state
+                        .db
+                        .call(move |db| {
+                            db.atomically(|db| put_mapping_back(db, &mapping, owned.as_ref()))
+                        })
+                        .map_err(|e| format!("putting the mapping back: {e}"))
+                }
+            };
+            let what = format!("adopting the database on cluster {}", target.name);
+            return Err(held::not_done(
+                &what,
+                &match undone {
+                    Ok(()) => NotDone::Unchanged(reason),
+                    Err(undoing) => NotDone::Unfinished(format!(
+                        "{reason}, and putting the database on cluster {} back failed: {undoing}",
+                        mapping.cluster
+                    )),
+                },
+            ));
         }
         // spec: PGDA#adoption-of-placed-databases
         // The target's database is the runtime's by now, so moving the
@@ -633,16 +781,22 @@ pub(crate) fn remap_database(
         }
     }
 
-    tracing::info!(app = %params.app, %database, from = %mapping.cluster, to = %target_name, "remapped a Postgres database");
-    ctx.events.postgres_database_remapped(
-        &params.app,
-        &database,
-        &target_name,
-        &mapping.cluster,
-        None,
-    );
+    let held_id = held.as_ref().map(|hold| hold.held.id);
+    match &held {
+        // Announces the remapping with the hold.
+        Some(hold) => held::finish(state, hold, ctx)?,
+        None => ctx.events.postgres_database_remapped(
+            &params.app,
+            &database,
+            &target_name,
+            &mapping.cluster,
+            None,
+        ),
+    }
+
+    tracing::info!(app = %params.app, %database, from = %mapping.cluster, to = %target_name, ?held_id, "remapped a Postgres database");
     state.tick_notify.notify_one();
-    Ok(json!({ "remapped": true, "held_database_id": Value::Null }))
+    Ok(json!({ "remapped": true, "held_database_id": held_id }))
 }
 
 // spec: PGM#listing-databases

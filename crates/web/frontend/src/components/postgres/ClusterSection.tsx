@@ -14,10 +14,11 @@ import {
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useOiAction } from "../../hooks/useOiAction";
-import type { PostgresCluster, PostgresDatabase } from "../../lib/types";
+import { formatRelative } from "../../lib/relative";
+import type { PostgresCluster, PostgresDatabase, PostgresHeldDatabase } from "../../lib/types";
 import { OutlinedActionButton } from "../ActionButton";
 import { OiErrorAlert } from "../OiErrorAlert";
-import { RemapDatabaseDialog, UnmapDatabaseDialog } from "./DatabaseDialogs";
+import { DropHeldDialog, RemapDatabaseDialog, UnmapDatabaseDialog } from "./DatabaseDialogs";
 
 const monoSx = { fontFamily: "monospace" };
 
@@ -229,24 +230,96 @@ function ClusterDatabases({
   );
 }
 
-/** Where the cluster's held databases are listed. The card that builds
- *  `/postgres/held/*` fills this in; until then it shows nothing. */
-function ClusterHeldDatabases(_props: { cluster: PostgresCluster }) {
-  return null;
+/** The databases set aside on the cluster, with why and when, each of which the
+ *  operator can drop. They are restored through the map dialog. */
+// spec: UI#postgres
+function ClusterHeldDatabases({
+  held,
+  onChanged,
+}: {
+  /** Null where the held databases could not be read. */
+  held: PostgresHeldDatabase[] | null;
+  onChanged: () => void;
+}) {
+  const [dropping, setDropping] = useState<PostgresHeldDatabase | null>(null);
+  if (held !== null && held.length === 0) return null;
+  return (
+    <Box>
+      <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
+        Held databases
+      </Typography>
+      {held === null ? (
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
+          The held databases could not be read.
+        </Typography>
+      ) : (
+        <TableContainer component={Paper} variant="outlined">
+          <Table size="small" aria-label="Held databases">
+            <TableHead>
+              <TableRow>
+                <TableCell>App</TableCell>
+                <TableCell>Database</TableCell>
+                <TableCell>Name on cluster</TableCell>
+                <TableCell>Held</TableCell>
+                <TableCell>Reason</TableCell>
+                <TableCell />
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {held.map((h) => (
+                <TableRow key={h.id}>
+                  <TableCell>
+                    <Link to={`/apps/${h.app}`}>{h.app}</Link>
+                  </TableCell>
+                  <TableCell>{h.database}</TableCell>
+                  <TableCell sx={monoSx}>{h.dbname}</TableCell>
+                  <TableCell>{formatRelative(h.held_at)}</TableCell>
+                  <TableCell>{h.reason}</TableCell>
+                  <TableCell align="right">
+                    <OutlinedActionButton
+                      safety="dangerous"
+                      size="small"
+                      color="error"
+                      onClick={() => setDropping(h)}
+                    >
+                      Drop
+                    </OutlinedActionButton>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </TableContainer>
+      )}
+      {dropping && (
+        <DropHeldDialog
+          held={dropping}
+          onDone={() => {
+            setDropping(null);
+            onChanged();
+          }}
+          onClose={() => setDropping(null)}
+        />
+      )}
+    </Box>
+  );
 }
 
-/** Everything under one cluster: its overrides, its mapped databases, and the
- *  places later cards fill, for held databases and backups. */
+/** Everything under one cluster: its overrides, its mapped databases, those
+ *  held on it, and the place a later card fills, for backups. */
 // spec: UI#postgres
 export function ClusterSection({
   cluster,
   databases,
+  held,
   clusters,
   onChanged,
 }: {
   cluster: PostgresCluster;
   /** Null where the databases could not be read. */
   databases: PostgresDatabase[] | null;
+  /** Null where the held databases could not be read. */
+  held: PostgresHeldDatabase[] | null;
   clusters: PostgresCluster[];
   onChanged: () => void;
 }) {
@@ -270,7 +343,7 @@ export function ClusterSection({
         clusters={clusters}
         onChanged={onChanged}
       />
-      <ClusterHeldDatabases cluster={cluster} />
+      <ClusterHeldDatabases held={held} onChanged={onChanged} />
       <OverridesEditor cluster={cluster} onChanged={onChanged} />
     </Box>
   );
