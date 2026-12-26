@@ -143,60 +143,39 @@ fn write_active_container(conn: &rusqlite::Connection, name: &str) -> rusqlite::
     Ok(())
 }
 
+/// Why the configuration last given to the proxy could not be read.
 // spec: PRX#proxy-upgrades
-/// Read the cached proxy config, if any. The cache stores the
-/// Seedling-internal `ProxyConfig` rather than the post-build Caddy JSON,
-/// so the replay path can rebuild the JSON in whatever format the current
-/// daemon emits — avoiding format drift between the cached value and a
-/// freshly-upgraded Caddy.
-pub(crate) fn read_cached_proxy_config(
-    data_dir: &std::path::Path,
-) -> Result<Option<ProxyConfig>, rusqlite::Error> {
-    let conn = caddy_db_open(data_dir)?;
-    let json_str: Option<String> = conn
-        .query_row(
-            "SELECT config_json FROM caddy_proxy_config WHERE singleton = 1",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(json_str.and_then(|s| parse_cached_proxy_config(&s)))
-}
-
-/// Why the listeners of the configuration last given to the proxy could not be
-/// read.
-// spec: PRX#http-service-serving
 #[derive(Debug, Snafu)]
-pub(crate) enum CachedListenersError {
-    #[snafu(display("the cached proxy configuration could not be read: {source}"))]
+pub(crate) enum CachedConfigError {
+    #[snafu(display("the recorded proxy configuration could not be read: {source}"))]
     Read {
         source: rusqlite::Error,
         backtrace: snafu::Backtrace,
     },
-    #[snafu(display("the cached proxy configuration does not parse: {source}"))]
+    #[snafu(display("the recorded proxy configuration does not parse: {source}"))]
     Parse {
         source: serde_json::Error,
         backtrace: snafu::Backtrace,
     },
 }
 
-/// The listeners of the configuration last given to the proxy, whichever run
-/// of the daemon gave it.
+/// The configuration last given to the proxy, whichever run of the runtime
+/// gave it, or `None` where none has been.
 ///
-/// No cached configuration is nothing applied, and so no listener. A cached
-/// configuration is read for its listeners alone, and one written before
-/// listeners existed has none: the rest of the document may be in any shape a
-/// daemon before this one wrote, and the replay path, which does need the
-/// whole of it, has its own reader.
+/// The record holds the runtime's own form of the configuration rather than
+/// the proxy's, so it is rendered afresh each time it is applied and an
+/// upgraded proxy is never handed a document in the format the one before it
+/// took.
 ///
-/// A configuration that cannot be read is an error rather than no listener:
-/// read as none, it would say the proxy serves none of what the rules in force
-/// send to it, and the listeners they name would be given away.
-// spec: PRX#http-service-serving
+/// This is the one reading of the record. A document that cannot be read is an
+/// error and never an absent configuration: read as absent by one caller while
+/// another refuses it, the record would say both that the proxy serves nothing
+/// and that what it serves is unknown.
+// spec: PRX#proxy-upgrades
 // spec: INFRA#service-translation
-pub(crate) fn read_cached_service_listeners(
+pub(crate) fn read_cached_proxy_config(
     data_dir: &std::path::Path,
-) -> Result<Vec<crate::system::types::ServiceListener>, CachedListenersError> {
+) -> Result<Option<ProxyConfig>, CachedConfigError> {
     let conn = caddy_db_open(data_dir).context(ReadSnafu)?;
     let json_str: Option<String> = conn
         .query_row(
@@ -206,22 +185,17 @@ pub(crate) fn read_cached_service_listeners(
         )
         .optional()
         .context(ReadSnafu)?;
-    let Some(json_str) = json_str else {
-        return Ok(Vec::new());
-    };
-    let doc: serde_json::Value = serde_json::from_str(&json_str).context(ParseSnafu)?;
-    match doc.get("service_listeners") {
-        None | Some(serde_json::Value::Null) => Ok(Vec::new()),
-        Some(listeners) => serde_json::from_value(listeners.clone()).context(ParseSnafu),
-    }
+    json_str
+        .map(|json| parse_cached_proxy_config(&json).context(ParseSnafu))
+        .transpose()
 }
 
 // spec: PRX#proxy-upgrades
-pub(crate) fn parse_cached_proxy_config(json: &str) -> Option<ProxyConfig> {
-    let mut doc: serde_json::Value = serde_json::from_str(json).ok()?;
+pub(crate) fn parse_cached_proxy_config(json: &str) -> Result<ProxyConfig, serde_json::Error> {
+    let mut doc: serde_json::Value = serde_json::from_str(json)?;
     backfill_redirect_targets(&mut doc);
     backfill_vhost_ports(&mut doc);
-    serde_json::from_value(doc).ok()
+    serde_json::from_value(doc)
 }
 
 /// A document cached before vhosts carried a port is expanded to one vhost per
@@ -554,11 +528,46 @@ pub(crate) enum ProxyImageOutcome {
     UpgradeRejected(String),
 }
 
+/// What the proxy serves as [`ensure_caddy_running`] hands it over.
+// spec: INFRA#service-translation
+#[derive(Debug, Clone)]
+pub(crate) enum ProxyServing {
+    /// The proxy was started or replaced, and serves exactly these listeners:
+    /// those of the configuration replayed into it, and none where there was
+    /// nothing to replay or the record could not be read.
+    Given(Vec<crate::system::types::ServiceListener>),
+    /// The proxy was already running, from a run of the runtime before this
+    /// one, and serves whatever that run last gave it.
+    FromBefore,
+}
+
 /// A running, healthy proxy.
 pub(crate) struct EnsuredCaddy {
     /// The proxy that serves.
     pub addrs: CaddyAddrs,
     pub image: ProxyImageOutcome,
+    /// What it serves as it is handed over, which the rules translating
+    /// traffic to its listeners follow.
+    // spec: INFRA#service-translation
+    pub serving: ProxyServing,
+}
+
+/// The configuration to replay into a proxy being started or replaced, and
+/// nothing where the record cannot be read: the proxy is given no
+/// configuration then, so it serves nothing, which is what is reported.
+// spec: PRX#proxy-upgrades
+fn config_to_replay(data_dir: &Path) -> Option<ProxyConfig> {
+    match read_cached_proxy_config(data_dir) {
+        Ok(cached) => cached,
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "the configuration last given to the proxy cannot be read; \
+                 the proxy it is replayed into starts serving nothing"
+            );
+            None
+        }
+    }
 }
 
 // spec: PRX#proxy-lifecycle
@@ -709,6 +718,8 @@ pub(crate) async fn ensure_caddy_running(
                                     admin_socket: socket_path,
                                 },
                                 image: ProxyImageOutcome::Current,
+                                // spec: INFRA#service-translation
+                                serving: ProxyServing::FromBefore,
                             });
                         }
                         tracing::warn!(
@@ -744,8 +755,9 @@ pub(crate) async fn ensure_caddy_running(
                 // rebuilt fresh via build_caddy_config so the JSON we POST
                 // is in whatever format the current daemon emits — not
                 // whatever was cached against the previous Caddy version.
-                if let Some(cached) = read_cached_proxy_config(data_dir).context(DbSnafu)? {
-                    let caddy_json = build_caddy_config(&cached);
+                let replayed = config_to_replay(data_dir);
+                if let Some(cached) = &replayed {
+                    let caddy_json = build_caddy_config(cached);
                     let proxy =
                         CaddyProxy::new(&new_addrs.admin_socket).context(ClientBuildSnafu)?;
                     // spec: PRX#proxy-upgrades
@@ -767,6 +779,10 @@ pub(crate) async fn ensure_caddy_running(
                                     admin_socket: admin_socket_path(data_dir, &active),
                                 },
                                 image: ProxyImageOutcome::UpgradeRejected(rejection),
+                                // The running proxy stays active, serving what
+                                // the run that gave it the configuration did.
+                                // spec: INFRA#service-translation
+                                serving: ProxyServing::FromBefore,
                             }),
                             Err(missing) => Err(CaddyStartupError::UpgradeRejected {
                                 message: rejection,
@@ -784,6 +800,10 @@ pub(crate) async fn ensure_caddy_running(
                 return Ok(EnsuredCaddy {
                     addrs: new_addrs,
                     image: ProxyImageOutcome::Replaced,
+                    // spec: INFRA#service-translation
+                    serving: ProxyServing::Given(
+                        replayed.map(|c| c.service_listeners).unwrap_or_default(),
+                    ),
                 });
             }
         }
@@ -811,15 +831,24 @@ pub(crate) async fn ensure_caddy_running(
     // so the POSTed JSON is in the format the running daemon emits. A
     // rejection here is non-fatal — the next reconciler tick will push the
     // current config — but we still warn so it is visible in logs.
-    if let Ok(Some(cached)) = read_cached_proxy_config(data_dir)
-        && let Ok(proxy) = CaddyProxy::new(&addrs.admin_socket)
-    {
-        let caddy_json = build_caddy_config(&cached);
-        if let Err(e) = proxy.apply_raw_json(&caddy_json).await {
-            tracing::warn!(
-                error = %e,
-                "fresh Caddy rejected replayed config; reconciler will push current state"
-            );
+    let mut replayed = config_to_replay(data_dir);
+    if let Some(cached) = &replayed {
+        match CaddyProxy::new(&addrs.admin_socket) {
+            Ok(proxy) => {
+                let caddy_json = build_caddy_config(cached);
+                if let Err(e) = proxy.apply_raw_json(&caddy_json).await {
+                    tracing::warn!(
+                        error = %e,
+                        "fresh Caddy rejected replayed config; reconciler will push current state"
+                    );
+                    // It took none of it, so it serves nothing.
+                    replayed = None;
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot reach the fresh Caddy to replay its config");
+                replayed = None;
+            }
         }
     }
 
@@ -829,6 +858,8 @@ pub(crate) async fn ensure_caddy_running(
     Ok(EnsuredCaddy {
         addrs,
         image: ProxyImageOutcome::Replaced,
+        // spec: INFRA#service-translation
+        serving: ProxyServing::Given(replayed.map(|c| c.service_listeners).unwrap_or_default()),
     })
 }
 
@@ -934,14 +965,14 @@ mod addr_tests {
 
 #[cfg(test)]
 mod db_tests {
-    // spec: PRX#http-service-serving
+    // spec: PRX#proxy-upgrades
     // spec: INFRA#service-translation
-    // The listeners the proxy was last given are what a restarted daemon
-    // knows it serves. A document it cannot read is not "none of them": read
-    // as none, the rules in force would be left sending traffic to listeners
-    // the ledger has given away.
+    // The configuration last given to the proxy is what a restarted runtime
+    // knows it serves. The record has one reading: a document it cannot read
+    // is not "no configuration", which would say both that the proxy serves
+    // nothing and that what it serves cannot be established.
     #[test]
-    fn the_listeners_last_given_to_the_proxy_are_read_back_or_refused() {
+    fn the_configuration_last_given_to_the_proxy_reads_back_whole_or_refuses() {
         let dir = tempfile::tempdir().unwrap();
         let data_dir = dir.path();
         let write = |json: &str| {
@@ -956,20 +987,28 @@ mod db_tests {
         };
         crate::runtime::db::Db::open(&data_dir.join("seedling.db")).unwrap();
 
-        let listeners = super::read_cached_service_listeners(data_dir)
-            .expect("nothing cached is nothing applied");
-        assert!(listeners.is_empty());
+        assert!(
+            super::read_cached_proxy_config(data_dir)
+                .expect("nothing recorded is nothing applied")
+                .is_none()
+        );
 
-        // A document from a daemon before listeners existed.
+        // A document from a runtime before listeners existed.
         write(r#"{"listeners":[],"virtual_hosts":[],"l4_routes":[]}"#);
         assert!(
-            super::read_cached_service_listeners(data_dir)
-                .expect("a document without the field is a daemon that served no listener")
-                .is_empty()
+            super::read_cached_proxy_config(data_dir)
+                .expect("it reads back")
+                .expect("a configuration")
+                .service_listeners
+                .is_empty(),
+            "a document without the field is a runtime that served no listener"
         );
 
         write(
             &serde_json::json!({
+                "listeners": [],
+                "virtual_hosts": [],
+                "l4_routes": [],
                 "service_listeners": [{
                     "service": { "app": "shop", "service": { "Named": "web" } },
                     "port": 61000,
@@ -979,17 +1018,20 @@ mod db_tests {
             })
             .to_string(),
         );
-        let listeners = super::read_cached_service_listeners(data_dir).expect("it reads back");
+        let listeners = super::read_cached_proxy_config(data_dir)
+            .expect("it reads back")
+            .expect("a configuration")
+            .service_listeners;
         assert_eq!(listeners.len(), 1);
         assert_eq!(listeners[0].port, 61000);
 
         write("{not json");
-        assert!(super::read_cached_service_listeners(data_dir).is_err());
+        assert!(super::read_cached_proxy_config(data_dir).is_err());
 
         write(r#"{"service_listeners":"all of them"}"#);
         assert!(
-            super::read_cached_service_listeners(data_dir).is_err(),
-            "a malformed field is not an empty one"
+            super::read_cached_proxy_config(data_dir).is_err(),
+            "a malformed document is not an absent one"
         );
     }
 

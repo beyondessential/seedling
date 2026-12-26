@@ -2052,7 +2052,7 @@ impl Reconciler {
                 None
             }
         };
-        let caddy_addrs = match caddy_result {
+        let ensured_caddy = match caddy_result {
             None => None,
             Some(Ok(Ok(ensured))) => match caddy::build_client(&ensured.addrs.admin_socket) {
                 Ok(client) => {
@@ -2067,7 +2067,7 @@ impl Reconciler {
                         CaddyFaultAction::Hold => {}
                     }
                     *self.caddy_admin_client.write().await = client;
-                    Some(ensured.addrs)
+                    Some((ensured.addrs, ensured.serving))
                 }
                 Err(e) => {
                     error!(error = %e, "failed to build caddy admin client");
@@ -2100,6 +2100,11 @@ impl Reconciler {
                 );
                 None
             }
+        };
+
+        let (caddy_addrs, proxy_serving) = match ensured_caddy {
+            Some((addrs, serving)) => (Some(addrs), Some(serving)),
+            None => (None, None),
         };
 
         // spec: INFRA#service-translation
@@ -2183,11 +2188,11 @@ impl Reconciler {
         // spec: CHAIN#proxy-strategies
         let renewal_ratios = self.resolve_renewal_ratios();
 
-        // `None` when it could not be read back, which leaves the listeners
-        // the rules in force may name unknown: the proxy keeps the
-        // configuration it has until it can be.
-        if caddy_addrs.is_some() {
-            self.resume_listener_ledger();
+        // `None` when what the proxy serves could not be established, which
+        // leaves the listeners the rules in force may name unknown: the proxy
+        // keeps the configuration it has until it can be.
+        if let Some(serving) = &proxy_serving {
+            self.resume_listener_ledger(serving).await;
         }
         // The build still runs with the listeners unknown, over a ledger that
         // has taken nothing: it makes `ledger_coverage` Partial, so nothing
@@ -2484,31 +2489,74 @@ impl Reconciler {
         true
     }
 
-    /// Read back the listeners the proxy was last given, where this run has not
-    /// yet, holding `proxy_failed` while they cannot be read.
+    /// Resume the ledger over what the proxy serves, where this run has not
+    /// applied a configuration to it yet.
+    ///
+    /// A proxy this run started or replaced serves what it was given. One that
+    /// was already running serves what the run before it last gave it, which
+    /// only the record holds: where that cannot be read, the runtime neither
+    /// guesses nor waits for an operator with a database editor, but gives the
+    /// proxy a configuration serving nothing, after which what it serves is
+    /// known.
     // spec: PRX#http-service-serving
     // spec: INFRA#service-translation
-    fn resume_listener_ledger(&mut self) {
+    async fn resume_listener_ledger(&mut self, serving: &caddy::ProxyServing) {
         if self.listener_ledger.is_some() {
             return;
         }
-        match caddy::read_cached_service_listeners(&self.data_dir) {
-            Ok(applied) => self.listener_ledger = Some(listeners::Ledger::resumed(applied)),
-            Err(e) => {
-                error!(
-                    error = %e,
-                    "could not read the configuration last given to the proxy; holding it as it is"
-                );
-                // spec: FLT#host-faults
-                self.file_system_fault(
-                    "proxy_failed",
-                    &format!(
-                        "could not read the configuration last given to the proxy, so the proxy \
-                         and the packet-filtering rules are held as last applied. Error: {e}"
-                    ),
-                );
+        let applied = match serving {
+            caddy::ProxyServing::Given(listeners) => listeners.clone(),
+            caddy::ProxyServing::FromBefore => {
+                match caddy::read_cached_proxy_config(&self.data_dir) {
+                    Ok(recorded) => recorded
+                        .map(|config| config.service_listeners)
+                        .unwrap_or_default(),
+                    Err(e) => {
+                        error!(
+                            error = %e,
+                            "could not read the configuration last given to the proxy; \
+                             giving it one serving nothing so that what it serves is known"
+                        );
+                        match self.serve_nothing().await {
+                            Some(applied) => applied,
+                            None => return,
+                        }
+                    }
+                }
             }
+        };
+        self.listener_ledger = Some(listeners::Ledger::resumed(applied));
+    }
+
+    /// Give the proxy a configuration serving nothing, so that what it serves
+    /// is established where the record of what it was given cannot be read.
+    ///
+    /// `None` where the proxy will not take it, which holds `proxy_failed` and
+    /// leaves the rules as they are until an iteration gets it to.
+    // spec: INFRA#service-translation
+    // spec: FLT#host-faults
+    async fn serve_nothing(&mut self) -> Option<Vec<crate::system::types::ServiceListener>> {
+        let nothing = crate::system::types::ProxyConfig::default();
+        if let Err(e) = self.driver.proxy.apply_config(&nothing).await {
+            error!(error = ?e, "the proxy would not take a configuration serving nothing");
+            self.file_system_fault(
+                "proxy_failed",
+                &format!(
+                    "the configuration last given to the proxy cannot be read, and the proxy \
+                     will not take one serving nothing, so the packet-filtering rules are held \
+                     as last applied. Error: {e}"
+                ),
+            );
+            return None;
         }
+        if let Err(e) = caddy::write_cached_proxy_config(&self.data_dir, &nothing) {
+            warn!(
+                error = %e,
+                "the proxy serves nothing, but that could not be recorded; a later run will \
+                 have it serve nothing again"
+            );
+        }
+        Some(Vec::new())
     }
 
     /// The site services and external service mappings, or `None` when they
@@ -9983,29 +10031,92 @@ mod tests {
         assert_eq!(planes.rules.lock().len(), 3);
     }
 
-    // spec: PRX#http-service-serving
     // spec: INFRA#service-translation
+    // spec: FLT#host-faults
+    // A proxy this run started or replaced serves what it was given, and the
+    // record is not read at all. One that was already running serves what the
+    // run before it gave it, which only the record holds: where that cannot be
+    // read the hold is not terminal and wants no operator with a database
+    // editor, so the runtime gives the proxy a configuration serving nothing
+    // and goes on from there.
     #[test]
-    fn listeners_that_cannot_be_read_back_stay_unknown_with_a_fault() {
-        let oi = crate::oi::test_support::TestOi::new();
-        let mut reconciler = test_reconciler(&oi);
+    fn a_proxy_whose_record_cannot_be_read_is_given_a_configuration_serving_nothing() {
+        use std::sync::atomic::Ordering::SeqCst;
+
+        use crate::system::{
+            ContainerRuntime, ProcessManager,
+            stub::{StubContainerRuntime, StubProcessManager},
+        };
+
         let dir = tempfile::tempdir().unwrap();
-        // A file where the directory is to be.
+        let volumes = dir.path().join("stub-volumes");
+        std::fs::create_dir_all(&volumes).unwrap();
+        let container = Arc::new(StubContainerRuntime::new(volumes));
+        let process = Arc::new(StubProcessManager::new(Arc::clone(&container)));
+        let backends = crate::system::backends::Backends::working(
+            Arc::clone(&container) as Arc<dyn ContainerRuntime>,
+            Arc::clone(&process) as Arc<dyn ProcessManager>,
+        );
+        let planes = Arc::new(RecordingPlanes::default());
+        let system = Arc::new(System::for_tests(
+            backends,
+            Arc::clone(&planes) as Arc<dyn crate::system::NetworkProxy>,
+            dir.path(),
+        ));
+        let oi = crate::oi::test_support::TestOi::with_driver(system);
+        let mut reconciler = test_reconciler(&oi);
+        // A file where the data directory is to be, so the record of what the
+        // proxy was given cannot be read.
         reconciler.data_dir = dir.path().join("file");
         std::fs::write(&reconciler.data_dir, "").unwrap();
 
-        reconciler.resume_listener_ledger();
-        assert!(reconciler.listener_ledger.is_none());
+        let listener = crate::system::types::ServiceListener {
+            service: crate::system::types::HttpServiceRef {
+                app: AppName::new_unchecked("shop"),
+                service: crate::defs::service::ServiceId::named("web"),
+            },
+            port: 61000,
+            service_port: 80,
+            routes: Vec::new(),
+        };
+        let given = caddy::ProxyServing::Given(vec![listener.clone()]);
+        oi.block_on(reconciler.resume_listener_ledger(&given));
+        assert!(
+            reconciler
+                .listener_ledger
+                .as_ref()
+                .unwrap()
+                .proxy_serves(&BTreeSet::from([(listener.service.clone(), 61000)])),
+            "a proxy given a configuration serves it, with no record read"
+        );
+        assert_eq!(planes.proxy_applies.load(SeqCst), 0);
+
+        let mut reconciler = test_reconciler(&oi);
+        reconciler.data_dir = dir.path().join("file");
+        planes.refuse_proxy.store(true, SeqCst);
+        oi.block_on(reconciler.resume_listener_ledger(&caddy::ProxyServing::FromBefore));
+        assert!(
+            reconciler.listener_ledger.is_none(),
+            "what it serves is still not established"
+        );
+        assert_eq!(planes.proxy_applies.load(SeqCst), 1);
         assert!(
             active_kinds(&oi, "_system")
                 .iter()
                 .any(|(kind, _)| kind == "proxy_failed")
         );
 
-        reconciler.data_dir = dir.path().to_owned();
-        crate::runtime::db::Db::open(&dir.path().join("seedling.db")).unwrap();
-        reconciler.resume_listener_ledger();
-        assert!(reconciler.listener_ledger.is_some());
+        planes.refuse_proxy.store(false, SeqCst);
+        oi.block_on(reconciler.resume_listener_ledger(&caddy::ProxyServing::FromBefore));
+        assert_eq!(planes.proxy_applies.load(SeqCst), 2);
+        assert!(
+            !reconciler
+                .listener_ledger
+                .as_ref()
+                .expect("it serves nothing now, which is known")
+                .proxy_serves(&BTreeSet::from([(listener.service, 61000)])),
+            "and nothing is kept for rules that may name it"
+        );
     }
 
     // spec: PRX#http-service-serving

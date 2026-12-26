@@ -267,7 +267,7 @@ The runtime MUST file and clear the faults below against `_system`, with an empt
 | `packet_filter_failed` | applying the host's packet-filtering rules fails | the rules are next applied | condition |
 | `metadata_endpoint_failed` | the runtime cannot serve the [metadata endpoint](infrastructure.md#metadata-endpoint-addressing) | the runtime next serves it | condition |
 | `runtime_endpoint_unreachable` | three consecutive [checks](infrastructure.md#runtime-endpoint-checks) of a [runtime endpoint](infrastructure.md#runtime-endpoint) fail; the subject is the endpoint | a check of the endpoint succeeds, or the endpoint is no longer in use | condition |
-| `proxy_failed` | applying the proxy configuration fails, or the configuration last given to the proxy cannot be read back | a proxy configuration is next applied | condition |
+| `proxy_failed` | applying the proxy configuration fails, the configuration the proxy took cannot be recorded, or what an already running proxy serves cannot be established and it will not take a configuration serving nothing | a proxy configuration is next applied and recorded | condition |
 | `tailscale_unreachable` | the Tailscale discovery provider has failed 5 consecutive polls | a poll succeeds | condition |
 | `postgres_catalog_fetch_failed` | 5 consecutive fetches of the published [image catalog](postgres/clusters.md#host-catalog) fail | a fetch succeeds | condition |
 | `reconciler_panic` | an iteration of the reconciliation loop panics | an operator clears it | event |
@@ -278,7 +278,7 @@ The runtime MUST file `app_priorities_unreadable` and `scaling_decisions_unreada
 > The runtime holds back the affected apps while either fault is active, as [unreadable priorities](priority.md#unreadable-priorities) and [unreadable scale](autonomous.md#unreadable-scale) specify.
 
 A withheld apply MUST neither file nor clear `routes_failed`, `packet_filter_failed` or `proxy_failed`.
-A `proxy_failed` fault filed because the configuration last given to the proxy could not be read back therefore stands until a configuration is applied.
+A `proxy_failed` fault filed because the configuration the proxy took could not be recorded therefore stands until a configuration is applied and recorded.
 
 When installing the rules that keep pod networks apart and limit who reaches the runtime endpoints, as [pod network sources](infrastructure.md#pod-network-sources), the [forwarding policy](infrastructure.md#forwarding-policy), [pod traffic to the host](infrastructure.md#pod-traffic-to-the-host) and [access to runtime endpoints](infrastructure.md#access-to-runtime-endpoints) set out, fails, the runtime MUST file `packet_filter_failed` with the subject `isolation`, and MUST clear it once those rules are installed.
 Such a fault MUST state that no workloads or shell sessions will start until the rules are installed.

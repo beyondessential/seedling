@@ -425,6 +425,8 @@ On startup, the runtime MUST treat the persisted active instance as authoritativ
 
 The runtime MUST persist the last configuration it successfully applied to the proxy.
 The persisted configuration MUST be in the runtime's own form, rendered into the proxy's configuration format each time it is applied.
+A persisted configuration that cannot be read MUST NOT be taken for an absent one.
+The runtime MUST apply no configuration to a proxy it starts or replaces where the persisted configuration cannot be read, and MUST then take that proxy to [serve nothing](infrastructure.md#service-translation).
 A configuration persisted by an earlier version of the runtime MUST remain applicable, reproducing the serving behaviour that version configured.
 The runtime SHOULD also apply the persisted configuration to a proxy it starts afresh.
 

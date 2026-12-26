@@ -223,6 +223,19 @@ An iteration in which the proxy does not come to serve every HTTP service the ru
 The runtime MUST leave out of the rules an HTTP service that it [cannot have the proxy serve](proxy.md#http-service-serving), and that service MUST NOT cause the rules to be withheld.
 The runtime MUST keep the proxy serving an HTTP service at every port the rules it last applied may translate its traffic to, whatever else would have it stop serving the service there.
 
+The rules an earlier run of the runtime applied may translate traffic to any listener of the configuration that run last gave the proxy.
+The runtime MUST take a proxy it has started or replaced to serve the configuration it gave that proxy.
+It MUST take a proxy that was already running to serve the configuration [last recorded](proxy.md#proxy-upgrades) for it.
+Where the proxy was already running and that configuration cannot be read, the runtime MUST NOT conclude what the proxy serves: it MUST give the proxy a configuration serving nothing, and MUST then take the proxy to serve nothing.
+While it has not established what the proxy serves, the runtime MUST withhold the rules translating traffic to the proxy and MUST file a [`proxy_failed`](faults.md#host-faults) fault.
+
+The runtime MUST record each configuration the proxy takes before it applies rules translating traffic to that configuration's listeners.
+It MUST withhold those rules while it cannot record it.
+
+> [!NOTE]
+> The record is all a restarted runtime has to tell which listeners the rules in force may name.
+> A listener the rules name that the record misses is neither kept nor held back, so an ingress claiming its port would be served there while the rules still send the service's traffic to it.
+
 ## Ingress redirection
 
 The runtime MUST redirect traffic arriving from the network at an ingress port on any of the host's own addresses to the proxy, at the same port.

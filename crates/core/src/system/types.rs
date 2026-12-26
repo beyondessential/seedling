@@ -630,9 +630,16 @@ pub enum ForwardProto {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProxyConfig {
     /// Ports Caddy should bind inside its container.
+    // Every field defaults: the document is persisted, and one a version
+    // before this wrote has to go on reading back whole rather than failing
+    // over a field that version did not have.
+    // spec: PRX#proxy-upgrades
+    #[serde(default)]
     pub listeners: Vec<ProxyListener>,
+    #[serde(default)]
     pub virtual_hosts: Vec<VirtualHost>,
     /// Layer-4 (TCP/UDP) routes for non-HTTP ingresses proxied via Caddy L4.
+    #[serde(default)]
     pub l4_routes: Vec<L4Route>,
     /// Ingresses on which the proxy terminates DTLS.
     // spec: PRX#dtls-terminating-ingresses
@@ -648,6 +655,7 @@ pub struct ProxyConfig {
     /// `tls.certificates.automate` plus matching policy subjects so that Caddy
     /// acquires the certs eagerly, not lazily on first request.
     // spec: RT#certificate-warming
+    #[serde(default)]
     pub warm_cert_hostnames: std::collections::BTreeSet<String>,
     /// URL of the daemon's `get_certificate` endpoint. When set,
     /// emitted into the Caddy config as a `tls.certificates.get_certificate`
@@ -656,6 +664,7 @@ pub struct ProxyConfig {
     /// returns 404 for hostnames without a stored cert, causing Caddy
     /// to fall back to its default ACME-HTTP-01 automation.
     // spec: TLS#serving
+    #[serde(default)]
     pub cert_endpoint_url: Option<String>,
     /// For a hostname the proxy already holds a certificate for, the fraction of
     /// that certificate's lifetime that is left when the proxy may renew it.
