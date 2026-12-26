@@ -205,7 +205,13 @@ Run with the released proxy image's own binary, in a separate network namespace,
 - WebSockets cut by a reload without a stream close delay, and kept with one.
 - A quote in `Host` or `:authority` is refused with 400, so a client cannot add parameters to `Forwarded` on a listener that takes any host.
 
-Not tested: anything with Podman's real pod bridges, in particular the source address counterpart to `proxy_sources` and the /128 route via the proxy. These are the first things to try when building.
+Run with rootless Podman's bridges, named as the runtime names them, in its own network namespace, with netavark's own rules in force:
+
+- Without a rule of ours, the proxy sees its gateway as the peer of a mounting pod's connection. With `sdp-*` to `sdl-proxy` translated to its own source ahead of netavark's masquerade, it sees the pod.
+- A pod that mounts nothing cannot connect to the listener's port at the proxy's IPv6 or IPv4 address.
+- The host reaches a listener through a /128 route via the proxy with no pod running, where the blackhole route alone refuses the connection.
+- A listener on `tcp6` refuses connections to the proxy's IPv4 address.
+- The proxy's per-host metrics count every `Host` no route names under `_other`, so a client cannot make a series for each.
 
 ## Build steps
 
@@ -214,10 +220,11 @@ Only the tests for what changed are run locally. CI covers the rest.
 
 ### 1. Before building
 
-- [ ] Merge `origin/main`, and #387 (card B11) once it lands. Adopt its test setup for rules on a real network namespace, and recheck the INFRA text both cards touch, including the metadata endpoint's move to port 7895
-- [ ] Try the two untested parts with Podman's real bridges: `sdp-*` to `sdl-proxy` source translation, so the proxy sees the mounting pod's address, and the service's /128 route via the proxy with no pod running. Record the result under [What was tested](#what-was-tested)
-- [ ] In the same setup, check that a pod mounting nothing cannot connect to a listener port on the proxy's IPv6 or IPv4 address
-- [ ] Check what the proxy's per-host metrics record for a listener with no host matcher. A client choosing its `Host` must not be able to create a series for each
+- [x] Merge `origin/main`
+- [ ] Merge #387 (card B11) once it lands. Adopt its test setup for rules on a real network namespace, and recheck the INFRA text both cards touch, including the metadata endpoint's move to port 7895
+- [x] Try the two untested parts with Podman's real bridges: `sdp-*` to `sdl-proxy` source translation, so the proxy sees the mounting pod's address, and the service's /128 route via the proxy with no pod running. Record the result under [What was tested](#what-was-tested)
+- [x] In the same setup, check that a pod mounting nothing cannot connect to a listener port on the proxy's IPv6 or IPv4 address
+- [x] Check what the proxy's per-host metrics record for a listener with no host matcher. A client choosing its `Host` must not be able to create a series for each
 
 ### 2. Installed apps whose definition stops evaluating
 
