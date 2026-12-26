@@ -34,14 +34,6 @@ impl NodeType {
         }
     }
 
-    pub fn is_host(self) -> bool {
-        matches!(self, Self::HostSigner | Self::HostMember)
-    }
-
-    pub fn is_signer(self) -> bool {
-        matches!(self, Self::HostSigner | Self::DeviceSigner)
-    }
-
     fn host_signer() -> Self {
         Self::HostSigner
     }
@@ -353,17 +345,6 @@ pub enum RemovalState {
     Dismissed,
     Removed,
     Own,
-}
-
-impl RemovalState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Dismissed => "dismissed",
-            Self::Removed => "removed",
-            Self::Own => "own",
-        }
-    }
 }
 
 /// An entry of `/mesh/removals/list`.
