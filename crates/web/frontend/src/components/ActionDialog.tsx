@@ -13,6 +13,9 @@ interface Props {
   safety: SafetyTier;
   /** Whether the form holds what the request needs. */
   canSubmit?: boolean;
+  maxWidth?: "sm" | "md";
+  /** The space above the content, which a field there needs for its label. */
+  pt?: number;
   /** A request is in flight. */
   loading: boolean;
   /** The server's answer to the last attempt, left on screen so the operator
@@ -31,16 +34,18 @@ export function ActionDialog({
   submitLabel,
   safety,
   canSubmit = true,
+  maxWidth = "sm",
+  pt = 1,
   loading,
   error,
   onSubmit,
   onClose,
 }: Props) {
   return (
-    <Dialog open onClose={loading ? undefined : onClose} fullWidth maxWidth="sm">
+    <Dialog open onClose={loading ? undefined : onClose} fullWidth maxWidth={maxWidth}>
       <DialogTitle>{title}</DialogTitle>
       <DialogContent>
-        <Box sx={{ display: "flex", flexDirection: "column", gap: 2, pt: 1 }}>
+        <Box sx={{ display: "flex", flexDirection: "column", gap: 2, pt }}>
           {children}
           {error && <OiErrorAlert error={error} />}
         </Box>

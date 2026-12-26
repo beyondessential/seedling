@@ -1,16 +1,4 @@
-import {
-  Alert,
-  Box,
-  Button,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
-  LinearProgress,
-  TableCell,
-  TableRow,
-  Typography,
-} from "@mui/material";
+import { Alert, Box, Button, LinearProgress, TableCell, TableRow, Typography } from "@mui/material";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useOiAction } from "../../hooks/useOiAction";
 import type {
@@ -20,8 +8,7 @@ import type {
   MeshRemovalReason,
   MeshReview,
 } from "../../lib/types";
-import { SolidActionButton } from "../ActionButton";
-import { OiErrorAlert } from "../OiErrorAlert";
+import { ActionDialog } from "../ActionDialog";
 import { isDevice, isSigner, nameOf, NodeInText, NodeName, TableSection } from "./nodes";
 import { RadioCard } from "./RadioCard";
 
@@ -208,126 +195,113 @@ export function RemoveDialog({
   };
   const undo = (nodes: string[]) => choices && choose({ ...choices, undo: nodes });
 
-  const error = removing.error ?? reviewing.error;
   return (
-    <Dialog open onClose={loading ? undefined : onClose} fullWidth maxWidth="md">
-      <DialogTitle>Remove {nameOf(node)}?</DialogTitle>
-      <DialogContent>
-        <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
-          <Typography variant="body2">
-            <Consequence node={node} by={by} />
-          </Typography>
-          {isSigner(node.node_type) && (
-            <Box
-              role="radiogroup"
-              aria-label="Why it is being removed"
-              sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, gap: 1 }}
-            >
-              {REASONS.map(({ reason, label, detail }) => (
-                <RadioCard
-                  key={reason}
-                  name="reason"
-                  label={label}
-                  detail={detail}
-                  checked={choices?.reason === reason}
-                  disabled={loading}
-                  onChoose={() => choose({ reason, keep: [], undo: [] })}
-                />
-              ))}
-            </Box>
-          )}
-          {choices && review && review.admitted.length > 0 && (
-            <Results
-              title="Nodes it let in"
-              all={
-                <ChoiceButton
-                  safe
-                  disabled={loading || review.admitted.every((n) => n.kept)}
-                  onClick={() => keep(review.admitted.map((n) => n.node_id))}
-                >
-                  Keep all
-                </ChoiceButton>
-              }
-              rows={review.admitted.map((n) => ({
-                node: n,
-                by:
-                  n.admitted_by.node_id === node.node_id
-                    ? null
-                    : `let in by ${nameOf(n.admitted_by)}`,
-                result: n.kept ? "stays" : "removed",
-                action: (
-                  <ChoiceButton
-                    safe={!n.kept}
-                    disabled={loading}
-                    label={`${n.kept ? "Remove" : "Keep"} ${nameOf(n)}`}
-                    onClick={() => keep(toggled(choices.keep, n.node_id, n.kept))}
-                  >
-                    {n.kept ? "Remove" : "Keep"}
-                  </ChoiceButton>
-                ),
-              }))}
-            />
-          )}
-          {choices && review && review.removed.length > 0 && (
-            <Results
-              title="Devices it removed"
-              all={
-                <ChoiceButton
-                  safe
-                  disabled={loading || review.removed.every((n) => n.undone)}
-                  onClick={() => undo(review.removed.map((n) => n.node_id))}
-                >
-                  Undo all
-                </ChoiceButton>
-              }
-              rows={review.removed.map((n) => {
-                const stillRemoved = n.undone && !n.trusted_after;
-                const by =
-                  n.removed_by.node_id === node.node_id
-                    ? null
-                    : `removed by ${nameOf(n.removed_by)}`;
-                return {
-                  node: n,
-                  by: stillRemoved ? "another node removed it too" : by,
-                  result: n.undone && n.trusted_after ? "comes back" : "stays removed",
-                  action: (
-                    <ChoiceButton
-                      safe={!n.undone}
-                      disabled={loading}
-                      label={
-                        n.undone ? `Leave ${nameOf(n)} removed` : `Undo the removal of ${nameOf(n)}`
-                      }
-                      onClick={() => undo(toggled(choices.undo, n.node_id, n.undone))}
-                    >
-                      {n.undone ? "Leave removed" : "Undo"}
-                    </ChoiceButton>
-                  ),
-                };
-              })}
-            />
-          )}
-          {/* Holds its place, so that what is being read does not move. */}
-          <LinearProgress sx={{ visibility: loading ? "visible" : "hidden" }} />
-          {outdated && (
-            <Alert severity="warning">
-              Nothing was removed, since the mesh has changed. Check the result again.
-            </Alert>
-          )}
-          {error && <OiErrorAlert error={error} />}
-        </Box>
-      </DialogContent>
-      <DialogActions>
-        <Button onClick={onClose} disabled={loading}>
-          Cancel
-        </Button>
-        <SolidActionButton
-          safety="dangerous"
-          disabled={loading || !asked}
-          onClick={() => void submit()}
+    <ActionDialog
+      title={`Remove ${nameOf(node)}?`}
+      submitLabel="Remove"
+      safety="dangerous"
+      maxWidth="md"
+      pt={0}
+      canSubmit={asked !== null}
+      loading={loading}
+      error={removing.error ?? reviewing.error}
+      onSubmit={() => void submit()}
+      onClose={onClose}
+    >
+      <Typography variant="body2">
+        <Consequence node={node} by={by} />
+      </Typography>
+      {isSigner(node.node_type) && (
+        <Box
+          role="radiogroup"
+          aria-label="Why it is being removed"
+          sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, gap: 1 }}
         >
-          Remove
-        </SolidActionButton>
-      </DialogActions>
-    </Dialog>
+          {REASONS.map(({ reason, label, detail }) => (
+            <RadioCard
+              key={reason}
+              name="reason"
+              label={label}
+              detail={detail}
+              checked={choices?.reason === reason}
+              disabled={loading}
+              onChoose={() => choose({ reason, keep: [], undo: [] })}
+            />
+          ))}
+        </Box>
+      )}
+      {choices && review && review.admitted.length > 0 && (
+        <Results
+          title="Nodes it let in"
+          all={
+            <ChoiceButton
+              safe
+              disabled={loading || review.admitted.every((n) => n.kept)}
+              onClick={() => keep(review.admitted.map((n) => n.node_id))}
+            >
+              Keep all
+            </ChoiceButton>
+          }
+          rows={review.admitted.map((n) => ({
+            node: n,
+            by: n.admitted_by.node_id === node.node_id ? null : `let in by ${nameOf(n.admitted_by)}`,
+            result: n.kept ? "stays" : "removed",
+            action: (
+              <ChoiceButton
+                safe={!n.kept}
+                disabled={loading}
+                label={`${n.kept ? "Remove" : "Keep"} ${nameOf(n)}`}
+                onClick={() => keep(toggled(choices.keep, n.node_id, n.kept))}
+              >
+                {n.kept ? "Remove" : "Keep"}
+              </ChoiceButton>
+            ),
+          }))}
+        />
+      )}
+      {choices && review && review.removed.length > 0 && (
+        <Results
+          title="Devices it removed"
+          all={
+            <ChoiceButton
+              safe
+              disabled={loading || review.removed.every((n) => n.undone)}
+              onClick={() => undo(review.removed.map((n) => n.node_id))}
+            >
+              Undo all
+            </ChoiceButton>
+          }
+          rows={review.removed.map((n) => {
+            const stillRemoved = n.undone && !n.trusted_after;
+            const by =
+              n.removed_by.node_id === node.node_id ? null : `removed by ${nameOf(n.removed_by)}`;
+            return {
+              node: n,
+              by: stillRemoved ? "another node removed it too" : by,
+              result: n.undone && n.trusted_after ? "comes back" : "stays removed",
+              action: (
+                <ChoiceButton
+                  safe={!n.undone}
+                  disabled={loading}
+                  label={
+                    n.undone ? `Leave ${nameOf(n)} removed` : `Undo the removal of ${nameOf(n)}`
+                  }
+                  onClick={() => undo(toggled(choices.undo, n.node_id, n.undone))}
+                >
+                  {n.undone ? "Leave removed" : "Undo"}
+                </ChoiceButton>
+              ),
+            };
+          })}
+        />
+      )}
+      {/* Holds its place, so that what is being read does not move. */}
+      <LinearProgress sx={{ visibility: loading ? "visible" : "hidden" }} />
+      {outdated && (
+        <Alert severity="warning">
+          Nothing was removed, since the mesh has changed. Check the result again.
+        </Alert>
+      )}
+    </ActionDialog>
   );
 }
