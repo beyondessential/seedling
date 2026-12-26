@@ -148,7 +148,8 @@ pub fn file_fault(
     .map(|(id, _)| id)
 }
 
-/// File `key` unless an active fault already holds it.
+/// File `key`, or where an active fault already holds it, bring that fault's
+/// description to `description`.
 ///
 /// Returns the fault's id and whether it was newly filed. This is the dedup
 /// that four sites hand-rolled as an `already_filed` scan of
@@ -652,14 +653,7 @@ pub fn hold_log_staging_failed(db: &crate::runtime::db::Db, why: &str) {
     tracing::error!("cannot stage the journal logs: {why}");
     let key = FaultKey::app_wide(&crate::runtime::canopy::seedling_app(), LOG_STAGING_FAILED);
     let description = format!("the journal logs cannot be staged for backup: {why}");
-    let held = file_once(db, &key, &FaultMeta::default(), &description).and_then(|filed| {
-        if filed {
-            Ok(true)
-        } else {
-            update_description(db, &key, &description)
-        }
-    });
-    if let Err(e) = held {
+    if let Err(e) = file_once(db, &key, &FaultMeta::default(), &description) {
         tracing::warn!("could not file {LOG_STAGING_FAILED}: {e}");
     }
 }
