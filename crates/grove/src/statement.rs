@@ -195,6 +195,7 @@ pub struct Removal {
 // spec: MTRU#retired-and-revoked-signers
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Reason {
+    // spec: MWIR#membership-statements
     /// Nobody else can have had its key, so what it did goes on counting.
     Retired = 1,
     Revoked = 2,
