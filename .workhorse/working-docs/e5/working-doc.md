@@ -44,7 +44,7 @@ What each side has today, as read from Seedling main, Canopy main and bestool ma
 ### Backups
 
 - Seedling performs backups of its apps' data itself, with kopia, against the target and credentials Canopy hands out.
-- An app declares its backups in BSL: each names a Canopy backup type, the volumes it covers, and optionally closures that quiesce and resume the app around the snapshot.
+- An app declares its backups in BSL: each names a Canopy backup type and the volumes it covers. A run freezes those volumes as read-only snapshots and uploads from them, with the app running throughout. Making an app consistent for the snapshot, with closures that quiesce and resume it, is a card of its own and waits for a workload that needs it.
 - Seedling registers those types to Canopy as its own capabilities. Seedling's host report is Canopy's `alertd` source, which `backup_now` and backup credentials already go to, so this needs no change in Canopy.
 - A `backup_now` that arrives while the app is in a lifecycle operation waits for the operation to finish, then runs. If it is still waiting at a deadline, Seedling reports the run to Canopy as failed.
 - Restores are operator-run on the host (ctl, OI, web) for a backup type and snapshot, within the restore window an operator opens in Canopy. Seedling stops the app, swaps the data in, and keeps the previous data aside.
@@ -111,7 +111,7 @@ Seedling keeps its own metrics in place of Munin, graphs them in the console, an
 - **WAL archiving.** The barman layout, compression and the never-overwrite check come from `bestool-kopia`'s `barman` feature (bestool card S4). How a managed cluster's archive and restore commands reach Seedling is card R9's to settle.
 - **Metrics store.** A database file of its own beside Seedling's, so sampling writes never contend with the runtime's and the main database stays small. Container figures come from each pod's resource-control group; volume use from btrfs quota groups where the store has quotas on, otherwise from a periodic walk at a slower interval. Ingress figures come from Seedling's own proxy. The console's charts render from the query method, so the CLI and console read the same figures.
 - **Enrolment card first.** Seedling's own identity and connection, with reporting and certificates moved onto it. After that the strands (backups, DNS names, identity tokens) are independent and can run in parallel.
-- **State backups first within the backup strand.** Seedling's own configuration and audit log backups build the shared path: registering types, taking `backup_now`, fetching the target and credentials, running kopia and reporting the outcome. App backups then add BSL declarations, volume bindings, quiescing and lifecycle waits on top of a path already proven against Canopy.
+- **State backups first within the backup strand.** Seedling's own configuration and audit log backups build the shared path: registering types, taking `backup_now`, fetching the target and credentials, running kopia and reporting the outcome. App backups then add BSL declarations, volume bindings and lifecycle waits on top of a path already proven against Canopy.
 
 ## Trade-offs
 
@@ -122,7 +122,7 @@ Seedling keeps its own metrics in place of Munin, graphs them in the console, an
 - **BSL-declared backups.** An app knows which volumes belong together and what has to happen for them to be consistent. Implicit per-app or per-volume backups would either over-collect or leave consistency to chance.
 - **Operator-set addresses.** Seedling cannot reliably learn a public address behind NAT. Per-site-ingress addresses would add configuration that no deployment has asked for yet.
 - **Per-pod declaration with an optional audience list.** Canopy grants relying parties to an application as a whole, so without a declaration every pod of an app, a sidecar or one-off job included, could mint tokens for every granted audience. Declaring tokens per pod, and optionally narrowing a pod's audiences, lets the app's author keep that to the pods that need it, beneath Canopy's grants rather than instead of them. Leaving the list optional keeps the common case to one call with nothing to keep in step with Canopy.
-- **State backups before app backups.** They need no app, no BSL and no volume handling, so a bare enrolled host exercises the whole Canopy contract, and a fault in it shows as one rather than tangled with quiescing or bindings. The cost is that the kopia path is first shaped by files Seedling owns rather than app volumes, so the app card may reshape how a run is handed its source.
+- **State backups before app backups.** They need no app, no BSL and no volume handling, so a bare enrolled host exercises the whole Canopy contract, and a fault in it shows as one rather than tangled with volume bindings. The cost is that the kopia path is first shaped by files Seedling owns rather than app volumes, so the app card may reshape how a run is handed its source.
 - **Backups wait for a lifecycle operation.** An upgrade is the moment a fresh backup matters most, and skipping would push it to the next schedule tick. Running alongside would snapshot data mid-migration.
 - **Operator-run restores.** This matches how bestool restores work today. Restores queued from Canopy would need a new delivery path, and nothing has asked for that yet.
 - **No direct-upload fallback.** bestool's `archive_command` uploads a segment itself when the daemon is down. A cluster's container holds no Canopy credentials, so on Seedling Postgres keeps its WAL until Seedling is back, which its archiver already does.
@@ -147,6 +147,7 @@ Each has an entry in the card's breakdown.
 - Tamanu-specific health (the daemon's sync, FHIR, reporting and Postgres tuning checks) for Tamanu running on Seedling, settled on a Tamanu integration card.
 - bestool's CLI acting on a Seedling host through Seedling's operator interface, or Seedling exposing some of the daemon's API to it.
 - Sending metrics to Canopy, from the store Seedling keeps, once Canopy accepts them.
+- Quiescing an app around its backup snapshots, for a workload whose data is not crash-consistent frozen as it runs. Nothing needs it now that Postgres runs in managed clusters, so the declaration leaves room for it and the card waits for a workload that does.
 - Installing and upgrading apps from Canopy: Canopy names a definition artefact or catalogue entry, Seedling fetches it by OCI reference as it does any definition, and reports each app's definition reference and digest so Canopy can offer the next release. How the request reaches Seedling, where a fresh install's parameters come from, and the catalogue's shape are that card's to settle.
 
 ## Open questions
