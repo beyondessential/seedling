@@ -2,7 +2,6 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt,
     net::SocketAddr,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime},
@@ -140,7 +139,7 @@ pub enum Happening {
 // spec: MTRU#nodes-not-heard-from
 pub type RunningTime = Duration;
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
     /// The node is no longer in its mesh. Everything it held of that mesh is
     /// forgotten, and only its identities and their counters are kept.
@@ -272,7 +271,7 @@ pub struct ReachedAddress {
 
 /// An invite that this node issued and that is still good.
 // spec: MJN#invites
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Invite {
     pub id: InviteId,
     pub token: Token,
@@ -294,7 +293,7 @@ pub struct LearnedAddress {
 }
 
 /// Everything a node has saved.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Saved {
     pub identities: Vec<NodeId>,
     pub counters: BTreeMap<NodeId, u64>,
@@ -316,78 +315,6 @@ pub struct Saved {
     pub learned: Vec<LearnedAddress>,
     /// What the program around the node has yet to be told, or to record.
     pub happened: Vec<(Happening, Asker)>,
-}
-
-/// The signed statements these hold are left out of debug output throughout,
-/// since that of a stealth secret holds the secret itself.
-impl fmt::Debug for Change {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Cleared => f.write_str("Cleared"),
-            Self::Identities(nodes) => f.debug_tuple("Identities").field(nodes).finish(),
-            Self::Counter { identity, counter } => f
-                .debug_struct("Counter")
-                .field("identity", identity)
-                .field("counter", counter)
-                .finish(),
-            Self::Seen(signed) => f.debug_tuple("Seen").field(&signed.statement).finish(),
-            Self::Secret(held) => f.debug_tuple("Secret").field(held).finish(),
-            Self::Retired(id) => f.debug_tuple("Retired").field(id).finish(),
-            Self::LimitedSecrets(kept) => {
-                f.debug_tuple("LimitedSecrets").field(&kept.len()).finish()
-            }
-            Self::Announcement(held) => f
-                .debug_tuple("Announcement")
-                .field(&held.newest.statement)
-                .finish(),
-            Self::Statement(signed) => f.debug_tuple("Statement").field(&signed.statement).finish(),
-            Self::Dropped(id) => f.debug_tuple("Dropped").field(id).finish(),
-            Self::Dismissed(node) => f.debug_tuple("Dismissed").field(node).finish(),
-            Self::Heard { node, heard } => f
-                .debug_struct("Heard")
-                .field("node", node)
-                .field("heard", heard)
-                .finish(),
-            Self::Ran(ran) => f.debug_tuple("Ran").field(ran).finish(),
-            Self::Contact { node, contact } => f
-                .debug_struct("Contact")
-                .field("node", node)
-                .field("contact", contact)
-                .finish(),
-            Self::Invite(invite) => f.debug_tuple("Invite").field(invite).finish(),
-            Self::InviteEnded(id) => f.debug_tuple("InviteEnded").field(id).finish(),
-            Self::Learned(learned) => f.debug_tuple("Learned").field(learned).finish(),
-            Self::Happened { what, asked_by } => f
-                .debug_struct("Happened")
-                .field("what", what)
-                .field("asked_by", asked_by)
-                .finish(),
-        }
-    }
-}
-
-impl fmt::Debug for Invite {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Invite")
-            .field("id", &self.id)
-            .field("node_type", &self.node_type)
-            .field("expires_at", &self.expires_at)
-            .field("held_for", &self.held_for)
-            .finish_non_exhaustive()
-    }
-}
-
-impl fmt::Debug for Saved {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Saved")
-            .field("identities", &self.identities)
-            .field("counters", &self.counters)
-            .field("secrets", &self.secrets)
-            .field("announcements", &self.announcements.keys())
-            .field("statements", &self.statements.keys())
-            .field("invites", &self.invites)
-            .finish_non_exhaustive()
-    }
 }
 
 impl HeldAnnouncement {
