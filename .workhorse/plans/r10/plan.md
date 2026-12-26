@@ -226,11 +226,18 @@ The proxy fits better. It parses HTTP from strangers already, runs in a containe
 - The app's connection to a link marked as HTTP goes to its own host's proxy
 - The proxy sends each request on a new TCP connection to the link, as HTTP/1.1 and with no reuse
 - The mesh process forwards each of those as it does any TCP connection, on a stream of its own, so each request has a stream
-- The exposing host forwards the stream to the service as it does today, and needs neither changes nor a newer version
+- The exposing host forwards the stream to the service as it does today, and needs neither changes nor a newer version, unless the service wants HTTP/2
 
-The proxy at the exposing end is needed only where a service wants something HTTP/1.1 can't give it. A phone app has no proxy, and could divide requests with a small HTTP library, since what crosses the mesh is the same.
+A phone app has no proxy, and could divide requests with a small HTTP library, since what crosses the mesh is the same.
 
-**HTTP/2 to the service (h2c)** doesn't help the mesh. On the mesh hop it would put many requests back on one TCP connection, and between the exposing host and its service the distance is too short to matter. It is for services that speak nothing else, and the proxy already does it for ingresses. gRPC mostly needs HTTP/2 the whole way, so it stays a TCP link.
+**HTTP/2 to the workload (h2c),** which Félix asked for, is between the exposing host's proxy and the workload: `other node <> mesh <> [proxy <h2c> workload]`. The exposed service says that its target speaks HTTP/2, as an `http2` attachment on a site ingress does, and the mesh process then delivers its streams to the exposing host's proxy in place of the workload.
+
+- A workload that speaks only HTTP/2 can be exposed to clients that speak HTTP/1.1, and requests from every node share a few connections to it.
+- The workload sees the proxy's address as its source. The proxy sees the calling node's mesh address, and can pass it on in the forwarding headers it already sets for ingresses.
+- What crosses the mesh doesn't change, so the calling host needn't know.
+- The same works at the calling end, for an app that speaks h2c to its own host's proxy.
+
+Between the two proxies it stays HTTP/1.1, one request to a connection, since HTTP/2 there would put many requests back on one stream. gRPC is the case to test: its calls end in trailers, which HTTP/1.1 can carry, but calls that stream both ways at once probably can't cross it, and would stay on a TCP link.
 
 **What has to be worked out:**
 
