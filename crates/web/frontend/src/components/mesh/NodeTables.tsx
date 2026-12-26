@@ -10,14 +10,23 @@ import { isDevice, isSigner, nameOf, NodeName, TableSection, TYPE_NAMES } from "
 
 const secondary = { color: "text.secondary" };
 
-function At({ at }: { at: string }) {
-  return <span title={new Date(at).toLocaleString()}>{formatRelative(at)}</span>;
+function At({ at, as = formatRelative }: { at: string; as?: (at: string) => string }) {
+  return <span title={new Date(at).toLocaleString()}>{as(at)}</span>;
 }
 
-/** How a node is reached. One with no connection because there is no use for
- *  one is not out of reach. */
+/** The type of a node, as far as its table's title leaves it to be told. */
+// spec: UI#mesh
+function typeIn(node: MeshNode): string {
+  if (node.node_type === null) return "unknown";
+  if (node.dormant) return TYPE_NAMES[node.node_type].toLowerCase();
+  return isSigner(node.node_type) ? "signer" : "member";
+}
+
+/** How a node is reached, or when it was last heard from where it is dormant.
+ *  One with no connection because there is no use for one is not out of reach. */
 // spec: UI#mesh
 function RouteCell({ node }: { node: MeshNode }) {
+  if (node.dormant) return node.last_heard_at ? <At at={node.last_heard_at} /> : <>never</>;
   if (node.route === "direct") return <>direct</>;
   return (
     <>
@@ -71,29 +80,27 @@ export function NodeTables({
   onRemove: (node: MeshNodeSummary) => void;
 }) {
   const active = nodes.filter((n) => !n.dormant);
-  const dormant = nodes.filter((n) => n.dormant);
   const kinds = [
-    { title: "Host nodes", of: active.filter((n) => !isDevice(n)) },
-    { title: "Device nodes", of: active.filter(isDevice) },
+    { title: "Host nodes", reached: "Route", of: active.filter((n) => !isDevice(n)) },
+    { title: "Device nodes", reached: "Route", of: active.filter(isDevice) },
+    {
+      title: "Not heard from in 30 days",
+      reached: "Last heard from",
+      of: nodes.filter((n) => n.dormant),
+    },
   ];
   return (
     <Stack spacing={4} divider={<Divider />}>
       {kinds
         .filter(({ of }) => of.length > 0)
-        .map(({ title, of }) => (
-          <TableSection key={title} title={title} columns={["Node", "Type", "Route", "Let in by"]}>
+        .map(({ title, reached, of }) => (
+          <TableSection key={title} title={title} columns={["Node", "Type", reached, "Let in by"]}>
             {of.map((node) => (
               <TableRow key={node.node_id}>
                 <TableCell>
                   <NodeName node={node} />
                 </TableCell>
-                <TableCell>
-                  {node.node_type === null
-                    ? "unknown"
-                    : isSigner(node.node_type)
-                      ? "signer"
-                      : "member"}
-                </TableCell>
+                <TableCell>{typeIn(node)}</TableCell>
                 <TableCell>
                   <RouteCell node={node} />
                 </TableCell>
@@ -105,28 +112,6 @@ export function NodeTables({
             ))}
           </TableSection>
         ))}
-      {dormant.length > 0 && (
-        <TableSection
-          title="Not heard from in 30 days"
-          columns={["Node", "Type", "Last heard from", "Let in by"]}
-        >
-          {dormant.map((node) => (
-            <TableRow key={node.node_id}>
-              <TableCell>
-                <NodeName node={node} />
-              </TableCell>
-              <TableCell>
-                {node.node_type ? TYPE_NAMES[node.node_type].toLowerCase() : "unknown"}
-              </TableCell>
-              <TableCell>{node.last_heard_at ? <At at={node.last_heard_at} /> : "never"}</TableCell>
-              <TableCell>
-                <LetInBy node={node} />
-              </TableCell>
-              <RemoveCell node={node} onRemove={onRemove} />
-            </TableRow>
-          ))}
-        </TableSection>
-      )}
     </Stack>
   );
 }
@@ -148,9 +133,7 @@ export function InvitesTable({
             <TableCell>Ticket</TableCell>
             <TableCell>{TYPE_NAMES[invite.node_type]}</TableCell>
             <TableCell>
-              <span title={new Date(invite.expires_at).toLocaleString()}>
-                {formatUntil(invite.expires_at)}
-              </span>
+              <At at={invite.expires_at} as={formatUntil} />
             </TableCell>
             <TableCell align="right">
               <IconActionButton
