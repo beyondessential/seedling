@@ -120,13 +120,11 @@ pub fn begin(state: &dyn State, node: NodeId) -> Result<(), StateError> {
 // spec: MPRC#unreadable-state
 pub fn begin_again(state: &dyn State, node: NodeId, asked_by: &Asker) -> Result<(), StateError> {
     let mut changes = mesh_of_one(node);
-    changes.push(Change::Happened {
-        what: Happening::Left {
-            node,
-            previous: None,
-        },
-        asked_by: asked_by.clone(),
-    });
+    let previous = None;
+    changes.push(Change::happened(
+        Happening::Left { node, previous },
+        asked_by,
+    ));
     state.save(&changes)
 }
 

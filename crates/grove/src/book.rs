@@ -250,10 +250,7 @@ impl Book {
         let cancel = |invite: &Invite| {
             [
                 Change::InviteEnded(invite.id),
-                Change::Happened {
-                    what: Happening::InviteCancelled { invite: invite.id },
-                    asked_by: asked_by.clone(),
-                },
+                Change::happened(Happening::InviteCancelled { invite: invite.id }, asked_by),
             ]
         };
         self.invites().flat_map(cancel).collect()
@@ -461,10 +458,7 @@ impl Book {
             return Ok(false);
         }
         let mut changes = vec![Change::Secret(held)];
-        changes.extend(asked_by.map(|asker| Change::Happened {
-            what: Happening::SecretRotated,
-            asked_by: asker.clone(),
-        }));
+        changes.extend(asked_by.map(|asker| Change::happened(Happening::SecretRotated, asker)));
         self.commit(&changes, from)?;
         Ok(true)
     }
@@ -545,9 +539,8 @@ impl Book {
         let over = (done.len() + 1).saturating_sub(MAX_ENDINGS);
         let mut changes = vec![Change::Statement(signed)];
         changes.extend(done[..over].iter().map(|(_, id)| Change::Dropped(*id)));
-        changes.extend(happened.map(|(count, asker)| Change::Happened {
-            what: Happening::FormerSecretsEnded { count },
-            asked_by: asker.clone(),
+        changes.extend(happened.map(|(count, asker)| {
+            Change::happened(Happening::FormerSecretsEnded { count }, asker)
         }));
         self.commit(&changes, from)?;
         Ok(true)
@@ -788,15 +781,13 @@ impl Book {
         invite: Invite,
         issued: Option<&Asker>,
     ) -> Result<(), StateError> {
-        let mut changes = vec![Change::Invite(invite.clone())];
-        changes.extend(issued.map(|asker| Change::Happened {
-            what: Happening::InviteIssued {
-                invite: invite.id,
-                node_type: invite.node_type,
-                expires_at: invite.expires_at,
-            },
-            asked_by: asker.clone(),
-        }));
+        let what = Happening::InviteIssued {
+            invite: invite.id,
+            node_type: invite.node_type,
+            expires_at: invite.expires_at,
+        };
+        let mut changes = vec![Change::Invite(invite)];
+        changes.extend(issued.map(|asker| Change::happened(what, asker)));
         self.commit(&changes, None)
     }
 
@@ -810,10 +801,10 @@ impl Book {
             return Ok(false);
         }
         let mut changes = vec![Change::InviteEnded(id)];
-        changes.extend(cancelled.map(|asker| Change::Happened {
-            what: Happening::InviteCancelled { invite: id },
-            asked_by: asker.clone(),
-        }));
+        changes.extend(
+            cancelled
+                .map(|asker| Change::happened(Happening::InviteCancelled { invite: id }, asker)),
+        );
         self.commit(&changes, None)?;
         Ok(true)
     }
@@ -1057,20 +1048,14 @@ impl Book {
                 });
             }
         }
-        let tell = |what| Change::Happened {
-            what,
-            asked_by: asked_by.clone(),
-        };
+        let tell = |what| Change::happened(what, asked_by);
         happened.into_iter().map(tell).collect()
     }
 
     pub(crate) fn dismiss(&mut self, node: NodeId, asked_by: &Asker) -> Result<(), StateError> {
         let changes = [
             Change::Dismissed(node),
-            Change::Happened {
-                what: Happening::RemovalDismissed { node },
-                asked_by: asked_by.clone(),
-            },
+            Change::happened(Happening::RemovalDismissed { node }, asked_by),
         ];
         self.commit(&changes, None)
     }

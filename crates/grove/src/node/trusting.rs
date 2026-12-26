@@ -116,13 +116,11 @@ impl Node {
         {
             let book = &mut self.inner.changing.lock().unwrap().book;
             let mut changes = mesh_of_one(begun);
-            changes.push(Change::Happened {
-                what: Happening::Left {
-                    node: begun,
-                    previous: Some(book.primary()),
-                },
-                asked_by: asked_by.clone(),
-            });
+            let left = Happening::Left {
+                node: begun,
+                previous: Some(book.primary()),
+            };
+            changes.push(Change::happened(left, asked_by));
             book.leave(changes, asked_by)?;
         }
         self.inner.transport.close(Closing::Again);
@@ -161,10 +159,7 @@ impl Node {
                 .collect();
             let changes = vec![
                 Change::Identities(kept.iter().map(|identity| identity.node_id()).collect()),
-                Change::Happened {
-                    what: Happening::IdentityGivenUp { node },
-                    asked_by: asked_by.clone(),
-                },
+                Change::happened(Happening::IdentityGivenUp { node }, asked_by),
             ];
             changing.judge(Judging {
                 changes,
@@ -204,10 +199,7 @@ impl Node {
                         .map(|identity| identity.node_id())
                         .collect(),
                 ),
-                Change::Happened {
-                    what: Happening::PrimaryChanged { node },
-                    asked_by: asked_by.clone(),
-                },
+                Change::happened(Happening::PrimaryChanged { node }, asked_by),
             ]);
             let judging = Judging {
                 changes,

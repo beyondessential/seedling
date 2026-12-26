@@ -289,17 +289,14 @@ impl Changing {
 
     /// What holds an identity that is being admitted.
     fn with_identity(&self, node: NodeId, node_type: NodeType, asked_by: &Asker) -> Vec<Change> {
-        let held = self.identities.iter().map(|held| held.node_id());
+        let admitted = Happening::NodeAdmitted {
+            node,
+            node_type,
+            invite: None,
+        };
         vec![
-            Change::Identities(held.chain([node]).collect()),
-            Change::Happened {
-                what: Happening::NodeAdmitted {
-                    node,
-                    node_type,
-                    invite: None,
-                },
-                asked_by: asked_by.clone(),
-            },
+            Change::Identities(self.identities().chain([node]).collect()),
+            Change::happened(admitted, asked_by),
         ]
     }
 
@@ -821,14 +818,12 @@ impl Changing {
             ..invite.clone()
         })];
         if self.book.standing(peer).trusted().is_none() {
-            changes.push(Change::Happened {
-                what: Happening::NodeAdmitted {
-                    node: peer,
-                    node_type,
-                    invite: Some(invite.id),
-                },
-                asked_by: Asker::NOBODY,
-            });
+            let admitted = Happening::NodeAdmitted {
+                node: peer,
+                node_type,
+                invite: Some(invite.id),
+            };
+            changes.push(Change::happened(admitted, &Asker::NOBODY));
         }
         self.admit(Meeting {
             candidate,
@@ -940,13 +935,11 @@ impl Changing {
         let node_type = given.admits_as(redeeming.local).context(mispoke)?;
         let changes = match &redeeming.further {
             Some(further) => self.with_identity(further.node_id(), node_type, redeeming.asked_by),
-            None if outcome == Outcome::Joined => vec![Change::Happened {
-                what: Happening::Joined {
-                    node: candidate.peer(),
-                    node_type,
-                },
-                asked_by: redeeming.asked_by.clone(),
-            }],
+            None if outcome == Outcome::Joined => {
+                let node = candidate.peer();
+                let joined = Happening::Joined { node, node_type };
+                vec![Change::happened(joined, redeeming.asked_by)]
+            }
             None => Vec::new(),
         };
         let before: BTreeSet<_> = self.book.view().all_removed().keys().copied().collect();

@@ -194,6 +194,13 @@ pub enum Change {
     },
 }
 
+impl Change {
+    pub(crate) fn happened(what: Happening, asked_by: &Asker) -> Self {
+        let asked_by = asked_by.clone();
+        Self::Happened { what, asked_by }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeldSecret {
     pub number: u64,
