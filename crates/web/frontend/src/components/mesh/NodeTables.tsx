@@ -1,62 +1,17 @@
 import BlockIcon from "@mui/icons-material/Block";
 import CancelIcon from "@mui/icons-material/Cancel";
-import {
-  Box,
-  Chip,
-  Divider,
-  Paper,
-  Stack,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  Typography,
-} from "@mui/material";
-import type { ReactNode } from "react";
+import { Chip, Divider, Stack, TableCell, TableRow, Typography } from "@mui/material";
 import { useDialogAction } from "../../hooks/useDialogAction";
 import { formatRelative, formatUntil } from "../../lib/relative";
 import type { MeshInvite, MeshNode, MeshNodeSummary } from "../../lib/types";
 import { IconActionButton } from "../ActionButton";
 import { ConfirmDialog } from "../ConfirmDialog";
-import { isDevice, isSigner, nameOf, NodeName, TYPE_NAMES } from "./nodes";
+import { isDevice, isSigner, nameOf, NodeName, TableSection, TYPE_NAMES } from "./nodes";
 
 const secondary = { color: "text.secondary" };
 
 function At({ at }: { at: string }) {
   return <span title={new Date(at).toLocaleString()}>{formatRelative(at)}</span>;
-}
-
-function TableSection({
-  title,
-  columns,
-  children,
-}: {
-  title: string;
-  columns: string[];
-  children: ReactNode;
-}) {
-  return (
-    <Box>
-      <Typography variant="subtitle1" sx={{ fontWeight: 600, mb: 1 }}>
-        {title}
-      </Typography>
-      <TableContainer component={Paper} variant="outlined">
-        <Table size="small" aria-label={title}>
-          <TableHead>
-            <TableRow>
-              {columns.map((column) => (
-                <TableCell key={column}>{column}</TableCell>
-              ))}
-              <TableCell sx={{ width: 60 }} />
-            </TableRow>
-          </TableHead>
-          <TableBody>{children}</TableBody>
-        </Table>
-      </TableContainer>
-    </Box>
-  );
 }
 
 /** How a node is reached. One with no connection because there is no use for

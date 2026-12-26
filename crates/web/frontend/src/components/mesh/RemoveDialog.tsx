@@ -7,12 +7,7 @@ import {
   DialogContent,
   DialogTitle,
   LinearProgress,
-  Paper,
-  Table,
-  TableBody,
   TableCell,
-  TableContainer,
-  TableHead,
   TableRow,
   Typography,
 } from "@mui/material";
@@ -27,7 +22,7 @@ import type {
 } from "../../lib/types";
 import { SolidActionButton } from "../ActionButton";
 import { OiErrorAlert } from "../OiErrorAlert";
-import { isDevice, isSigner, nameOf, NodeInText, NodeName } from "./nodes";
+import { isDevice, isSigner, nameOf, NodeInText, NodeName, TableSection } from "./nodes";
 import { RadioCard } from "./RadioCard";
 
 const REASONS: { reason: MeshRemovalReason; label: string; detail: string }[] = [
@@ -78,43 +73,24 @@ interface ResultRow {
 
 function Results({ title, all, rows }: { title: string; all: ReactNode; rows: ResultRow[] }) {
   return (
-    <Box>
-      <Box sx={{ display: "flex", alignItems: "center", mb: 1, gap: 1 }}>
-        <Typography variant="subtitle1" sx={{ fontWeight: 600, flexGrow: 1 }}>
-          {title}
-        </Typography>
-        {all}
-      </Box>
-      <TableContainer component={Paper} variant="outlined">
-        <Table size="small" aria-label={title}>
-          <TableHead>
-            <TableRow>
-              <TableCell>Node</TableCell>
-              <TableCell>Result</TableCell>
-              <TableCell />
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {rows.map(({ node, by, result, action }) => (
-              <TableRow key={node.node_id}>
-                <TableCell>
-                  <NodeName node={node} />
-                </TableCell>
-                <TableCell>
-                  {result}
-                  {by && (
-                    <Typography variant="caption" sx={{ display: "block", color: "text.secondary" }}>
-                      {by}
-                    </Typography>
-                  )}
-                </TableCell>
-                <TableCell align="right">{action}</TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </TableContainer>
-    </Box>
+    <TableSection title={title} action={all} columns={["Node", "Result"]} lastWidth="auto">
+      {rows.map(({ node, by, result, action }) => (
+        <TableRow key={node.node_id}>
+          <TableCell>
+            <NodeName node={node} />
+          </TableCell>
+          <TableCell>
+            {result}
+            {by && (
+              <Typography variant="caption" sx={{ display: "block", color: "text.secondary" }}>
+                {by}
+              </Typography>
+            )}
+          </TableCell>
+          <TableCell align="right">{action}</TableCell>
+        </TableRow>
+      ))}
+    </TableSection>
   );
 }
 
