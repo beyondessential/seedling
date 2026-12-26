@@ -3754,3 +3754,47 @@ fn an_assigned_port_outlives_updates_and_goes_with_the_app() {
     oi.call("/apps/remove", json!({ "app": "demo" })).unwrap();
     assert!(recorded_ports(&oi).is_empty());
 }
+
+// spec: APPS#unreadable-records
+// spec: APPS#description
+#[test]
+fn a_definition_that_could_not_be_read_is_reported_as_unreadable() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": crate::oi::test_support::PARAMS_SCRIPT }),
+    )
+    .expect("register app");
+    oi.call(
+        "/apps/params/set",
+        json!({ "app": "demo", "params": { "greeting": "hello" } }),
+    )
+    .expect("set a param");
+    let installed = oi.call("/apps/show", json!({ "app": "demo" })).unwrap();
+    assert_eq!(installed["definition"]["kind"], "pushed");
+
+    oi.state
+        .db
+        .call(|db| db.conn.execute("DELETE FROM definition_bundles", []))
+        .expect("lose the stored bundle");
+    oi.restart_registry();
+
+    let shown = oi.call("/apps/show", json!({ "app": "demo" })).unwrap();
+    let definition = &shown["definition"];
+    assert_eq!(definition["kind"], "unreadable", "{definition}");
+    assert!(
+        definition["error"]
+            .as_str()
+            .expect("an error")
+            .contains("could not be read"),
+        "{definition}"
+    );
+    // Not the stand-in's hash, its empty metadata, or a push by nobody.
+    assert!(definition.get("content_hash").is_none(), "{definition}");
+    assert!(definition.get("metadata").is_none(), "{definition}");
+    assert!(definition.get("pushed_by").is_none(), "{definition}");
+    // And the stored value of a parameter the app declares, which the
+    // declarations no longer say it declares, is not reported as unknown.
+    assert_eq!(shown["unknown_params"], json!([]), "{shown}");
+    assert_eq!(shown["params"], json!([]), "{shown}");
+}

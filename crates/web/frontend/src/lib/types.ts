@@ -348,6 +348,15 @@ export interface DefinitionActor {
   session?: string;
 }
 
+/** The app's definition could not be read, so there is no provenance to
+ *  report and nothing of the definition itself is known. */
+// spec: APPS#unreadable-records
+export interface UnreadableDefinition {
+  kind: "unreadable";
+  /** What could not be read. */
+  error: string;
+}
+
 /** Where an app's definition came from. */
 export type DefinitionProvenance = (
   | { kind: "fetched"; reference: string; digest: string }
@@ -393,7 +402,7 @@ export interface GenerationEntry {
 export interface AppDetail {
   status: AppStatus;
   generation: number;
-  definition: DefinitionProvenance;
+  definition: DefinitionProvenance | UnreadableDefinition;
   /** Operator-set standing of this app against the others on the host. */
   priority?: AppPriority;
   /** Free-form description set via `app.description(...)` in the BSL script. */

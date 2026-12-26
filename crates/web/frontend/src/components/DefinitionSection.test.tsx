@@ -1,7 +1,11 @@
 import { fireEvent, screen } from "@testing-library/react";
 import { useLocation } from "react-router-dom";
 import { describe, expect, it } from "vitest";
-import type { DefinitionProvenance, FaultRecord } from "../lib/types";
+import type {
+  DefinitionProvenance,
+  FaultRecord,
+  UnreadableDefinition,
+} from "../lib/types";
 import { renderWithSession } from "../test/harness";
 import { DefinitionSection } from "./DefinitionSection";
 
@@ -36,7 +40,7 @@ const moved: FaultRecord = {
 };
 
 function mount(
-  definition: DefinitionProvenance,
+  definition: DefinitionProvenance | UnreadableDefinition,
   faults: FaultRecord[] = [],
   fixtures: Record<string, unknown> = {},
   canopyType: string | null = null,
@@ -122,6 +126,18 @@ describe("DefinitionSection", () => {
     expect(screen.getByText(/Built into Seedling/)).toBeTruthy();
     expect(screen.getByText("0.15.0")).toBeTruthy();
     expect(screen.getByText("sha256:51e3a0c2")).toBeTruthy();
+    expect(screen.queryByText(/Pushed by/)).toBeNull();
+  });
+
+  // spec: UI#app-definitions
+  // spec: APPS#unreadable-records
+  it("says so where the definition could not be read", () => {
+    mount({
+      kind: "unreadable",
+      error: "the app's definition could not be read: no bundle stored under sha256:aaaa",
+    });
+    expect(screen.getByText(/could not be read/)).toBeTruthy();
+    expect(screen.queryByText("Content hash")).toBeNull();
     expect(screen.queryByText(/Pushed by/)).toBeNull();
   });
 

@@ -677,21 +677,29 @@ pub(crate) fn describe_app(state: &OiState, params: AppParams) -> HandlerResult 
     // spec: APPS#description — params stored in the DB that the current script does
     // not reference; shown for operator awareness only.
     // spec: SEC#redaction
-    let unknown_params_json: Vec<Value> = plain_params
-        .iter()
-        .map(|(k, v)| {
-            if sensitive.found_in(v) {
-                (k, Value::Null)
-            } else {
-                (k, Value::String(v.clone()))
-            }
-        })
-        .chain(secret_param_names.iter().map(|k| (k, Value::Null)))
-        .filter(|(k, _)| !def.params.contains_key(k.as_str()))
-        .collect::<BTreeMap<_, _>>()
-        .into_iter()
-        .map(|(k, v)| json!({ "name": k, "value": v }))
-        .collect();
+    // spec: APPS#unreadable-records
+    // Which parameters the definition declares is unknown while a record it
+    // needs could not be read, so no stored value is reported as one it does
+    // not declare.
+    let unknown_params_json: Vec<Value> = if entry.declarations_unknown().is_some() {
+        Vec::new()
+    } else {
+        plain_params
+            .iter()
+            .map(|(k, v)| {
+                if sensitive.found_in(v) {
+                    (k, Value::Null)
+                } else {
+                    (k, Value::String(v.clone()))
+                }
+            })
+            .chain(secret_param_names.iter().map(|k| (k, Value::Null)))
+            .filter(|(k, _)| !def.params.contains_key(k.as_str()))
+            .collect::<BTreeMap<_, _>>()
+            .into_iter()
+            .map(|(k, v)| json!({ "name": k, "value": v }))
+            .collect()
+    };
 
     // spec: APPS#description
     let mut actions_json: Vec<Value> = def.actions.values().map(action_entry_json).collect();
@@ -1002,7 +1010,15 @@ pub(crate) fn describe_app(state: &OiState, params: AppParams) -> HandlerResult 
         "status": status.name(),
         "generation": generation,
         // spec: DEFN#provenance-reporting
-        "definition": entry.source.to_json(&entry.bundle),
+        // spec: APPS#unreadable-records
+        // Where the definition could not be read, the entry holds a stand-in
+        // for one: reporting its content hash and its empty metadata would
+        // describe the stand-in as the app's installed definition, under a
+        // provenance nothing recorded.
+        "definition": match entry.definition_unread() {
+            Some(why) => json!({ "kind": "unreadable", "error": why.to_string() }),
+            None => entry.source.to_json(&entry.bundle),
+        },
         // spec: APPS#redacted-values
         "description": def.description.as_deref().filter(|d| !sensitive.found_in(d)),
         // spec: APPS#description

@@ -156,7 +156,7 @@ The server MUST refuse it with `not_found` if the app is not registered.
 | --- | --- | --- |
 | `status` | string | the app's [app status](#status-derivation) |
 | `generation` | integer | the app's current generation |
-| `definition` | object | the [definition provenance](definitions.md#provenance-reporting) of the current definition |
+| `definition` | object | the [definition provenance](definitions.md#provenance-reporting) of the current definition, or `{ "kind": "unreadable", "error": <string> }` where the app's definition is an [unreadable record](#unreadable-records), `error` saying what could not be read |
 | `description` | string or null | the app description its definition declares |
 | `canopy_type` | string or null | the [Canopy application type](../language/app.md#canopy-type) its definition declares |
 | `canopy_applications` | array | as in [listing](#listing) |
