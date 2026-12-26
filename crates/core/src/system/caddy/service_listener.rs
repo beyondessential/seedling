@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 
-use super::config::{FORWARDED_FOR_VAR, forwarded_for_handler, header_ops};
+use super::config::{forwarded_for_handler, forwarded_value, header_ops};
 use crate::system::types::{RouteHeaderOps, ServiceListener};
 
 /// The port the client connected to, as the service's pods are told it.
@@ -24,14 +24,7 @@ fn forwarding_fields() -> [(&'static str, String); 6] {
         ("X-Forwarded-Host", "{http.request.hostport}".to_owned()),
         ("X-Forwarded-Port", PORT_VAR.to_owned()),
         ("X-Real-IP", String::new()),
-        // The authority goes in raw: the proxy refuses a request whose
-        // authority holds a character a quoted string would need escaped.
-        (
-            "Forwarded",
-            format!(
-                "for={FORWARDED_FOR_VAR};proto=\"{PROTO_VAR}\";host=\"{{http.request.hostport}}\""
-            ),
-        ),
+        ("Forwarded", forwarded_value(PROTO_VAR)),
     ]
 }
 

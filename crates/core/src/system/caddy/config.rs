@@ -832,7 +832,7 @@ fn response_headers_handler(ops: &RouteHeaderOps) -> Value {
 }
 
 /// The placeholder holding the `for` parameter of `Forwarded`, quoted.
-pub(super) const FORWARDED_FOR_VAR: &str = "{seedling.forwarded.for}";
+const FORWARDED_FOR_VAR: &str = "{seedling.forwarded.for}";
 
 /// The forwarding fields the proxy does not set for itself as it forwards.
 ///
@@ -848,12 +848,7 @@ fn forwarding_handlers() -> [Value; 2] {
             "handler": "headers",
             "request": {
                 "set": {
-                    // The authority goes in raw: a proxied route matches only
-                    // its own hostname, which holds no character a quoted
-                    // string would need escaped.
-                    "Forwarded": [format!(
-                        "for={FORWARDED_FOR_VAR};proto=\"{{http.request.scheme}}\";host=\"{{http.request.hostport}}\""
-                    )],
+                    "Forwarded": [forwarded_value("{http.request.scheme}")],
                     // Ingress redirection keeps the port a request was sent
                     // to, so the port it reached the proxy on is the
                     // ingress's.
@@ -863,6 +858,16 @@ fn forwarding_handlers() -> [Value; 2] {
             },
         }),
     ]
+}
+
+/// The value of `Forwarded`, with the scheme taken from the placeholder
+/// `scheme`, for handlers after [`forwarded_for_handler`].
+// spec: PRX#forwarding-fields
+pub(super) fn forwarded_value(scheme: &str) -> String {
+    // The authority goes in raw: the proxy refuses a request whose authority
+    // holds a character a quoted string would need escaped, and a route of an
+    // ingress matches only its own hostname besides.
+    format!("for={FORWARDED_FOR_VAR};proto=\"{scheme}\";host=\"{{http.request.hostport}}\"")
 }
 
 /// Define [`FORWARDED_FOR_VAR`] for the handlers after it.
