@@ -491,4 +491,22 @@ describe("The host's own settings", () => {
     fireEvent.click(button("Add"));
     await waitFor(() => expect(request).toHaveBeenCalledWith("/mesh/identities/add", {}));
   });
+
+  // spec: MSHM#identities
+  it("has a member add an identity with a ticket", async () => {
+    const { request } = show(
+      { node_type: "host_member" },
+      { fixtures: { "/mesh/identities/add": { node_id: "n" } } },
+    );
+    await rowOf("Backup central");
+    fireEvent.click(button("Add"));
+    const add = dialog().getByRole("button", { name: "Add" }) as HTMLButtonElement;
+    fireEvent.change(dialog().getByLabelText("Ticket"), { target: { value: " \n" } });
+    expect(add.disabled).toBe(true);
+    fireEvent.change(dialog().getByLabelText("Ticket"), { target: { value: " ticket\n" } });
+    fireEvent.click(add);
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith("/mesh/identities/add", { ticket: "ticket" }),
+    );
+  });
 });
