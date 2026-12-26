@@ -2469,6 +2469,7 @@ impl Reconciler {
                     error = %e,
                     "could not read the configuration last given to the proxy; holding it as it is"
                 );
+                // spec: FLT#host-faults
                 self.file_system_fault(
                     "proxy_failed",
                     &format!(
