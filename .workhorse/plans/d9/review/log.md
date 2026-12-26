@@ -44,3 +44,20 @@ Found: 2 critical, 9 suggestions, 3 nits. Accessibility and performance came bac
 - **Regression from round 1**: the new subvolume probe did not follow a symlinked volume path as the old one did.
 - **The rest**: a length limit on backup types, the start-up sweep keeping out of folders it does not know, the registration back-off outliving an enrolment, a console newer than its daemon, and spec and guide wording.
 - **Needing a card**: a stall limit on a run, and cancelling one by hand.
+
+### How round 2 ended
+
+The person decided that kopia's ignore files stay as they are, documented as a way for an app to leave files out, and that a stalled upload fails on this card. Everything else marked for fixing is fixed, along with the four findings carried over from round 1.
+
+## Round 3
+
+The same six lenses and models, over the whole branch.
+
+Found: 3 critical, 7 suggestions, 2 nits. Not clean.
+
+- **Ignore files turned against the host** (critical, two findings). kopia follows a symlinked `.kopiaignore` out of the volume even through a mount that follows no symlink, because it reads the link and opens the path itself, and it can print a line of the outside file. A 4 MB ignore file cost about 860 MB of memory. Both confirmed with real kopia. With the person, since refusing them narrows an earlier decision.
+- **One long upload holds up every other backup** (critical), the host's configuration and logs included. With the person, since it changes the one-at-a-time limit they asked for.
+- **What the queue left behind**: the status could hide the run others wait for, durations counted the wait, and a run could back up a namesake of an app deregistered while it waited.
+- **`backup_view_left` kept its first failure.** The conventions and the design reviewers had each reported this as working; the bug reviewer was right, checked against `file_once`.
+- **Skipped**: a limit on how many backups an app declares, since definitions are the operator's to install and nothing else in one is limited.
+- **Needing a card**: bestool-kopia goes on sending progress for a run that was dropped.
