@@ -1059,6 +1059,10 @@ async fn a_stream_that_cannot_be_read_is_refused_and_the_connection_goes_on() {
             "an array too long",
             vec![vec![2], vec![0x82, 0xf6, 0x5a, 0, 0x10, 0, 0]],
         ),
+        (
+            "a key whose length is in a longer form",
+            vec![vec![2], vec![0x82, 0x58, 1, 0xff, 0xa0]],
+        ),
     ] {
         let stream = send_stream(&connection, &parts).await;
         let stopped = tokio::time::timeout(Duration::from_secs(5), stream.stopped()).await;

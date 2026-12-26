@@ -222,4 +222,51 @@ mod tests {
         assert!(matches!(read(made.der()), Err(CertificateError::Extension)));
         assert!(matches!(read(b""), Err(CertificateError::Certificate)));
     }
+
+    // spec: MWIR#node-certificates
+    #[test]
+    fn an_extension_in_any_other_form_is_refused() {
+        let identity = IdentityKey::from_seed(&[1; 32]);
+        let mesh_key = MeshKey::generate(Algorithm::EcdsaP384);
+        let statement = statement(&identity, &mesh_key);
+        let (key, statement) = (identity.public().encoded(), statement.encoded());
+        let length = u16::try_from(key.len()).unwrap().to_be_bytes();
+        let made = [&[0x82, 0x59], &length[..], key, statement].concat();
+        assert!(read(&holding(&mesh_key, made.clone())).is_ok());
+
+        for (what, extension) in [
+            ("nothing", vec![]),
+            ("no key", [&[0x82, 0xf6], statement].concat()),
+            (
+                "no statement",
+                made[..made.len() - statement.len()].to_vec(),
+            ),
+            ("a third item", [&[0x83], &made[1..], &[0]].concat()),
+            ("more after the array", [&made[..], &[0]].concat()),
+            (
+                "an indefinite array",
+                [&[0x9f], &made[1..], &[0xff]].concat(),
+            ),
+            (
+                "an array length in a longer form",
+                [&[0x98, 2], &made[1..]].concat(),
+            ),
+            (
+                "a key length in a longer form",
+                [&[0x82, 0x5a, 0, 0], &length[..], key, statement].concat(),
+            ),
+            (
+                "a statement in a longer form",
+                [
+                    &made[..made.len() - statement.len()],
+                    &[0x98, 2],
+                    &statement[1..],
+                ]
+                .concat(),
+            ),
+        ] {
+            let read = read(&holding(&mesh_key, extension));
+            assert!(matches!(read, Err(CertificateError::Contents)), "{what}");
+        }
+    }
 }
