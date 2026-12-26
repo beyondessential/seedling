@@ -462,6 +462,15 @@ protocols, so it catches host-originated IPv6 traffic (e.g.,
 `curl http://[::1]:80`) via the `fib daddr type local` guard and leaves
 host-originated IPv4 traffic alone.
 
+Both chains begin with a rule that takes the [metadata
+endpoint](#metadata-endpoint) out of all of these, at every port, since
+its address is local too:
+
+    ip6 daddr <metadata endpoint> return
+
+Without it, an ingress would send connections to the endpoint at its port
+to Caddy, instead of leaving them to the isolation table.
+
 The `fib daddr type local` guard is essential: without it, the
 prerouting dport rule would catch Caddy's own upstream traffic to
 `service_ip:<port>` and loop it back to Caddy.

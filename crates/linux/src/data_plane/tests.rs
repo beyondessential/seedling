@@ -1143,10 +1143,10 @@ fn every_translation_the_runtime_makes_marks_its_connection() {
     );
 }
 
-// spec: INFRA#metadata-endpoint-addressing
 // spec: INFRA#ingress-redirection
+// spec: INFRA#host-originated-traffic
 #[test]
-fn a_pods_connection_to_the_metadata_endpoint_leaves_the_translation_table_before_any_redirect() {
+fn a_connection_to_the_metadata_endpoint_leaves_either_chain_before_any_redirect() {
     let rules = seedling_core::system::types::DataPlaneRules {
         ingress: vec![test_rule(80, ForwardProto::Tcp)],
         ..Default::default()
@@ -1154,24 +1154,25 @@ fn a_pods_connection_to_the_metadata_endpoint_leaves_the_translation_table_befor
     let batch =
         serde_json::to_value(translation_batch(&sample_prefix(), &rules, &[]).to_nftables())
             .unwrap();
-    let prerouting: Vec<&serde_json::Value> = batch["nftables"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|c| c["add"]["rule"].as_object())
-        .filter(|r| r["chain"] == "prerouting")
-        .map(|r| &r["expr"])
-        .collect();
-    assert_eq!(
-        *prerouting[0],
-        json!([iifname_pods(), to_metadata_endpoint(), metadata_port(), {"return": null}])
-    );
-    assert!(
-        prerouting[1..]
+    for chain in ["prerouting", "output"] {
+        let rules: Vec<&serde_json::Value> = batch["nftables"]
+            .as_array()
+            .unwrap()
             .iter()
-            .any(|r| r.to_string().contains("dnat")),
-        "the ingress at port 80 is redirected after it"
-    );
+            .filter_map(|c| c["add"]["rule"].as_object())
+            .filter(|r| r["chain"] == chain)
+            .map(|r| &r["expr"])
+            .collect();
+        assert_eq!(
+            *rules[0],
+            json!([to_metadata_endpoint(), {"return": null}]),
+            "{chain}"
+        );
+        assert!(
+            rules[1..].iter().any(|r| r.to_string().contains("dnat")),
+            "the ingress at port 80 is redirected after it in {chain}"
+        );
+    }
 }
 
 fn loopback_address(

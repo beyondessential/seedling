@@ -219,13 +219,13 @@ An ingress, redirect or site ingress attachment that is left out of the proxy co
 The runtime MUST redirect IPv6 traffic to the proxy's IPv6 address.
 The runtime MUST redirect IPv4 traffic to the proxy's IPv4 address.
 The runtime MUST NOT redirect the ports of an app that is uninstalling.
-The runtime MUST NOT redirect traffic addressed to the [metadata endpoint](#metadata-endpoint-addressing).
+The runtime MUST NOT redirect traffic addressed to the [metadata endpoint](#metadata-endpoint-addressing), at any port and wherever it comes from.
 
 ## Host-originated traffic
 
 The runtime MUST redirect traffic originating on the host and addressed to an ingress port on any of the host's own addresses to the proxy, as it [redirects](#ingress-redirection) traffic arriving from the network.
 The redirection MUST cover the same ports and protocols as the redirection of traffic from the network.
-It MUST apply only to traffic addressed to a local address.
+It MUST apply only to traffic addressed to a local address other than the [metadata endpoint](#metadata-endpoint-addressing).
 
 A connection from a host process over the loopback interface that the runtime redirects MUST receive the proxy's replies.
 
