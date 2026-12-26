@@ -7,12 +7,13 @@ use grove::{
     trust::NodeType,
 };
 use seedling_core::runtime::{
-    mesh::control::{Happened, Request, Standing, TELL, Taken, WATCH, WatchParams, Watched},
+    mesh::control::{Request, Standing, TELL, Taken, WATCH, WatchParams, Watched},
     secrets::key_file::{KeyStoreProbe, KeyStoreProvider},
 };
 use seedling_protocol::{
     actor::Actor,
     error::{ErrorCode, OiError},
+    events::mesh::MeshChange,
     mesh,
 };
 use serde::de::DeserializeOwned;
@@ -132,9 +133,12 @@ impl Host {
         self.ask(WATCH, Value::Null).await
     }
 
-    async fn happened(&self) -> Vec<Happened> {
+    async fn happened(&self) -> Vec<MeshChange> {
         let reports = self.watched().await.reports;
-        reports.into_iter().map(|report| report.what).collect()
+        reports
+            .into_iter()
+            .map(|report| report.what.unwrap())
+            .collect()
     }
 
     async fn until(&self, what: &str, is_so: impl AsyncFn(&Self) -> bool) {
@@ -188,10 +192,10 @@ async fn a_mesh_is_begun_only_where_none_was() {
     let reports = host.watched().await.reports;
     assert!(matches!(
         &reports[0].what,
-        Happened::Left {
+        Some(MeshChange::Left {
             previous_node_id: None,
             ..
-        }
+        })
     ));
     assert_eq!(reports[0].actor, Some(operator()));
     let invalid = ErrorCode::RequirementsInvalid;
@@ -223,8 +227,8 @@ async fn a_host_alone_listens_only_while_it_has_an_invite_out() {
     assert!(matches!(
         &host.happened().await[..],
         [
-            Happened::InviteIssued { .. },
-            Happened::InviteCancelled { .. }
+            MeshChange::InviteIssued { .. },
+            MeshChange::InviteCancelled { .. }
         ]
     ));
 }
@@ -407,7 +411,7 @@ async fn hosts_join_and_leave() {
     let [report] = &watched.reports[..] else {
         panic!("{:?}", watched.reports);
     };
-    assert!(matches!(&report.what, Happened::Joined { .. }));
+    assert!(matches!(&report.what, Some(MeshChange::Joined { .. })));
     assert_eq!(report.actor, Some(operator()));
     let other_series = Taken {
         series: watched.series ^ 1,
@@ -566,12 +570,12 @@ async fn a_removal_is_reviewed_and_then_made() {
     assert_eq!(nodes[0].node.node_id, first);
     let happened = three.happened().await;
     let [
-        Happened::Joined { .. },
-        Happened::RemovalPending {
+        MeshChange::Joined { .. },
+        MeshChange::RemovalPending {
             node_id: awaited, ..
         },
-        Happened::RemovalDismissed { .. },
-        Happened::NodeRemoved {
+        MeshChange::RemovalDismissed { .. },
+        MeshChange::NodeRemoved {
             node_id, signer, ..
         },
     ] = &happened[..]
@@ -693,13 +697,13 @@ async fn a_host_changes_its_identities_and_secret() {
         matches!(
             &happened[..],
             [
-                Happened::NodeAdmitted {
+                MeshChange::NodeAdmitted {
                     invite_id: None,
                     ..
                 },
-                Happened::PrimaryChanged { .. },
-                Happened::IdentityGivenUp { .. },
-                Happened::SecretRotated,
+                MeshChange::PrimaryIdentityChanged { .. },
+                MeshChange::IdentityGivenUp { .. },
+                MeshChange::SecretRotated,
             ]
         ),
         "{happened:?}"

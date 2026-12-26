@@ -11,9 +11,9 @@ use std::{
     time::Duration,
 };
 
-use seedling_core::runtime::mesh::control::{AskError, Happened, Request, WATCH, Watched};
+use seedling_core::runtime::mesh::control::{AskError, Request, WATCH, Watched};
 use seedling_linux::mesh_control::ask;
-use seedling_protocol::mesh;
+use seedling_protocol::{events::mesh::MeshChange, mesh};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -171,12 +171,12 @@ impl<'a> Host<'a> {
         self.ask("/mesh/nodes/list", Value::Null).await
     }
 
-    async fn happened(&self) -> Vec<Happened> {
+    async fn happened(&self) -> Vec<MeshChange> {
         let watched: Watched = self.ask(WATCH, Value::Null).await;
         watched
             .reports
             .into_iter()
-            .map(|report| report.what)
+            .map(|report| report.what.unwrap())
             .collect()
     }
 
@@ -275,7 +275,10 @@ async fn a_mesh_outlives_its_processes() {
     a.until_connected().await;
     assert_eq!(a.status().await.identities, first.identities);
     assert_eq!(b.status().await.identities, second.identities);
-    assert!(matches!(&b.happened().await[..], [Happened::Joined { .. }]));
+    assert!(matches!(
+        &b.happened().await[..],
+        [MeshChange::Joined { .. }]
+    ));
 }
 
 // spec: MPRC#network-changes
@@ -346,7 +349,7 @@ async fn a_departure_cut_off_is_seen_through() {
                 .unwrap()
         };
         let was_begun = count("departing") > 0;
-        let reports = "report WHERE json_extract(what, '$.type') = 'left'";
+        let reports = "report WHERE json_extract(what, '$.type') = 'MeshLeft'";
         let was_done = count(reports) > left;
         assert!(was_done || !answered);
         drop(state);
@@ -365,7 +368,7 @@ async fn a_departure_cut_off_is_seen_through() {
         let happened = b.happened().await;
         let lefts = happened
             .iter()
-            .filter(|what| matches!(what, Happened::Left { .. }));
+            .filter(|what| matches!(what, MeshChange::Left { .. }));
         assert_eq!(lefts.count(), left as usize);
         a.until("the departure is known", async |host| {
             host.nodes().await.is_empty()

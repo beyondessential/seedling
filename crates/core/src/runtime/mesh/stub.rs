@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 use seedling_protocol::{
     actor::Actor,
     error::{ErrorCode, OiError},
+    events::mesh::MeshChange,
     mesh::{
         AddIdentityParams, AddressesParams, Admitted, AnnouncedAddress, CancelInviteParams,
         Choices, DescribeParams, DismissParams, EndFormerResult, Identity, IdentityRef, Invite,
@@ -28,8 +29,8 @@ use tokio::{sync::watch, time::timeout};
 use super::{
     MeshProcess,
     control::{
-        AskError, Conditions, HELLO, Happened, Hello, REVISION, Report, Request, Standing, TELL,
-        Told, WATCH, WATCH_FOR, WatchParams, Watched,
+        AskError, Conditions, HELLO, Hello, REVISION, Report, Request, Standing, TELL, Told, WATCH,
+        WATCH_FOR, WatchParams, Watched,
     },
 };
 use crate::system::{BoxError, BoxFuture};
@@ -173,13 +174,13 @@ impl Pretence {
         self.nodes.retain(|n| !gone.contains(&n.node.node_id));
     }
 
-    pub fn report(&mut self, actor: Option<Actor>, what: Happened) {
+    pub fn report(&mut self, actor: Option<Actor>, what: impl Into<Option<MeshChange>>) {
         self.last += 1;
         self.reports.push(Report {
             number: self.last,
             at: Timestamp::now(),
             actor,
-            what,
+            what: what.into(),
         });
     }
 
@@ -402,7 +403,7 @@ impl StubMesh {
                     held_for: None,
                 };
                 so.invites.push(invite.clone());
-                let issued = Happened::InviteIssued {
+                let issued = MeshChange::InviteIssued {
                     invite_id: invite.invite_id.clone(),
                     node_type: invite.node_type,
                     expires_at: invite.expires_at,
@@ -420,7 +421,7 @@ impl StubMesh {
                 if so.invites.len() == before {
                     return Err(OiError::not_found("this server holds no such invite"));
                 }
-                so.report(actor, Happened::InviteCancelled { invite_id });
+                so.report(actor, MeshChange::InviteCancelled { invite_id });
                 nothing()
             }
             "/mesh/join" => {
@@ -442,13 +443,13 @@ impl StubMesh {
                 }
                 self.join(so);
                 let node = so.nodes[0].node.clone();
-                let joined = Happened::Joined {
+                let joined = MeshChange::Joined {
                     node_id: node.node_id.clone(),
                     node_type: NodeType::HostSigner,
                 };
                 so.report(actor, joined);
                 let pending = &so.removals[0];
-                let pending = Happened::RemovalPending {
+                let pending = MeshChange::RemovalPending {
                     node_id: pending.node.node_id.clone(),
                     signer: pending.signers[0].node_id.clone(),
                     reason: pending.reason,
@@ -479,7 +480,7 @@ impl StubMesh {
                 let gone: Vec<_> = ends.map(|a| a.node.node_id).collect();
                 so.nodes.retain(|n| !gone.contains(&n.node.node_id));
                 let own = so.itself();
-                let removed = Happened::NodeRemoved {
+                let removed = MeshChange::NodeRemoved {
                     node_id: now.node.node_id.clone(),
                     signer: own.node_id.clone(),
                     reason,
@@ -508,7 +509,7 @@ impl StubMesh {
                 }
                 removal.state = RemovalState::Dismissed;
                 let node_id = removal.node.node_id.clone();
-                so.report(actor, Happened::RemovalDismissed { node_id });
+                so.report(actor, MeshChange::RemovalDismissed { node_id });
                 so.settle();
                 nothing()
             }
@@ -525,7 +526,7 @@ impl StubMesh {
                 let previous_node_id = left.then(|| so.itself().node_id);
                 so.begin(self.next());
                 so.standing = Standing::Running;
-                let gone = Happened::Left {
+                let gone = MeshChange::Left {
                     node_id: so.itself().node_id,
                     previous_node_id,
                 };
@@ -538,7 +539,7 @@ impl StubMesh {
             "/mesh/secret/rotate" => {
                 so.former_secrets += 1;
                 so.secret_changed_at = Timestamp::now();
-                so.report(actor, Happened::SecretRotated);
+                so.report(actor, MeshChange::SecretRotated);
                 nothing()
             }
             "/mesh/secret/end-former" => {
@@ -546,7 +547,7 @@ impl StubMesh {
                 if ended == 0 {
                     return Err(invalid("this server accepts no old secret"));
                 }
-                so.report(actor, Happened::FormerSecretsEnded { count: ended });
+                so.report(actor, MeshChange::FormerSecretsEnded { count: ended });
                 answer(EndFormerResult { ended })
             }
             "/mesh/identities/add" => {
@@ -562,7 +563,7 @@ impl StubMesh {
                     node_type: Some(NodeType::HostSigner),
                     primary: false,
                 });
-                let admitted = Happened::NodeAdmitted {
+                let admitted = MeshChange::NodeAdmitted {
                     node_id: node_id(n),
                     node_type: NodeType::HostSigner,
                     invite_id: None,
@@ -585,7 +586,7 @@ impl StubMesh {
                         return Err(invalid("the primary identity cannot be given up"));
                     }
                     let node_id = so.identities.remove(at).node_id;
-                    so.report(actor, Happened::IdentityGivenUp { node_id });
+                    so.report(actor, MeshChange::IdentityGivenUp { node_id });
                     return answer(LeaveResult {
                         told: Some(Vec::new()),
                     });
@@ -595,7 +596,7 @@ impl StubMesh {
                     own.primary = n == 0;
                 }
                 let node_id = so.identities[0].node_id.clone();
-                so.report(actor, Happened::PrimaryChanged { node_id });
+                so.report(actor, MeshChange::PrimaryIdentityChanged { node_id });
                 nothing()
             }
             _ => Err(OiError::not_found("no such method")),

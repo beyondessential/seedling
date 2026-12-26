@@ -6,6 +6,7 @@ use grove::{
     statement::{Admission, Content, Membership, SecretStatement},
 };
 use seedling_core::runtime::secrets::key_file::generate;
+use seedling_protocol::events::mesh::MeshChange;
 
 use super::*;
 
@@ -281,7 +282,7 @@ fn a_report_is_kept_with_its_change_until_it_is_taken() {
     let store = files.open().store;
     let reports = store.reports(10).unwrap();
     assert_eq!(reports.len(), 2);
-    assert_eq!(reports[0].what, Happened::SecretRotated);
+    assert_eq!(reports[0].what, Some(MeshChange::SecretRotated));
     assert_eq!(reports[0].actor, Some(actor));
     assert_eq!(reports[1].actor, None);
 

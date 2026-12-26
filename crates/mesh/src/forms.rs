@@ -11,8 +11,7 @@ use grove::{
     trust::NodeType,
 };
 use jiff::Timestamp;
-use seedling_core::runtime::mesh::control::Happened;
-use seedling_protocol::{error::OiError, mesh};
+use seedling_protocol::{error::OiError, events::mesh::MeshChange, mesh};
 
 use crate::invalid;
 
@@ -136,25 +135,25 @@ pub fn placed(place: &Place) -> String {
 }
 
 // spec: EVT#mesh-events
-pub fn happened(what: &Happening) -> Happened {
+pub fn happened(what: &Happening) -> MeshChange {
     match what {
         Happening::InviteIssued {
             invite,
             node_type: of,
             expires_at,
-        } => Happened::InviteIssued {
+        } => MeshChange::InviteIssued {
             invite_id: invite.to_string(),
             node_type: node_type(*of),
             expires_at: timestamp(*expires_at),
         },
-        Happening::InviteCancelled { invite } => Happened::InviteCancelled {
+        Happening::InviteCancelled { invite } => MeshChange::InviteCancelled {
             invite_id: invite.to_string(),
         },
         Happening::NodeAdmitted {
             node,
             node_type: of,
             invite,
-        } => Happened::NodeAdmitted {
+        } => MeshChange::NodeAdmitted {
             node_id: node.to_string(),
             node_type: node_type(*of),
             invite_id: invite.map(|invite| invite.to_string()),
@@ -162,11 +161,11 @@ pub fn happened(what: &Happening) -> Happened {
         Happening::Joined {
             node,
             node_type: of,
-        } => Happened::Joined {
+        } => MeshChange::Joined {
             node_id: node.to_string(),
             node_type: node_type(*of),
         },
-        Happening::Left { node, previous } => Happened::Left {
+        Happening::Left { node, previous } => MeshChange::Left {
             node_id: node.to_string(),
             previous_node_id: previous.map(|node| node.to_string()),
         },
@@ -174,12 +173,12 @@ pub fn happened(what: &Happening) -> Happened {
             node,
             signer,
             reason: why,
-        } => Happened::NodeRemoved {
+        } => MeshChange::NodeRemoved {
             node_id: node.to_string(),
             signer: signer.to_string(),
             reason: why.map(reason),
         },
-        Happening::RemovalUndone { node, signer } => Happened::RemovalUndone {
+        Happening::RemovalUndone { node, signer } => MeshChange::RemovalUndone {
             node_id: node.to_string(),
             signer: signer.to_string(),
         },
@@ -187,20 +186,20 @@ pub fn happened(what: &Happening) -> Happened {
             node,
             signer,
             reason: why,
-        } => Happened::RemovalPending {
+        } => MeshChange::RemovalPending {
             node_id: node.to_string(),
             signer: signer.to_string(),
             reason: why.map(reason),
         },
-        Happening::RemovalDismissed { node } => Happened::RemovalDismissed {
+        Happening::RemovalDismissed { node } => MeshChange::RemovalDismissed {
             node_id: node.to_string(),
         },
-        Happening::SecretRotated => Happened::SecretRotated,
-        Happening::FormerSecretsEnded { count } => Happened::FormerSecretsEnded { count: *count },
-        Happening::PrimaryChanged { node } => Happened::PrimaryChanged {
+        Happening::SecretRotated => MeshChange::SecretRotated,
+        Happening::FormerSecretsEnded { count } => MeshChange::FormerSecretsEnded { count: *count },
+        Happening::PrimaryChanged { node } => MeshChange::PrimaryIdentityChanged {
             node_id: node.to_string(),
         },
-        Happening::IdentityGivenUp { node } => Happened::IdentityGivenUp {
+        Happening::IdentityGivenUp { node } => MeshChange::IdentityGivenUp {
             node_id: node.to_string(),
         },
     }

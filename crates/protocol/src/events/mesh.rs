@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use jiff::Timestamp;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use strum::VariantNames;
 
 use crate::{
     actor::Actor,
@@ -22,8 +23,9 @@ pub struct MeshEvent {
 
 /// What a mesh event is of, under the event's type.
 // spec: EVT#mesh-events
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, VariantNames)]
 #[serde(tag = "type")]
+#[strum(prefix = "Mesh")]
 pub enum MeshChange {
     #[serde(rename = "MeshInviteIssued")]
     InviteIssued {

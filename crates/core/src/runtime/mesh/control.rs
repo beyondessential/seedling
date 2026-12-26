@@ -11,11 +11,13 @@ use jiff::Timestamp;
 use seedling_protocol::{
     actor::Actor,
     error::OiError,
-    mesh::{NodeSummary, NodeType, Reason, Removal},
+    events::mesh::MeshChange,
+    mesh::{NodeSummary, Removal},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_json::Value;
 use snafu::Snafu;
+use strum::VariantNames;
 
 /// The form of these messages. It goes up only with a change that a process of
 /// the earlier form could not take, since members that one end doesn't know are
@@ -183,66 +185,20 @@ pub struct Report {
     /// Whoever asked for it, as the runtime gave them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<Actor>,
-    pub what: Happened,
+    #[serde(deserialize_with = "read_change")]
+    pub what: Option<MeshChange>,
 }
 
-// spec: EVT#mesh-events
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Happened {
-    InviteIssued {
-        invite_id: String,
-        node_type: NodeType,
-        expires_at: Timestamp,
-    },
-    InviteCancelled {
-        invite_id: String,
-    },
-    NodeAdmitted {
-        node_id: String,
-        node_type: NodeType,
-        #[serde(default)]
-        invite_id: Option<String>,
-    },
-    Joined {
-        node_id: String,
-        node_type: NodeType,
-    },
-    Left {
-        node_id: String,
-        #[serde(default)]
-        previous_node_id: Option<String>,
-    },
-    NodeRemoved {
-        node_id: String,
-        signer: String,
-        reason: Option<Reason>,
-    },
-    RemovalUndone {
-        node_id: String,
-        signer: String,
-    },
-    RemovalPending {
-        node_id: String,
-        signer: String,
-        reason: Option<Reason>,
-    },
-    RemovalDismissed {
-        node_id: String,
-    },
-    SecretRotated,
-    FormerSecretsEnded {
-        count: usize,
-    },
-    PrimaryChanged {
-        node_id: String,
-    },
-    IdentityGivenUp {
-        node_id: String,
-    },
-    /// Something a later version of the mesh process has to say.
-    #[serde(other)]
-    Unknown,
+/// Read what a report is of, or nothing where a later version of the mesh
+/// process has something to say that this one does not know.
+// spec: MPRC#versions
+pub fn read_change<'de, D: Deserializer<'de>>(from: D) -> Result<Option<MeshChange>, D::Error> {
+    let what = Value::deserialize(from)?;
+    let is_new = |kind| !MeshChange::VARIANTS.contains(&kind);
+    match MeshChange::deserialize(&what) {
+        Err(_) if what.is_null() || what["type"].as_str().is_some_and(is_new) => Ok(None),
+        read => read.map(Some).map_err(D::Error::custom),
+    }
 }
 
 #[cfg(test)]
@@ -254,13 +210,22 @@ mod tests {
     // spec: MPRC#versions
     #[test]
     fn what_a_later_version_adds_is_passed_over() {
-        let report: Report = serde_json::from_value(json!({
-            "number": 7,
-            "at": "2026-12-26T00:00:00Z",
-            "what": {"type": "grew_wings", "span": 3},
-        }))
-        .unwrap();
-        assert_eq!(report.what, Happened::Unknown);
+        let read = |what| {
+            let report = json!({"number": 7, "at": "2026-12-26T00:00:00Z", "what": what});
+            serde_json::from_value::<Report>(report)
+        };
+        let report = read(json!({"type": "MeshGrewWings", "span": 3})).unwrap();
+        assert_eq!(report.what, None);
+        // The mesh process hands on what it does not know itself.
+        assert_eq!(read(json!(report.what)).unwrap(), report);
+        for garbled in [
+            json!({"type": "MeshJoined"}),
+            json!({"type": "MeshJoined", "node_id": "n", "node_type": "MeshGrewWings"}),
+            json!({"node_id": "n"}),
+            json!("MeshGrewWings"),
+        ] {
+            assert!(read(garbled.clone()).is_err(), "{garbled}");
+        }
 
         let told: Told = serde_json::from_value(json!({
             "sealed": true, "begun": false, "colour": "green",

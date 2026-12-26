@@ -28,8 +28,8 @@ use tokio::{
 use tracing::{error, info, warn};
 
 use self::control::{
-    AskError, HELLO, Happened, Hello, Request, Standing, TELL, Taken, Told, WATCH, WATCH_FOR,
-    WatchParams, Watched, can_direct,
+    AskError, HELLO, Hello, Request, Standing, TELL, Taken, Told, WATCH, WATCH_FOR, WatchParams,
+    Watched, can_direct,
 };
 use crate::{
     runtime::{
@@ -360,9 +360,16 @@ impl Mesh {
     /// Record a report with the event it's of, before the mesh process hears
     /// that it's been taken.
     // spec: MPRC#reports
-    fn record(&self, report: Taken, what: Happened, actor: Option<Actor>) -> Result<(), String> {
+    fn record(
+        &self,
+        report: Taken,
+        what: Option<MeshChange>,
+        actor: Option<Actor>,
+    ) -> Result<(), String> {
         let events = self.events.clone();
-        let recorded = self.db.call(move |db| match change(what) {
+        let recorded = self.db.call(move |db| match what {
+            // spec: EVT#mesh-events
+            // spec: MESH#operators-and-the-mesh
             Some(change) => events.mesh_recorded(change, actor.map(Arc::new), |event| {
                 store::record(db, report, Some(event))
             }),
@@ -622,67 +629,5 @@ fn request(
         method: method.into(),
         actor: actor.cloned(),
         params: result(params)?,
-    })
-}
-
-/// The event that something the mesh process reports is of.
-// spec: EVT#mesh-events
-// spec: MESH#operators-and-the-mesh
-fn change(what: Happened) -> Option<MeshChange> {
-    Some(match what {
-        Happened::InviteIssued {
-            invite_id,
-            node_type,
-            expires_at,
-        } => MeshChange::InviteIssued {
-            invite_id,
-            node_type,
-            expires_at,
-        },
-        Happened::InviteCancelled { invite_id } => MeshChange::InviteCancelled { invite_id },
-        Happened::NodeAdmitted {
-            node_id,
-            node_type,
-            invite_id,
-        } => MeshChange::NodeAdmitted {
-            node_id,
-            node_type,
-            invite_id,
-        },
-        Happened::Joined { node_id, node_type } => MeshChange::Joined { node_id, node_type },
-        Happened::Left {
-            node_id,
-            previous_node_id,
-        } => MeshChange::Left {
-            node_id,
-            previous_node_id,
-        },
-        Happened::NodeRemoved {
-            node_id,
-            signer,
-            reason,
-        } => MeshChange::NodeRemoved {
-            node_id,
-            signer,
-            reason,
-        },
-        Happened::RemovalUndone { node_id, signer } => {
-            MeshChange::RemovalUndone { node_id, signer }
-        }
-        Happened::RemovalPending {
-            node_id,
-            signer,
-            reason,
-        } => MeshChange::RemovalPending {
-            node_id,
-            signer,
-            reason,
-        },
-        Happened::RemovalDismissed { node_id } => MeshChange::RemovalDismissed { node_id },
-        Happened::SecretRotated => MeshChange::SecretRotated,
-        Happened::FormerSecretsEnded { count } => MeshChange::FormerSecretsEnded { count },
-        Happened::PrimaryChanged { node_id } => MeshChange::PrimaryIdentityChanged { node_id },
-        Happened::IdentityGivenUp { node_id } => MeshChange::IdentityGivenUp { node_id },
-        Happened::Unknown => return None,
     })
 }

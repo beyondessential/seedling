@@ -27,10 +27,11 @@ use rusqlite::{
     Connection, OptionalExtension, Transaction, TransactionBehavior, named_params, params,
 };
 use seedling_core::runtime::{
-    mesh::control::{Happened, Report, Taken, Told},
+    mesh::control::{Report, Taken, Told, read_change},
     private_files,
     secrets::{Cipher, key_file::Key},
 };
+use serde_json::Value;
 use snafu::{ResultExt, Snafu, ensure};
 use tokio::sync::watch;
 use tracing::error;
@@ -183,7 +184,8 @@ impl Store {
             Ok(Report {
                 number: unsigned(number)?,
                 at: forms::timestamp(time(at)?),
-                what: serde_json::from_str(&what)
+                what: serde_json::from_str::<Value>(&what)
+                    .and_then(read_change)
                     .map_err(|_| StoreError::Garbled { what: "reports" })?,
                 // Something is better told of without its actor than not at all.
                 actor: actor.and_then(|actor| {
@@ -549,7 +551,7 @@ impl Unlocked {
                 }
             }
             Change::Happened { what, asked_by } => {
-                let what: Happened = forms::happened(what);
+                let what = forms::happened(what);
                 transaction.execute(
                     "INSERT INTO report (at_ms, what, actor) VALUES (?1, ?2, ?3)",
                     params![

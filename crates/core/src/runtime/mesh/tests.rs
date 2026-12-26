@@ -143,11 +143,11 @@ async fn each_report_is_recorded_once_whoever_dies_in_between() {
     let (db, process) = (db(), Arc::new(StubMesh::default()));
     let by = actor();
     process.change(|so| {
-        so.report(Some((*by).clone()), Happened::SecretRotated);
-        so.report(None, Happened::Unknown);
+        so.report(Some((*by).clone()), MeshChange::SecretRotated);
+        so.report(None, None::<MeshChange>);
         so.report(
             None,
-            Happened::PrimaryChanged {
+            MeshChange::PrimaryIdentityChanged {
                 node_id: "n".into(),
             },
         );
@@ -195,7 +195,7 @@ async fn each_report_is_recorded_once_whoever_dies_in_between() {
 #[tokio::test(start_paused = true)]
 async fn a_report_that_cannot_be_recorded_is_not_taken() {
     let (db, process) = (db(), Arc::new(StubMesh::default()));
-    process.change(|so| so.report(None, Happened::SecretRotated));
+    process.change(|so| so.report(None, MeshChange::SecretRotated));
     let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON event_history
                   BEGIN SELECT RAISE(ABORT, 'no room'); END";
     db.call(move |db| db.conn.execute_batch(refuse)).unwrap();
