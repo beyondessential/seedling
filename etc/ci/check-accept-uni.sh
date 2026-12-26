@@ -21,6 +21,7 @@ allowed=(
     'crates/core/src/oi/test_support.rs' # tests reading a shell session's streams
     'crates/grove/src/node/streams.rs' # the mesh, which has no subscriptions
     'crates/grove/src/node/tests.rs'
+    'crates/grove/src/node/tests/lists.rs'
     'crates/grove/src/transport/tests.rs'
 )
 
