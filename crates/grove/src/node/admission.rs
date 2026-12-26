@@ -639,8 +639,8 @@ impl Inner {
             let changing = &mut *self.changing.lock().unwrap();
             changing
                 .judge_request(candidate, invite, &request)
-                .map(|good| {
-                    let (ours, node_type) = (Side::of(changing), good.node_type);
+                .map(|(_, node_type)| {
+                    let ours = Side::of(changing);
                     (ours, node_type, self.start_joining(changing, Some(peer)))
                 })
         };
@@ -714,7 +714,7 @@ impl Changing {
         candidate: &Candidate,
         invite: InviteId,
         request: &Request,
-    ) -> Result<Invite, Refusal> {
+    ) -> Result<(Invite, NodeType), Refusal> {
         let peer = candidate.peer();
         let is_good = |held: &&Invite| {
             held.id == invite
@@ -741,10 +741,7 @@ impl Changing {
         // spec: MESH#node-types
         let may = self.own_type().is_some_and(|own| own.may_admit(node_type));
         ensure_or(may && node_type.host, Refusal::Ticket)?;
-        Ok(Invite {
-            node_type,
-            ..good.clone()
-        })
+        Ok((good.clone(), node_type))
     }
 
     /// Admit the node that presented a ticket, and say what to give it.
@@ -752,7 +749,7 @@ impl Changing {
     fn let_in(
         &mut self,
         candidate: &Candidate,
-        invite: Invite,
+        (invite, node_type): (Invite, NodeType),
         ours: &Side,
         theirs: &Side,
         given: Grant,
@@ -768,27 +765,23 @@ impl Changing {
         let theirs_is_taken = |theirs: &&HeldSecret| ours.is_alone() || goes_ahead(theirs, &own);
         let secret = match given.secret.as_ref().filter(theirs_is_taken) {
             Some(theirs) => {
-                if both_have_others && !self.is_stated(theirs, peer, invite.node_type) {
+                if both_have_others && !self.is_stated(theirs, peer, node_type) {
                     return Err(Failure::NoAnswer);
                 }
                 theirs.clone()
             }
             None => own,
         };
-        let node_type = invite.node_type;
+        let id = invite.id;
         let mut changes = vec![Change::Invite(Invite {
             held_for: Some(peer),
-            node_type: self
-                .book
-                .invite(invite.id)
-                .map_or(node_type, |held| held.node_type),
-            ..invite.clone()
+            ..invite
         })];
         if self.book.standing(peer).trusted().is_none() {
             let admitted = Happening::NodeAdmitted {
                 node: peer,
                 node_type,
-                invite: Some(invite.id),
+                invite: Some(id),
             };
             changes.push(Change::happened(admitted, &Asker::NOBODY));
         }

@@ -760,10 +760,6 @@ impl Book {
         self.saved.invites.values()
     }
 
-    pub(crate) fn invite(&self, id: InviteId) -> Option<&Invite> {
-        self.saved.invites.get(&id)
-    }
-
     pub(crate) fn hold_invite(
         &mut self,
         invite: Invite,
@@ -784,7 +780,7 @@ impl Book {
         id: InviteId,
         cancelled: Option<&Asker>,
     ) -> Result<bool, StateError> {
-        if self.invite(id).is_none() {
+        if !self.saved.invites.contains_key(&id) {
             return Ok(false);
         }
         self.commit(&ending(id, cancelled), None)?;
