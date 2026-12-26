@@ -1,24 +1,28 @@
-//! The task that registers the own types with Canopy and starts a run of the
-//! configuration once a change to it has settled.
+//! The task that registers the backup sources with Canopy, settles what is held
+//! of app backups that have gone, starts a run of the configuration once a
+//! change to it has settled, and tries again to take away the [views](super::views)
+//! runs left.
 //!
 //! Runs that Canopy or an operator asks for do not wait on it: they are
 //! started where the request is made.
 //!
 //! - **Back-off sources.** Registering waits between failed attempts with the
 //!   crate's own pacing, from 5 seconds to 5 minutes, and never stops trying.
-//!   A run's back-off is its type's stored one.
+//!   A run's back-off is its source's stored one.
 //! - **Transient or fatal.** Every failure of a registration is transient,
 //!   including Canopy refusing it, since an operator may fix what it refused
 //!   it for; each is logged.
 //! - **Exit reporting.** The loop has no exit; a failure of the store is
 //!   logged and the next pass tries again.
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use bestool_canopy::{CanopyClient, schema::BackupCapabilitiesArgs};
 use tokio::time::Instant;
 
-use super::{Backups, OwnType, POLL, REACHABLE_WITHIN, Refusal, SETTLE, Settle, store};
+use super::{
+    BackupSource, Backups, OwnType, POLL, REACHABLE_WITHIN, Refusal, SETTLE, Settle, store,
+};
 use crate::runtime::canopy::{
     link::{Active, Session, Standing},
     unreachable::Quiet,
@@ -32,10 +36,9 @@ pub(super) fn reachable(quiet: &Quiet, now: jiff::Timestamp) -> bool {
 }
 
 impl Backups {
-    /// Run the task until the process ends, after removing whatever a run
-    /// that did not get to end left behind.
+    /// Run the task until the process ends. What an earlier process left staged
+    /// has to be [swept](Self::sweep_staging) before any run starts.
     pub fn spawn(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
-        self.sweep_staging();
         let this = Arc::clone(self);
         tokio::spawn(async move {
             loop {
@@ -48,55 +51,106 @@ impl Backups {
         })
     }
 
-    /// One pass: register the types if they are not, and start a run of the
-    /// configuration if a change has settled.
+    /// One pass: try again to take away the views runs left, let go of what is
+    /// held of app backups that have gone, register the sources if they are
+    /// not, and start a run of the configuration if a change has settled.
     pub(super) async fn tick(self: &Arc<Self>) {
-        let Standing::Enrolled(active) = self.link.standing() else {
-            let mut live = self.live.lock();
-            live.registered = None;
-            live.settle = None;
-            return;
+        // Whether or not the host is still enrolled.
+        self.retry_views_left().await;
+        let sources = self.current_sources();
+        let active = match self.link.standing() {
+            Standing::Enrolled(active) => active,
+            Standing::NotEnrolled | Standing::Unreadable(_) => {
+                let mut live = self.live.lock();
+                live.registered = None;
+                live.settle = None;
+                return;
+            }
         };
         let Ok(session) = self.link.session() else {
             return;
         };
-        self.register(&session).await;
+        // spec: BKP#registration
+        // Registering without the sources that cannot be read would have
+        // Canopy take them as gone.
+        if let Some(sources) = sources {
+            self.register(&session, sources).await;
+        }
         self.settle(&session, &active);
     }
 
+    // spec: BKP#failure-fault
+    /// The host's sources, with the faults and figures of those no longer
+    /// among them let go, or `None`, with nothing let go, where they cannot be
+    /// read.
+    fn current_sources(&self) -> Option<BTreeSet<BackupSource>> {
+        let read = self.db.call(|db| {
+            db.atomically(|db| {
+                let sources = super::sources(db)?;
+                store::clear_faults_of_gone(db, &sources)?;
+                Ok(sources)
+            })
+        });
+        match read {
+            Ok(sources) => {
+                // spec: MTR#seedling-metrics
+                let mut live = self.live.lock();
+                live.outcomes.retain(|source, _| sources.contains(source));
+                live.uploaded.retain(|source, _| sources.contains(source));
+                Some(sources)
+            }
+            Err(e) => {
+                tracing::error!("cannot read what the host backs up: {e}");
+                None
+            }
+        }
+    }
+
     // spec: BKP#registration
-    async fn register(&self, session: &Session) {
+    /// Register `sources` with Canopy, unless they are the ones registered
+    /// under this registration already.
+    async fn register(&self, session: &Session, sources: BTreeSet<BackupSource>) {
         let registration = session.active().registration_id().to_owned();
         {
-            let live = self.live.lock();
-            if live.registered.as_deref() == Some(registration.as_str()) {
+            let mut live = self.live.lock();
+            if live
+                .registered
+                .as_ref()
+                .is_some_and(|(under, held)| *under == registration && *held == sources)
+            {
                 return;
             }
             if !live
-                .registration_gate
+                .registration_gate(&registration)
                 .should_attempt(Instant::now().into_std())
             {
                 return;
             }
+            // A request whose answer is lost may still have been applied, so
+            // while one is out nothing is believed registered: what the next
+            // pass finds is sent, however it compares to what was sent here.
+            live.registered = None;
         }
-        let types = OwnType::ALL.map(|t| t.as_str().to_owned()).to_vec();
+        // Named as sources alone: `types` would add nothing to them.
+        let args = BackupCapabilitiesArgs::builder()
+            .types(Vec::new())
+            .sources(sources.iter().map(BackupSource::to_ref).collect())
+            .build();
         let client = CanopyClient::new(session.clone());
-        let result = client
-            .backup_capabilities(&BackupCapabilitiesArgs::builder().types(types).build())
-            .await;
+        let result = client.backup_capabilities(&args).await;
         let mut live = self.live.lock();
         match result {
             Ok(()) => {
-                live.registration_gate.record_success();
-                live.registered = Some(registration);
-                tracing::info!("registered the backup types with Canopy");
+                live.registration_gate(&registration).record_success();
+                live.registered = Some((registration, sources));
+                tracing::info!("registered the backup sources with Canopy");
             }
             Err(e) => {
-                live.registration_gate
-                    .record_failure(Instant::now().into_std());
+                let gate = live.registration_gate(&registration);
+                gate.record_failure(Instant::now().into_std());
                 tracing::warn!(
-                    "cannot register the backup types with Canopy, and will try again in {:?}: {e}",
-                    live.registration_gate.delay()
+                    "cannot register the backup sources with Canopy, and will try again in {:?}: {e}",
+                    gate.delay()
                 );
             }
         }
@@ -138,7 +192,12 @@ impl Backups {
         if !reachable(&self.link.quiet_of(active), self.now()) {
             return;
         }
-        match self.start(OwnType::Config, Trigger::Change, session.clone(), None) {
+        match self.start(
+            OwnType::Config.into(),
+            Trigger::Change,
+            session.clone(),
+            None,
+        ) {
             Ok(run_id) => {
                 tracing::info!(%run_id, "the configuration changed, and a backup of it has started")
             }

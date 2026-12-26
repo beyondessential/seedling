@@ -4,7 +4,7 @@ id: BKP
 
 # Backups
 
-Applies to the backups the [runtime](../overview.md#runtime) runs through [Canopy](../overview.md#canopy) of its own state and logs, and of [Postgres clusters](postgres/clusters.md#backups): the backup types it registers, how it stages the journal logs they carry, what starts a run, and how a run reaches Canopy's repository and reports to it.
+Applies to the backups the [runtime](../overview.md#runtime) runs through [Canopy](../overview.md#canopy) of its own state and logs, of [Postgres clusters](postgres/clusters.md#backups), and of the volumes apps [declare backups](../language/backup.md) of: the backup types it registers, how it stages the journal logs they carry, what starts a run, and how a run reaches Canopy's repository and reports to it.
 
 ## Borrowed terms
 
@@ -16,6 +16,8 @@ Applies to the backups the [runtime](../overview.md#runtime) runs through [Canop
 | snapshot moment | the moment a run froze the data it backs up, per BAK |
 | backup target | the coordinates and passphrase of the group's repository that Canopy hands a machine agent, per BAK's [target](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/backup.md#target) |
 | repository | the kopia repository a backup target names, in the [kopia](https://kopia.io/docs/) repository format |
+| ignore file | a file named `.kopiaignore`, whose rules leave files out of a snapshot, per kopia's [ignore files](https://kopia.io/docs/advanced/kopiaignore/) |
+| cache directory tag | a file named `CACHEDIR.TAG` marking the directory that holds it as one not worth backing up, per the [Cache Directory Tagging Specification](https://bford.info/cachedir/) |
 
 ## Terminology
 
@@ -31,7 +33,7 @@ A backup type the runtime registers for its own state, which no app declares.
 
 ### Backup sources
 
-The runtime's backup sources are each own backup type, as a source with no instance, and each [Postgres cluster](postgres/clusters.md#backups)'s source, of type `postgres` with the cluster's key as its instance.
+The runtime's backup sources are each own backup type, as a source with no instance, each [Postgres cluster](postgres/clusters.md#backups)'s source, of type `postgres` with the cluster's key as its instance, and each [app backup](#app-backups)'s source, of the type the app declares with the app's name as its instance.
 Where this spec speaks of a type's runs, back-off, snapshots, outcome and fault, it means those of a backup source.
 
 ### Configuration
@@ -188,11 +190,99 @@ A `bestool-sql-audit-logs` snapshot MUST hold the [database shell audit](../inte
 > [!NOTE]
 > Sharing bestool's type and shape lets Canopy and bestool's audit tools read a Seedling host's database shell audit as they read any other host's.
 
+## App backups
+
+The runtime's app backups are the [backups](../language/backup.md#app-backup) declared by the current generation of each app in the `Installed` [install phase](../overview.md#install-phase).
+
+> [!NOTE]
+> An app backup's instance is its app's name, which is also the key of the application an app [relying on Canopy](canopy-reporting.md#relying-on-canopy) is reported as, so Canopy names such an app's backups by its application.
+> Canopy names the backups of any other app by the instance alone.
+
+### App backup contents
+
+An app backup's snapshot is a directory tree holding the contents of each volume the backup covers, as they stood when the run froze them, or as they stand during the upload where the run [reads them live](#freezing-app-volumes).
+
+| path | holds |
+| --- | --- |
+| `volumes/<name>/` | the app's volume `<name>` |
+| `external/<name>/` | what the app's external volume `<name>` is mapped to |
+
+A run MUST resolve each external volume the backup covers against the host's [external mappings](site-resources.md#external-mappings) when it freezes the volumes.
+An external volume mapped to a managed or snapshot [site volume](site-resources.md#site-volumes), or to another app's exported volume, is backed up as that volume.
+A run MUST fail, naming the external volume, where one the backup covers is unmapped or mapped to a bind site volume.
+
+> [!NOTE]
+> A bind site volume is a host path the operator supplies and keeps, so it is the operator's to back up.
+> A site volume mapped into several apps that each back it up is in each of their snapshots.
+
+A snapshot leaves out the files that an ignore file in a volume excludes, and what a directory holding a cache directory tag has in it.
+
+> [!NOTE]
+> An app keeps what is not worth restoring, such as thumbnails or a cache, out of its backups by writing these files in its own volumes.
+> Nothing reports what was left out, so an app that did not mean to write one finds out when it restores.
+
+### Freezing app volumes
+
+Where every volume an app backup covers, external volumes resolved, is stored as a [snapshottable volume](actuation.md#volume-storage), a run MUST freeze them by taking a read-only snapshot of each.
+Such a run MUST read the backup's contents from those snapshots alone.
+The run's snapshot moment is the moment it began taking them.
+The runtime MUST remove a run's read-only snapshots when the run ends.
+It MUST remove any read-only snapshot of a run it finds left behind when it starts.
+
+> [!NOTE]
+> The volumes are frozen one after another, each consistent within itself, rather than together at one instant.
+
+Where a volume the backup covers is not stored as a snapshottable volume, the run MUST read every volume the backup covers as it stands during the upload.
+Such a run has no snapshot moment.
+The runtime MUST NOT report a snapshot moment for such a run.
+The runtime MUST NOT record a snapshot moment on such a run's snapshot.
+
+> [!NOTE]
+> A host runs without a snapshotting volume store only where it was started with the platform's opt-out, as for development, so a backup read live is better than none there.
+> A live read has no single moment its data describes, and Canopy dates a run that reports none by when it received the run's report.
+
+Such a run MUST read each volume through a view through which it cannot be written.
+A view MUST NOT follow a symbolic link in the volume to what it names.
+The runtime MUST take a run's views away when the run ends.
+It MUST take away any view it finds left behind when it starts.
+The runtime MUST NOT remove what is in a view by descending into it.
+Where the runtime cannot confirm that a view is gone, it MUST fail rather than remove anything where the view stood.
+
+When the runtime cannot take away one of a run's snapshots or views, it MUST file [`backup_view_left`](faults.md#reporting-faults).
+It MUST log the failure.
+The runtime MUST try again until none of that app backup's are left, with a wait that starts at one minute, doubles with each failure, and is capped at one hour.
+It MUST NOT try again while a run of the same backup source is in progress.
+
+> [!NOTE]
+> What is in a view is the volume itself, so removing a view's contents, or removing a view that is still there, destroys the data the backup is of.
+> Were a view to follow symbolic links, an app writing to its volume during the upload could have the run back up a file of the host's.
+
+A run MUST fail, naming the volume, where the runtime cannot tell how a volume the backup covers is stored.
+
+The app's workloads MUST go on running while a run freezes and uploads its volumes.
+
+### Runs outliving their app backup
+
+An app backup stops being one of the runtime's app backups when its app is uninstalled, or when a new generation of the app no longer declares it.
+A run in progress at that moment MUST go on to its end, covering the volumes the backup declared when the run started.
+The uninstall, the new generation, or a [deregistration of the app](app-teardown.md#deregistration) MUST NOT wait for the run.
+
+The runtime MUST report such a run's outcome to Canopy as it does any other run's.
+The runtime MUST NOT file `backup_failed` when such a run fails.
+When the app is deregistered, the runtime MUST keep any report of its backups' runs still waiting to be sent.
+When the app is deregistered, the runtime MUST NOT record the outcome of a run that ends afterwards.
+
+> [!NOTE]
+> A run that has frozen its volumes no longer depends on the app, so letting it finish leaves a last backup of data that is going away.
+> A run that has yet to freeze them, or that reads them live, can fail as they go.
+> An outcome recorded under a deregistered app's name would be inherited by the next app registered under it.
+
 ## Registration
 
 While the host is [enrolled](canopy.md#enrolled), the runtime MUST register every backup source with Canopy, naming each in Canopy's `sources`.
-It MUST register them after each [new registration](canopy.md#new-registration), each time it starts while enrolled, and each time a Postgres cluster is created or deleted, and MUST retry a registration that does not succeed until one does.
-While it cannot read the Postgres clusters, the runtime MUST NOT register, so that no cluster's source is left out as though it were deleted.
+It MUST register them after each [new registration](canopy.md#new-registration), each time it starts while enrolled, each time a Postgres cluster is created or deleted, and each time the app backups change.
+It MUST retry a registration that does not succeed until one does.
+While it cannot read the Postgres clusters, or the apps and their declarations, the runtime MUST NOT register, so that no source is left out as though it were gone.
 
 > [!NOTE]
 > Canopy records a type the machine has not registered before as enabled only where the type's fleet-wide default enables it, so participation, like the schedule, is set in Canopy.
@@ -201,10 +291,20 @@ While it cannot read the Postgres clusters, the runtime MUST NOT register, so th
 
 The runtime MUST start a run of a backup source when the response to the [host report](canopy-reporting.md#report-response) lists that source in `backup_sources_now`, and MUST NOT act on `backup_now`.
 It MUST ignore a source the response lists that is not one of its backup sources.
-It MUST start a run of a source when an operator asks for one, through [`/backups/run`](../interface/backups.md#running-a-backup) for an own backup type or [`/postgres/clusters/backup`](../interface/postgres.md#backing-up-a-cluster) for a cluster, whatever back-off is in force for the source.
+It MUST start a run of a source when an operator asks for one, through [`/backups/run`](../interface/backups.md#running-a-backup) for an own backup type or an app backup, or [`/postgres/clusters/backup`](../interface/postgres.md#backing-up-a-cluster) for a cluster, whatever back-off is in force for the source.
 
 The runtime MUST run at most one run of each backup source at a time.
 A start of a source while a run of it is in progress MUST NOT start a second run.
+
+The runtime MUST carry out one run at a time on the host, whatever the backup sources.
+A run started while another is being carried out MUST wait its turn.
+Waiting runs MUST take their turns in the order they were started.
+A waiting run is in progress.
+A run MUST NOT fetch anything from Canopy or freeze anything before its turn.
+A run of an app backup MUST fail where its app was deregistered before the run's turn, whether or not another app has been registered under the name since.
+
+> [!NOTE]
+> Canopy can list every source of a host at once, as after an outage, and uploading them together would take the disk and the network from the apps.
 
 After a run of a backup source fails, the runtime MUST NOT start another run of it until a back-off has passed, which starts at one minute, doubles with each consecutive failure of that source, and is capped at one hour.
 A successful run MUST reset the back-off of its source.
@@ -216,7 +316,7 @@ A restart MUST NOT reset a back-off.
 ### Configuration changes
 
 The runtime MUST start a run of `seedling-config` once the configuration has changed and then gone 5 minutes without changing again.
-A change while a run of `seedling-config` is in progress MUST start one further run once that run ends and the change has settled.
+A change made after a run of `seedling-config` has read the configuration MUST start one further run once that run ends and the change has settled.
 The runtime MUST record durably that the configuration has changed since the last successful run of `seedling-config`, and MUST start a run for a change recorded before a restart.
 Until a run of `seedling-config` has succeeded under the registration the runtime holds, the configuration counts as changed.
 
@@ -233,13 +333,21 @@ A run MUST:
 
 1. fetch the backup target;
 2. fetch credentials for the run's backup source, with the `backup` purpose;
-3. freeze what the type holds, recording the moment it did so as the snapshot moment;
+3. freeze what the type holds, recording the moment it did so as the snapshot moment, unless it reads the data live as [freezing app volumes](#freezing-app-volumes) allows;
 4. snapshot it into the repository;
 5. report the run's outcome.
 
 The runtime MUST fetch the backup target afresh for each run, and MUST NOT keep the repository passphrase once the run ends.
 It MUST fetch fresh credentials before those it holds expire, for as long as the run needs them.
 It MUST NOT give storage credentials to anything other than the run they were issued for.
+
+### Stalled runs
+
+A run is stalled when an hour has passed during its upload in which no more was read, hashed or uploaded.
+The runtime MUST end a stalled run as failed, with a failure that says it stopped making progress.
+
+> [!NOTE]
+> The host's other backups wait for a run to end, so one that never ended would stop them all.
 
 ### Skipped runs
 
@@ -258,6 +366,7 @@ It MUST fail the run once Canopy has refused it this way for an hour.
 
 The runtime MUST file each backup source's snapshots under one snapshot source that is the same for every run of the source on the host, as BAK's [snapshot sources](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/backup.md#snapshot-sources) give it, so that Canopy and its retention policies see the source's snapshots as one series.
 A snapshot MUST name as its user `canopy`, and as its host the [registration](canopy.md#registration)'s server identifier.
+An app backup's snapshot source MUST name a path ending in `apps/<app>/<type>`, with the app's name and the backup type.
 A snapshot MUST carry the tags `canopy-type`, the backup type, `canopy-run`, the run identifier, and `canopy-device`, the registration's device identifier, and for a source with an instance, `canopy-instance`, the instance.
 
 > [!NOTE]
@@ -271,14 +380,15 @@ The runtime MUST NOT fail or abandon a run because a progress report was refused
 ### Outcome
 
 The runtime MUST report the outcome of every run it started, successful or failed, once, other than a [skipped run](#skipped-runs).
-A successful run's report MUST carry the snapshot identifier, the snapshot moment, and the bytes the run uploaded.
+A successful run's report MUST carry the snapshot identifier, the snapshot moment where the run has one, and the bytes the run uploaded.
 A failed run's report MUST carry the failure.
 
 The runtime MUST record durably the outcome of the latest run of each backup source, and when the latest successful run of each source ended.
 
 When a report cannot be sent because Canopy cannot be contacted, or cannot take it just now, the runtime MUST keep it durably and send it once Canopy can be contacted.
 A report Canopy refuses outright is not kept.
-The runtime MUST keep at most the 100 most recent reports waiting to be sent, dropping the oldest to keep a newer one, and MUST log each report it drops.
+For each backup source, the runtime MUST keep at most the 100 most recent reports waiting to be sent, dropping the source's oldest to keep a newer one.
+It MUST log each report it drops.
 The runtime MUST send kept reports oldest first.
 
 > [!NOTE]
@@ -290,4 +400,6 @@ A run so cancelled MUST NOT be recorded or reported.
 ## Failure fault
 
 When a run fails, the runtime MUST file a [`backup_failed`](faults.md#reporting-faults) fault whose subject is the run's type, or for a source with an instance its instance, and MUST log the failure.
-The fault MUST carry the latest failure of that source, and MUST clear when a run of that source succeeds, when a cluster whose source it is is deleted, or on a [deregistration](canopy.md#deregistration).
+For an app backup, the runtime MUST instead file `backup_failed` against the app, as an [app fault](faults.md#app-faults) whose subject is the backup type.
+The fault MUST carry the latest failure of that source.
+The fault MUST clear when a run of that source succeeds, when a cluster whose source it is is deleted, when the app backup whose source it is stops being one of the [app backups](#app-backups), or on a [deregistration](canopy.md#deregistration).

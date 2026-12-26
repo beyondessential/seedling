@@ -1,19 +1,21 @@
 //! Params and results of the backup methods, and the vocabulary the backup
 //! events share with them.
 //!
-//! The runtime backs up its own state through Canopy and makes every request
-//! that involves Canopy itself; these are the shapes an operator's client
+//! The runtime backs up its own state and apps' volumes through Canopy and
+//! makes every request that involves Canopy itself; these are the shapes an operator's client
 //! exchanges with it to observe the backups and start one.
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+
+use crate::names::AppName;
 
 // spec: BKPM#status
 /// What started a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Trigger {
-    /// Canopy listed the type to back up now.
+    /// Canopy listed the backup source to back up now.
     Canopy,
     /// The configuration changed and then settled.
     Change,
@@ -98,6 +100,8 @@ impl From<Outcome> for Ending {
 pub struct StatusResult {
     /// One entry per own backup type, ordered by type.
     pub types: Vec<TypeStatus>,
+    /// One entry per app backup, ordered by app and then by type.
+    pub apps: Vec<AppStatus>,
 }
 
 // spec: BKPM#status
@@ -123,6 +127,23 @@ pub struct TypeStatus {
     pub staging: Option<Staging>,
 }
 
+// spec: BKPM#status
+/// What the runtime reports of one backup an app declares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppStatus {
+    pub app: AppName,
+    #[serde(rename = "type")]
+    pub backup_type: String,
+    /// The run in progress.
+    pub running: Option<Running>,
+    /// The latest run to have ended.
+    pub last_run: Option<LastRun>,
+    /// When the latest successful run ended.
+    pub last_success: Option<Timestamp>,
+    /// When the back-off in force for the backup ends.
+    pub retry_after: Option<Timestamp>,
+}
+
 /// The state of the journal log staging.
 // spec: BKPM#status
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,7 +164,26 @@ pub struct Running {
     pub run_id: String,
     pub started_at: Timestamp,
     pub trigger: Trigger,
+    /// Whether the run is waiting its turn, as the host carries out one at a
+    /// time.
+    #[serde(default)]
+    pub waiting: bool,
+    /// For a run that is waiting, the source of the run being carried out
+    /// meanwhile, if one is.
+    #[serde(default)]
+    pub waiting_for: Option<Source>,
     pub progress: Progress,
+}
+
+// spec: BKPM#status
+/// A backup source, as it is registered with Canopy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Source {
+    #[serde(rename = "type")]
+    pub backup_type: String,
+    /// What tells the source from others of its type, `None` for one of the
+    /// runtime's own types.
+    pub instance: Option<String>,
 }
 
 // spec: BKPM#status
@@ -181,6 +221,9 @@ pub struct RunParams {
     /// The backup type to run.
     #[serde(rename = "type")]
     pub backup_type: String,
+    /// The app whose backup of the type to run, absent for an own type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<AppName>,
 }
 
 // spec: BKPM#running-a-backup
@@ -273,6 +316,64 @@ mod tests {
         assert_eq!(value["outcome"], "skipped");
         assert_eq!(value["error"], "canopy answered 409");
         assert!(value.get("snapshot_id").is_none());
+    }
+
+    // spec: BKPM#status
+    #[test]
+    fn a_run_in_progress_says_whether_it_is_waiting_its_turn() {
+        let running = Running {
+            run_id: "r".into(),
+            started_at: "2026-01-02T03:04:05Z".parse().unwrap(),
+            trigger: Trigger::Canopy,
+            waiting: true,
+            waiting_for: Some(Source {
+                backup_type: "media".into(),
+                instance: Some("clinic".into()),
+            }),
+            progress: Progress::default(),
+        };
+        let mut value = serde_json::to_value(&running).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "run_id": "r",
+                "started_at": "2026-01-02T03:04:05Z",
+                "trigger": "canopy",
+                "waiting": true,
+                "waiting_for": { "type": "media", "instance": "clinic" },
+                "progress": { "bytes_uploaded": null, "bytes_estimated": null },
+            })
+        );
+
+        // As a daemon from before runs waited answers.
+        value.as_object_mut().unwrap().remove("waiting");
+        value.as_object_mut().unwrap().remove("waiting_for");
+        let earlier = serde_json::from_value::<Running>(value).unwrap();
+        assert!(!earlier.waiting);
+        assert_eq!(earlier.waiting_for, None);
+    }
+
+    // spec: BKPM#status
+    #[test]
+    fn what_a_run_waits_for_is_null_where_there_is_none() {
+        let own = Source {
+            backup_type: "seedling-logs".into(),
+            instance: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&own).unwrap(),
+            json!({ "type": "seedling-logs", "instance": null })
+        );
+        let running = Running {
+            run_id: "r".into(),
+            started_at: "2026-01-02T03:04:05Z".parse().unwrap(),
+            trigger: Trigger::Canopy,
+            waiting: false,
+            waiting_for: None,
+            progress: Progress::default(),
+        };
+        let value = serde_json::to_value(&running).unwrap();
+        assert_eq!(value.get("waiting_for"), Some(&serde_json::Value::Null));
     }
 
     // spec: BKPM#status

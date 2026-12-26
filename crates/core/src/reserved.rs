@@ -18,6 +18,8 @@
 
 use seedling_protocol::names::{AppName, ExternalVolumeName, SiteIngressName};
 
+use crate::runtime::backups::{OwnType, POSTGRES_TYPE};
+
 /// External volume mapping name prefixes the daemon claims.
 ///
 /// Operation-scoped volume bindings are named `seedling-op-` followed by the operation and a count
@@ -51,6 +53,13 @@ pub const INFRA_APP_NAME: &str = "infra";
 /// `seedling` is the app the runtime files faults about its own reporting to
 /// other systems against.
 pub const RESERVED_APP_NAMES: &[&str] = &[INFRA_APP_NAME, "seedling"];
+
+/// Backup types the runtime keeps for its own state without registering them
+/// yet, besides those [`OwnType`] holds.
+///
+/// Canopy sets a type's schedule and retention, and reads what is in it, the
+/// same way for every host, so an app's volumes must not arrive under one.
+pub const RESERVED_BACKUP_TYPES: &[&str] = &["bestool-sql-audit-logs"];
 
 /// Postgres role names the daemon keeps for itself, besides those beginning
 /// [`RESERVED_POSTGRES_ROLE_PREFIXES`].
@@ -116,6 +125,26 @@ pub fn check_external_volume_name(name: &ExternalVolumeName) -> Result<(), Reser
     Ok(())
 }
 
+/// Reject a backup type the daemon claims, for an app declaring a backup.
+///
+/// This is the one answer to whether a type is an app's: a backup source keyed
+/// by an app's name is that app's backup only where this accepts its type.
+// spec: BKD#declaration
+pub fn check_backup_type(backup_type: &str) -> Result<(), ReservedName> {
+    let reason = if backup_type == POSTGRES_TYPE {
+        "it is the type of the backups of Postgres clusters"
+    } else if OwnType::parse(backup_type).is_some() || RESERVED_BACKUP_TYPES.contains(&backup_type)
+    {
+        "it is a type of the runtime's backups of its own state"
+    } else {
+        return Ok(());
+    };
+    Err(ReservedName {
+        name: backup_type.to_owned(),
+        reason: reason.to_owned(),
+    })
+}
+
 /// Reject a site-ingress name the daemon claims.
 ///
 /// Creation only, for the same reason as above.
@@ -175,6 +204,21 @@ mod tests {
     fn the_reporting_app_name_is_reserved() {
         let reserved = AppName::new("seedling").unwrap();
         assert!(check_app_name(&reserved).is_err());
+    }
+
+    // spec: BKD#declaration
+    #[test]
+    fn a_backup_type_another_kind_of_source_holds_is_not_an_apps() {
+        assert!(check_backup_type("media").is_ok());
+        assert!(check_backup_type("seedling-media").is_ok());
+        let own = OwnType::ALL.map(OwnType::as_str);
+        for ty in own
+            .iter()
+            .chain(RESERVED_BACKUP_TYPES)
+            .chain(&[POSTGRES_TYPE])
+        {
+            assert!(check_backup_type(ty).is_err(), "{ty}");
+        }
     }
 
     // spec: IDN#reserved-names

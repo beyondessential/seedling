@@ -685,10 +685,13 @@ fn resolve_snapshot_source(
 }
 
 /// `requirements_invalid` when the volume at `path` is not stored as a
-/// snapshottable volume, wherever the data directory is.
+/// snapshottable volume, wherever the data directory is, and `internal` when
+/// how it is stored cannot be told.
 // spec: SITE#site-volume-snapshots
 fn require_snapshottable(state: &OiState, path: &std::path::Path) -> Result<(), OiError> {
-    if !run(state.driver.volume_store.is_snapshottable(path)) {
+    let snapshottable = run(state.driver.volume_store.is_snapshottable(path))
+        .map_err(|e| internal("cannot tell how the volume is stored", e))?;
+    if !snapshottable {
         return Err(OiError::new(
             ErrorCode::RequirementsInvalid,
             "snapshotting needs a snapshottable volume, and this volume is not stored as one",

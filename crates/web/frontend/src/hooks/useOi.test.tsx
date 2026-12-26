@@ -3,9 +3,9 @@
 // Rendered with a local SessionContext provider rather than renderWithSession
 // because these tests need to mount successive probes against the *same*
 // sessionStorage contents (the harness clears storage on every render).
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionContext } from "../components/SessionProvider";
 import { makeFakeClient, type Fixture } from "../test/harness";
 import type { Session } from "../lib/session";
@@ -29,10 +29,10 @@ function renderProbe(ui: React.ReactElement, fixtures: Record<string, Fixture> =
   return { ...result, request };
 }
 
-function QueryProbe({ cacheMs }: { cacheMs?: number }) {
-  const { data, loading, error, refetch, cachedAt } = useOiQuery<unknown>(
+function QueryProbe({ cacheMs, scope = "all" }: { cacheMs?: number; scope?: string }) {
+  const { data, loading, error, refetch, refetchInBackground, cachedAt } = useOiQuery<unknown>(
     "/probe",
-    { scope: "all" },
+    { scope },
     cacheMs ? { cacheMs } : undefined,
   );
   return (
@@ -42,6 +42,7 @@ function QueryProbe({ cacheMs }: { cacheMs?: number }) {
       <span data-testid="error">{error?.message ?? ""}</span>
       <span data-testid="cached">{cachedAt === null ? "live" : "cached"}</span>
       <button onClick={refetch}>refetch</button>
+      <button onClick={refetchInBackground}>poll</button>
     </div>
   );
 }
@@ -133,6 +134,124 @@ describe("useOiQuery", () => {
     });
     expect(await screen.findByText('{"n":2}')).toBeTruthy();
     expect(request).toHaveBeenCalledTimes(1);
+  });
+});
+
+const denied = (message: string) => ({ ok: false, error: { code: "denied", message } });
+
+/** A request that stays unanswered until the test settles it. */
+function deferred() {
+  let answer!: (value: unknown) => void;
+  const promise = new Promise<unknown>((resolve) => {
+    answer = resolve;
+  });
+  return { promise, answer: (value: unknown) => act(async () => answer(value)) };
+}
+
+function renderAnswers() {
+  const answers: ReturnType<typeof deferred>[] = [];
+  const client = {
+    request: vi.fn(() => {
+      const next = deferred();
+      answers.push(next);
+      return next.promise;
+    }),
+  };
+  const ctx = {
+    session: { client },
+    events: [],
+  } as unknown as React.ContextType<typeof SessionContext>;
+  const ui = (scope: string) => (
+    <SessionContext.Provider value={ctx}>
+      <QueryProbe scope={scope} />
+    </SessionContext.Provider>
+  );
+  const view = render(ui("all"));
+  const text = (id: string) => screen.getByTestId(id).textContent;
+  return { answers, text, show: (scope: string) => view.rerender(ui(scope)) };
+}
+
+describe("useOiQuery reading again", () => {
+  it("holds an error until the next result, then clears or replaces it", async () => {
+    const { answers, text } = renderAnswers();
+    await answers[0].answer(denied("no access"));
+    expect(text("error")).toBe("[denied] no access");
+
+    fireEvent.click(screen.getByText("refetch"));
+    expect(text("loading")).toBe("true");
+    expect(text("error")).toBe("[denied] no access");
+    await answers[1].answer(denied("still no"));
+    expect(text("error")).toBe("[denied] still no");
+
+    fireEvent.click(screen.getByText("refetch"));
+    await answers[2].answer({ ok: true, value: 1 });
+    expect(text("error")).toBe("");
+  });
+
+  it("replaces a repeated error for a read asked for, and holds it for a background one", async () => {
+    const { client, request } = makeFakeClient({ "/probe": denied("no access") });
+    const held: unknown[] = [];
+    function Probe() {
+      const { error, refetch, refetchInBackground } = useOiQuery<unknown>("/probe", {});
+      if (error && held.at(-1) !== error) held.push(error);
+      return (
+        <>
+          <button onClick={refetch}>refetch</button>
+          <button onClick={refetchInBackground}>poll</button>
+        </>
+      );
+    }
+    const ctx = {
+      session: { client },
+      events: [],
+    } as unknown as React.ContextType<typeof SessionContext>;
+    render(
+      <SessionContext.Provider value={ctx}>
+        <Probe />
+      </SessionContext.Provider>,
+    );
+    await act(async () => undefined);
+    expect(held).toHaveLength(1);
+
+    await act(async () => fireEvent.click(screen.getByText("poll")));
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(held).toHaveLength(1);
+
+    await act(async () => fireEvent.click(screen.getByText("refetch")));
+    expect(held).toHaveLength(2);
+  });
+
+  it("does not raise loading for a background read", async () => {
+    const { answers, text } = renderAnswers();
+    await answers[0].answer({ ok: true, value: 1 });
+
+    fireEvent.click(screen.getByText("poll"));
+    expect(answers).toHaveLength(2);
+    expect(text("loading")).toBe("false");
+    await answers[1].answer({ ok: true, value: 2 });
+    expect(text("data")).toBe("2");
+  });
+
+  it("stays loading when a background read overtakes one asked for", async () => {
+    const { answers, text } = renderAnswers();
+    await answers[0].answer({ ok: true, value: 1 });
+
+    fireEvent.click(screen.getByText("refetch"));
+    fireEvent.click(screen.getByText("poll"));
+    expect(text("loading")).toBe("true");
+    await answers[2].answer({ ok: true, value: 3 });
+    expect(text("loading")).toBe("false");
+  });
+
+  it("does not show one query's error as another's", async () => {
+    const { answers, text, show } = renderAnswers();
+    await answers[0].answer(denied("no access"));
+
+    show("mine");
+    expect(text("error")).toBe("");
+    expect(text("loading")).toBe("true");
+    show("all");
+    expect(text("error")).toBe("");
   });
 });
 

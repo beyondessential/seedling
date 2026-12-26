@@ -1084,7 +1084,7 @@ fn backup_events_wire_shape() {
 
     let run = "6f8a2b1c-0000-4000-8000-000000000001";
     assert_eq!(
-        shape(|tx| tx.backup_started("seedling-config", run, Trigger::Change, None)),
+        shape(|tx| tx.backup_started("seedling-config", None, run, Trigger::Change, None)),
         json!({
             "type": "BackupStarted",
             "backup_type": "seedling-config",
@@ -1092,11 +1092,18 @@ fn backup_events_wire_shape() {
             "trigger": "change",
         })
     );
-    let started =
-        shape(|tx| tx.backup_started("seedling-logs", run, Trigger::Operator, Some(test_actor())));
+    let started = shape(|tx| {
+        tx.backup_started(
+            "seedling-logs",
+            None,
+            run,
+            Trigger::Operator,
+            Some(test_actor()),
+        )
+    });
     assert_eq!(started["actor"]["id"], "fp123");
     assert_eq!(
-        shape(|tx| tx.backup_ended("seedling-logs", run, Ending::Skipped)),
+        shape(|tx| tx.backup_ended("seedling-logs", None, run, Ending::Skipped)),
         json!({
             "type": "BackupEnded",
             "backup_type": "seedling-logs",
@@ -1105,7 +1112,7 @@ fn backup_events_wire_shape() {
         })
     );
     assert_eq!(
-        shape(|tx| tx.backup_ended("seedling-logs", run, Ending::Cancelled)),
+        shape(|tx| tx.backup_ended("seedling-logs", None, run, Ending::Cancelled)),
         json!({
             "type": "BackupEnded",
             "backup_type": "seedling-logs",
@@ -1113,6 +1120,12 @@ fn backup_events_wire_shape() {
             "outcome": "cancelled",
         })
     );
+
+    let app = Some("clinic");
+    let started = shape(|tx| tx.backup_started("media", app, run, Trigger::Canopy, None));
+    assert_eq!(started["instance"], "clinic");
+    let ended = shape(|tx| tx.backup_ended("media", app, run, Ending::Success));
+    assert_eq!(ended["instance"], "clinic");
 }
 
 // spec: EVT#server-events

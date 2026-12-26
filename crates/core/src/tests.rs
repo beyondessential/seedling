@@ -24,6 +24,7 @@ pub fn setup(limits: &crate::ScriptLimits) -> (Engine, Scope<'static>, defs::app
 mod action;
 mod action_call;
 mod app;
+mod backup;
 mod barrier;
 mod bsl;
 mod bundle;

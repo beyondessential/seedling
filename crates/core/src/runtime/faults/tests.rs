@@ -686,3 +686,30 @@ fn replacing_a_description_announces_the_fault_as_it_now_stands() {
         "the changed description is announced, and the unchanged one is not"
     );
 }
+
+// spec: FLT#reporting-faults
+#[test]
+fn a_backup_fault_that_goes_on_failing_carries_its_latest_failure() {
+    let db = Db::open_in_memory().expect("open");
+    init_test_events();
+    type Hold = fn(&Db, &str);
+    let holds: [(&str, Hold); 2] = [
+        (BACKUP_VIEW_LEFT, |db, why| {
+            hold_backup_view_left(db, "clinic/media", why)
+        }),
+        (LOG_STAGING_FAILED, hold_log_staging_failed),
+    ];
+    for (kind, hold) in holds {
+        let first = "/staging/data is in use";
+        hold(&db, first);
+        let filed = active_fault(&db, kind);
+        assert!(filed.description.contains(first), "{filed:?}");
+
+        let latest = "/staging/more is not empty";
+        hold(&db, latest);
+        let now = active_fault(&db, kind);
+        assert_eq!(now.id, filed.id, "the same fault, not a second");
+        assert!(now.description.contains(latest), "{now:?}");
+        assert!(!now.description.contains(first), "{now:?}");
+    }
+}

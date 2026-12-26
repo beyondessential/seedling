@@ -182,16 +182,16 @@ export function TlsHostnamesTable({
   hideTitle,
 }: TlsHostnamesTableProps) {
   const params = app ? { app } : {};
-  const { data, loading, error, refetch } =
+  const { data, loading, error, refetch, refetchInBackground } =
     useOiQuery<TlsHostnamesResponse>("/tls/hostnames/list", params);
   const { execute, error: actionError, clearError } = useOiAction();
 
   // Auto-refresh so newly-arriving attempts/blocks/cert state surface
   // without operator interaction. 5s feels live, is cheap.
   useEffect(() => {
-    const t = setInterval(refetch, 5000);
+    const t = setInterval(refetchInBackground, 5000);
     return () => clearInterval(t);
-  }, [refetch]);
+  }, [refetchInBackground]);
 
   const onRetry = async (hostname: string) => {
     clearError();

@@ -66,32 +66,25 @@ fn check_counts(source: &str, results: impl IntoIterator<Item = String>) -> Vec<
 fn backup_readings(figures: &[Figures]) -> Vec<Reading> {
     let mut readings = Vec::new();
     for f in figures {
-        let ty = f.backup_type;
+        let of_source = |metric, value| {
+            Reading::new(metric, [("type", f.source.backup_type())], value)
+                .labelled("instance", f.source.instance())
+        };
         for (outcome, count) in f.runs {
-            readings.push(Reading::new(
-                SEEDLING_BACKUP_RUNS_TOTAL,
-                [("type", ty), ("outcome", outcome)],
-                count as f64,
-            ));
+            readings.push(
+                of_source(SEEDLING_BACKUP_RUNS_TOTAL, count as f64)
+                    .labelled("outcome", Some(outcome)),
+            );
         }
-        readings.push(Reading::new(
+        readings.push(of_source(
             SEEDLING_BACKUP_UPLOADED_BYTES_TOTAL,
-            [("type", ty)],
             f.uploaded_bytes as f64,
         ));
         if let Some(age) = f.last_success_age {
-            readings.push(Reading::new(
-                SEEDLING_BACKUP_LAST_SUCCESS_AGE_SECONDS,
-                [("type", ty)],
-                age,
-            ));
+            readings.push(of_source(SEEDLING_BACKUP_LAST_SUCCESS_AGE_SECONDS, age));
         }
         if let Some(took) = f.last_duration {
-            readings.push(Reading::new(
-                SEEDLING_BACKUP_DURATION_SECONDS,
-                [("type", ty)],
-                took,
-            ));
+            readings.push(of_source(SEEDLING_BACKUP_DURATION_SECONDS, took));
         }
     }
     readings
@@ -180,7 +173,10 @@ impl MetricSource for SeedlingSource {
 
 #[cfg(test)]
 mod tests {
+    use seedling_protocol::names::AppName;
+
     use super::*;
+    use crate::runtime::backups::{BackupSource, OwnType};
 
     // spec: MTR#seedling-metrics
     #[test]
@@ -202,7 +198,7 @@ mod tests {
     #[test]
     fn a_backup_type_without_a_success_or_an_ended_run_has_no_sample_of_either() {
         let readings = backup_readings(&[Figures {
-            backup_type: "seedling-logs",
+            source: OwnType::Logs.into(),
             runs: [("success", 0), ("failure", 2), ("skipped", 0)],
             uploaded_bytes: 0,
             last_success_age: None,
@@ -224,5 +220,26 @@ mod tests {
             3,
             "every outcome has a series, at zero until a run ends with it"
         );
+        assert!(readings.iter().all(|r| !r.labels.contains_key("instance")));
+    }
+
+    // spec: MTR#seedling-metrics
+    #[test]
+    fn an_app_backups_series_are_labelled_with_its_app() {
+        let readings = backup_readings(&[Figures {
+            source: BackupSource::App {
+                app: AppName::new_unchecked("clinic"),
+                backup_type: "media".into(),
+            },
+            runs: [("success", 1), ("failure", 0), ("skipped", 0)],
+            uploaded_bytes: 9,
+            last_success_age: Some(1.0),
+            last_duration: Some(3.0),
+        }]);
+        assert_eq!(readings.len(), 6);
+        for reading in readings {
+            assert_eq!(reading.labels["type"], "media");
+            assert_eq!(reading.labels["instance"], "clinic", "{}", reading.metric);
+        }
     }
 }

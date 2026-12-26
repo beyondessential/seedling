@@ -188,6 +188,7 @@ pub(crate) fn sync_fault_state(
     let script_error = entry.script_error.clone();
     let phase = entry.phase.lock().clone();
     let canopy_applications = entry.app.def.load().canopy_applications();
+    let backups = entry.app.def.load().declared_backups();
     let used_registries: std::collections::BTreeSet<String> = {
         let def = entry.app.def.load();
         let mut regs = std::collections::BTreeSet::new();
@@ -226,6 +227,13 @@ pub(crate) fn sync_fault_state(
             )
         {
             tracing::error!(app = %app_name, "cannot record the app's Canopy applications: {e}");
+        }
+        // spec: BKP#app-backups
+        // Nor does it say anything of its backups.
+        if script_error.is_none()
+            && let Err(e) = crate::runtime::backups::declared::sync(db, &app_name, &backups)
+        {
+            tracing::error!(app = %app_name, "cannot record the app's backups: {e}");
         }
         crate::runtime::apps::sync_script_error_fault(
             db,
@@ -487,6 +495,22 @@ fn canopy_applications_json(applications: Option<&app_status::ApplicationStatuse
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The app backups a definition declares, each with what it covers, ordered by
+/// backup type.
+// spec: APPS#description
+fn backups_json(def: &crate::defs::app::AppDef) -> Vec<Value> {
+    def.declared_backups()
+        .into_iter()
+        .map(|(backup_type, covered)| {
+            json!({
+                "type": backup_type,
+                "volumes": covered.volumes,
+                "external_volumes": covered.external_volumes,
+            })
+        })
+        .collect()
 }
 
 // spec: APPS#description
@@ -997,6 +1021,7 @@ pub(crate) fn describe_app(state: &OiState, params: AppParams) -> HandlerResult 
         "unknown_params": unknown_params_json,
         "actions": actions_json,
         "gates": gates_json,
+        "backups": backups_json(&def),
     });
 
     // spec: APPS#current-operation
@@ -1857,6 +1882,8 @@ pub(crate) fn discard_app_state(
     crate::runtime::generations::delete_for_app(db, name_owned)?;
     // spec: CNR#applications
     crate::runtime::canopy::store::delete_app(db, name_owned.as_str())?;
+    // spec: BKP#runs-outliving-their-app-backup
+    crate::runtime::backups::declared::delete_app(db, name_owned)?;
     // spec: META#report-lifetime
     crate::runtime::metadata::check_reports::store::delete_app(db, name_owned.as_str())?;
     scaling::delete_scaling_decisions_for_app(db, name_owned)?;

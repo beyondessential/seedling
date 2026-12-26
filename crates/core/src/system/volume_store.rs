@@ -137,11 +137,14 @@ pub trait VolumeStorage: Send + Sync + 'static {
     /// otherwise. Fails when anything already stands at `path`.
     fn create<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<()>>;
 
-    /// Remove the storage at `path`, whichever way it was created.
+    /// Remove the storage at `path`, whichever way it was created. A symlink
+    /// there is never followed to what it points at.
     fn remove<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<()>>;
 
-    /// Whether the storage at `path` is a snapshottable volume.
-    fn is_snapshottable<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, bool>;
+    /// Whether the storage at `path`, or that a symlink there points at, is a
+    /// snapshottable volume. An `Err` is an answer that could not be had, never
+    /// a "no".
+    fn is_snapshottable<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<bool>>;
 
     /// Snapshot the snapshottable volume at `source` to `dest`, read-only or
     /// writable.
@@ -151,6 +154,22 @@ pub trait VolumeStorage: Send + Sync + 'static {
         dest: &'a Path,
         writable: bool,
     ) -> BoxFuture<'a, std::io::Result<()>>;
+
+    /// Mount the directory at `source` over the empty directory at `dest`,
+    /// read-only, so that nothing is read through a symlink within it.
+    fn mount_read_only<'a>(
+        &'a self,
+        source: &'a Path,
+        dest: &'a Path,
+    ) -> BoxFuture<'a, std::io::Result<()>>;
+
+    /// Take away every mount over `path`. An `Err` is a mount that may still
+    /// be there; nothing being mounted is not one.
+    fn unmount<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<()>>;
+
+    /// Whether anything is mounted at `path`. An `Err` is an answer that could
+    /// not be had, never a "no".
+    fn is_mounted<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<bool>>;
 
     /// Whether the storage at `path` is on a filesystem that can be mounted
     /// into a container through an ID mapping. An `Err` is a probe that could
@@ -1034,14 +1053,16 @@ impl VolumeStore {
 
     /// Whether the volume's storage is of the kind the data directory's
     /// backend creates: a snapshottable volume on the snapshotting volume
-    /// store, and a plain directory otherwise.
+    /// store, and a plain directory otherwise. An `Err` is an answer that could
+    /// not be had, never a mismatch, which would have the volume replaced.
     // spec: OBS#volumes
-    pub async fn is_backend_match(&self, name: &VolumeName) -> bool {
+    // spec: OBS#failed-observation
+    pub async fn is_backend_match(&self, name: &VolumeName) -> std::io::Result<bool> {
         let path = self.path(name);
         if !path.exists() {
-            return true;
+            return Ok(true);
         }
-        self.storage.is_snapshottable(&path).await == self.storage.snapshotting()
+        Ok(self.storage.is_snapshottable(&path).await? == self.storage.snapshotting())
     }
 
     /// Whether the data directory is on the snapshotting volume store.
@@ -1050,9 +1071,56 @@ impl VolumeStore {
         self.storage.snapshotting()
     }
 
-    /// Whether the storage at `path` is a snapshottable volume.
-    pub async fn is_snapshottable(&self, path: &Path) -> bool {
+    /// See [`VolumeStorage::is_snapshottable`].
+    pub async fn is_snapshottable(&self, path: &Path) -> std::io::Result<bool> {
         self.storage.is_snapshottable(path).await
+    }
+
+    /// Take a read-only snapshot of the snapshottable volume at `source` to
+    /// `dest`.
+    // spec: BKP#freezing-app-volumes
+    pub async fn snapshot_view(&self, source: &Path, dest: &Path) -> std::io::Result<()> {
+        self.storage.snapshot(source, dest, false).await
+    }
+
+    /// Make the volume at `source` readable at `dest` as it stands, without
+    /// letting anything be written to it there.
+    // spec: BKP#freezing-app-volumes
+    pub async fn live_view(&self, source: &Path, dest: &Path) -> std::io::Result<()> {
+        tokio::fs::create_dir(dest).await?;
+        self.storage.mount_read_only(source, dest).await
+    }
+
+    /// Take away what [`snapshot_view`](Self::snapshot_view) or
+    /// [`live_view`](Self::live_view) made at `path`.
+    ///
+    /// Nothing is ever deleted by descending into `path`. It may be a live
+    /// view whose mount could not be taken away, through which that would
+    /// delete the volume itself, so a view that is not a snapshot has only its
+    /// emptied directory removed, which fails where anything is left in it.
+    ///
+    /// Nothing is removed at all until the mount is confirmed gone, since
+    /// everything that could be removed there would be reached through it.
+    // spec: BKP#freezing-app-volumes
+    pub async fn remove_view(&self, path: &Path) -> std::io::Result<()> {
+        // First, since the volume beneath a live view may itself be a
+        // snapshottable volume.
+        self.storage.unmount(path).await?;
+        // Asked of the path itself as well, so that nothing is removed on the
+        // unmount's word alone.
+        if self.storage.is_mounted(path).await? {
+            return Err(std::io::Error::other(format!(
+                "{} is still mounted, so nothing of it is removed",
+                path.display()
+            )));
+        }
+        // A symlink is no view of ours, and asking whether it is snapshottable
+        // would answer for what it points at.
+        if owned_dir_async(path).await? && self.storage.is_snapshottable(path).await? {
+            self.storage.remove(path).await
+        } else {
+            tokio::fs::remove_dir(path).await
+        }
     }
 
     /// Write `contents` to `rel_path` beneath `root`, a volume's storage,
@@ -1263,6 +1331,65 @@ mod tests {
             "cluster sockets went outside the data directory: {}",
             store.postgres_socket_dir(&name).display()
         );
+    }
+
+    /// A view whose mount an unmount said was gone and was not: nothing at
+    /// its path may be removed, since everything there is the volume.
+    // spec: BKP#freezing-app-volumes
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_view_still_mounted_after_its_unmount_has_nothing_removed() {
+        let (data, store) = store();
+        let volume = data.path().join("volume");
+        std::fs::create_dir_all(&volume).unwrap();
+        std::fs::write(volume.join("kept"), b"the volume's contents").unwrap();
+        let view = data
+            .path()
+            .join(crate::system::stub::STUCK_MOUNT_COMPONENT)
+            .join("view");
+        std::fs::create_dir_all(view.parent().unwrap()).unwrap();
+        store.live_view(&volume, &view).await.unwrap();
+
+        let err = store
+            .remove_view(&view)
+            .await
+            .expect_err("the mount is still there");
+
+        assert!(
+            err.to_string().contains("is still mounted"),
+            "it was not the mount that stopped it: {err}"
+        );
+        assert!(view.exists(), "the view was taken away");
+        assert_eq!(
+            std::fs::read(volume.join("kept")).unwrap(),
+            b"the volume's contents"
+        );
+    }
+
+    // spec: BKP#freezing-app-volumes
+    // spec: OBS#failed-observation
+    #[tokio::test]
+    async fn storage_that_cannot_be_probed_is_not_removed_or_taken_for_a_mismatch() {
+        let data = tempfile::tempdir().unwrap();
+        let store = VolumeStore::new(
+            &data
+                .path()
+                .join(crate::system::stub::UNKNOWN_STORAGE_COMPONENT),
+            Arc::new(crate::system::stub::StubVolumeStorage::default()),
+        )
+        .unwrap();
+        let name = VolumeName::for_app("app", "data");
+        store.create(&name).await.unwrap();
+
+        store
+            .is_backend_match(&name)
+            .await
+            .expect_err("how it is stored is not known");
+        store
+            .remove_view(&store.path(&name))
+            .await
+            .expect_err("how it is stored is not known");
+        assert!(store.exists(&name));
     }
 
     /// A volume directory that is really a symlink — storage an operator

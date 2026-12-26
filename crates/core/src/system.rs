@@ -507,7 +507,7 @@ pub struct System {
     pub process: Arc<dyn ProcessManager>,
     pub proxy: Arc<dyn NetworkProxy>,
     pub data_plane: Arc<dyn DataPlane>,
-    pub volume_store: volume_store::VolumeStore,
+    pub volume_store: Arc<volume_store::VolumeStore>,
     /// Where log streams are read from.
     pub journal: Arc<dyn journal::JournalSource>,
     /// The host side of the NAT64 translator.
@@ -889,7 +889,7 @@ impl System {
             process,
             proxy,
             data_plane: platform.data_plane,
-            volume_store,
+            volume_store: Arc::new(volume_store),
             journal: platform.journal,
             translator: platform.translator,
             users: platform.users,
@@ -953,7 +953,7 @@ impl System {
             process: backends.process(),
             proxy,
             data_plane: data_plane_arc,
-            volume_store,
+            volume_store: Arc::new(volume_store),
             journal,
             translator: Arc::new(stub::StubTranslatorHost::default()),
             users: Arc::new(stub::StubUserDatabase::default()),
@@ -998,7 +998,7 @@ impl System {
             process: backends.process(),
             proxy: Arc::new(stub::StubNetworkProxy),
             data_plane: Arc::new(stub::StubDataPlane::default()),
-            volume_store,
+            volume_store: Arc::new(volume_store),
             journal: Arc::new(stub::StubJournal),
             translator: Arc::new(stub::StubTranslatorHost::default()),
             users: Arc::new(stub::StubUserDatabase::default()),
@@ -1034,11 +1034,13 @@ impl System {
             process: backends.process(),
             proxy,
             data_plane: Arc::new(stub::StubDataPlane::default()),
-            volume_store: volume_store::VolumeStore::new(
-                data_dir,
-                Arc::new(stub::StubVolumeStorage::default()),
-            )
-            .expect("the volume store opens"),
+            volume_store: Arc::new(
+                volume_store::VolumeStore::new(
+                    data_dir,
+                    Arc::new(stub::StubVolumeStorage::default()),
+                )
+                .expect("the volume store opens"),
+            ),
             journal: Arc::new(stub::StubJournal),
             translator: Arc::new(stub::StubTranslatorHost::default()),
             users: Arc::new(stub::StubUserDatabase::default()),

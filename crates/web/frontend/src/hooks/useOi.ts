@@ -20,6 +20,9 @@ export interface OiQueryState<T> {
   loading: boolean;
   error: OiQueryError | null;
   refetch: () => void;
+  // As `refetch`, for a read nobody asked for (a timed poll): it leaves
+  // `loading` as it is.
+  refetchInBackground: () => void;
   // When the currently displayed `data` was served from the cache, the
   // timestamp (ms since epoch) the entry was stored at. `null` means the data
   // came from a live fetch (or there is no data yet).
@@ -91,6 +94,23 @@ export function invalidateOiQueryCache(method: string): void {
   }
 }
 
+interface QueryId {
+  session: unknown;
+  method: string;
+  paramsKey: string;
+}
+
+interface QueryFailure {
+  query: QueryId;
+  error: OiQueryError;
+}
+
+function isSameQuery(a: QueryId | null, b: QueryId): boolean {
+  return (
+    a !== null && a.session === b.session && a.method === b.method && a.paramsKey === b.paramsKey
+  );
+}
+
 export function useOiQuery<T>(
   method: string,
   params: unknown,
@@ -112,20 +132,35 @@ export function useOiQuery<T>(
   const [data, setData] = useState<T | null>(initial?.data ?? null);
   const [cachedAt, setCachedAt] = useState<number | null>(initial?.storedAt ?? null);
   const [loading, setLoading] = useState(initial ? false : Boolean(session));
-  const [error, setError] = useState<OiQueryError | null>(null);
+  // The error is held with the query it answered, so that it stays up while
+  // that query is read again and is never shown as another query's.
+  const [failure, setFailure] = useState<QueryFailure | null>(null);
   const [force, setForce] = useState(0);
+  const [poll, setPoll] = useState(0);
 
   // Track which `force` tick we've already consumed so that refetch() bypasses
   // the cache exactly once, while param/method changes still check the cache.
   const consumedForceRef = useRef(0);
+  const consumedPollRef = useRef(0);
+  const askedRef = useRef<QueryId | null>(null);
 
   const refetch = useCallback(() => setForce((f) => f + 1), []);
+  const refetchInBackground = useCallback(() => setPoll((p) => p + 1), []);
 
   useEffect(() => {
     if (!session) return;
 
-    const bypassCache = force !== consumedForceRef.current;
+    const forced = force !== consumedForceRef.current;
+    const polled = poll !== consumedPollRef.current;
+    const bypassCache = forced || polled;
     consumedForceRef.current = force;
+    consumedPollRef.current = poll;
+
+    const query: QueryId = { session, method, paramsKey };
+    const sameQuery = isSameQuery(askedRef.current, query);
+    askedRef.current = query;
+    const background = polled && !forced && sameQuery;
+    if (!sameQuery) setFailure(null);
 
     if (!bypassCache && key) {
       const cached = readCache<T>(key);
@@ -133,14 +168,24 @@ export function useOiQuery<T>(
         setData(cached.data);
         setCachedAt(cached.storedAt);
         setLoading(false);
-        setError(null);
+        setFailure(null);
         return;
       }
     }
 
     let cancelled = false;
-    setLoading(true);
-    setError(null);
+    if (!background) setLoading(true);
+    // A background repeat of the same message keeps the error already up, so
+    // that its alert is not announced again. A read asked for replaces it.
+    const fail = (error: OiQueryError) =>
+      setFailure((held) =>
+        background &&
+        held &&
+        isSameQuery(held.query, query) &&
+        held.error.message === error.message
+          ? held
+          : { query, error },
+      );
     session.client
       .request(method, params)
       .then((result) => {
@@ -148,9 +193,10 @@ export function useOiQuery<T>(
         if (result.ok) {
           setData(result.value as T);
           setCachedAt(null);
+          setFailure(null);
           if (key) writeCache(key, result.value as T, cacheMs);
         } else {
-          setError({
+          fail({
             method,
             message: `[${result.error.code}] ${result.error.message}`,
           });
@@ -159,7 +205,7 @@ export function useOiQuery<T>(
       .catch((e: unknown) => {
         if (!cancelled) {
           console.error(`[OI] ${method} failed:`, e);
-          setError({
+          fail({
             method,
             message: e instanceof Error ? e.message : String(e),
             stack: e instanceof Error ? e.stack : undefined,
@@ -173,7 +219,10 @@ export function useOiQuery<T>(
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session, method, key, paramsKey, force]);
+  }, [session, method, key, paramsKey, force, poll]);
 
-  return { data, loading, error, refetch, cachedAt };
+  const error =
+    failure && isSameQuery(failure.query, { session, method, paramsKey }) ? failure.error : null;
+
+  return { data, loading, error, refetch, refetchInBackground, cachedAt };
 }
