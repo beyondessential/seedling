@@ -530,7 +530,8 @@ permissions in Canopy are granted again, and the old one shows as unreachable
 until it is archived there.
 
 Such an app relies on Canopy, so while the host is not enrolled it carries a
-`canopy_not_enrolled` fault. The fault clears as soon as the host is enrolled,
+`canopy_not_enrolled` fault, as does an app that declares
+[backups](#backing-up-apps). The fault clears as soon as the host is enrolled,
 or when a registration is imported.
 
 #### Unenrolling
@@ -541,7 +542,7 @@ seedling-ctl canopy unenrol --yes
 
 Unenrolling discards the registration, device key included. Without `--yes`
 nothing is sent, and the command says what unenrolling does: each app relying on
-Canopy is faulted with `canopy_not_enrolled`, and no certificate is obtained or
+Canopy or declaring backups is faulted with `canopy_not_enrolled`, and no certificate is obtained or
 renewed through Canopy until the host is enrolled again. Certificates Canopy
 already issued keep serving, and a hostname that needs a new one passes to the
 next strategy in its chain. DNS names Canopy publishes for the host stay
@@ -577,8 +578,8 @@ When moving a server, unenrol the old host once the new one is reporting.
 
 #### Canopy faults
 
-- `canopy_not_enrolled`, on each app relying on Canopy: the host is not
-  enrolled. Enrol it, or import a registration.
+- `canopy_not_enrolled`, on each app relying on Canopy or declaring backups: the
+  host is not enrolled. Enrol it, or import a registration.
 - `canopy_unreachable`, on the host: it is enrolled, but Canopy has not answered
   a request for fifteen minutes, counted from the last answer, start-up or
   enrolment, whichever is latest. The fault says when Canopy last answered.
@@ -623,9 +624,28 @@ seedling-ctl backups run seedling-config
 
 A run Canopy cannot take, because the machine belongs to no group or its group has no backup configuration that is ready, is skipped, with Canopy's reason in the status, and the runtime tries again after a pause. A run that fails files a `backup_failed` fault on the host, with the type as its subject and the latest failure, which clears when a run of that type succeeds or the host is unenrolled. The pause after a failure starts at a minute, doubles with each consecutive failure and stops at an hour.
 
-A run's report that Canopy cannot take just then is kept and sent once it can, oldest first. At most the 100 most recent are kept; keeping another drops the oldest, which is logged. The metrics `seedling_backup_runs_total`, `seedling_backup_last_success_age_seconds`, `seedling_backup_duration_seconds` and `seedling_backup_uploaded_bytes_total` give each type's runs by outcome, how long ago it last succeeded, how long its latest run took and what it uploaded.
+A run's report that Canopy cannot take just then is kept and sent once it can, oldest first. At most the 100 most recent are kept; keeping another drops the oldest, which is logged. The metrics `seedling_backup_runs_total`, `seedling_backup_last_success_age_seconds`, `seedling_backup_duration_seconds` and `seedling_backup_uploaded_bytes_total` give each type's runs by outcome, how long ago it last succeeded, how long its latest run took and what it uploaded. The series of an [app's backup](#backing-up-apps) carry its app in an `instance` label.
 
 Restoring is by hand until Seedling does it: connect `kopia` to the group's repository with the group's passphrase and restore the snapshot. A `seedling-config` snapshot is a directory tree: `FORMAT`, a folder for each app under `apps/` holding its `definition/`, `seed`, `params.json`, `secret-params.json`, `provenance.json` and `settings.json`, and `host/` for the rest.
+
+### Backing up apps
+
+An app's definition can declare backups of its volumes, each under a backup type (see [`app.backup`](bsl-scripting.md#backing-up-volumes-appbackup)). Seedling registers each with Canopy as a source of that type, with the app's name as its instance, as soon as the app is installed or updated. Canopy decides whether and when each runs, so enable the source for the machine there. It runs through the same steps as the backups of Seedling's own state, with the same pause after a failure and the same skipping while the group has no backup configuration that is ready.
+
+```bash
+seedling-ctl backups status
+seedling-ctl backups run media --app clinic
+```
+
+`backups status` lists app backups under `apps`, and the web interface's Backups page shows a panel for each, with its own button to run it.
+
+The app keeps running during a backup. The volumes are frozen in read-only snapshots, which are removed when the run ends. Where the volume store cannot take snapshots, which is only so where the daemon was started with `--without-btrfs`, the volumes are read as they stand while they upload, and files that change meanwhile can be inconsistent with each other.
+
+Site volumes an app mounts are backed up with it when its definition says so, if they are managed or snapshot site volumes. A bind site volume is never backed up: it is a path on the host that you supply, so back it up with whatever looks after that path. A backup covering an external volume that is mapped to one, or not mapped, fails.
+
+A run that fails files a `backup_failed` fault on the app, with the backup type as its subject. It clears when that backup next succeeds, when the app is uninstalled or stops declaring the backup, or when the host is unenrolled. A run in progress when the app is uninstalled carries on to its end if it can.
+
+To restore, connect `kopia` to the group's repository with the group's passphrase and restore the snapshot whose path ends in `apps/<app>/<type>`. It holds a folder for each of the app's volumes under `volumes/`, and one for each external volume under `external/`, by the names the definition gives them.
 
 ### Certificates from Canopy
 
