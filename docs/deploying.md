@@ -180,6 +180,9 @@ that connections stay open. The console's Infrastructure page and
 `seedling-ctl mesh replace-process --yes` or the page's Replace control switches
 to it. Connections over the mesh can drop as it does. The mesh process is also
 replaced when the host restarts, and when it is too old for the daemon to direct.
+Where `needrestart` is installed, the package also keeps it from restarting
+`seedling-mesh.service`, through `/etc/needrestart/conf.d/seedling.conf`. It then
+lists the unit among the restarts it has deferred.
 
 A `mesh_port_blocked` fault names a server that can be reached but whose mesh port
 does not answer, which is nearly always a firewall. The other mesh faults say what

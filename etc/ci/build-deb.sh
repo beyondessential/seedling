@@ -48,6 +48,10 @@ install -Dm644 etc/logrotate.d/seedling      "$deb_dir/etc/logrotate.d/seedling"
 install -Dm644 etc/seedling/web.toml          "$deb_dir/etc/seedling/web.toml"
 # spec: DEB#container-confinement
 install -Dm644 etc/apparmor.d/seedling-container "$deb_dir/etc/apparmor.d/seedling-container"
+# spec: DEB#upgrade
+# needrestart runs after apt, and otherwise restarts any unit whose binary has
+# been replaced.
+install -Dm644 etc/needrestart/seedling.conf  "$deb_dir/etc/needrestart/conf.d/seedling.conf"
 install -Dm644 README.md                      "$deb_dir/usr/share/doc/seedling/README.md"
 
 # spec: DEB#contents
@@ -71,6 +75,7 @@ cat > "$deb_dir/DEBIAN/conffiles" << 'EOF'
 /etc/seedling/web.toml
 /etc/logrotate.d/seedling
 /etc/apparmor.d/seedling-container
+/etc/needrestart/conf.d/seedling.conf
 EOF
 
 # spec: DEB#host-firewall
