@@ -10,9 +10,9 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 use crate::{
     address::{NamedPort, can_be_announced},
     cbor,
+    fields::{Fields, encode_addresses, encode_names},
     id::NodeId,
     secret::StealthSecret,
-    statement::{Fields, encode_addresses, encode_names},
 };
 
 /// What shows that a joining node was given an invite.

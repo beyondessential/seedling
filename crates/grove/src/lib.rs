@@ -9,6 +9,7 @@ mod beacon;
 mod book;
 mod cbor;
 mod certificate;
+mod fields;
 mod handshake;
 pub mod id;
 pub mod key;

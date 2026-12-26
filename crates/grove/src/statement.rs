@@ -1,20 +1,16 @@
 //! What a node says over the signature of its identity key.
 
-use std::{
-    collections::BTreeMap,
-    fmt,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    sync::Arc,
-};
+use std::{fmt, net::SocketAddr, sync::Arc};
 
 use aws_lc_rs::digest;
-use minicbor::{Decoder, Encoder, data::Int};
+use minicbor::Decoder;
 use rustls::SignatureScheme;
 use snafu::Snafu;
 
 use crate::{
     address::{Description, MAX_LEARNED, MAX_NAMES, NamedPort},
-    cbor,
+    cbor::{self, Encoding, Writer},
+    fields::{Fields, decode_array, encode_addresses, encode_names},
     id::{NodeId, StatementId},
     key::{Algorithm, IdentityKey, PublicKey, Usage},
     secret::{SecretId, StealthSecret},
@@ -471,88 +467,8 @@ impl<'a> Unverified<'a> {
     }
 }
 
-/// The fields of a statement's body, each still encoded.
-pub(crate) struct Fields<'a>(BTreeMap<i128, &'a [u8]>);
-
-impl<'a> Fields<'a> {
-    pub(crate) fn decode(body: &'a [u8]) -> Result<Self, Invalid> {
-        // spec: MWIR#signed-statements
-        if !cbor::is_deterministic(body) {
-            return Err(Invalid::Encoding);
-        }
-        let mut decoder = Decoder::new(body);
-        let Ok(Some(len)) = decoder.map() else {
-            return Err(Invalid::Encoding);
-        };
-        let mut fields = BTreeMap::new();
-        for _ in 0..len {
-            let key: Int = decoder.int().map_err(|_| Invalid::Encoding)?;
-            let value = cbor::raw(&mut decoder).ok_or(Invalid::Encoding)?;
-            fields.insert(key.into(), value);
-        }
-        Ok(Self(fields))
-    }
-
-    /// Whether it has a field with a negative key, all of which are limits not
-    /// known here.
-    // spec: MWIR#unknown-fields
-    pub(crate) fn is_limited(&self) -> bool {
-        self.0.keys().any(|field| *field < 0)
-    }
-
-    // spec: MWIR#announcements
-    pub(crate) fn addresses(&self, field: i64) -> Result<Vec<SocketAddr>, Invalid> {
-        self.list(field, decode_address)
-    }
-
-    /// The first `most` names, less any of those that is no DNS name.
-    // spec: MWIR#announcements
-    pub(crate) fn names(&self, field: i64, most: usize) -> Result<Vec<NamedPort>, Invalid> {
-        let mut names = self.list(field, decode_name)?;
-        names.truncate(most);
-        Ok(names.into_iter().flatten().collect())
-    }
-
-    fn get(&self, field: i64) -> Result<Decoder<'a>, Invalid> {
-        self.0
-            .get(&field.into())
-            .map(|value| Decoder::new(value))
-            .ok_or(Invalid::Field)
-    }
-
-    pub(crate) fn unsigned(&self, field: i64) -> Result<u64, Invalid> {
-        self.get(field)?.u64().map_err(|_| Invalid::Field)
-    }
-
-    pub(crate) fn node(&self, field: i64) -> Result<NodeId, Invalid> {
-        self.array(field).map(NodeId::from_bytes)
-    }
-
-    pub(crate) fn has(&self, field: i64) -> bool {
-        self.0.contains_key(&field.into())
-    }
-
-    /// An array of maps.
-    pub(crate) fn maps(&self, field: i64) -> Result<Vec<Self>, Invalid> {
-        self.list(field, |item| {
-            let map = cbor::raw(item).ok_or(Invalid::Field)?;
-            Self::decode(map).map_err(|_| Invalid::Field)
-        })
-    }
-
-    pub(crate) fn environments(&self, field: i64) -> Result<Vec<Environment>, Invalid> {
-        self.list(field, |item| {
-            let bytes = item.bytes().map_err(|_| Invalid::Field)?;
-            Environment::from_bytes(bytes).ok_or(Invalid::Field)
-        })
-    }
-
-    /// Nothing for a type not known here.
-    // spec: MWIR#membership-statements
-    pub(crate) fn node_type(&self, field: i64) -> Result<Option<NodeType>, Invalid> {
-        self.unsigned(field).map(NodeType::from_number)
-    }
-
+/// What only a statement's body holds.
+impl Fields<'_> {
     /// Whether an admission or a removal has a field that limits it.
     // spec: MWIR#membership-statements
     fn names_limited(&self) -> Result<bool, Invalid> {
@@ -617,32 +533,6 @@ impl<'a> Fields<'a> {
         Ok(AnnouncementNumber { counter, sequence })
     }
 
-    /// One that breaks the rules for a description counts as absent.
-    // spec: MWIR#announcements
-    pub(crate) fn description(&self, field: i64) -> Option<Description> {
-        self.get(field).ok()?.str().ok()?.parse().ok()
-    }
-
-    pub(crate) fn bytes(&self, field: i64) -> Result<&'a [u8], Invalid> {
-        self.get(field)?.bytes().map_err(|_| Invalid::Field)
-    }
-
-    pub(crate) fn array<const N: usize>(&self, field: i64) -> Result<[u8; N], Invalid> {
-        self.bytes(field)?.try_into().map_err(|_| Invalid::Field)
-    }
-
-    fn list<T>(
-        &self,
-        field: i64,
-        item: impl Fn(&mut Decoder<'a>) -> Result<T, Invalid>,
-    ) -> Result<Vec<T>, Invalid> {
-        let mut decoder = self.get(field)?;
-        let Ok(Some(len)) = decoder.array() else {
-            return Err(Invalid::Field);
-        };
-        (0..len).map(|_| item(&mut decoder)).collect()
-    }
-
     // spec: MWIR#algorithms
     fn algorithms(&self, field: i64) -> Result<Vec<Algorithm>, Invalid> {
         let schemes = self.list(field, |item| item.u64().map_err(|_| Invalid::Field))?;
@@ -701,69 +591,8 @@ fn statement_id(body: &[u8]) -> StatementId {
     StatementId::from_bytes(digest.as_ref().try_into().expect("SHA-256 gives 32 bytes"))
 }
 
-fn decode_array<const N: usize>(decoder: &mut Decoder<'_>) -> Result<[u8; N], Invalid> {
-    let bytes = decoder.bytes().map_err(|_| Invalid::Field)?;
-    bytes.try_into().map_err(|_| Invalid::Field)
-}
-
-/// A name of the right type, or nothing where what it holds is no DNS name.
-// spec: MWIR#announcements
-fn decode_name(decoder: &mut Decoder<'_>) -> Result<Option<NamedPort>, Invalid> {
-    if !matches!(decoder.array(), Ok(Some(2))) {
-        return Err(Invalid::Field);
-    }
-    let name = decoder.str().map_err(|_| Invalid::Field)?;
-    let port = decoder.u16().map_err(|_| Invalid::Field)?;
-    Ok(name.parse().ok().map(|name| NamedPort { name, port }))
-}
-
-// spec: MWIR#announcements
-fn decode_address(decoder: &mut Decoder<'_>) -> Result<SocketAddr, Invalid> {
-    if !matches!(decoder.array(), Ok(Some(2))) {
-        return Err(Invalid::Field);
-    }
-    let bytes = decoder.bytes().map_err(|_| Invalid::Field)?;
-    let ip: IpAddr = if let Ok(v4) = <[u8; 4]>::try_from(bytes) {
-        Ipv4Addr::from(v4).into()
-    } else if let Ok(v6) = <[u8; 16]>::try_from(bytes) {
-        Ipv6Addr::from(v6).into()
-    } else {
-        return Err(Invalid::Field);
-    };
-    let port = decoder.u16().map_err(|_| Invalid::Field)?;
-    Ok(SocketAddr::new(ip, port))
-}
-
-type Encoding = Result<(), minicbor::encode::Error<std::convert::Infallible>>;
-
-// spec: MWIR#announcements
-pub(crate) fn encode_addresses(
-    out: &mut Encoder<&mut Vec<u8>>,
-    addresses: &[SocketAddr],
-) -> Encoding {
-    out.array(addresses.len() as u64)?;
-    for address in addresses {
-        out.array(2)?;
-        match address.ip() {
-            IpAddr::V4(ip) => out.bytes(&ip.octets())?,
-            IpAddr::V6(ip) => out.bytes(&ip.octets())?,
-        };
-        out.u16(address.port())?;
-    }
-    Ok(())
-}
-
-// spec: MWIR#announcements
-pub(crate) fn encode_names(out: &mut Encoder<&mut Vec<u8>>, names: &[NamedPort]) -> Encoding {
-    out.array(names.len() as u64)?;
-    for named in names {
-        out.array(2)?.str(named.name.as_str())?.u16(named.port)?;
-    }
-    Ok(())
-}
-
 // spec: MWIR#membership-statements
-fn encode_admission(out: &mut Encoder<&mut Vec<u8>>, said: &Admission) -> Encoding {
+fn encode_admission(out: &mut Writer<'_>, said: &Admission) -> Encoding {
     out.map(2 + u64::from(said.invited_by.is_some()))?;
     out.i64(field::NODE)?.bytes(said.node.as_bytes())?;
     out.i64(field::NODE_TYPE)?.u64(said.node_type.number())?;
@@ -774,7 +603,7 @@ fn encode_admission(out: &mut Encoder<&mut Vec<u8>>, said: &Admission) -> Encodi
 }
 
 // spec: MWIR#membership-statements
-fn encode_removal(out: &mut Encoder<&mut Vec<u8>>, said: &Removal) -> Encoding {
+fn encode_removal(out: &mut Writer<'_>, said: &Removal) -> Encoding {
     out.map(2 + u64::from(said.reason.is_some()))?;
     out.i64(field::NODE)?.bytes(said.node.as_bytes())?;
     out.i64(field::NODE_TYPE)?.u64(said.node_type.number())?;
@@ -872,8 +701,6 @@ pub(crate) fn sign_body(identity: &IdentityKey, body: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::key::MeshKey;
-
-    type Out<'a> = minicbor::Encoder<&'a mut Vec<u8>>;
 
     fn identity() -> IdentityKey {
         IdentityKey::from_seed(&[1; 32])
@@ -1028,7 +855,7 @@ mod tests {
     fn odd(
         skip: Option<i64>,
         extra: u64,
-        more: impl FnOnce(&mut Out<'_>) -> Encoding,
+        more: impl FnOnce(&mut Writer<'_>) -> Encoding,
     ) -> Result<Statement, Invalid> {
         let identity = identity();
         let fields: [(i64, Vec<u8>); 4] = [
@@ -1104,7 +931,7 @@ mod tests {
     fn made(
         kind: u64,
         fields: u64,
-        more: impl FnOnce(&mut Out<'_>) -> Encoding,
+        more: impl FnOnce(&mut Writer<'_>) -> Encoding,
     ) -> Result<Statement, Invalid> {
         let identity = identity();
         let body = cbor::encode(|out| {
@@ -1181,7 +1008,7 @@ mod tests {
 
     fn announced(
         fields: u64,
-        more: impl FnOnce(&mut Out<'_>) -> Encoding,
+        more: impl FnOnce(&mut Writer<'_>) -> Encoding,
     ) -> Result<Announcement, Invalid> {
         made(3, 4 + fields, |out| {
             out.i64(4)?.array(2)?.u64(1)?.u64(2)?;
@@ -1199,7 +1026,7 @@ mod tests {
     // spec: MWIR#announcements
     #[test]
     fn what_an_announcement_gives_wrongly_is_left_out_of_it() {
-        let empty = |out: &mut Out<'_>| {
+        let empty = |out: &mut Writer<'_>| {
             out.i64(9)?.array(0)?;
             out.i64(10)?.array(0)?;
             Ok(())

@@ -2,16 +2,16 @@
 
 use std::{collections::BTreeSet, io};
 
-use minicbor::encode::Error;
 use tokio::time::timeout;
 
 use crate::{
     address::Description,
-    cbor,
+    cbor::{self, Encoding, Writer},
+    fields::Fields,
     id::NodeId,
     secret::StealthSecret,
     state::HeldSecret,
-    statement::{Admission, Content, Environment, Fields, Invalid, Signed},
+    statement::{Admission, Content, Environment, Invalid, Signed},
     trust::NodeType,
 };
 
@@ -70,8 +70,6 @@ pub(crate) struct Side {
     pub(super) environments: BTreeSet<Environment>,
 }
 
-type Writer<'a> = minicbor::Encoder<&'a mut Vec<u8>>;
-
 impl Side {
     pub(super) fn of(changing: &Changing) -> Self {
         let book = &changing.book;
@@ -102,7 +100,7 @@ impl Side {
             && self.environments != other.environments
     }
 
-    fn encode(&self, out: &mut Writer<'_>) -> Result<(), Error<std::convert::Infallible>> {
+    fn encode(&self, out: &mut Writer<'_>) -> Encoding {
         out.i64(side::HOSTS)?.array(self.hosts.len() as u64)?;
         for host in &self.hosts {
             out.map(1 + u64::from(host.description.is_some()))?;

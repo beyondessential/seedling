@@ -144,11 +144,10 @@ pub(crate) fn raw<'a>(decoder: &mut Decoder<'a>) -> Option<&'a [u8]> {
     decoder.input().get(start..decoder.position())
 }
 
-pub(crate) fn encode(
-    write: impl FnOnce(
-        &mut Encoder<&mut Vec<u8>>,
-    ) -> Result<(), minicbor::encode::Error<std::convert::Infallible>>,
-) -> Vec<u8> {
+pub(crate) type Writer<'a> = Encoder<&'a mut Vec<u8>>;
+pub(crate) type Encoding = Result<(), minicbor::encode::Error<std::convert::Infallible>>;
+
+pub(crate) fn encode(write: impl FnOnce(&mut Writer<'_>) -> Encoding) -> Vec<u8> {
     let mut bytes = Vec::new();
     write(&mut Encoder::new(&mut bytes)).expect("writing to memory cannot fail");
     bytes
