@@ -1,4 +1,4 @@
-//! What nodes, statements, invites and stealth secrets are named by.
+//! What nodes, statements and invites are named by.
 
 use std::{fmt, str::FromStr};
 
@@ -69,13 +69,6 @@ id!(
 id!(
     /// Names an invite, and tells nothing of what is in it.
     InviteId,
-    16
-);
-
-// spec: MWIR#keys-and-identifiers
-id!(
-    /// Names a stealth secret without disclosing it.
-    SecretId,
     16
 );
 
