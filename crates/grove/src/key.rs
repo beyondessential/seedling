@@ -307,10 +307,7 @@ impl MeshKey {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn identity(byte: u8) -> IdentityKey {
-        IdentityKey::from_seed(&[byte; 32])
-    }
+    use crate::testing::identity;
 
     // spec: MIDN#identity-keys
     #[test]

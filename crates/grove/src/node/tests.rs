@@ -652,7 +652,7 @@ async fn two_nodes_restored_together_recover() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
     // Each remembers the other from after its snapshot.
     let ahead = |seed: u8| {
-        let statement = Statement::sign(
+        Signed::by(
             &identity(seed),
             Content::MeshKey(MeshKeyStatement {
                 counter: 1 << 24,
@@ -660,9 +660,7 @@ async fn two_nodes_restored_together_recover() {
                 mesh_algorithms: vec![Algorithm::EcdsaP384],
                 identity_algorithms: vec![Algorithm::MlDsa65],
             }),
-        );
-        let key = identity(seed).public().clone();
-        Signed { key, statement }
+        )
     };
     let mut first = mesh.setup(1).state.snapshot();
     first.seen.insert(id(2), ahead(2));
@@ -871,10 +869,7 @@ async fn only_a_host_signer_rotates() {
             secret: StealthSecret::generate(),
         });
         let signer = &node.node.inner.changing.lock().unwrap().primary().clone();
-        let signed = Signed {
-            key: signer.public().clone(),
-            statement: Statement::sign(signer, content),
-        };
+        let signed = Signed::by(signer, content);
         let inner = &node.node.inner;
         let mut changing = inner.changing.lock().unwrap();
         changing.book.hold_limited_secret(signed, None).unwrap();

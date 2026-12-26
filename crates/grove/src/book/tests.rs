@@ -13,6 +13,11 @@ fn secret(byte: u8) -> StealthSecret {
     StealthSecret::from_bytes([byte; 32])
 }
 
+fn latest(number: u64, byte: u8) -> LatestSecret {
+    let id = secret(byte).id();
+    LatestSecret { number, id }
+}
+
 /// A statement with this body, whatever is in it.
 fn signed_body(signer: &IdentityKey, body: &[u8]) -> Signed {
     let encoded = sign_body(signer, body);
@@ -179,10 +184,6 @@ fn a_secret_is_outdated_once_every_node_has_a_later_one() {
     for (number, byte) in [(0, 1), (1, 2), (1, 3)] {
         book.hold(number, byte).unwrap();
     }
-    let latest = |number, byte| LatestSecret {
-        number,
-        id: secret(byte).id(),
-    };
     assert_eq!(book.outdated(), []);
 
     let hold = |book: &mut Book, signed| assert!(book.hear_one(signed));
@@ -213,13 +214,9 @@ fn a_secret_is_outdated_once_every_node_has_a_later_one() {
 fn only_a_higher_announcement_replaces_one_held() {
     let (state, mut book) = book();
     let one = identity(1);
-    let latest = |number| LatestSecret {
-        number,
-        id: secret(1).id(),
-    };
-    let second = announcement(&one, 2, latest(2));
+    let second = announcement(&one, 2, latest(2, 1));
     assert!(book.hear_one(second.clone()));
-    for signed in [second.clone(), announcement(&one, 1, latest(1))] {
+    for signed in [second.clone(), announcement(&one, 1, latest(1, 1))] {
         assert!(!book.hear_one(signed));
     }
     assert_eq!(
@@ -240,15 +237,7 @@ fn only_a_higher_announcement_replaces_one_held() {
 fn a_limited_announcement_is_passed_on_and_not_acted_on() {
     let (state, mut book) = book();
     let one = identity(1);
-    let plain = announcement(
-        &one,
-        1,
-        LatestSecret {
-            number: 1,
-            id: secret(1).id(),
-        },
-    );
-    assert!(book.hear_one(plain));
+    assert!(book.hear_one(announcement(&one, 1, latest(1, 1))));
     for sequence in [2, 3] {
         let limited = limited_announcement(&one, sequence);
         assert!(book.hear_one(limited.clone()));
@@ -342,12 +331,8 @@ fn a_change_that_cannot_be_saved_changes_nothing() {
     assert_eq!(book.counter(own.node_id()), 0);
     assert!(book.hold(0, 1).is_err());
     assert!(book.secrets().is_empty());
-    let latest = LatestSecret {
-        number: 0,
-        id: secret(1).id(),
-    };
     assert!(
-        book.hold_announcements(vec![announcement(&own, 0, latest)], None)
+        book.hold_announcements(vec![announcement(&own, 0, latest(0, 1))], None)
             .is_err()
     );
     assert!(book.announced(own.node_id()).is_none());
@@ -469,17 +454,13 @@ async fn a_node_is_dormant_after_thirty_days_of_running_unheard() {
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);
     let (state, mut book) = book();
     let (one, two) = (identity(1), identity(2));
-    let latest = LatestSecret {
-        number: 0,
-        id: secret(1).id(),
-    };
     book.hold(0, 1).unwrap();
     book.hold(1, 2).unwrap();
 
     tokio::time::sleep(20 * DAY).await;
     book.look_for_dormant();
     assert!(!book.is_dormant(two.node_id()));
-    assert!(book.hear_one(announcement(&one, 1, latest)));
+    assert!(book.hear_one(announcement(&one, 1, latest(0, 1))));
     book.note_running().unwrap();
     // Time that it wasn't running doesn't count.
     drop(book);
@@ -493,13 +474,9 @@ async fn a_node_is_dormant_after_thirty_days_of_running_unheard() {
 
     // It holds a former secret open no longer, and is back once it is heard.
     assert_eq!(book.outdated(), []);
-    let current = LatestSecret {
-        number: 1,
-        id: secret(2).id(),
-    };
-    assert!(book.hear_one(announcement(&one, 2, current)));
+    assert!(book.hear_one(announcement(&one, 2, latest(1, 2))));
     assert_eq!(book.outdated(), [secret(1).id()]);
-    assert!(book.hear_one(announcement(&two, 1, latest)));
+    assert!(book.hear_one(announcement(&two, 1, latest(0, 1))));
     assert!(!book.is_dormant(two.node_id()));
     assert_eq!(book.outdated(), []);
 }

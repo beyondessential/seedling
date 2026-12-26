@@ -6,9 +6,8 @@ use grove::{
     statement::{Admission, Content, Environment, Membership, Signed},
     trust::NodeType,
 };
-use seedling_core::runtime::{
-    mesh::control::{Request, Standing, TELL, Taken, WATCH, WatchParams, Watched},
-    secrets::key_file::{KeyStoreProbe, KeyStoreProvider},
+use seedling_core::runtime::mesh::control::{
+    Request, Standing, TELL, Taken, WATCH, WatchParams, Watched,
 };
 use seedling_protocol::{
     actor::Actor,
@@ -21,18 +20,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::*;
-
-struct NoKeyStore;
-
-impl KeyStoreProvider for NoKeyStore {
-    fn opt_out(&self) -> &'static str {
-        "--unsealed"
-    }
-
-    fn probe(&self) -> KeyStoreProbe {
-        KeyStoreProbe::Absent
-    }
-}
+use crate::files::tests::Fake;
 
 /// An address of this machine that can go in a ticket, or nothing on a machine
 /// with no network. Nothing is sent to find it.
@@ -153,7 +141,7 @@ impl Host {
 }
 
 fn files(directory: &TempDir) -> Directory {
-    Directory::new(directory.path().join("mesh"), Box::new(NoKeyStore)).unwrap()
+    Directory::new(directory.path().join("mesh"), Box::new(Fake(None))).unwrap()
 }
 
 fn operator() -> Actor {

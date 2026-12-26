@@ -5,7 +5,7 @@ use super::*;
 
 /// A key store that seals by naming itself, or none.
 #[derive(Clone, Copy)]
-struct Fake(Option<u8>);
+pub(crate) struct Fake(pub(crate) Option<u8>);
 
 impl KeyStore for Fake {
     fn seal(&self, key: &[u8]) -> Result<Vec<u8>, KeyStoreError> {

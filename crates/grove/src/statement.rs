@@ -1080,14 +1080,10 @@ mod tests {
     fn a_secret_statement_shows_nothing_of_its_secret() {
         let identity = IdentityKey::from_seed(&[1; 32]);
         let secret = StealthSecret::from_bytes([0xab; 32]);
-        let statement = Statement::sign(
+        let signed = Signed::by(
             &identity,
             Content::Secret(SecretStatement { number: 1, secret }),
         );
-        let signed = Signed {
-            key: identity.public().clone(),
-            statement,
-        };
         let shown = format!("{signed:?}");
         assert!(shown.contains("StealthSecret(..)"), "{shown}");
         assert!(!shown.contains("171, 171"), "{shown}");
