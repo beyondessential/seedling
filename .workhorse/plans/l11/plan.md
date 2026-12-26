@@ -392,7 +392,7 @@ They found the code within about 5% of a from-scratch size, and what is worth do
 | One pass for devices in `Statements::view`, run for signers and then members | Do | 15 | The two passes differ only by the step. The first round left the merge of all three, which is another matter. A model on 20,000 random cases covers it. |
 | `encode_passed` taking bytes, used by `decode_passed`, by certificates and by two tests | Do | 28, 21 tests | The same head was written by hand in three places. |
 | One reader of rows in the mesh store | Do | 20 | The same steps written five ways. |
-| `SecretId` made by the `id!` macro | Do | 16 | |
+| `SecretId` made by the `id!` macro | Done and reverted | 0 | The macro gives a form as text, and the wire formats spec gives a secret ID none. |
 | The defaults of an invite given once | Do | 10 | |
 | `request` in the daemon's mesh runtime folded into its one caller | Do | 8 | |
 | `Statement::sign` through `sign_body` | Do | 7 | |
@@ -405,3 +405,12 @@ They found the code within about 5% of a from-scratch size, and what is worth do
 | One `refuse` in the operator interface server, one systemd manager helper, the ingress conflict keys, one read of the kernel's addresses | Leave | 43 | Mostly code older than this card, which only passes through it. |
 
 Bugs, fixed apart: a secret that was ended stayed if the node stopped just then, and three retry loops of the mesh process went back to quick retries after each longest wait. Two older loops with the second fault are recorded as needing a card.
+
+### Result
+
+| measure | before the loop | after round 1 | at the end |
+| --- | --- | --- | --- |
+| product code, net of what the branch removed | 18,282 | 17,685 | 17,623 |
+| tests, the same way | 6,414 | 6,408 | 6,413 |
+
+The run on the card ended with the client's restart, before round 1 could be reported, so its rounds are recorded here alone.
