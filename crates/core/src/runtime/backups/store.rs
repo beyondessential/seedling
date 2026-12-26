@@ -350,13 +350,16 @@ pub fn clear_faults_of_gone(db: &Db, sources: &BTreeSet<BackupSource>) -> rusqli
 }
 
 // spec: BKP#outcome
-/// The most reports kept waiting to be sent.
+/// The most reports of one backup source kept waiting to be sent.
 pub const MAX_UNSENT: i64 = 100;
 
 // spec: BKP#outcome
 /// Keep the final report of a run until Canopy has taken it, dropping the
-/// oldest kept past [`MAX_UNSENT`]. Returns the runs whose reports were
-/// dropped.
+/// oldest kept of the same backup source past [`MAX_UNSENT`]. Returns the runs
+/// whose reports were dropped.
+///
+/// The source is read from the reports themselves, which name it to Canopy by
+/// its type and instance.
 pub fn keep_unsent(db: &Db, run_id: &str, report: &str) -> rusqlite::Result<Vec<String>> {
     db.conn.execute(
         "INSERT INTO backup_unsent_reports (run_id, report) VALUES (?1, ?2)
@@ -364,11 +367,24 @@ pub fn keep_unsent(db: &Db, run_id: &str, report: &str) -> rusqlite::Result<Vec<
         params![run_id, report],
     )?;
     let mut stmt = db.conn.prepare(
-        "DELETE FROM backup_unsent_reports WHERE seq IN (
-            SELECT seq FROM backup_unsent_reports ORDER BY seq DESC LIMIT -1 OFFSET ?1
+        // One that cannot be read is dropped when it comes to be sent, and must
+        // not keep others from being kept meanwhile.
+        "WITH kept AS (
+            SELECT seq, run_id,
+                   CASE WHEN json_valid(report) THEN json_extract(report, '$.type') END AS type,
+                   CASE WHEN json_valid(report) THEN json_extract(report, '$.instance') END
+                       AS instance
+            FROM backup_unsent_reports
+         )
+         DELETE FROM backup_unsent_reports WHERE seq IN (
+            SELECT kept.seq FROM kept
+            JOIN kept AS this ON kept.type IS this.type AND kept.instance IS this.instance
+            WHERE this.run_id = ?1
+            ORDER BY kept.seq DESC LIMIT -1 OFFSET ?2
          ) RETURNING run_id",
     )?;
-    stmt.query_map([MAX_UNSENT], |r| r.get(0))?.collect()
+    stmt.query_map(params![run_id, MAX_UNSENT], |r| r.get(0))?
+        .collect()
 }
 
 /// A report waiting to be sent.

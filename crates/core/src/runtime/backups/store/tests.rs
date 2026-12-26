@@ -304,6 +304,52 @@ fn past_the_most_kept_the_oldest_report_is_dropped() {
     assert_eq!(kept.last().map(String::as_str), Some("newest"));
 }
 
+// spec: BKP#outcome
+#[test]
+fn a_sources_reports_drop_only_its_own_oldest() {
+    use seedling_protocol::names::AppName;
+
+    let media = |app: &str| BackupSource::App {
+        app: AppName::new_unchecked(app),
+        backup_type: "media".to_owned(),
+    };
+    let sources = [
+        OwnType::Logs.into(),
+        OwnType::Config.into(),
+        media("clinic"),
+        media("lab"),
+    ];
+    let db = db();
+    let keep = |source: &BackupSource| {
+        let run_id = uuid::Uuid::new_v4();
+        let report = super::super::runner::failure_report(run_id, source, "no");
+        let report = serde_json::to_string(&report).unwrap();
+        let run_id = run_id.to_string();
+        let dropped = keep_unsent(&db, &run_id, &report).unwrap();
+        (run_id, dropped)
+    };
+    let firsts: Vec<String> = sources
+        .iter()
+        .map(|source| {
+            let (first, dropped) = keep(source);
+            assert!(dropped.is_empty());
+            first
+        })
+        .collect();
+    keep_unsent(&db, "unreadable", "{").unwrap();
+    for _ in 1..MAX_UNSENT {
+        for source in &sources {
+            assert!(keep(source).1.is_empty(), "each has as many as it may");
+        }
+    }
+    for (source, first) in sources.iter().zip(&firsts) {
+        assert_eq!(keep(source).1, std::slice::from_ref(first));
+    }
+    assert!(is_unsent(&db, "unreadable").unwrap());
+    let kept = unsent_after(&db, 0, i64::MAX).unwrap();
+    assert_eq!(kept.len(), sources.len() * 100 + 1);
+}
+
 // spec: BKP#runs-outliving-their-app-backup
 #[test]
 fn a_run_whose_row_is_gone_records_and_files_nothing_under_the_one_made_since() {
