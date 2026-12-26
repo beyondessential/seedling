@@ -217,10 +217,10 @@ A run MUST fail, naming the external volume, where one the backup covers is unma
 
 Where every volume an app backup covers, external volumes resolved, is stored as a [snapshottable volume](actuation.md#volume-storage), a run MUST freeze them by taking a read-only snapshot of each, and MUST read the backup's contents from those snapshots alone.
 The run's snapshot moment is the moment it began taking them.
+The runtime MUST remove a run's read-only snapshots when the run ends, and MUST remove any it finds left behind when it starts.
 
 > [!NOTE]
 > The volumes are frozen one after another, each consistent within itself, rather than together at one instant.
-The runtime MUST remove a run's read-only snapshots when the run ends, and MUST remove any it finds left behind when it starts.
 
 Where a volume the backup covers is not stored as a snapshottable volume, the run MUST read every volume the backup covers as it stands during the upload.
 Such a run has no snapshot moment, and MUST NOT report one or record one on its snapshot.
