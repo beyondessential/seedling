@@ -392,7 +392,7 @@ Without it, the CLI MUST send no request that changes anything, and MUST report 
 
 ## Mesh
 
-`mesh status` MUST show the [mesh status](mesh.md#status), and `mesh nodes` MUST [list the nodes](mesh.md#listing-nodes) of the mesh, each with its description, mesh name, node type, route and the node that admitted it, marking those let in by a distrusted signer and those that are [dormant](../mesh/trust.md#dormant-node), with when each was last heard from.
+`mesh status` MUST show the [mesh status](mesh.md#status), and `mesh nodes` MUST [list the nodes](mesh.md#listing-nodes) of the mesh, each with its description, mesh name, node type, route and the node that admitted it, showing an `idle` node with when it was last connected and not as out of reach, marking those let in by a distrusted signer and those that are [dormant](../mesh/trust.md#dormant-node), with when each was last heard from.
 `mesh statements` MUST list the [statements](mesh.md#statements) the host holds, each with its state and signer.
 
 `mesh join [<ticket>]` MUST [redeem](mesh.md#joining) the ticket given, or the ticket read from standard input when none is.

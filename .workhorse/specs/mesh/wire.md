@@ -305,7 +305,7 @@ A statement that [ends former stealth secrets](connections.md#rotation) MUST hav
 
 A node MUST disregard a secret ending signed by a node it does not trust as a host signer.
 A node MUST keep one and pass it on while it holds any secret the ending names, and MAY discard it once it holds none.
-A node MUST treat a secret ending as a trust statement where it sends [statements](#statement-streams) and lists those it [holds](#held-statements).
+A node MUST send secret endings on a [statement stream](#statement-streams) ahead of other kinds, as it does trust statements.
 
 ### Kept trust statements
 
@@ -465,7 +465,7 @@ Once the handshake has finished, and before it sends anything else on the connec
 When only the counter fails, the node MUST send a [counter refusal](#counter-refusals) before it closes the connection, and MUST still act on a counter refusal that it receives there itself.
 When only trust fails, the node MUST go on as [untrusted nodes](#untrusted-nodes) sets out.
 When anything else fails, the node MUST close the connection without sending anything on it.
-A node MUST close a connection it refuses with the application error code 1 and an empty reason, whatever the cause.
+A node MUST close a connection it refuses with the [refusal code](#closing-connections), whatever the cause.
 
 > [!NOTE]
 > The end that is refused can have seen its own checks pass, and learns of the refusal as the connection closes.
@@ -481,14 +481,14 @@ A node whose [connection checks](#connection-checks) fail only because it does n
 | --- | --- |
 | a [distrust entry](trust.md#distrust-entries) it applies against the other end | sends each such entry on a [statement stream](#statement-streams), and closes the connection once the other end has received them, or 30 seconds after sending them |
 | a [departure](trust.md#departure) by the other end | closes the connection |
-| neither | asks for the other end's approvals, with a list of [held statements](#held-statements) that says so, and waits for them |
+| neither | asks for the other end's approvals, with a [summary](#held-statements) that says so, and waits for them |
 
-Until it trusts the other end, a node that is waiting MUST NOT act on anything from it but approvals and a list that asks for its own.
+Until it trusts the other end, a node that is waiting MUST NOT act on anything from it but approvals and a summary that asks for its own.
 It MUST take its connection checks to have passed as soon as the approvals it holds make it trust the other end.
 It MUST close the connection when that has not happened after 30 seconds, and MAY close it at once where it is already waiting on several others.
 
 A node that is asked for its approvals MUST send, on its statement stream and without waiting for anything more, those it holds of itself and of each signer in the [line above it](trust.md#trust-roots).
-It MUST send nothing else until the other end sends another list.
+It MUST send nothing else until the other end opens another held statements stream.
 An acceptor that does not trust the opener MUST NOT send its own approvals until it does.
 
 > [!NOTE]
@@ -516,7 +516,7 @@ A node MUST open one statement stream to each node it trusts once its [connectio
 After its kind, a statement stream MUST hold any number of CBOR arrays in deterministic encoding, each of the signer's public identity key and then a signed statement.
 The key MUST be a byte string the first time a signer appears on the stream, and null each time after.
 
-A node MUST NOT send a trust statement on the stream until the other end's [held statements](#held-statements) have arrived, or 30 seconds have passed since it opened the stream.
+A node MUST NOT send a trust statement on the stream until it has the other end's third item of [held statements](#held-statements), or has itself listed no bucket, or 30 seconds have passed since it opened the stream.
 Until then it MUST NOT send any other statement on the stream either.
 Whenever a node has several statements to send on the stream, it MUST send trust statements ahead of every other kind.
 
@@ -535,24 +535,45 @@ A node MUST refuse the rest of a stream that it cannot decode, on which one arra
 
 ### Held statements
 
-Once its [connection checks](#connection-checks) have passed, a node MUST tell each node it trusts which trust statements it holds, on one stream.
-After the stream's kind, it MUST send a CBOR array in deterministic encoding of these, in this order, and nothing more:
+Once its [connection checks](#connection-checks) have passed, a node MUST compare with each node it trusts the statements that each holds to pass on, so that each sends the other only what it lacks.
+The statements compared are its trust statements, [stealth secret statements](#stealth-secret-statements), [secret endings](#secret-endings), statements of [unknown kinds](#unknown-kinds), and the latest announcement it holds by each node.
+They are taken in two sets: the member set, which is the approvals of members that are neither end of the connection, and the main set, which is every other.
 
-1. an unsigned integer that says what the node asks for, from the table below;
-2. a byte string of the first 16 bytes of the statement ID of each trust statement the node holds, in ascending order, which is empty where the first value is 0.
+A statement is in the bucket numbered by the first byte of its statement ID, from 0 to 255.
+The hash of a bucket is the first 16 bytes of the SHA-256 digest of the statement IDs in it, in ascending order and joined, which for an empty bucket is that of no bytes.
+The hashes of a set are those of its 256 buckets in order, as one byte string.
+
+A node MUST open one stream for the comparison, and after the stream's kind MUST send these three items, each in CBOR in deterministic encoding, in this order, and nothing more:
+
+1. a summary, which is an array of an unsigned integer that says what the node asks for, from the table below, then the hashes of its main set, and then the hashes of its member set;
+2. once it has the other end's summary, an array of two byte strings, for the main set and then the member set, of the numbers of the buckets, one byte each in ascending order, whose hash in the summary differs from the one this node takes over what it [would send](#what-is-sent) of that set;
+3. once it has the other end's list of buckets, an array of two byte strings, for the main set and then the member set, of the first 16 bytes of the statement ID of each statement it holds in the buckets of that set that are listed, in ascending order.
 
 | value | the node asks for |
 | --- | --- |
 | 0 | the other end's own approvals alone, since it [does not trust it yet](#untrusted-nodes) |
-| 1 | every trust statement but the approvals of members, which it does not keep |
-| 2 | every trust statement |
+| 1 | the main set alone, since it does not keep the approvals of other members |
+| 2 | both sets |
 
-The other end MUST leave out of what it sends first on its [statement stream](#statement-streams) each trust statement listed there.
-Where the first value is 1, it MUST also leave out, for as long as the connection is open, every approval of a member other than the node that sent the list.
-A node MUST take a list that it cannot decode, that is longer than 16,777,216 bytes, or whose first value it does not know, as an empty one with the first value 2.
+The hashes of the main set MUST be empty where the first value is 0, and those of the member set where it is 0 or 1.
+A node MUST list no bucket of the member set where either end asks with 1.
+A node that asks with 0 MUST send the summary alone, and MUST open another stream for the comparison once its connection checks have passed.
+
+#### What is sent
+
+What a node would send the other end is its main set, and its member set as well where the other end asks with 2.
+Of what it would send, a node MUST send first on its [statement stream](#statement-streams) only the statements in the buckets it listed, less those that the other end's third item names.
+Where the other end asks with 1, the node MUST leave out every approval of a member other than that end for as long as the connection is open.
+
+A node MUST take a summary that it cannot decode, or whose first value it does not know, as one that asks with 2 and matches no bucket.
+It MUST take a list of buckets that it cannot decode as one that lists them all, and a third item that it cannot decode as one that names nothing.
+It MUST refuse the rest of a stream that is longer than 16,777,216 bytes.
 
 > [!NOTE]
-> An ML-DSA signature is over 3 KB, and a mesh holds up to one approval of each node by each signer, so sending the whole of both lists on each connection would take a poor link minutes.
+> An ML-DSA signature is over 3 KB, and a mesh holds up to one approval of each node by each signer and an announcement of each node, so sending everything on each connection would take a poor link minutes.
+> Two nodes that hold the same exchange at most about 8 KB each way, however large the mesh.
+> Where they differ, each lists only the buckets that differ, so the cost follows the difference.
+> A member keeps the approvals of no other member, so the two sets are compared apart, and a member and a signer that agree on the rest find nothing to list.
 
 ### Retired secrets
 
@@ -575,6 +596,24 @@ A node MUST disregard a refusal longer than 65,536 bytes.
 
 > [!NOTE]
 > The node that is refused acts on this as [counters](identity.md#counters) sets out.
+
+### Closing connections
+
+A node MUST close a connection with one of these application error codes and an empty reason:
+
+| code | why the node closes it | what the other end does |
+| --- | --- | --- |
+| 1 | it refuses the other end | takes itself to have been refused |
+| 2 | the connection is [out of use](connections.md#open-connections) | takes the node to be within reach, and opens no connection to it until it has a use for one |
+| 3 | the node is stopping, is moving load, or has finished an [admission](#admission-grants) | connects again where it still has a use for a connection, at once after an admission and otherwise at a moment drawn at random within 5 seconds |
+
+A node MUST close every connection with code 3 when it stops.
+A node MUST take any other code, and a connection that ends without a code or times out, as a connection lost.
+
+> [!NOTE]
+> A peer cannot otherwise tell a node that is restarting from one that has refused it.
+> The random wait spreads out the nodes that a stopping node had been connected to.
+> A code that a node does not know is treated as a lost connection, so that a later reason for closing costs an older node no more than an outage would.
 
 ## Tickets
 
@@ -660,7 +699,7 @@ It MUST then send signed statements in the form of a [statement stream](#stateme
 
 The node being admitted MUST act on the grant only once the stream has finished, and only where the first statement is an approval of it as a host node, naming the mesh in the map and signed by the other end.
 It MUST have saved all of it before it stops being in its former mesh.
-Both ends MUST then close the connection, and each MUST connect to the other under the mesh's own stealth secret.
+Both ends MUST then close the connection with the [code to connect again](#closing-connections), and each MUST connect to the other under the mesh's own stealth secret.
 
 > [!NOTE]
 > The connection under the mesh's own secret is what [uses the invite up](joining.md#invites), so an admission cut off at any point can be tried again.

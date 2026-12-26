@@ -69,7 +69,7 @@ Each entry is a node summary that also has these members.
 | member | type | meaning |
 | --- | --- | --- |
 | `mesh_address` | string | the node's [mesh address](../mesh/addresses.md#mesh-address) |
-| `route` | string | `direct` while a connection with the node is open, otherwise `none` |
+| `route` | string | `direct` while a connection with the node is open, `idle` while none is because the last was closed for being [out of use](../mesh/connections.md#open-connections) and the host has not failed to reach the node since, otherwise `none` |
 | `last_connected_at` | string or null | when a connection with the node was last open, `null` where none has been |
 | `last_heard_at` | string or null | when the host last [heard from](../mesh/trust.md#nodes-not-heard-from) the node, `null` where it has received no announcement by it |
 | `admitted_by` | object or null | a node summary of the signer that [admitted](../mesh/trust.md#approvals) it, `null` for the node that began the mesh |
