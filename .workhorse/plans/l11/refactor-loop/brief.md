@@ -28,3 +28,9 @@ No VMs, rigs or end-to-end runs. CI covers the rest.
 Run `cargo fmt --check`, `cargo clippy -j 4 --all-targets` for the crates you touched and those that use what you changed, the narrow tests, `etc/ci/check-spec-citations.sh` and `etc/ci/check-spec-style.sh`.
 Write your report to the path you were given as you go: a table of entry, commit, lines before, after and net; the package's net for product code and for tests; what you left and why; surprises; bugs.
 Reply in ten lines at most.
+
+## Sharing the checkout, and time
+
+- Packages 4 and 5 run at the same time and share no files. Commit with `git commit -m ... -- <paths>`, naming only your own files, and try again if the index is locked. Never use `git add -A`, `git stash`, `git checkout .` or `git reset`.
+- Only package 4 may run cargo. Package 5 runs `tsc`, eslint and vitest on named test files alone, with at most two workers.
+- `python3 -I /tmp/l11-tests.py <package>...` builds the tests of the packages named once and then runs their binaries at the same time. Prefer it to separate `cargo test` calls. Do not set `CARGO_INCREMENTAL`: sccache refuses it.
