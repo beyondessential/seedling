@@ -60,15 +60,10 @@ impl Backups {
         let sources = self.current_sources();
         let active = match self.link.standing() {
             Standing::Enrolled(active) => active,
-            standing => {
+            Standing::NotEnrolled | Standing::Unreadable(_) => {
                 let mut live = self.live.lock();
                 live.registered = None;
                 live.settle = None;
-                // The failures were of a registration that is gone, and say
-                // nothing of the next. One that cannot be read may be the same.
-                if matches!(standing, Standing::NotEnrolled) {
-                    live.registration_gate.record_success();
-                }
                 return;
             }
         };
@@ -126,7 +121,7 @@ impl Backups {
                 return;
             }
             if !live
-                .registration_gate
+                .registration_gate(&registration)
                 .should_attempt(Instant::now().into_std())
             {
                 return;
@@ -146,16 +141,16 @@ impl Backups {
         let mut live = self.live.lock();
         match result {
             Ok(()) => {
-                live.registration_gate.record_success();
+                live.registration_gate(&registration).record_success();
                 live.registered = Some((registration, sources));
                 tracing::info!("registered the backup sources with Canopy");
             }
             Err(e) => {
-                live.registration_gate
-                    .record_failure(Instant::now().into_std());
+                let gate = live.registration_gate(&registration);
+                gate.record_failure(Instant::now().into_std());
                 tracing::warn!(
                     "cannot register the backup sources with Canopy, and will try again in {:?}: {e}",
-                    live.registration_gate.delay()
+                    gate.delay()
                 );
             }
         }

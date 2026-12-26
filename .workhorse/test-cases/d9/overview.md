@@ -15,6 +15,7 @@ Scenarios an automated test covers. What needs a real Canopy, a btrfs host or a 
 - [x] Only an installed app's declarations are app backups (verifies spec: BKP)
 - [x] A new definition replaces what the last one declared, and one that does not evaluate leaves it as it was
 - [x] App backups are registered with their app as instance, and again when they change (verifies spec: BKP)
+- [x] A new registration is registered under at once, whatever pause its predecessor's failures had earned (verifies spec: BKP)
 - [x] Nothing is registered or cleared while the app backups cannot be read (verifies spec: BKP)
 - [x] What was recorded of the own types before the upgrade is kept by the migration
 

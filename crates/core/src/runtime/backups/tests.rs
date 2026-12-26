@@ -386,10 +386,18 @@ async fn a_host_enrolled_again_registers_without_waiting_for_the_last_enrolments
 
     h.link.unenrol().await.unwrap();
     h.backups.tick().await;
-    h.answers.lock().capabilities = 200;
     h.enrol(OTHER).await;
     h.backups.tick().await;
     assert_eq!(h.requests("/backup-capabilities").len(), 2);
+    h.backups.tick().await;
+    assert_eq!(h.requests("/backup-capabilities").len(), 2, "it is waiting");
+
+    // With nothing having looked while the host held no registration, and one
+    // for the same server as the last.
+    h.answers.lock().capabilities = 200;
+    h.enrol(OTHER).await;
+    h.backups.tick().await;
+    assert_eq!(h.requests("/backup-capabilities").len(), 3);
 }
 
 // spec: BKP#starting-a-run

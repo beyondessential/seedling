@@ -162,8 +162,28 @@ struct Live {
     /// The sources last registered with Canopy, and the registration they were
     /// registered under.
     registered: Option<(String, BTreeSet<BackupSource>)>,
-    registration_gate: RetryGate,
+    /// The pacing of attempts to register, and the registration they were
+    /// made under.
+    registration_gate: Option<(String, RetryGate)>,
     settle: Option<Settle>,
+}
+
+impl Live {
+    // spec: BKP#registration
+    /// The pacing of attempts to register under `registration`, which starts
+    /// afresh for each: failures under one that is gone say nothing of the
+    /// next.
+    fn registration_gate(&mut self, registration: &str) -> &mut RetryGate {
+        let held = self
+            .registration_gate
+            .take()
+            .filter(|(under, _)| under == registration);
+        let (_, gate) = self.registration_gate.insert(held.unwrap_or_else(|| {
+            let gate = RetryGate::new(Duration::from_secs(5), Duration::from_secs(300));
+            (registration.to_owned(), gate)
+        }));
+        gate
+    }
 }
 
 /// Each outcome a run can end with, and its name as a metric label.
@@ -302,7 +322,7 @@ impl Backups {
                 outcomes: BTreeMap::new(),
                 uploaded: BTreeMap::new(),
                 registered: None,
-                registration_gate: RetryGate::new(Duration::from_secs(5), Duration::from_secs(300)),
+                registration_gate: None,
                 settle: None,
             }),
             turn: Arc::new(Semaphore::new(1)),
