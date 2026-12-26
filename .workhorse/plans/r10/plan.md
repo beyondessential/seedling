@@ -241,7 +241,7 @@ Between the two proxies it stays HTTP/1.1, one request to a connection, since HT
 
 **HTTP/3 from the app to its own host's proxy** was considered and left out. That hop stays inside the host, where nothing is lost, and h2c already gives an app many requests at once. HTTP/3 has no form without TLS, so every link would need a certificate that its app trusts. Nor could the proxy pass the frames on as they are: it ends the app's connection, and header compression belongs to that connection. Two cases differ:
 
-- A client on the site's network, over poor wifi, would gain from HTTP/3. It would come in through an ingress, which accepts HTTP/3 already, but a site ingress can only forward to an app's service and not to a link.
+- A client on the site's network, over poor wifi, would gain from HTTP/3. It would come in through an ingress, which accepts HTTP/3 already, but a site ingress can only forward to an app's service and not to a link. Changing that is a work card of its own, which may not get built.
 - WebTransport runs over HTTP/3. A service that uses it can be linked as UDP.
 
 **What has to be worked out:**
