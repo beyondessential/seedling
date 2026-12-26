@@ -52,7 +52,7 @@ impl Node {
     // spec: MSHM#reviewing-a-removal
     pub fn review(&self, node: NodeId, choices: &Choices) -> Result<Review, ReviewError> {
         let changing = self.inner.changing.lock().unwrap();
-        Ok(changing.book.plan(node, choices)?.review)
+        Ok(changing.book.position().plan(node, choices)?.review)
     }
 
     /// Remove a node, unless `is_expected` finds that this would come to
@@ -67,7 +67,7 @@ impl Node {
     ) -> Result<(), ChangeError> {
         {
             let mut changing = self.inner.changing.lock().unwrap();
-            let plan = changing.book.plan(node, choices)?;
+            let plan = changing.book.position().plan(node, choices)?;
             ensure!(is_expected(&plan.review), OutdatedSnafu);
             changing.judge(Judging {
                 says: Some(plan.said),

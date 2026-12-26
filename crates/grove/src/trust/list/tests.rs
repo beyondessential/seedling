@@ -127,11 +127,14 @@ impl Server {
         }
     }
 
-    fn plan(&self, node: NodeId, choices: &Choices) -> Result<crate::trust::Plan, ReviewError> {
+    fn plan(
+        &self,
+        node: NodeId,
+        choices: &Choices,
+    ) -> Result<crate::trust::review::Plan, ReviewError> {
         Position {
             statements: &self.statements,
             view: &self.view,
-            me: self.me,
             own: &[self.me],
         }
         .plan(node, choices)
@@ -585,7 +588,6 @@ fn only_what_was_kept_of_a_revoked_signer_counts_and_a_signer_not_kept_goes_with
     let position = Position {
         statements: &other.statements,
         view: &other.view,
-        me: CLINIC,
         own: &[CLINIC],
     };
     assert_eq!(
@@ -612,7 +614,6 @@ fn an_operator_who_confirms_starts_from_what_the_first_one_chose() {
     let position = Position {
         statements: &facility.statements,
         view: &facility.view,
-        me: FACILITY,
         own: &[FACILITY],
     };
     // Each host counts among those the other keeps, and never itself.

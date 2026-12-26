@@ -128,7 +128,14 @@ impl Book {
     }
 
     fn hear_of(&mut self, heard: Vec<Signed>) -> Result<bool, StateError> {
-        self.hear(&identity(100), heard, None)
+        let changes = self.new_among(heard);
+        let any = !changes.is_empty();
+        let judging = Judging {
+            changes,
+            ..Judging::default()
+        };
+        self.judge(&identity(100), judging)?;
+        Ok(any)
     }
 
     /// What is passed on besides membership statements.

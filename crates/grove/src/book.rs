@@ -24,10 +24,7 @@ use crate::{
     statement::{
         Admission, Announcement, Content, LatestSecret, Membership, Reason, Removal, Signed,
     },
-    trust::{
-        Choices, NodeType, Plan, Position, Removed, ReviewError, Standing, Statements, UNSIGNED,
-        View,
-    },
+    trust::{NodeType, Position, Removed, Standing, Statements, UNSIGNED, View},
 };
 
 /// Which connection something came by.
@@ -702,25 +699,14 @@ impl Book {
         self.commit(&[Change::Contact { node, contact }], None)
     }
 
-    /// Note that the last connection with a node has closed, or that it could
-    /// not be reached.
-    pub(crate) fn note_apart(
-        &mut self,
-        node: NodeId,
-        idle: bool,
-        was_open: bool,
-    ) -> Result<(), StateError> {
+    /// Note that the last connection with a node has closed.
+    pub(crate) fn note_apart(&mut self, node: NodeId, idle: bool) -> Result<(), StateError> {
         let Some(contact) = self.contact(node) else {
             return Ok(());
         };
-        if !was_open && contact.idle == idle {
-            return Ok(());
-        }
         let mut contact = contact.clone();
         contact.idle = idle;
-        if was_open {
-            contact.last_connected = Some(SystemTime::now());
-        }
+        contact.last_connected = Some(SystemTime::now());
         self.commit(&[Change::Contact { node, contact }], None)
     }
 
@@ -781,16 +767,15 @@ impl Book {
     pub(crate) fn hold_invite(
         &mut self,
         invite: Invite,
-        issued: Option<&Asker>,
+        issued_by: &Asker,
     ) -> Result<(), StateError> {
         let what = Happening::InviteIssued {
             invite: invite.id,
             node_type: invite.node_type,
             expires_at: invite.expires_at,
         };
-        let mut changes = vec![Change::Invite(invite)];
-        changes.extend(issued.map(|asker| Change::happened(what, asker)));
-        self.commit(&changes, None)
+        let issued = Change::happened(what, issued_by);
+        self.commit(&[Change::Invite(invite), issued], None)
     }
 
     /// Forget an invite, and say whether there was one.
@@ -852,29 +837,6 @@ impl Book {
 
     pub(crate) fn signed(&self, id: StatementId) -> Option<&Signed> {
         self.saved.statements.get(&id).map(|(_, signed)| signed)
-    }
-
-    /// Hold membership statements, and those of kinds not known here, that a
-    /// peer passed on. Whatever follows from them is saved along with them.
-    // spec: MWIR#kept-membership-statements
-    // spec: MWIR#unknown-kinds
-    pub(crate) fn hear(
-        &mut self,
-        primary: &IdentityKey,
-        heard: Vec<Signed>,
-        from: Option<ConnectionNumber>,
-    ) -> Result<bool, StateError> {
-        let changes = self.new_among(heard);
-        if changes.is_empty() {
-            return Ok(false);
-        }
-        let judging = Judging {
-            changes,
-            from,
-            ..Judging::default()
-        };
-        self.judge(primary, judging)?;
-        Ok(true)
     }
 
     /// The changes that hold each of these which isn't held yet.
@@ -997,7 +959,7 @@ impl Book {
 
     /// The first of some removals that this node held.
     // spec: MSHM#listing-removals
-    pub(crate) fn first_held<'a>(&self, removals: &'a [Removed]) -> Option<&'a Removed> {
+    fn first_held<'a>(&self, removals: &'a [Removed]) -> Option<&'a Removed> {
         removals.iter().min_by_key(|removed| self.held_at(removed))
     }
 
@@ -1064,16 +1026,10 @@ impl Book {
         self.commit(&changes, None)
     }
 
-    // spec: MSHM#reviewing-a-removal
-    pub(crate) fn plan(&self, node: NodeId, choices: &Choices) -> Result<Plan, ReviewError> {
-        self.position().plan(node, choices)
-    }
-
     pub(crate) fn position(&self) -> Position<'_> {
         Position {
             statements: &self.statements,
             view: &self.view,
-            me: self.primary(),
             own: self.identities(),
         }
     }

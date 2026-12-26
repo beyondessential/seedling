@@ -797,19 +797,22 @@ impl Inner {
         if !connection.is_trusted() {
             heard.retain(|signed| signed.statement.is_membership());
         }
-        if heard.is_empty() {
-            return;
-        }
         let held = {
-            let changing = &mut *self.changing.lock().unwrap();
-            let primary = changing.primary().clone();
-            changing
-                .book
-                .hear(&primary, heard, Some(connection.number()))
+            let mut changing = self.changing.lock().unwrap();
+            // spec: MWIR#kept-membership-statements
+            // spec: MWIR#unknown-kinds
+            let changes = changing.book.new_among(heard);
+            if changes.is_empty() {
+                return;
+            }
+            changing.judge(Judging {
+                changes,
+                from: Some(connection.number()),
+                ..Judging::default()
+            })
         };
         match held {
-            Ok(true) => self.judged(),
-            Ok(false) => {}
+            Ok(()) => self.judged(),
             Err(error) => error!("could not take in what a peer passed on: {error}"),
         }
     }

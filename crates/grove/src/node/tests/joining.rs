@@ -434,7 +434,7 @@ async fn an_expired_ticket_gets_no_answer_at_all() {
         let book = &mut issuer.node.inner.changing.lock().unwrap().book;
         let mut invite = book.invites().next().unwrap().clone();
         invite.expires_at = SystemTime::now() - Duration::from_secs(1);
-        book.hold_invite(invite, None).unwrap();
+        book.hold_invite(invite, &OPERATOR).unwrap();
     }
     network.network.forget();
     let late = alone(&network, 2).redeem(&ticket).await;

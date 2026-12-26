@@ -6,7 +6,7 @@
 pub use self::review::{Choices, Dropped, LetIn, Review, ReviewError};
 pub(crate) use self::{
     list::{Removed, Statements, UNSIGNED, View},
-    review::{Plan, Position},
+    review::Position,
 };
 
 mod list;

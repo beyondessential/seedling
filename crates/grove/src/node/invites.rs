@@ -102,7 +102,7 @@ impl Node {
                 expires_at: issued_at + offer.lasts,
                 held_for: None,
             };
-            changing.book.hold_invite(invite.clone(), Some(asked_by))?;
+            changing.book.hold_invite(invite.clone(), asked_by)?;
             (invite, ticket)
         };
         self.inner.changed();

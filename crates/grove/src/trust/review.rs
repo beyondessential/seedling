@@ -76,12 +76,15 @@ pub(crate) struct Plan {
 pub(crate) struct Position<'a> {
     pub(crate) statements: &'a Statements,
     pub(crate) view: &'a View,
-    /// The node that is to sign, and any other of its host's identities.
-    pub(crate) me: NodeId,
+    /// The node that is to sign, and then any other of its host's identities.
     pub(crate) own: &'a [NodeId],
 }
 
 impl Position<'_> {
+    fn me(&self) -> NodeId {
+        self.own[0]
+    }
+
     /// What a removal with these choices comes to, or why it can't be made.
     // spec: MTRU#removing-a-node
     // spec: MSHM#reviewing-a-removal
@@ -92,7 +95,7 @@ impl Position<'_> {
             return GoneSnafu { node }.fail();
         }
         let node_type = trusted.context(UnknownNodeSnafu { node })?;
-        let mine = self.view.standing(self.me).trusted();
+        let mine = self.view.standing(self.me()).trusted();
         ensure!(
             mine.is_some_and(|mine| mine.may_remove(node_type)),
             NotAllowedSnafu { node }
@@ -120,7 +123,7 @@ impl Position<'_> {
             return NoSuchChoiceSnafu { node: *node }.fail();
         }
         let mut said = match choices.reason {
-            Some(_) => self.statements.taking_over(self.view, self.me, &[node]),
+            Some(_) => self.statements.taking_over(self.view, self.me(), &[node]),
             None => Membership::default(),
         };
         said.removes.push(removal);
@@ -243,8 +246,8 @@ impl Position<'_> {
 
     fn after(&self, said: &Membership) -> View {
         let mut statements = self.statements.clone();
-        statements.insert(UNSIGNED, self.me, said.clone());
-        statements.seen_by(self.me)
+        statements.insert(UNSIGNED, self.me(), said.clone());
+        statements.seen_by(self.me())
     }
 
     /// What an operator starts from in confirming what another host has
