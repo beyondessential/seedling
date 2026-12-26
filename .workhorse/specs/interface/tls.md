@@ -340,7 +340,7 @@ It MUST carry these members where it is not `null`.
 | `strategy` | string | the [strategy](../runtime/tls/chains.md#strategy-identifiers) the hostname is pinned to |
 | `source` | string | `policy` or `site_ingress` |
 | `pattern` | string | the policy's hostname pattern, present only when `source` is `policy` |
-| `dns_provider` | string | the DNS provider the policy names, present only when `source` is `policy` and it names one |
+| `dns_provider` | string | the one [DNS provider](../runtime/tls/certificates.md#dns-providers) the hostname may use, whatever `source` is, present only when `strategy` is `acme` and the policy that matches the hostname names one |
 
 `status` MUST be `null` where the runtime reports the certificate status as undetermined.
 

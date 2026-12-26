@@ -161,7 +161,7 @@ When a read fails, the runtime MUST go on using the zones it last read under the
 While it has read none under those credentials, whether the provider covers a hostname is undetermined, and so is the [admission](chains.md#strategy-admission) of `acme` for a hostname no other provider covers.
 While the runtime cannot read a provider's zones, it MUST hold a [`dns_provider_unreadable`](../faults.md#certificate-faults) fault for the provider.
 
-Where a policy pinning the hostname names a provider, the runtime MUST use that provider alone, and `acme` admits the hostname only where that provider holds a zone covering it.
+Where a hostname is pinned to `acme`, by a policy or a site ingress, and the policy that [matches](#policies) it binds `acme` and names a provider, the runtime MUST use that provider alone, and `acme` admits the hostname only where that provider holds a zone covering it.
 Otherwise the runtime MUST use the provider holding the longest zone that covers the hostname, and among providers holding the same zone, the first by name in ascending byte order.
 
 The provider kinds and their credentials are listed in [TLSM](../../interface/tls.md#dns-providers).
