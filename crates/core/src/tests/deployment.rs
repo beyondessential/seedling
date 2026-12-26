@@ -235,7 +235,7 @@ fn scale_range_allows_zero_lower_bound() {
 fn deployment_implements_pod_interface() {
     let app = run_test_script_app(
         r#"
-        let svc = app.service("ctrl");
+        let svc = app.service("ctrl", 8080);
         app.deployment("web")
             .image("docker.io/library/nginx:latest")
             .command("nginx")

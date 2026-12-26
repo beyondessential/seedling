@@ -336,7 +336,7 @@ fn the_end_of_a_running_session_removes_its_mount_translations() {
                 SessionMount {
                     app: "demo".parse().unwrap(),
                     prefix: "fd5e:ed11:9000:1::/64".parse().unwrap(),
-                    mounts: tools_mounts(".mount(db.port(5432))"),
+                    mounts: tools_mounts(".mount(db)"),
                     postgres: Vec::new(),
                 },
             )

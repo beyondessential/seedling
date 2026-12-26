@@ -7,8 +7,7 @@ use crate::{
         ingress::IngressDef,
         resource::{Resource, ResourceKind},
         service::{
-            HttpServiceDef, ProxySettings, REDIRECT_OWNED_HEADER, RateLimitScope, RouteDecl,
-            RouteKind, resolve,
+            ProxySettings, REDIRECT_OWNED_HEADER, RateLimitScope, RouteDecl, RouteKind, resolve,
         },
     },
     runtime::{
@@ -21,7 +20,10 @@ use crate::{
     },
 };
 
-use super::{RunningPod, site_proxy::AppServe};
+use super::{
+    services::{AppService, AppServices, PoolKey},
+    site_proxy::AppServe,
+};
 
 pub(super) struct ProxyBuildOutput {
     /// Each ingress that is not stopped, with what the proxy serves for it. No
@@ -52,15 +54,13 @@ pub(super) fn collect(
     node_prefix: &Ipv6Net,
     registry: &dyn InstanceRegistry,
     app_name: &AppName,
-    running_pods: &[RunningPod],
+    services: &AppServices,
 ) -> Result<ProxyBuildOutput, RegistryError> {
     let mut observations: Vec<(ResourceInstance, &'static str, serde_json::Value)> = Vec::new();
     let mut ready_observations: Vec<(ResourceInstance, &'static str, serde_json::Value)> =
         Vec::new();
     let mut ingresses: Vec<(IngressDef, AppServe)> = Vec::new();
     let mut certificate_hostnames: Vec<String> = Vec::new();
-    let mut service_defs: std::collections::HashMap<String, ServiceProxyDef> =
-        std::collections::HashMap::new();
 
     for resource in snapshot.resources.values() {
         let ingress = match resource {
@@ -106,8 +106,9 @@ pub(super) fn collect(
                 certificate_hostnames.push(def.hostname.clone());
             }
             // spec: ING#declaration
-            // Delivered to the Service at the ingress's own port number.
-            let upstream_url = format!("[{}]:{}", service_ip, def.port.get());
+            // Delivered to the service at its one port, whatever the
+            // ingress's own number is.
+            let upstream_url = format!("[{service_ip}]:{}", ingress.service.port.get());
 
             // spec: ING#termination
             // A DTLS ingress accepts DTLS over UDP and nothing on TCP; one with
@@ -136,37 +137,11 @@ pub(super) fn collect(
             continue;
         }
 
-        // One scan and one clone per distinct service rather than per
-        // ingress: several ingresses commonly hang off one service (the
-        // `:80` + `:443` pair, or one per hostname), and this runs on every
-        // reconciliation tick.
-        let service_def = service_defs
-            .entry(svc_name.to_owned())
-            .or_insert_with(|| service_proxy_def(snapshot, svc_name));
-
-        // spec: PRX#route-emission
-        // Per-prefix routes derived from pod http_bindings. Caddy will
-        // longest-prefix match these; the service IP fallback below only
-        // kicks in if the service has no http_bindings at all (e.g. an
-        // HTTPS-fronted TCP service).
-        let routes = collect_http_routes(snapshot, svc_name, running_pods, service_def);
-
-        // spec: PRX#redirect-routes
-        // Read from the service's own declaration rather than from the pods,
-        // there being no pod behind a redirect to read it from.
-        let redirects = collect_redirect_routes(service_def);
-        let service_port = service_def.fallback_port(def.port.get());
-
-        ingresses.push((
-            def,
-            AppServe::Http(Box::new(ServiceUpstream {
-                routes,
-                redirects,
-                service_ip,
-                service_port,
-                proxy: service_level_proxy(snapshot, svc_name, service_def),
-            })),
-        ));
+        let upstream = services
+            .get(&ingress.service.id())
+            .map(|service| service_upstream(app_name, service))
+            .unwrap_or_default();
+        ingresses.push((def, AppServe::Http(Box::new(upstream))));
     }
 
     for dr in &desired.resources {
@@ -203,31 +178,42 @@ pub(super) fn collect(
     })
 }
 
-/// Everything the emitters need from one service's declaration.
+/// What `service` of `app` answers requests with, whichever way they arrive.
 ///
-/// Read in a single pass under a single lock, and handed to each collector,
-/// rather than each of them finding the service for itself: they run per
-/// ingress on every reconciliation tick, and each walk was a scan of the
-/// app's whole resource map to reach the same `HttpServiceDef`.
+/// Used for the app's own ingresses and for site ingresses attached to the
+/// service, so that a request is routed the same through either.
+// spec: PRX#route-emission
+pub(super) fn service_upstream(app: &AppName, service: &AppService) -> ServiceUpstream {
+    let def = ServiceProxyDef::of(service);
+    ServiceUpstream {
+        routes: http_routes(app, service, &def),
+        redirects: collect_redirect_routes(&def),
+    }
+}
+
+/// Everything the emitters need from one service's declaration, read under a
+/// single lock.
 #[derive(Default)]
-pub(super) struct ServiceProxyDef {
+struct ServiceProxyDef {
     /// The service's own settings, which its routes resolve against.
-    pub service: ProxySettings,
+    service: ProxySettings,
     /// Every prefix the service declared, and what each is.
-    pub routes: RouteMap,
-    /// The lowest Service Port the service is viewed on as an HTTP service.
-    pub lowest_http_port: Option<u16>,
+    routes: RouteMap,
 }
 
 type RouteMap = std::collections::BTreeMap<String, RouteDecl>;
 
 impl ServiceProxyDef {
-    /// The port of the fallback route's upstream: the lowest Service Port the
-    /// service is viewed on as an HTTP service, or the ingress's own port
-    /// where it is viewed on none.
-    // spec: PRX#route-emission
-    pub(super) fn fallback_port(&self, ingress_port: u16) -> u16 {
-        self.lowest_http_port.unwrap_or(ingress_port)
+    fn of(service: &AppService) -> Self {
+        let def = service.service.def.lock();
+        Self {
+            service: def.proxy_settings(),
+            routes: def
+                .http
+                .as_ref()
+                .map(|http| http.routes.clone())
+                .unwrap_or_default(),
+        }
     }
 
     /// What one prefix declared for itself, for resolution against the
@@ -235,53 +221,6 @@ impl ServiceProxyDef {
     fn settings(&self, prefix: &str) -> Option<&ProxySettings> {
         self.routes.get(prefix).map(|r| &r.settings)
     }
-}
-
-/// The `HttpServiceDef` an app declared for `service_name`, if any.
-pub(super) fn service_proxy_def(snapshot: &AppDef, service_name: &str) -> ServiceProxyDef {
-    let gather = |settings: ProxySettings, http: Option<&HttpServiceDef>| ServiceProxyDef {
-        service: settings,
-        routes: http.map(|h| h.routes.clone()).unwrap_or_default(),
-        lowest_http_port: http.and_then(|h| h.ports.first().copied()),
-    };
-    snapshot
-        .resources
-        .values()
-        .find_map(|r| match r {
-            Resource::Service(s) if s.name.as_str() == service_name => {
-                let def = s.def.lock();
-                Some(gather(def.proxy_settings(), def.http.as_ref()))
-            }
-            _ => None,
-        })
-        .unwrap_or_default()
-}
-
-/// Settings for the synthesised `/` route, which a service is served through
-/// when no pod binds a prefix. A service may have declared settings for `/`
-/// even so, and they are what that route takes.
-// spec: PRX#compression
-// spec: PRX#balancing
-pub(super) fn service_level_proxy(
-    snapshot: &AppDef,
-    service_name: &str,
-    def: &ServiceProxyDef,
-) -> RouteProxy {
-    let service = &def.service;
-    // These settings are used for the synthesised `/` route, which is a real
-    // route the service may have declared settings for even when no pod is
-    // bound to it yet. Resolving against `None` would ignore those and, worse,
-    // apply a service-level limit to a `/` that opted out of it.
-    let resolved = resolve(service, def.settings("/"));
-    let scope = resolved.rate_limit.map(|rl| rl.scope);
-    RouteProxy::from_resolved(resolved, || {
-        zone_for(
-            snapshot.name.as_str(),
-            service_name,
-            "/",
-            scope.expect("only called where a limit is in force"),
-        )
-    })
 }
 
 /// Names the budget a resolved limit counts against.
@@ -299,105 +238,44 @@ fn zone_for(app: &str, service: &str, prefix: &str, scope: RateLimitScope) -> Ro
     }
 }
 
-/// Build per-prefix HTTP routes for an ingress backed by `service_name`
-/// declared in `snapshot` (the AppDef of the app that owns the service).
-///
-/// For each (pod, http_binding) on that app where the binding targets the
-/// named service, group by the binding's URL prefix and collect the running
-/// pod IPs as upstreams. Caddy then picks the right pods by longest-prefix
-/// match.
-///
-/// The pod-level binding is the source of truth: a single deployment's
-/// http_bindings can target the same service at multiple prefixes (e.g. an
-/// API server bound at both `/api` and `/v1`), and multiple deployments can
-/// claim different prefixes on the same service (e.g. an API on `/api` and
-/// a frontend on `/`). Without this fan-out, the reconciler would route all
-/// service traffic to all backing pods and the URL-prefix model would be a
-/// no-op.
-///
-/// Used by both app ingresses (where snapshot/running_pods belong to the
-/// same app as the ingress) and site ingresses (where snapshot/running_pods
-/// belong to whichever app actually declares the targeted service).
+/// One route for each prefix a pod binds, with the backends of its routing
+/// pool as upstreams. A prefix whose pool is empty is kept with none, which
+/// the proxy answers for itself rather than passing to a shorter prefix.
 // spec: PRX#route-emission
-pub(super) fn collect_http_routes(
-    snapshot: &AppDef,
-    service_name: &str,
-    running_pods: &[RunningPod],
+fn http_routes(
+    app: &AppName,
+    service: &AppService,
     def: &ServiceProxyDef,
 ) -> Vec<HttpForwardRoute> {
-    use std::collections::BTreeMap;
-
-    // Map pod resource name → list of pod IPs (one per running replica) for
-    // the running pods in this app. Scaled deployments contribute multiple
-    // entries under the same name, all of which become upstreams for any
-    // prefix the deployment claims.
-    let mut pod_ips_for_resource: BTreeMap<String, Vec<std::net::Ipv6Addr>> = BTreeMap::new();
-    // spec: PRX#route-emission
-    for p in running_pods.iter().filter(|p| p.serves(service_name)) {
-        if let Some(name) = p.instance.name.as_ref() {
-            pod_ips_for_resource
-                .entry(name.clone())
-                .or_default()
-                .push(p.pod_ip);
-        }
-    }
-
-    // prefix -> list of "ip:pod_port" upstream strings.
-    let mut by_prefix: BTreeMap<String, Vec<String>> = BTreeMap::new();
-
-    for resource in snapshot.resources.values() {
-        let (resource_name, http_bindings) = match resource {
-            Resource::Deployment(dep) => {
-                let def = dep.def.lock();
-                let pod = def.pod.lock();
-                (dep.name.to_string(), pod.http_bindings.clone())
-            }
-            Resource::Job(job) => {
-                let def = job.def.lock();
-                let pod = def.pod.lock();
-                (job.name.to_string(), pod.http_bindings.clone())
-            }
-            _ => continue,
-        };
-
-        for binding in &http_bindings {
-            if binding.route.http.service.name.as_str() != service_name {
-                continue;
-            }
-            // Only resources whose pods are observed running this tick
-            // contribute upstreams. A binding with no live pod yields an
-            // empty upstream list for its prefix; Caddy responds with 502
-            // until a pod comes up, which is the right behaviour during
-            // rollouts.
-            let entry = by_prefix.entry(binding.route.prefix.clone()).or_default();
-            if let Some(ips) = pod_ips_for_resource.get(&resource_name) {
-                for ip in ips {
-                    entry.push(format!("[{}]:{}", ip, binding.pod_port.get()));
-                }
-            }
-        }
-    }
-
-    // spec: PRX#compression
-    // spec: PRX#balancing
-    // Every emitted route carries settings, so a service that declared none
-    // still gets the defaults rather than a bare proxy handler.
-    by_prefix
-        .into_iter()
-        .map(|(prefix, upstreams)| {
-            let resolved = resolve(&def.service, def.settings(&prefix));
+    service
+        .pools
+        .iter()
+        .filter_map(|(key, pool)| match key {
+            PoolKey::Route(prefix) => Some((prefix, pool)),
+            PoolKey::Protocol(_) => None,
+        })
+        .map(|(prefix, pool)| {
+            // spec: PRX#compression
+            // spec: PRX#balancing
+            // Every emitted route carries settings, so a service that declared
+            // none still gets the defaults rather than a bare proxy handler.
+            let resolved = resolve(&def.service, def.settings(prefix));
             let scope = resolved.rate_limit.map(|rl| rl.scope);
             let proxy = RouteProxy::from_resolved(resolved, || {
                 zone_for(
-                    snapshot.name.as_str(),
-                    service_name,
-                    &prefix,
+                    app.as_str(),
+                    &service.service.id().to_string(),
+                    prefix,
                     scope.expect("only called where a limit is in force"),
                 )
             });
             HttpForwardRoute {
-                prefix,
-                upstreams,
+                prefix: prefix.clone(),
+                upstreams: pool
+                    .backends
+                    .iter()
+                    .map(|(ip, port)| format!("[{ip}]:{port}"))
+                    .collect(),
                 proxy,
             }
         })
@@ -406,11 +284,11 @@ pub(super) fn collect_http_routes(
 
 /// The redirect routes a service declares.
 ///
-/// Unlike [`collect_http_routes`] this reads the service rather than the pods:
+/// Unlike [`http_routes`] this reads the service rather than the pods:
 /// a redirect answers for itself, so there is no binding to derive it from and
 /// no running pod for it to wait on.
 // spec: PRX#redirect-routes
-pub(super) fn collect_redirect_routes(def: &ServiceProxyDef) -> Vec<HttpRedirectRoute> {
+fn collect_redirect_routes(def: &ServiceProxyDef) -> Vec<HttpRedirectRoute> {
     def.routes
         .iter()
         .filter_map(|(prefix, decl)| match &decl.kind {
@@ -449,47 +327,6 @@ pub(super) fn collect_redirect_routes(def: &ServiceProxyDef) -> Vec<HttpRedirect
 #[cfg(test)]
 mod zone_tests {
     use super::*;
-    use crate::defs::service::{CompressDecl, LbPolicy};
-
-    // spec: PRX#compression
-    // spec: PRX#balancing
-    #[test]
-    fn the_fallback_route_takes_what_the_service_declared_for_slash() {
-        // `service_level_proxy` resolves against the declared `/` route, not
-        // against nothing, so a service that said something specific about `/`
-        // is honoured on the synthesised route as well — for compression and
-        // balancing, not only for the limit that motivated the change.
-        let service = ProxySettings {
-            compress: Some(CompressDecl::Enabled(Default::default())),
-            balance: crate::defs::service::BalanceSettings {
-                policy: Some(LbPolicy::LeastConn),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let root = ProxySettings {
-            compress: Some(CompressDecl::Disabled),
-            balance: crate::defs::service::BalanceSettings {
-                policy: Some(LbPolicy::First),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-
-        let resolved = resolve(&service, Some(&root));
-        assert!(
-            resolved.compress.is_none(),
-            "a `/` route that switched compression off keeps it off on the \
-             fallback route"
-        );
-        assert_eq!(resolved.balance.policy, LbPolicy::First);
-
-        // Against no route at all the service's own values stand, which is
-        // what the fallback used to take unconditionally.
-        let ignoring_root = resolve(&service, None);
-        assert!(ignoring_root.compress.is_some());
-        assert_eq!(ignoring_root.balance.policy, LbPolicy::LeastConn);
-    }
 
     // spec: PRX#rate-limiting
     #[test]
@@ -574,7 +411,6 @@ impl ProxyBuildOutput {
 
 #[cfg(test)]
 mod certificate_tests {
-
     use super::*;
     use crate::{runtime::EphemeralInstanceRegistry, tests::run_test_script_app};
 
@@ -583,9 +419,10 @@ mod certificate_tests {
     fn ingresses_terminating_tls_or_dtls_without_http_hand_their_hostnames_to_the_proxy() {
         let app = run_test_script_app(
             r#"
-            let web = app.service("web");
-            web.ingress("db.example.com", 5432).tls(Terminate.Tls, Output.Tcp);
-            web.ingress("voip.example.com", 5684).tls(Terminate.Dtls, Output.Udp);
+            let raw = app.service("raw");
+            raw.ingress("db.example.com", 5432).tls(Terminate.Tls, Output.Tcp);
+            raw.ingress("voip.example.com", 5684).tls(Terminate.Dtls, Output.Udp);
+            let web = app.service("web").http();
             web.ingress("site.example.com", 443).tls(Terminate.Https, Output.Http1);
         "#,
         );
@@ -595,7 +432,7 @@ mod certificate_tests {
             &"fd5e:ed12:3456::/48".parse().unwrap(),
             &EphemeralInstanceRegistry::new(),
             &AppName::new_unchecked("demo"),
-            &[],
+            &AppServices::collect(&app.def.load(), &[]),
         )
         .expect("collects");
         assert_eq!(out.http().len(), 1, "HTTPS is routed through a vhost");
@@ -621,7 +458,7 @@ mod certificate_tests {
             &"fd5e:ed12:3456::/48".parse().unwrap(),
             &EphemeralInstanceRegistry::new(),
             &AppName::new_unchecked("demo"),
-            &[],
+            &AppServices::collect(&app.def.load(), &[]),
         )
         .expect("collects");
         let mut routes: Vec<(u16, L4Proto, Option<&str>)> = out
@@ -658,11 +495,12 @@ mod stopped_ingress_tests {
     fn a_stopped_ingress_is_left_out_and_keeps_its_certificate() {
         let app = run_test_script_app(
             r#"
-            let web = app.service("web");
+            let web = app.service("web").http();
+            let raw = app.service("raw");
             web.ingress("site.example.com", 443).tls(Terminate.Https, Output.Http1).redirect();
-            web.ingress("db.example.com", 5432).tls(Terminate.Tls, Output.Tcp);
-            web.ingress("voip.example.com", 5684).tls(Terminate.Dtls, Output.Udp);
-            web.ingress("raw.example.com", 2222);
+            raw.ingress("db.example.com", 5432).tls(Terminate.Tls, Output.Tcp);
+            raw.ingress("voip.example.com", 5684).tls(Terminate.Dtls, Output.Udp);
+            raw.ingress("raw.example.com", 2222);
             web.ingress("kept.example.com", 443).tls(Terminate.Https, Output.Http1);
         "#,
         );
@@ -692,7 +530,7 @@ mod stopped_ingress_tests {
             &"fd5e:ed12:3456::/48".parse().unwrap(),
             &registry,
             &name,
-            &[],
+            &AppServices::collect(&def, &[]),
         )
         .expect("collects");
 
@@ -732,81 +570,36 @@ mod upstream_port_tests {
     use super::*;
     use crate::{runtime::EphemeralInstanceRegistry, tests::run_test_script_app};
 
-    fn collect_for(script: &str) -> ProxyBuildOutput {
-        let app = run_test_script_app(script);
-        collect(
+    // spec: ING#declaration
+    #[test]
+    fn an_ingress_reaches_the_service_at_its_one_port_whatever_its_own_number() {
+        let app = run_test_script_app(
+            r#"
+            let db = app.service("data", 7000);
+            db.ingress("db.example.com", 5432).tls(Terminate.Tls, Output.Tcp);
+            db.ingress("voip.example.com", 5684).tls(Terminate.Dtls, Output.Udp);
+            db.ingress("raw.example.com", 2222);
+            app.deployment("app").tcp(9999, db).udp(9999, db);
+        "#,
+        );
+        let out = collect(
             &app.def.load(),
             &DesiredState::default(),
             &"fd5e:ed12:3456::/48".parse().unwrap(),
             &EphemeralInstanceRegistry::new(),
             &AppName::new_unchecked("demo"),
-            &[],
+            &AppServices::collect(&app.def.load(), &[]),
         )
-        .expect("collects")
-    }
-
-    // spec: PRX#route-emission
-    #[test]
-    fn the_fallback_route_reaches_the_lowest_port_the_service_is_viewed_on_over_http() {
-        let out = collect_for(
-            r#"
-            let web = app.service("web");
-            web.http(9090);
-            web.http(8080).ingress("site.example.com", 443).tls(Terminate.Https, Output.Http1);
-            app.deployment("app").tcp(5432, web.port(7000));
-        "#,
-        );
-        let http = out.http();
-        let [(_, upstream)] = http.as_slice() else {
-            panic!("one HTTPS ingress, got {}", http.len());
-        };
-        assert!(upstream.routes.is_empty(), "no pod binds a prefix");
-        assert_eq!(upstream.service_port, 8080);
-    }
-
-    // spec: PRX#route-emission
-    #[test]
-    fn a_service_viewed_on_no_http_port_falls_back_to_the_ingress_port() {
-        let out = collect_for(
-            r#"
-            let web = app.service("web");
-            web.ingress("site.example.com", 8443).tls(Terminate.Https, Output.Http1);
-            app.deployment("app").tcp(5432, web.port(7000));
-        "#,
-        );
-        let http = out.http();
-        let [(_, upstream)] = http.as_slice() else {
-            panic!("one HTTPS ingress, got {}", http.len());
-        };
-        assert_eq!(upstream.service_port, 8443);
-    }
-
-    // spec: ING#declaration
-    #[test]
-    fn a_tls_dtls_or_unterminated_ingress_reaches_the_service_at_its_own_port() {
-        let out = collect_for(
-            r#"
-            let web = app.service("web");
-            web.http(80);
-            web.ingress("db.example.com", 5432).tls(Terminate.Tls, Output.Tcp);
-            web.ingress("voip.example.com", 5684).tls(Terminate.Dtls, Output.Udp);
-            web.ingress("raw.example.com", 2222);
-            app.deployment("app").tcp(9999, web.port(7000));
-        "#,
-        );
-        let mut routes: Vec<(u16, String)> = out
+        .expect("collects");
+        let upstreams: Vec<String> = out
             .tcp()
             .iter()
-            .map(|r| (r.port, r.upstreams.join(",")))
-            .chain(out.dtls().iter().map(|r| (r.port, r.upstream.clone())))
+            .map(|r| r.upstreams.join(","))
+            .chain(out.dtls().iter().map(|r| r.upstream.clone()))
             .collect();
-        routes.sort();
-        assert_eq!(routes.len(), 3);
-        for (port, upstream) in routes {
-            assert!(
-                upstream.ends_with(&format!("]:{port}")),
-                "the ingress on {port} reaches {upstream}"
-            );
+        assert_eq!(upstreams.len(), 3);
+        for upstream in upstreams {
+            assert!(upstream.ends_with("]:7000"), "reaches {upstream}");
         }
     }
 }
@@ -814,7 +607,7 @@ mod upstream_port_tests {
 #[cfg(test)]
 mod route_emission_tests {
     use super::*;
-    use crate::tests::run_test_script_app;
+    use crate::{system::reconcile::RunningPod, tests::run_test_script_app};
 
     fn running(app: &AppDef, name: &str, ip: &str) -> RunningPod {
         let resource = app
@@ -842,7 +635,7 @@ mod route_emission_tests {
     fn two_pods_binding_one_prefix_form_one_route_with_both_upstreams() {
         let app = run_test_script_app(
             r#"
-            let svc = app.service("public").http(80);
+            let svc = app.service("public", 80).http();
             app.deployment("blue").http(3000, svc.route("/api"));
             app.deployment("green").http(4000, svc.route("/api"));
             app.deployment("idle").http(5000, svc.route("/idle"));
@@ -853,9 +646,13 @@ mod route_emission_tests {
             running(&def, "blue", "fd00:1:2:3::2"),
             running(&def, "green", "fd00:1:2:4::2"),
         ];
-        let service_def = service_proxy_def(&def, "public");
+        let services = AppServices::collect(&def, &pods);
 
-        let routes = collect_http_routes(&def, "public", &pods, &service_def);
+        let routes = service_upstream(
+            &AppName::new_unchecked("demo"),
+            services.named("public").unwrap(),
+        )
+        .routes;
 
         assert_eq!(routes.len(), 2);
         let api = routes.iter().find(|r| r.prefix == "/api").unwrap();

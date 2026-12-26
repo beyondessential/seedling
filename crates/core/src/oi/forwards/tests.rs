@@ -63,8 +63,8 @@ fn a_new_resource_graph_ends_only_the_forwards_it_no_longer_declares() {
         serde_json::json!({
             "app": "demo",
             "script": r#"
-                let db = app.service("database");
-                app.deployment("pgdb").image("docker.io/library/postgres:16").tcp(5432, db.port(5432));
+                let db = app.service("database", 5432);
+                app.deployment("pgdb").image("docker.io/library/postgres:16").tcp(5432, db);
             "#,
         }),
     )

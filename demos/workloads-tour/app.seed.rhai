@@ -54,16 +54,16 @@ let ipv4_destinations = if HOST_HAS_IPV4 && NAT64_ACTIVE {
 };
 let ipv6_destinations = if HOST_HAS_IPV6 { "reachable" } else { "unreachable: no IPv6 egress" };
 
-let web = app.service("web").http(80);
+let web = app.service("web", 80).http();
 web.ingress(hostname.value(), 443)
     .tls(Terminate.Https, Output.Http1)
     .redirect();
 
-// A plain service carrying one TCP and one UDP port. Nothing outside the app
-// reaches it; the inspector mounts it, and an operator can forward to it with
-// `seedling-ctl apps forward workloads-tour echo 7000` (add `--proto udp` for
-// 7001) and talk to it with `nc`.
-let echo = app.service("echo");
+// A service that is not an HTTP service, carrying TCP and UDP at its one port.
+// Nothing outside the app reaches it; the inspector mounts it, and an operator
+// can forward to it with `seedling-ctl apps forward workloads-tour echo` (add
+// `--proto udp` for UDP) and talk to it with `nc`.
+let echo = app.service("echo", 7000);
 
 // A minimal HTTP server: busybox nc hands each connection to this script.
 // `POST .../health` with a status code in the body sets what the instance's
@@ -183,7 +183,8 @@ cat /state/prepared 2>/dev/null || echo "nothing yet"
 
 section "service mounts: pod.mount, reached at localmount"
 for proto in tcp udp; do
-    if [ "$proto" = tcp ]; then port=7000; flag=; else port=7001; flag=-u; fi
+    if [ "$proto" = tcp ]; then flag=; else flag=-u; fi
+    port=7000
     out=$(echo ping | nc $flag -w 1 localmount $port 2>&1)
     echo "$proto $port:"
     if [ -n "$out" ]; then echo "$out"; else echo "no answer"; fi
@@ -317,8 +318,7 @@ app.deployment("inspector")
     .mount("/srv", site)
     .mount("/state", state)
     .mount("/cache", cache)
-    .mount(echo.port(7000))
-    .mount(echo.port(7001))
+    .mount(echo)
     .priority(Priority.Normal)
     .http(8081, web.route("/report"))
     .after([prepare, frontend]);
@@ -376,9 +376,8 @@ app.deployment("idle")
     .stop_timeout("10s");
 
 // TCP and UDP echo, run as the image's `nobody` user by name; each reply
-// starts with the user and instance that sent it. The TCP binding attaches
-// service port 7000 to pod port 17000; the UDP binding passes the service,
-// which binds the same port number on both sides.
+// starts with the user and instance that sent it. Each binding attaches the
+// service's port, 7000, to a pod port of its own, whose number can differ.
 if CPU_ARCHITECTURE in socat_arches {
     app.deployment("echo-server")
         .image("docker.io/alpine/socat:1.8.1.3")
@@ -388,13 +387,13 @@ exec socat TCP6-LISTEN:17000,fork,reuseaddr SYSTEM:"echo tcp echo from \$(id -un
         .memory("32Mi")
         .cpus(0.25)
         .pids_limit(32)
-        .tcp(17000, echo.port(7000))
+        .tcp(17000, echo)
         .udp(7001, echo);
 }
 
 // Replace update: after a revision change or `apps restart workloads-tour
 // batch`, both instances stop before either fresh one starts, so /whoami
-// answers 502 for a moment. A fixed scale of 2 and the lowest priority, the
+// answers 503 for a moment. A fixed scale of 2 and the lowest priority, the
 // first workload shed under memory pressure; `systemctl show` on its units
 // gives the highest OOMScoreAdjust of the app's.
 if CPU_ARCHITECTURE in whoami_arches {

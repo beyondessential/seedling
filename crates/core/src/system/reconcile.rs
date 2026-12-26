@@ -248,6 +248,7 @@ pub mod pods;
 pub mod proxy;
 pub mod routes;
 pub mod rules;
+pub(crate) mod services;
 pub mod volumes;
 
 /// Obs-kind values are a closed set of `&'static str`. Map DB strings back
@@ -4344,7 +4345,7 @@ mod tests {
         let app_name = AppName::new(name).unwrap();
         let (app, err) = crate::runtime::apps::evaluate_script(
             &app_name,
-            r#"app.service("api").http(8080);"#,
+            r#"app.service("api", 8080).http();"#,
             &std::collections::BTreeMap::new(),
             &crate::ScriptLimits::default(),
         );
@@ -5434,7 +5435,7 @@ mod tests {
             crate::system::session_mounts::SessionMount {
                 app: AppName::new_unchecked("demo"),
                 prefix: "fd5e:ed11:9000:5001::/64".parse().unwrap(),
-                mounts: crate::system::session_mounts::tests::tools_mounts(".mount(db.port(5432))"),
+                mounts: crate::system::session_mounts::tests::tools_mounts(".mount(db)"),
                 postgres: Vec::new(),
             },
         ))
@@ -5750,9 +5751,7 @@ mod tests {
                     crate::system::session_mounts::SessionMount {
                         app: "demo".parse().unwrap(),
                         prefix: "fd5e:ed11:9000:5001::/64".parse().unwrap(),
-                        mounts: crate::system::session_mounts::tests::tools_mounts(
-                            ".mount(db.port(5432))",
-                        ),
+                        mounts: crate::system::session_mounts::tests::tools_mounts(".mount(db)"),
                         postgres: Vec::new(),
                     },
                 )
@@ -6708,7 +6707,7 @@ mod tests {
     fn a_failed_proxy_apply_is_not_filed_against_an_app_being_uninstalled() {
         let script = |host: &str| {
             format!(
-                r#"app.service("web").http(80).ingress("{host}", 443)
+                r#"app.service("web", 80).http().ingress("{host}", 443)
                        .tls(Terminate.Https, Output.Http1);"#
             )
         };
@@ -6740,7 +6739,7 @@ mod tests {
             &oi,
             "app",
             r#"
-            let svc = app.service("web").http(80);
+            let svc = app.service("web", 80).http();
             svc.ingress("clinic.example.com", 443).tls(Terminate.Https, Output.Http1);
             app.volume("data");
             "#,
@@ -7530,7 +7529,7 @@ mod tests {
                 &reconciler.node_prefix,
                 &*reconciler.registry,
                 &running.name,
-                &[],
+                &Default::default(),
             )
             .unwrap()
             .ingresses
@@ -7613,7 +7612,6 @@ mod tests {
                 &app.app_def,
                 &reconciler.node_prefix,
                 &*reconciler.registry,
-                &[],
                 &app.name,
                 &HashMap::new(),
                 None,
@@ -7626,7 +7624,7 @@ mod tests {
                 &reconciler.node_prefix,
                 &*reconciler.registry,
                 &app.name,
-                &[],
+                &Default::default(),
             )
             .unwrap();
             reconciler.persist_obs(route_obs);
@@ -8796,7 +8794,7 @@ mod tests {
     #[test]
     fn cert_acquisition_failed_waits_for_any_acquisition_in_progress() {
         const SCRIPT: &str = r#"
-            let web = app.service("web").exported().http(80);
+            let web = app.service("web", 80).exported().http();
             web.ingress("shop.example.com", 443).tls(Terminate.Https, Output.Http1);
             web.ingress("canopy.example.com", 443).tls(Terminate.Https, Output.Http1);
             app.deployment("web")
@@ -9130,10 +9128,10 @@ mod tests {
             serde_json::json!({
                 "app": "web",
                 "script": r#"
-                    let api = app.service("api");
+                    let api = app.service("api", 8080);
                     api.ingress("a.example.com", 2222);
                     app.deployment("web").image("docker.io/library/nginx:1.29")
-                        .tcp(80, api.port(8080));
+                        .tcp(80, api);
                 "#,
             }),
         )
@@ -9201,18 +9199,19 @@ mod tests {
             (
                 "app",
                 r#"
-                let web = app.service("web");
-                web.http(80).ingress("a.example.com", 443).tls(Terminate.Https, Output.Http1);
-                let data = app.service("data");
+                let web = app.service("web", 80).http();
+                web.ingress("a.example.com", 443).tls(Terminate.Https, Output.Http1);
+                let raw = app.service("raw", 90);
+                let data = app.service("data", 5432);
                 app.deployment("api").image("docker.io/library/nginx:1.29")
-                    .http(3000, web.http(80))
-                    .tcp(9000, web.port(90))
-                    .udp(9001, web.port(91))
-                    .tcp(5432, data.port(5432))
-                    .mount(web.port(90));
+                    .http(3000, web)
+                    .tcp(9000, raw)
+                    .udp(9001, raw)
+                    .tcp(5432, data)
+                    .mount(raw);
                 "#,
             ),
-            ("other", r#"app.external_service("remote");"#),
+            ("other", r#"app.external_service("remote", 80);"#),
         ] {
             oi.call(
                 "/apps/create",
@@ -9307,7 +9306,7 @@ mod tests {
                 .iter()
                 .filter(|rule| !rule.backends.is_empty())
                 .count();
-            assert_eq!(routes.routes.len(), 3, "every service keeps its route");
+            assert_eq!(routes.routes.len(), 4, "every service keeps its route");
             let routed = routes
                 .routes
                 .iter()
@@ -9319,7 +9318,7 @@ mod tests {
                 &reconciler.node_prefix,
                 &*reconciler.registry,
                 &app.name,
-                &running[&app.name],
+                &services::AppServices::collect(&app.declarations, &running[&app.name]),
             )
             .unwrap()
             .ingresses
@@ -9337,21 +9336,23 @@ mod tests {
                 upstream.routes[0].upstreams.len(),
             )
         };
-        assert_eq!(build(), (vec![80, 90, 91, 5432], 1, 3, 1));
+        assert_eq!(build(), (vec![80, 90, 90, 5432], 2, 4, 1));
 
         let registry = oi.state.registry.read();
         let entry = registry.get("app").unwrap();
         let mut progress = crate::runtime::OperationProgress::new();
         progress.definition = Some(entry.app.def.load_full());
-        let web = reconciler
-            .registry
-            .get_or_create_singleton(
-                &AppName::new("app").unwrap(),
-                ResourceKind::Service,
-                Some("web"),
-            )
-            .unwrap();
-        progress.stopped(web);
+        for service in ["web", "raw"] {
+            let instance = reconciler
+                .registry
+                .get_or_create_singleton(
+                    &AppName::new("app").unwrap(),
+                    ResourceKind::Service,
+                    Some(service),
+                )
+                .unwrap();
+            progress.stopped(instance);
+        }
         *entry.active_progress.write() = Some(progress);
         drop(registry);
         assert_eq!(build(), (vec![5432], 0, 1, 0));
@@ -9400,8 +9401,8 @@ mod tests {
             "web",
             AppPriority::default(),
             r#"
-            let api = app.service("api");
-            app.deployment("web").image("docker.io/library/nginx:1.29").tcp(80, api.port(8080));
+            let api = app.service("api", 8080);
+            app.deployment("web").image("docker.io/library/nginx:1.29").tcp(80, api);
             "#,
         )];
         let registry = crate::runtime::registry::EphemeralInstanceRegistry::new();
@@ -9498,7 +9499,7 @@ mod tests {
     #[test]
     fn an_app_held_back_from_a_tick_keeps_the_ingress_conflicts_as_they_were() {
         const SCRIPT: &str = r#"
-            let web = app.service("web").exported().http(80);
+            let web = app.service("web", 80).exported().http();
             web.ingress("shop.example.com", 443).tls(Terminate.Https, Output.Http1);
             app.deployment("web")
                 .image("docker.io/library/nginx:1.29")
@@ -9589,8 +9590,8 @@ mod tests {
     }
 
     const SITE_SERVICE_APP_SCRIPT: &str = r#"
-        let db = app.external_service("database");
-        app.deployment("web").image("docker.io/library/nginx:1.29").mount(db.port(5432));
+        let db = app.external_service("database", 5432);
+        app.deployment("web").image("docker.io/library/nginx:1.29").mount(db);
     "#;
 
     /// Map `app`'s `database` external service to a `shared-db` site service

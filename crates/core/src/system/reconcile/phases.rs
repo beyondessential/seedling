@@ -6,7 +6,10 @@ use std::{
 use ipnet::Ipv6Net;
 use seedling_protocol::names::{AppName, SiteServiceName};
 
-use super::{AppSnapshot, Coverage, RunningPod, pods, proxy, routes, rules, site_proxy, volumes};
+use super::{
+    AppSnapshot, Coverage, RunningPod, pods, proxy, routes, rules, services::AppServices,
+    site_proxy, volumes,
+};
 use crate::{
     runtime::{
         AppPhase, InstanceRegistry,
@@ -107,6 +110,7 @@ pub(super) fn compute_routes(
     ext_snapshot: Option<&ExternalServiceSnapshot>,
     resolve_ctx: &ResolveCtx<'_>,
 ) -> RoutesBuild {
+    let services_by_app = AppServices::of_apps(apps, running_pods_by_app);
     let mut all_routes = Vec::new();
     let mut all_obs = Vec::new();
     let mut dropped = 0usize;
@@ -114,18 +118,13 @@ pub(super) fn compute_routes(
         if !app.is_served() {
             continue;
         }
-        let running = running_pods_by_app
-            .get(&app.name)
-            .map(|v| v.as_slice())
-            .unwrap_or(&[]);
         let (routes, obs) = match routes::build(
             &app.desired,
             &app.app_def,
             node_prefix,
             registry,
-            running,
             &app.name,
-            running_pods_by_app,
+            &services_by_app,
             ext_snapshot,
             resolve_ctx,
         ) {
@@ -202,12 +201,17 @@ pub(super) fn classify_site_service_endpoints(
     set
 }
 
+/// The services of an app with a pool that fell back to unhealthy backends,
+/// each with the routes or protocols it fell back for.
+// spec: FLT#ingress-and-service-faults
+pub(super) type DegradedServices = std::collections::BTreeMap<String, Vec<String>>;
+
 /// Output of [`compute_nftables_rules`]: the rule set and the per-app set of
 /// services that fell back to "anything running" because no healthy backend
 /// was available. Callers file `service_degraded` faults from the latter.
 pub(super) struct NftablesBuild {
     pub rules: DataPlaneRules,
-    pub degraded_services_by_app: HashMap<AppName, std::collections::BTreeSet<String>>,
+    pub degraded_services_by_app: HashMap<AppName, DegradedServices>,
     /// The backends `rules` route to, from which shell sessions' mount
     /// translations are built once `rules` are applied.
     pub backends: rules::BackendView,
@@ -233,12 +237,13 @@ pub(super) fn compute_nftables_rules(
     resolve_ctx: &ResolveCtx<'_>,
     proxy_build: &ProxyBuildResult,
 ) -> NftablesBuild {
-    let backends = rules::BackendView::collect(running_pods_by_app, ext_snapshot, resolve_ctx);
+    let services_by_app = AppServices::of_apps(apps, running_pods_by_app);
+    let backends = rules::BackendView::collect(&services_by_app, ext_snapshot, resolve_ctx);
 
     let mut all_ingress = Vec::new();
     let mut all_mounts = Vec::new();
     let mut all_service_dnat = Vec::new();
-    let mut degraded_by_app: HashMap<AppName, std::collections::BTreeSet<String>> = HashMap::new();
+    let mut degraded_by_app: HashMap<AppName, DegradedServices> = HashMap::new();
     let mut dropped = 0usize;
     for app in apps {
         if !app.is_served() {
@@ -249,14 +254,30 @@ pub(super) fn compute_nftables_rules(
             .map(|v| v.as_slice())
             .unwrap_or(&[]);
         all_mounts.extend(rules::build_mount_rules(running, &app.name, &backends));
-        match rules::build_service_dnat_rules(node_prefix, registry, running, &app.name, &backends)
-        {
-            Ok(dnat) => {
-                all_service_dnat.extend(dnat.rules);
-                if !dnat.degraded_services.is_empty() {
-                    degraded_by_app.insert(app.name.clone(), dnat.degraded_services);
-                }
-            }
+        let Some(services) = services_by_app.get(&app.name) else {
+            continue;
+        };
+        let degraded: DegradedServices = services
+            .iter()
+            .map(|(id, service)| (id, service.degraded()))
+            .filter(|(_, pools)| !pools.is_empty())
+            .map(|(id, pools)| {
+                let pools = pools.iter().map(ToString::to_string).collect();
+                (id.to_string(), pools)
+            })
+            .collect();
+        if !degraded.is_empty() {
+            degraded_by_app.insert(app.name.clone(), degraded);
+        }
+        match rules::build_service_dnat_rules(
+            node_prefix,
+            registry,
+            running,
+            &app.name,
+            services,
+            &backends,
+        ) {
+            Ok(rules) => all_service_dnat.extend(rules),
             Err(e) => {
                 tracing::warn!(app = %app.name, error = %e, "nftables: registry lookup failed for app; skipping");
                 dropped += 1;
@@ -415,6 +436,7 @@ pub(super) fn compute_proxy_config(
     cert_endpoint_url: Option<&str>,
     renewal_ratios: &std::collections::BTreeMap<String, f64>,
 ) -> ProxyBuildResult {
+    let services_by_app = AppServices::of_apps(apps, running_pods_by_app);
     let mut all_ingresses: Vec<site_proxy::AppIngress> = Vec::new();
     let mut observations = Vec::new();
     let mut ready_observations = Vec::new();
@@ -424,18 +446,16 @@ pub(super) fn compute_proxy_config(
         if !app.is_served() {
             continue;
         }
-        let empty: Vec<RunningPod> = Vec::new();
-        let app_running_pods: &[RunningPod] = running_pods_by_app
-            .get(&app.name)
-            .map(Vec::as_slice)
-            .unwrap_or(&empty);
+        let Some(services) = services_by_app.get(&app.name) else {
+            continue;
+        };
         let build = match proxy::collect(
             &app.declarations,
             &app.desired,
             node_prefix,
             registry,
             &app.name,
-            app_running_pods,
+            services,
         ) {
             Ok(b) => b,
             Err(e) => {
@@ -508,13 +528,8 @@ pub(super) fn compute_proxy_config(
     };
 
     // spec: SITE#site-ingresses, SITE#attachments
-    let site_data = site_proxy::collect(
-        site_snapshot,
-        apps,
-        running_pods_by_app,
-        node_prefix,
-        registry,
-    );
+    let site_data =
+        site_proxy::collect(site_snapshot, apps, &services_by_app, node_prefix, registry);
 
     // spec: SITE#ingress-conflicts
     let (site_data, lost_site_claims) = site_proxy::resolve_site_claims(site_data);

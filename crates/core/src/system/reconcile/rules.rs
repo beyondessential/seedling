@@ -8,12 +8,15 @@ use seedling_protocol::names::{
     AppName, AppServiceName, ExternalServiceName, PostgresClusterName, ServiceRef, SiteServiceName,
 };
 
-use super::RunningPod;
+use super::{
+    RunningPod,
+    services::{AppServices, PoolKey, ServicesByApp},
+};
 use crate::{
     defs::{
         postgres::PostgresMount,
         resource::{Resource, ResourceKind},
-        service::{BoundService, ServicePort},
+        service::{BoundService, ServiceId},
     },
     runtime::{
         InstanceRegistry,
@@ -31,142 +34,25 @@ use crate::{
     },
 };
 
-/// Per-app map from `(service_name, service_port, proto)` to `Vec<(pod_ip, pod_port)>`.
-pub(crate) type AppBackendMap = HashMap<(String, u16, ForwardProto), Vec<(Ipv6Addr, u16)>>;
+/// Per-app map from a service and a protocol to where that traffic of it goes,
+/// as `(address, port)`.
+pub(crate) type AppBackendMap = HashMap<(ServiceId, ForwardProto), Vec<(Ipv6Addr, u16)>>;
 
-/// Pre-compute the per-app backend map for every app in the tick so that
-/// external-service bindings whose mapping target is a different app can look
-/// up that app's backends.
-fn collect_backends_by_app(
-    running_pods_by_app: &HashMap<AppName, Vec<RunningPod>>,
-) -> HashMap<AppName, AppBackendMap> {
-    running_pods_by_app
-        .iter()
-        .map(|(app, pods)| (app.clone(), collect_service_backends(pods).filtered))
-        .collect()
-}
-
-/// Result of resolving the routing pool for an app's services.
-pub(super) struct ServiceBackends {
-    /// Backends after applying the prefer-healthy-fall-back rule. This is what
-    /// the proxy / DNAT layer should see.
-    pub filtered: AppBackendMap,
-    /// Service names that fell back to "all running" because no healthy
-    /// backend was available — these warrant a `service_degraded` fault per
-    /// `FLT#ingress-and-service-faults`.
-    pub degraded_services: std::collections::BTreeSet<String>,
-}
-
-/// Collects backends from running pods' bindings, applying the
-/// [`LCY#routing-pool`] rule: per service, prefer healthy
-/// backends; if none are healthy, fall back to all running backends and flag
-/// the service as degraded.
-/// One tagged backend for a service: address + whether the source pod is
-/// currently healthy.
-type TaggedBackend = ((Ipv6Addr, u16), bool);
-
-// spec: LCY#routing-pool
-pub(super) fn collect_service_backends(running_pods: &[RunningPod]) -> ServiceBackends {
-    // Tag each backend tuple with the source pod's health so we can apply the
-    // prefer-healthy rule per (service, port, proto) group.
-    let mut tagged: HashMap<(String, u16, ForwardProto), Vec<TaggedBackend>> = HashMap::new();
-
-    for pod in running_pods {
-        let (http, tcp, udp) = match &pod.resource {
-            Resource::Deployment(dep) => {
-                let def = dep.def.lock();
-                let pod_def = def.pod.lock();
-                (
-                    pod_def.http_bindings.clone(),
-                    pod_def.tcp_bindings.clone(),
-                    pod_def.udp_bindings.clone(),
-                )
-            }
-            Resource::Job(job) => {
-                let def = job.def.lock();
-                let pod_def = def.pod.lock();
-                (
-                    pod_def.http_bindings.clone(),
-                    pod_def.tcp_bindings.clone(),
-                    pod_def.udp_bindings.clone(),
-                )
-            }
-            _ => continue,
-        };
-
-        for b in http
-            .iter()
-            .filter(|b| pod.serves(b.route.http.service.name.as_str()))
-        {
-            let svc_name = b.route.http.service.name.as_str().to_owned();
-            let svc_port = b.route.http.port.get();
-            tagged
-                .entry((svc_name, svc_port, ForwardProto::Tcp))
+/// Where the traffic of each of an app's services goes.
+fn backend_map(services: &AppServices) -> AppBackendMap {
+    let mut map = AppBackendMap::new();
+    for (id, service) in services.iter() {
+        for (key, pool) in &service.pools {
+            let proto = match key {
+                PoolKey::Route(_) => ForwardProto::Tcp,
+                PoolKey::Protocol(proto) => *proto,
+            };
+            map.entry((id.clone(), proto))
                 .or_default()
-                .push(((pod.pod_ip, b.pod_port.get()), pod.observed_healthy));
-        }
-
-        for b in tcp
-            .iter()
-            .filter(|b| pod.serves(b.service_port.service.name().as_str()))
-        {
-            let svc_name = b.service_port.service.name().as_str().to_owned();
-            let svc_port = b.service_port.port.get();
-            tagged
-                .entry((svc_name, svc_port, ForwardProto::Tcp))
-                .or_default()
-                .push(((pod.pod_ip, b.pod_port.get()), pod.observed_healthy));
-        }
-
-        for b in udp
-            .iter()
-            .filter(|b| pod.serves(b.service_port.service.name().as_str()))
-        {
-            let svc_name = b.service_port.service.name().as_str().to_owned();
-            let svc_port = b.service_port.port.get();
-            tagged
-                .entry((svc_name, svc_port, ForwardProto::Udp))
-                .or_default()
-                .push(((pod.pod_ip, b.pod_port.get()), pod.observed_healthy));
+                .extend(&pool.backends);
         }
     }
-
-    let mut filtered: AppBackendMap = HashMap::new();
-    let mut degraded_services: std::collections::BTreeSet<String> =
-        std::collections::BTreeSet::new();
-
-    for ((svc_name, svc_port, proto), entries) in tagged {
-        let (kept, degraded) = select_pool(entries);
-        if degraded {
-            degraded_services.insert(svc_name.clone());
-        }
-        filtered.insert((svc_name, svc_port, proto), kept);
-    }
-
-    ServiceBackends {
-        filtered,
-        degraded_services,
-    }
-}
-
-/// Apply the prefer-healthy-fall-back rule to a single service's tagged
-/// backend list. Returns `(pool, degraded)` where `pool` is the backends to
-/// route to and `degraded` is true when no healthy backend was available and
-/// we fell back to running-but-unhealthy.
-// spec: LCY#routing-pool
-// spec: FLT#ingress-and-service-faults
-fn select_pool(entries: Vec<TaggedBackend>) -> (Vec<(Ipv6Addr, u16)>, bool) {
-    let any_healthy = entries.iter().any(|(_, healthy)| *healthy);
-    if any_healthy {
-        let kept = entries
-            .into_iter()
-            .filter_map(|(addr, healthy)| if healthy { Some(addr) } else { None })
-            .collect();
-        (kept, false)
-    } else {
-        let kept = entries.into_iter().map(|(addr, _)| addr).collect();
-        (kept, true)
-    }
+    map
 }
 
 /// The redirection of each port the proxy serves to the proxy: TCP for what it
@@ -225,40 +111,37 @@ pub(super) fn build_ingress_rules(
         .collect()
 }
 
-/// Result of computing DNAT rules: the rules themselves, plus the set of
-/// services that are running entirely on unhealthy backends per
-/// `LCY#routing-pool`. Callers file a `service_degraded` fault
-/// for each name in the set.
-pub(super) struct ServiceDnatBuild {
-    pub rules: Vec<ServiceDnatRule>,
-    pub degraded_services: std::collections::BTreeSet<String>,
-}
-
 // spec: INFRA#service-translation
 pub(super) fn build_service_dnat_rules(
     node_prefix: &Ipv6Net,
     registry: &dyn InstanceRegistry,
     running_pods: &[RunningPod],
     app_name: &AppName,
+    services: &AppServices,
     backends: &BackendView,
-) -> Result<ServiceDnatBuild, RegistryError> {
-    let ServiceBackends {
-        filtered: own_backends,
-        degraded_services,
-    } = collect_service_backends(running_pods);
+) -> Result<Vec<ServiceDnatRule>, RegistryError> {
     let mut rules = Vec::new();
 
-    for ((svc_name, svc_port, proto), backend_list) in &own_backends {
-        let svc_instance =
-            registry.get_or_create_singleton(app_name, ResourceKind::Service, Some(svc_name))?;
-        let service_ip = registry.service_address(node_prefix, &svc_instance)?;
-
-        rules.push(ServiceDnatRule {
-            service_ip,
-            service_port: *svc_port,
-            backends: backend_list.clone(),
-            proto: *proto,
-        });
+    for (id, service) in services.iter() {
+        // An anonymous service is reached through mounts alone: it has no name
+        // to hold an address under.
+        let ServiceId::Named(name) = id else {
+            continue;
+        };
+        for proto in [ForwardProto::Tcp, ForwardProto::Udp] {
+            let to = backends.app_backends(app_name, id, proto);
+            if to.is_empty() {
+                continue;
+            }
+            let instance =
+                registry.get_or_create_singleton(app_name, ResourceKind::Service, Some(name))?;
+            rules.push(ServiceDnatRule {
+                service_ip: registry.service_address(node_prefix, &instance)?,
+                service_port: service.service.port.get(),
+                backends: to,
+                proto,
+            });
+        }
     }
 
     // spec: SITE#external-mappings
@@ -289,14 +172,11 @@ pub(super) fn build_service_dnat_rules(
         });
     }
 
-    Ok(ServiceDnatBuild {
-        rules,
-        degraded_services,
-    })
+    Ok(rules)
 }
 
-/// The Service Ports a running pod mounts.
-fn pod_service_mounts(pod: &RunningPod) -> Vec<ServicePort> {
+/// The services a running pod mounts.
+fn pod_service_mounts(pod: &RunningPod) -> Vec<BoundService> {
     match &pod.resource {
         Resource::Deployment(dep) => dep.def.lock().pod.lock().service_mounts.clone(),
         Resource::Job(job) => job.def.lock().pod.lock().service_mounts.clone(),
@@ -324,12 +204,12 @@ fn collect_external_mounts(
 ) -> std::collections::HashSet<(ExternalServiceName, u16, ForwardProto)> {
     let mut out = std::collections::HashSet::new();
     for pod in running_pods {
-        for sp in pod_service_mounts(pod) {
-            if let BoundService::External(ext) = &sp.service {
+        for mount in pod_service_mounts(pod) {
+            if let BoundService::External(ext) = &mount {
                 for proto in [ForwardProto::Tcp, ForwardProto::Udp] {
                     out.insert((
                         ExternalServiceName::new_unchecked(ext.name.as_str().to_owned()),
-                        sp.port.get(),
+                        ext.port.get(),
                         proto,
                     ));
                 }
@@ -362,15 +242,18 @@ struct ResolvedEndpoint {
 }
 
 impl BackendView {
-    /// The view of the running pods' backends, and of the external services
-    /// `snapshot` maps. Without a snapshot no external service has backends.
+    /// The view of the apps' services, and of the external services `snapshot`
+    /// maps. Without a snapshot no external service has backends.
     pub(super) fn collect(
-        running_pods_by_app: &HashMap<AppName, Vec<RunningPod>>,
+        services_by_app: &ServicesByApp,
         snapshot: Option<&ExternalServiceSnapshot>,
         resolve_ctx: &ResolveCtx<'_>,
     ) -> Self {
         Self::new(
-            collect_backends_by_app(running_pods_by_app),
+            services_by_app
+                .iter()
+                .map(|(app, services)| (app.clone(), backend_map(services)))
+                .collect(),
             snapshot,
             resolve_ctx,
         )
@@ -417,20 +300,29 @@ impl BackendView {
         }
     }
 
+    /// The backends of `app`'s own `service` over `proto`.
+    fn app_backends(
+        &self,
+        app: &AppName,
+        service: &ServiceId,
+        proto: ForwardProto,
+    ) -> Vec<(Ipv6Addr, u16)> {
+        self.by_app
+            .get(app)
+            .and_then(|m| m.get(&(service.clone(), proto)))
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// The backends of `app`'s mount of `mount` over `proto`.
     fn mount_backends(
         &self,
         app: &AppName,
-        mount: &ServicePort,
+        mount: &BoundService,
         proto: ForwardProto,
     ) -> Vec<(Ipv6Addr, u16)> {
-        match &mount.service {
-            BoundService::App(svc) => self
-                .by_app
-                .get(app)
-                .and_then(|m| m.get(&(svc.name.as_str().to_owned(), mount.port.get(), proto)))
-                .cloned()
-                .unwrap_or_default(),
+        match mount {
+            BoundService::App(svc) => self.app_backends(app, &svc.id(), proto),
             // spec: SVC#external-services
             // spec: SITE#unreadable-site-services — unknown without the
             // mappings, and the caller withholds the rules.
@@ -440,7 +332,7 @@ impl BackendView {
                     app.clone(),
                     ExternalServiceName::new_unchecked(ext.name.as_str().to_owned()),
                 ))
-                .map(|target| self.external_backends(target, mount.port.get(), proto))
+                .map(|target| self.external_backends(target, ext.port.get(), proto))
                 .unwrap_or_default(),
         }
     }
@@ -468,11 +360,12 @@ impl BackendView {
     }
 
     /// Turn a mapping target into the `(backend_ip, backend_port)` list that
-    /// DNAT should round-robin over. Empty when the target is offline or no
-    /// endpoint matches the requested `(service_port, protocol)`; the DNAT
-    /// rule is still installed (the empty backend list blackholes traffic,
-    /// surfacing the misconfiguration as a connection failure rather than a
-    /// silent drop).
+    /// DNAT should round-robin over. `svc_port` is the external service's own
+    /// port, which picks among a site service's endpoints; an app's service has
+    /// one port, so it is reached whatever number the external service has.
+    /// Empty when the target is offline or no endpoint matches; the DNAT rule
+    /// is still installed (the empty backend list blackholes traffic, surfacing
+    /// the misconfiguration as a connection failure rather than a silent drop).
     // spec: SITE#endpoint-addressing
     fn external_backends(
         &self,
@@ -484,12 +377,7 @@ impl BackendView {
             ServiceRef::App {
                 app: target_app,
                 service: target_svc,
-            } => self
-                .by_app
-                .get(target_app)
-                .and_then(|m| m.get(&(target_svc.as_str().to_owned(), svc_port, proto)))
-                .cloned()
-                .unwrap_or_default(),
+            } => self.app_backends(target_app, &ServiceId::named(target_svc.as_str()), proto),
             ServiceRef::Site { name: site_name } => self
                 .site_endpoints
                 .get(site_name)
@@ -547,7 +435,7 @@ pub fn mount_rules(
     backends: &BackendView,
     app: &AppName,
     pod_prefix: Ipv6Net,
-    mounts: &[ServicePort],
+    mounts: &[BoundService],
     postgres: &[PostgresMount],
 ) -> Vec<MountRule> {
     let mount_addr = crate::system::translate::proxy::node_mount_addr(&pod_prefix);
@@ -566,18 +454,17 @@ pub fn mount_rules(
             proto: ForwardProto::Tcp,
         });
     }
-    for sp in mounts {
-        // Emit a mount rule for each protocol that has backends for this
-        // (service, port) pair.  Most mounts are TCP but UDP is valid too.
+    for mount in mounts {
+        // A service may carry TCP, UDP or both at its one port.
         for proto in [ForwardProto::Tcp, ForwardProto::Udp] {
-            let svc_backends = backends.mount_backends(app, sp, proto);
+            let svc_backends = backends.mount_backends(app, mount, proto);
             if svc_backends.is_empty() {
                 continue;
             }
             rules.push(MountRule {
                 pod_prefix,
                 mount_addr,
-                mount_port: sp.port.get(),
+                mount_port: mount.port().get(),
                 backends: svc_backends,
                 proto,
             });
@@ -628,8 +515,8 @@ mod tests {
     fn a_mounted_external_service_reaches_its_mapped_endpoint() {
         let app_def = crate::tests::run_test_script_app(
             r#"
-            let db = app.external_service("database");
-            app.deployment("web").image("ghcr.io/example/web:1").mount(db.port(5432));
+            let db = app.external_service("database", 5432);
+            app.deployment("web").image("ghcr.io/example/web:1").mount(db);
         "#,
         )
         .def
@@ -683,11 +570,11 @@ mod tests {
             &registry,
             &pods,
             &app,
+            &AppServices::default(),
             &view,
         )
         .unwrap();
         let tcp = dnat
-            .rules
             .iter()
             .find(|r| r.proto == ForwardProto::Tcp)
             .expect("the external service's address routes to its endpoint");
@@ -768,7 +655,7 @@ mod tests {
         let mut backends = HashMap::new();
         let mut inner = AppBackendMap::new();
         inner.insert(
-            ("api".into(), 8080, ForwardProto::Tcp),
+            (ServiceId::named("api"), ForwardProto::Tcp),
             vec![(ipv6("fd5e::aa"), 9000), (ipv6("fd5e::bb"), 9000)],
         );
         backends.insert(AppName::new("other-app").unwrap(), inner);
@@ -780,7 +667,8 @@ mod tests {
                     app: AppName::new("other-app").unwrap(),
                     service: AppServiceName::new("api").unwrap(),
                 },
-                8080,
+                // The external service's own port, which is not the target's.
+                443,
                 ForwardProto::Tcp,
             );
         assert_eq!(
@@ -838,45 +726,6 @@ mod tests {
                 ForwardProto::Tcp,
             );
         assert!(empty.is_empty());
-    }
-
-    // spec: LCY#routing-pool
-    #[test]
-    fn select_pool_keeps_only_healthy_when_any_healthy() {
-        let pool = super::select_pool(vec![
-            ((ipv6("fd5e::1"), 80), false),
-            ((ipv6("fd5e::2"), 80), true),
-            ((ipv6("fd5e::3"), 80), false),
-        ]);
-        assert_eq!(pool.0, vec![(ipv6("fd5e::2"), 80)]);
-        assert!(!pool.1, "not degraded when any healthy backend exists");
-    }
-
-    // spec: LCY#routing-pool
-    // spec: FLT#ingress-and-service-faults
-    #[test]
-    fn select_pool_falls_back_to_all_when_none_healthy() {
-        let pool = super::select_pool(vec![
-            ((ipv6("fd5e::1"), 80), false),
-            ((ipv6("fd5e::2"), 80), false),
-        ]);
-        let mut sorted = pool.0;
-        sorted.sort();
-        assert_eq!(sorted, vec![(ipv6("fd5e::1"), 80), (ipv6("fd5e::2"), 80)]);
-        assert!(pool.1, "degraded when no healthy backend");
-    }
-
-    // spec: LCY#routing-pool
-    #[test]
-    fn select_pool_keeps_all_when_all_healthy() {
-        let pool = super::select_pool(vec![
-            ((ipv6("fd5e::1"), 80), true),
-            ((ipv6("fd5e::2"), 80), true),
-        ]);
-        let mut sorted = pool.0;
-        sorted.sort();
-        assert_eq!(sorted, vec![(ipv6("fd5e::1"), 80), (ipv6("fd5e::2"), 80)]);
-        assert!(!pool.1);
     }
 
     #[test]
@@ -1026,6 +875,87 @@ mod tests {
         assert_eq!(rules_for(&config), vec![(443, ForwardProto::Both)]);
     }
 
+    // spec: SVC#routing
+    // spec: INFRA#service-translation
+    // spec: INFRA#mount-endpoint-addressing
+    #[test]
+    fn a_service_is_translated_at_its_one_port_for_each_protocol_pods_bind() {
+        let app_def = crate::tests::run_test_script_app(
+            r#"
+            let dns = app.service("dns", 53);
+            app.deployment("resolver").image("docker.io/library/unbound:1").udp(5300, dns);
+            app.deployment("client").image("docker.io/library/busybox:1").mount(dns);
+        "#,
+        )
+        .def
+        .load_full();
+        let app = AppName::new_unchecked("demo");
+        let pods = ["resolver", "client"].map(|name| {
+            let ip = format!("fd00:1:2:{}::2", name.len());
+            crate::system::reconcile::services::tests::running(&app_def, name, &ip, true)
+        });
+        let services = AppServices::collect(&app_def, &pods);
+        let view = BackendView::collect(
+            &HashMap::from([(app.clone(), services.clone())]),
+            None,
+            &ctx(&empty_resolver()),
+        );
+        let resolver = vec![(ipv6("fd00:1:2:8::2"), 5300)];
+
+        let registry = crate::runtime::registry::EphemeralInstanceRegistry::new();
+        let dnat = build_service_dnat_rules(
+            &"fd00:1::/48".parse().unwrap(),
+            &registry,
+            &pods,
+            &app,
+            &services,
+            &view,
+        )
+        .unwrap();
+        let translated: Vec<_> = dnat
+            .iter()
+            .map(|r| (r.service_port, r.proto, r.backends.clone()))
+            .collect();
+        assert_eq!(translated, [(53, ForwardProto::Udp, resolver.clone())]);
+
+        let mounts: Vec<_> = build_mount_rules(&pods, &app, &view)
+            .into_iter()
+            .map(|r| (r.mount_port, r.proto, r.backends))
+            .collect();
+        assert_eq!(mounts, [(53, ForwardProto::Udp, resolver)]);
+    }
+
+    // spec: APP#anonymous-resources
+    #[test]
+    fn anonymous_services_of_one_app_are_kept_apart() {
+        use crate::{defs::Port, defs::service::Service, runtime::identity::InstanceId};
+
+        let app = AppName::new_unchecked("demo");
+        let service =
+            |n| Service::anonymous(InstanceId(uuid::Uuid::from_u128(n)), Port::from_u16(80));
+        let (one, two) = (service(1), service(2));
+        let to = |s: &Service, addr: &str| ((s.id(), ForwardProto::Tcp), vec![(ipv6(addr), 80)]);
+        let view = BackendView::new(
+            HashMap::from([(
+                app.clone(),
+                HashMap::from([to(&one, "fd5e::1"), to(&two, "fd5e::2")]),
+            )]),
+            None,
+            &ctx(&empty_resolver()),
+        );
+        for (service, addr) in [(one, "fd5e::1"), (two, "fd5e::2")] {
+            let rules = mount_rules(
+                &view,
+                &app,
+                "fd00:1:2:3::/64".parse().unwrap(),
+                &[BoundService::App(service)],
+                &[],
+            );
+            assert_eq!(rules.len(), 1);
+            assert_eq!(rules[0].backends, [(ipv6(addr), 80)]);
+        }
+    }
+
     // spec: PGDB#mounting
     // spec: INFRA#mount-endpoint-addressing
     #[test]
@@ -1062,7 +992,7 @@ mod tests {
         let by_app = HashMap::from([(
             cluster.key(),
             HashMap::from([(
-                ("postgres".to_owned(), 5432, ForwardProto::Tcp),
+                (ServiceId::named("postgres"), ForwardProto::Tcp),
                 vec![(server, 5432)],
             )]),
         )]);

@@ -130,7 +130,7 @@ pub(crate) fn render(config: &ProxyConfig) -> Rendered {
     let mut shared_ports: BTreeSet<u16> = BTreeSet::new();
 
     for port in https_listen_ports {
-        let routes: Vec<Value> = config
+        let mut routes: Vec<Value> = config
             .virtual_hosts
             .iter()
             .filter(|vh| vh.tls_acme && vh.port == port)
@@ -138,6 +138,7 @@ pub(crate) fn render(config: &ProxyConfig) -> Rendered {
             .collect();
 
         if !routes.is_empty() {
+            routes.push(unclaimed_route());
             // spec: ING#termination
             // Both TLS versions are named rather than left to the proxy's
             // defaults, so a change of those cannot narrow what an ingress
@@ -212,6 +213,7 @@ pub(crate) fn render(config: &ProxyConfig) -> Rendered {
         }
 
         if !routes.is_empty() {
+            routes.push(unclaimed_route());
             // spec: PRX#plaintext-ingresses
             // The proxy turns TLS on for any server listening off its HTTP
             // port that matches hostnames, so left to itself it would answer
@@ -534,6 +536,13 @@ pub(super) fn host_match<'a>(
         matcher["path"] = json!(paths);
     }
     matcher
+}
+
+/// The last route of a server, for a request none of the others claims. The
+/// proxy would otherwise answer it with an empty success.
+// spec: PRX#route-selection
+fn unclaimed_route() -> Value {
+    json!({ "handle": [{ "handler": "static_response", "status_code": 404 }] })
 }
 
 fn proxy_routes_for_vhost(vh: &VirtualHost) -> Vec<Value> {

@@ -9,30 +9,33 @@ use super::{
     gate::{AfterTarget, after_targets},
     postgres::{PostgresDatabase, PostgresMount},
     resource::{Resource, ResourceId},
-    service::{BoundService, HttpService, HttpServiceRoute, Service, ServicePort},
+    service::{BoundService, ExternalService, HttpService, HttpServiceRoute, Service},
     take::take_string_array,
 };
 use crate::runtime::barrier::runtime::{action_def, is_in_action_closure};
 
-/// Refuse to bind a pod to a service the operator maps to its endpoint.
+/// The error for binding a pod to a service the operator maps to its endpoint.
 // spec: POD#port-bindings
-fn refuse_external(service: &BoundService) -> Result<(), Box<EvalAltResult>> {
-    if service.is_external() {
-        return Err(format!(
-            "cannot bind a pod to external service '{}': an external service's only target is \
-             the endpoint an operator maps to it",
-            service.name()
-        )
-        .into());
-    }
-    Ok(())
+fn refuse_external<T>(service: &ExternalService) -> Result<T, Box<EvalAltResult>> {
+    Err(format!(
+        "cannot bind a pod to external service '{}': an external service's only target is \
+         the endpoint an operator maps to it",
+        service.name
+    )
+    .into())
+}
+
+/// The error for a `call` that binds a pod to an HTTP service as raw traffic.
+// spec: HTTP#http-service-traffic
+fn refuse_http<T>(call: &str, service: &Service) -> Result<T, Box<EvalAltResult>> {
+    Err(super::service::raw_binding_refusal(call, service).into())
 }
 
 // spec: POD#pod-interface
 #[derive(Debug, Default, Clone)]
 pub struct PodDef {
     pub container: Holder<ContainerDef>,
-    pub service_mounts: Vec<ServicePort>,
+    pub service_mounts: Vec<BoundService>,
     /// The Postgres databases the pod mounts.
     // spec: PGDB#mounting
     pub postgres_mounts: Vec<PostgresMount>,
@@ -185,10 +188,62 @@ pub struct HttpBinding {
 #[derive(Debug, Clone)]
 pub struct TcpUdpBinding {
     pub pod_port: Port,
-    pub service_port: ServicePort,
+    pub service: Service,
+}
+
+impl TcpUdpBinding {
+    /// Bind `pod_port` to `service` for the traffic `call` names.
+    fn new(call: &str, pod_port: i64, service: Service) -> Result<Self, Box<EvalAltResult>> {
+        // spec: HTTP#http-service-traffic
+        // In the static context a later call may still make the service an HTTP
+        // service, so the definition is checked once it has evaluated.
+        if is_in_action_closure() {
+            if service.is_http() {
+                return refuse_http(call, &service);
+            }
+            if service.anon_id.is_some() {
+                service.def.lock().raw_bound = true;
+            }
+        }
+        Ok(Self {
+            pod_port: Port::new(pod_port)?,
+            service,
+        })
+    }
 }
 
 impl PodDef {
+    /// Mount `service`, refusing one whose port the pod already mounts.
+    ///
+    /// A mount is reached at `localmount` on its port number, so two on one
+    /// port would leave one of them unreachable.
+    // spec: POD#service-mounts
+    fn mount_service(&mut self, service: BoundService) -> Result<(), Box<EvalAltResult>> {
+        let port = service.port();
+        let earlier = self
+            .service_mounts
+            .iter()
+            .find(|m| m.port() == port)
+            .map(|m| format!("service '{}'", m.name()))
+            .or_else(|| {
+                self.postgres_mounts
+                    .iter()
+                    .find(|m| m.port() == port)
+                    .map(|m| format!("Postgres database '{}'", m.database))
+            });
+        if let Some(earlier) = earlier {
+            return Err(format!(
+                "cannot mount service '{}' at port {}: the pod already mounts {earlier} at that \
+                 port",
+                service.name(),
+                port.get(),
+            )
+            .into());
+        }
+        self.service_mounts.push(service);
+        Ok(())
+    }
+
     pub(super) fn mixin<T: Clone + Freezable + 'static>(
         builder: &mut TypeBuilder<T>,
         ext: impl Fn(&mut T) -> Holder<Self> + Copy + 'static,
@@ -201,41 +256,31 @@ impl PodDef {
         );
 
         // spec: POD#service-mounts
-        builder.with_fn(
-            "mount",
-            move |this: &mut T, svc: ServicePort| -> Result<T, Box<EvalAltResult>> {
-                this.ensure_unfrozen()?;
-                let holder = ext(this);
-                let mut pod = holder.lock();
-                // spec: POD#service-mounts
-                // A mount is reached at `localmount` on its port number, so
-                // two on one port would leave one of them unreachable.
-                if let Some(earlier) = pod.service_mounts.iter().find(|m| m.port == svc.port) {
-                    return Err(format!(
-                        "cannot mount port {} of service '{}': the pod already mounts port {} of \
-                         service '{}'",
-                        svc.port.get(),
-                        svc.service.name(),
-                        earlier.port.get(),
-                        earlier.service.name()
-                    )
-                    .into());
-                }
-                if let Some(earlier) = pod.postgres_mounts.iter().find(|m| m.port() == svc.port) {
-                    return Err(format!(
-                        "cannot mount port {} of service '{}': the pod already mounts Postgres \
-                         database '{}' at that port",
-                        svc.port.get(),
-                        svc.service.name(),
-                        earlier.database
-                    )
-                    .into());
-                }
-                pod.service_mounts.push(svc);
-                drop(pod);
-                Ok(this.clone())
-            },
-        );
+        builder
+            .with_fn(
+                "mount",
+                move |this: &mut T, svc: Service| -> Result<T, Box<EvalAltResult>> {
+                    this.ensure_unfrozen()?;
+                    ext(this).lock().mount_service(svc.into())?;
+                    Ok(this.clone())
+                },
+            )
+            .with_fn(
+                "mount",
+                move |this: &mut T, http: HttpService| -> Result<T, Box<EvalAltResult>> {
+                    this.ensure_unfrozen()?;
+                    ext(this).lock().mount_service(http.service.into())?;
+                    Ok(this.clone())
+                },
+            )
+            .with_fn(
+                "mount",
+                move |this: &mut T, svc: ExternalService| -> Result<T, Box<EvalAltResult>> {
+                    this.ensure_unfrozen()?;
+                    ext(this).lock().mount_service(svc.into())?;
+                    Ok(this.clone())
+                },
+            );
 
         // spec: PGDB#mounting
         builder.with_fn(
@@ -263,14 +308,14 @@ impl PodDef {
                     )
                     .into());
                 }
-                if let Some(earlier) = pod.service_mounts.iter().find(|m| m.port == mount.port()) {
+                if let Some(earlier) = pod.service_mounts.iter().find(|m| m.port() == mount.port())
+                {
                     return Err(format!(
                         "cannot mount Postgres database '{}' at port {}: the pod already mounts \
-                         port {} of service '{}'",
+                         service '{}' at that port",
                         mount.database,
                         mount.port().get(),
-                        earlier.port.get(),
-                        earlier.service.name()
+                        earlier.name()
                     )
                     .into());
                 }
@@ -367,72 +412,55 @@ impl PodDef {
             },
         );
 
-        // spec: POD#port-bindings — ServicePort form
-        builder.with_fn(
-            "tcp",
-            move |this: &mut T, port: i64, svc: ServicePort| -> Result<T, Box<EvalAltResult>> {
-                this.ensure_unfrozen()?;
-                let port = Port::new(port)?;
-                // spec: POD#port-bindings
-                refuse_external(&svc.service)?;
-                ext(this).lock().tcp_bindings.push(TcpUdpBinding {
-                    pod_port: port,
-                    service_port: svc,
-                });
-                Ok(this.clone())
-            },
-        );
-
-        // spec: POD#port-bindings — Service form (defaults to svc.port(port))
-        builder.with_fn(
-            "tcp",
-            move |this: &mut T, port: i64, svc: Service| -> Result<T, Box<EvalAltResult>> {
-                this.ensure_unfrozen()?;
-                let port = Port::new(port)?;
-                let service_port = ServicePort {
-                    service: svc.into(),
-                    port,
-                };
-                ext(this).lock().tcp_bindings.push(TcpUdpBinding {
-                    pod_port: port,
-                    service_port,
-                });
-                Ok(this.clone())
-            },
-        );
-
-        // spec: POD#port-bindings — ServicePort form
-        builder.with_fn(
-            "udp",
-            move |this: &mut T, port: i64, svc: ServicePort| -> Result<T, Box<EvalAltResult>> {
-                this.ensure_unfrozen()?;
-                let port = Port::new(port)?;
-                // spec: POD#port-bindings
-                refuse_external(&svc.service)?;
-                ext(this).lock().udp_bindings.push(TcpUdpBinding {
-                    pod_port: port,
-                    service_port: svc,
-                });
-                Ok(this.clone())
-            },
-        );
-
-        // spec: POD#port-bindings — Service form (defaults to svc.port(port))
-        builder.with_fn(
-            "udp",
-            move |this: &mut T, port: i64, svc: Service| -> Result<T, Box<EvalAltResult>> {
-                this.ensure_unfrozen()?;
-                let port = Port::new(port)?;
-                let service_port = ServicePort {
-                    service: svc.into(),
-                    port,
-                };
-                ext(this).lock().udp_bindings.push(TcpUdpBinding {
-                    pod_port: port,
-                    service_port,
-                });
-                Ok(this.clone())
-            },
-        );
+        // spec: POD#port-bindings
+        builder
+            .with_fn(
+                "tcp",
+                move |this: &mut T, port: i64, svc: Service| -> Result<T, Box<EvalAltResult>> {
+                    this.ensure_unfrozen()?;
+                    let binding = TcpUdpBinding::new("tcp", port, svc)?;
+                    ext(this).lock().tcp_bindings.push(binding);
+                    Ok(this.clone())
+                },
+            )
+            .with_fn(
+                "tcp",
+                |_: &mut T, _: i64, svc: HttpService| -> Result<T, Box<EvalAltResult>> {
+                    refuse_http("tcp", &svc.service)
+                },
+            )
+            .with_fn(
+                "tcp",
+                |_: &mut T, _: i64, svc: ExternalService| -> Result<T, Box<EvalAltResult>> {
+                    refuse_external(&svc)
+                },
+            )
+            .with_fn(
+                "udp",
+                move |this: &mut T, port: i64, svc: Service| -> Result<T, Box<EvalAltResult>> {
+                    this.ensure_unfrozen()?;
+                    let binding = TcpUdpBinding::new("udp", port, svc)?;
+                    ext(this).lock().udp_bindings.push(binding);
+                    Ok(this.clone())
+                },
+            )
+            .with_fn(
+                "udp",
+                |_: &mut T, _: i64, svc: HttpService| -> Result<T, Box<EvalAltResult>> {
+                    refuse_http("udp", &svc.service)
+                },
+            )
+            .with_fn(
+                "udp",
+                |_: &mut T, _: i64, svc: ExternalService| -> Result<T, Box<EvalAltResult>> {
+                    refuse_external(&svc)
+                },
+            )
+            .with_fn(
+                "http",
+                |_: &mut T, _: i64, svc: ExternalService| -> Result<T, Box<EvalAltResult>> {
+                    refuse_external(&svc)
+                },
+            );
     }
 }

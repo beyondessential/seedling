@@ -27,7 +27,7 @@ const RESOURCES: &str = r#"
     app.job("task").image("docker.io/library/tools:latest");
     app.volume("data");
     app.external_volume("shared");
-    app.external_service("mail");
+    app.external_service("mail", 5432);
     let svc = app.service("api");
     svc.ingress("example.test", 443);
 "#;
@@ -57,7 +57,7 @@ fn every_resource_type_declares_a_canopy_type_and_returns_itself() {
         check(app.job("task").image("docker.io/library/tools:latest").canopy_type("postgres"), "Job");
         check(app.volume("data").canopy_type("postgres"), "Volume");
         check(app.external_volume("shared").canopy_type("postgres"), "ExternalVolume");
-        check(app.external_service("mail").canopy_type("postgres"), "ExternalService");
+        check(app.external_service("mail", 5432).canopy_type("postgres"), "ExternalService");
         let svc = app.service("api").canopy_type("postgres");
         check(svc, "Service");
         check(svc.ingress("example.test", 443).canopy_type("postgres"), "Ingress");

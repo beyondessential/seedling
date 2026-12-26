@@ -4,9 +4,9 @@
 // own, in front of a request-echo server whose replies show what the proxy
 // did: routes and prefix normalisation, route redirects in every form,
 // compression, balancing across replicas, rate limiting, header operations,
-// and how a route's settings resolve against its service's. A second, smaller
-// service shows the fallback route a service is served through when no pod
-// binds any of its prefixes.
+// and how a route's settings resolve against its service's. A second ingress
+// passes TCP through and is routed by path all the same, and a second, smaller
+// service shows what is answered to a request no route claims.
 //
 // The echo server prints the request it received (method, path, protocol and
 // every header) along with the Hostname and IP of the replica that answered.
@@ -30,10 +30,10 @@ let hostname = app.param("hostname")
     .default_value("http-tour.demo.internal")
     .description("Hostname the tour's routes answer on");
 
-let fallback_hostname = app.param("fallback-hostname")
+let partial_hostname = app.param("partial-hostname")
     .kind("hostname")
-    .default_value("fallback.http-tour.demo.internal")
-    .description("Hostname of the service served through its fallback route");
+    .default_value("partial.http-tour.demo.internal")
+    .description("Hostname of the service with no route at /");
 
 let whoami = "docker.io/traefik/whoami:v1.12.0";
 
@@ -42,9 +42,9 @@ let whoami = "docker.io/traefik/whoami:v1.12.0";
 // overrides compression still inherits the service's balancing, rate limit
 // and headers. Balancing belongs to the Service itself; `web.balance(...)` on
 // the HTTP view below would set the same service-wide value.
-let web = app.service("web")
+let web = app.service("web", 80)
     .balance(#{ policy: "round_robin", try_duration: "2s", interval: "100ms" })
-    .http(80)
+    .http()
     // Only gzip is offered service-wide; routes below add zstd or narrow the
     // types. Responses under 256 bytes go uncompressed.
     .compress(#{ encodings: ["gzip"], minimum_length: 256 })
@@ -62,6 +62,14 @@ let web = app.service("web")
 web.ingress(hostname.value(), 443)
     .tls(Terminate.Https, Output.Http1)
     .redirect();
+
+// An ingress with no tls() passes TCP through, and `web` serves HTTP, so its
+// connections are answered by the same routes with the same settings. Such an
+// ingress reads no hostname, so every request to port 8088 is this service's
+// whatever its Host.
+//   curl -i http://http-tour.demo.internal:8088/limited
+// draws on the same budget as /limited over HTTPS.
+web.ingress(hostname.value(), 8088);
 
 // Prefixes are normalised by dropping trailing `/`, so "/headers/" and
 // "/headers" below name one route, and "//" would name "/". The path reaches
@@ -156,9 +164,9 @@ web.route("/exact").redirect(#{ to: "/moved" });
 web.route("/tail-only").redirect(#{ to: "/moved<tail>", code: 302 });
 web.route("/query-only").redirect(#{ to: "/moved/search<query>", code: 301 });
 
-// Absolute targets leave the hostname: /elsewhere moves to the fallback
+// Absolute targets leave the hostname: /elsewhere moves to the second
 // service's hostname, keeping path and query, and /example to a fixed page.
-web.route("/elsewhere").redirect(`https://${fallback_hostname.value()}`, 302);
+web.route("/elsewhere").redirect(`https://${partial_hostname.value()}`, 302);
 web.route("/example").redirect(#{ to: "http://example.org/", code: 307 });
 
 // Three replicas, so balancing has a choice to make. Each binding serves one
@@ -179,29 +187,22 @@ app.deployment("echo")
     .http(8080, unlimited)
     .http(8080, web.route("/headers"));
 
-// The fallback route. No pod binds a prefix of `plain`: its pod binds the
-// Service Port directly, so the proxy serves the whole service through one
-// route at / whose upstream is the service's own address. That route takes
-// the settings declared on route("/"). Routes are shared by every HTTP view
-// of a service, so route("/") on the port 8080 view is the same route; the
-// fallback route's upstream is the lowest port the service is viewed on, 80.
-//   curl -k -i https://fallback.http-tour.demo.internal/anything
-// shows Name: fallback and the X-Tour-Fallback header. A redirect route
-// leaves the fallback route in place:
-//   curl -k -i https://fallback.http-tour.demo.internal/home   # 301 to the tour
-let plain = app.service("plain");
-let plain_http = plain.http(80);
-plain.http(8080).route("/")
-    .compress(false)
-    .headers(#{ response: #{ add: #{ "X-Tour-Fallback": "served through the fallback route" } } });
-plain_http.route("/home").redirect(`https://${hostname.value()}`, 301);
+// A service with no route at /. Its pod binds /app alone and /home redirects,
+// so anything else is answered by the proxy itself with 404:
+//   curl -k -i https://partial.http-tour.demo.internal/app    # Name: partial
+//   curl -k -i https://partial.http-tour.demo.internal/home   # 301 to the tour
+//   curl -k -i https://partial.http-tour.demo.internal/other  # 404
+// Nothing here names the service's port, so the runtime assigns one, which
+// `apps show` reports.
+let partial = app.service("partial").http();
+partial.route("/home").redirect(`https://${hostname.value()}`, 301);
 
 // Port 80 here redirects with 308 rather than the default 307.
-plain_http.ingress(fallback_hostname.value(), 443)
+partial.ingress(partial_hostname.value(), 443)
     .tls(Terminate.Https, Output.Http1)
     .redirect(80, 308);
 
-app.deployment("fallback-echo")
+app.deployment("partial-echo")
     .image(whoami)
-    .arg(["--port", "8080", "--name", "fallback"])
-    .tcp(8080, plain.port(80));
+    .arg(["--port", "8080", "--name", "partial"])
+    .http(8080, partial.route("/app"));

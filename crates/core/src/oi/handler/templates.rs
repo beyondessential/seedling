@@ -362,7 +362,7 @@ pub(crate) fn preview_template(
         &bundle,
         &empty_params,
         &seed,
-        crate::runtime::postgres::names::Names::placeholders(),
+        crate::runtime::allocations::Allocations::placeholders(),
         &state.script_limits,
     );
     let def = app.def.load();

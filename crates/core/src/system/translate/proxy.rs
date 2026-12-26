@@ -15,19 +15,12 @@ use crate::{
     },
 };
 
-/// A resolved upstream for one service.
+/// What an HTTP service answers requests with: the routes its pods bind, with
+/// each prefix's upstreams resolved to pod addresses, and its redirects.
 ///
-/// `routes` lists the per-prefix HTTP routes declared by the BSL (each
-/// `deployment.http(pod_port, svc.route(prefix))` binding), with upstreams
-/// resolved to backend pod addresses so Caddy can do longest-prefix matching
-/// and pick the right pod directly. Bypassing the service IP for HTTP is
-/// the only way prefix routing can work — the service-IP path goes through
-/// nftables ECMP DNAT which doesn't know about URL prefixes.
-///
-/// `service_ip` / `service_port` remain as a fallback for ingresses whose
-/// backing service has no `http_bindings` at all (e.g. an HTTPS ingress
-/// fronting a TCP-only service): in that case `routes` is empty and the
-/// legacy single-`/` route through the service IP is emitted.
+/// The proxy matches the longest prefix and picks the pod itself, since the
+/// translation of a service's address knows nothing of URL prefixes.
+#[derive(Debug, Clone, Default)]
 pub struct ServiceUpstream {
     pub routes: Vec<HttpForwardRoute>,
     /// The prefixes this service answers with a redirect rather than
@@ -35,11 +28,34 @@ pub struct ServiceUpstream {
     /// depend on a pod binding them.
     // spec: PRX#redirect-routes
     pub redirects: Vec<HttpRedirectRoute>,
-    pub service_ip: Ipv6Addr,
-    pub service_port: u16,
-    /// Settings for the synthesised `/` route used when `routes` is empty.
-    /// These are the service's own values, which is what that route takes.
-    pub proxy: RouteProxy,
+}
+
+impl ServiceUpstream {
+    /// The routes as the proxy is given them.
+    // spec: PRX#route-emission
+    fn proxy_routes(&self) -> Vec<ProxyRoute> {
+        // spec: PRX#redirect-routes
+        let redirects = self.redirects.iter().map(|redirect| ProxyRoute {
+            prefix: redirect.prefix.clone(),
+            handler: ProxyRouteHandler::RouteRedirect {
+                target: redirect.target.clone(),
+                code: redirect.code,
+                headers: redirect.headers.clone(),
+            },
+        });
+        let forwards = self.routes.iter().map(|route| ProxyRoute {
+            prefix: route.prefix.clone(),
+            handler: ProxyRouteHandler::ReverseProxy {
+                upstreams: route
+                    .upstreams
+                    .iter()
+                    .map(|u| format!("http://{u}"))
+                    .collect(),
+                proxy: Box::new(route.proxy.clone()),
+            },
+        });
+        redirects.chain(forwards).collect()
+    }
 }
 
 /// One HTTP route on a service: the URL prefix declared in BSL, plus the
@@ -175,60 +191,7 @@ pub fn build_proxy_config(
     for (ingress, upstream) in forwards {
         register_listeners(&mut listener_set, ingress);
         let vhost = ensure_vhost(&mut vhosts, ingress);
-        // spec: PRX#route-emission
-        // Prefer per-prefix routes when the BSL declared any: walk each route
-        // declared by the service's http_bindings (longest prefix wins inside
-        // Caddy) and emit a ProxyRoute pointing at the matching pod IPs. Fall
-        // back to a single "/" route through the service IP when the service
-        // has no http_bindings (TCP-only services fronted by an HTTPS
-        // ingress, or a transient state where no pod has bound yet).
-        // spec: PRX#redirect-routes
-        // Emitted whether or not a pod binds anything: a redirect route is
-        // declared on the service and answers for itself.
-        for redirect in &upstream.redirects {
-            vhost.routes.push(ProxyRoute {
-                prefix: redirect.prefix.clone(),
-                handler: ProxyRouteHandler::RouteRedirect {
-                    target: redirect.target.clone(),
-                    code: redirect.code,
-                    headers: redirect.headers.clone(),
-                },
-            });
-        }
-        // spec: PRX#redirect-routes
-        // Gated on the pod-bound routes alone. A redirect route sits above
-        // this fallback rather than in place of it: routes are emitted
-        // longest-prefix-first and terminal, and a redirect can never be
-        // declared at `/`, so the fallback cannot shadow one. Suppressing it
-        // because a redirect exists would take the catch-all away from a
-        // service that is served through its routing pool — every path but
-        // the redirected one would stop being answered.
-        if upstream.routes.is_empty() {
-            let upstream_url =
-                format!("http://[{}]:{}", upstream.service_ip, upstream.service_port);
-            vhost.routes.push(ProxyRoute {
-                prefix: "/".to_string(),
-                handler: ProxyRouteHandler::ReverseProxy {
-                    upstreams: vec![upstream_url],
-                    proxy: Box::new(upstream.proxy.clone()),
-                },
-            });
-        } else {
-            for route in &upstream.routes {
-                let upstream_urls: Vec<String> = route
-                    .upstreams
-                    .iter()
-                    .map(|u| format!("http://{u}"))
-                    .collect();
-                vhost.routes.push(ProxyRoute {
-                    prefix: route.prefix.clone(),
-                    handler: ProxyRouteHandler::ReverseProxy {
-                        upstreams: upstream_urls,
-                        proxy: Box::new(route.proxy.clone()),
-                    },
-                });
-            }
-        }
+        vhost.routes.extend(upstream.proxy_routes());
     }
 
     for (ingress, target) in redirects {
@@ -516,47 +479,39 @@ mod tests {
 
     fn upstream(port: u16) -> ServiceUpstream {
         ServiceUpstream {
-            routes: vec![],
+            routes: vec![HttpForwardRoute {
+                prefix: "/".to_owned(),
+                upstreams: vec![format!("[fd5e::9]:{port}")],
+                proxy: crate::system::types::RouteProxy::unlimited(
+                    crate::defs::service::ResolvedRouteProxy::default(),
+                ),
+            }],
             redirects: vec![],
-            service_ip: "fd5e:ed12:3456:200::1".parse().unwrap(),
-            service_port: port,
-            proxy: crate::system::types::RouteProxy::unlimited(
-                crate::defs::service::ResolvedRouteProxy::default(),
-            ),
         }
     }
 
-    // spec: PRX#redirect-routes
-    // A redirect sits above the fallback rather than in place of it: a
-    // service served through its routing pool keeps answering every path the
-    // redirect does not claim.
+    // spec: PRX#route-emission
     #[test]
-    fn a_redirect_does_not_take_the_fallback_away_from_a_service_with_no_bindings() {
-        let mut upstream = upstream(8080);
-        upstream.redirects.push(HttpRedirectRoute {
-            prefix: "/v1/login".to_owned(),
-            target: vec![
-                RedirectSegment::Literal("/api/login".to_owned()),
-                RedirectSegment::Tail,
-            ],
-            code: 308,
-            headers: RouteHeaderOps::default(),
-        });
-
+    fn a_service_whose_pods_bind_nothing_answers_its_redirects_alone() {
+        let upstream = ServiceUpstream {
+            redirects: vec![HttpRedirectRoute {
+                prefix: "/v1/login".to_owned(),
+                target: vec![
+                    RedirectSegment::Literal("/api/login".to_owned()),
+                    RedirectSegment::Tail,
+                ],
+                code: 308,
+                headers: RouteHeaderOps::default(),
+            }],
+            ..Default::default()
+        };
         let config =
             build_proxy_config(&[(ing("app.example.com", 443, true, true), upstream)], &[]);
         let routes = &config.virtual_hosts[0].routes;
-        let prefixes: Vec<&str> = routes.iter().map(|r| r.prefix.as_str()).collect();
-        assert_eq!(prefixes, vec!["/v1/login", "/"]);
+        assert_eq!(routes.len(), 1);
         assert!(matches!(
             routes[0].handler,
             ProxyRouteHandler::RouteRedirect { code: 308, .. }
-        ));
-        // Emitted longest-prefix-first and terminal, so the catch-all cannot
-        // shadow the redirect however the two are ordered here.
-        assert!(matches!(
-            routes[1].handler,
-            ProxyRouteHandler::ReverseProxy { .. }
         ));
     }
 
@@ -564,13 +519,6 @@ mod tests {
     #[test]
     fn a_redirect_is_emitted_alongside_the_prefixes_a_pod_binds() {
         let mut upstream = upstream(8080);
-        upstream.routes.push(HttpForwardRoute {
-            prefix: "/".to_owned(),
-            upstreams: vec!["[fd5e::9]:3000".to_owned()],
-            proxy: crate::system::types::RouteProxy::unlimited(
-                crate::defs::service::ResolvedRouteProxy::default(),
-            ),
-        });
         upstream.redirects.push(HttpRedirectRoute {
             prefix: "/v1/login".to_owned(),
             target: vec![RedirectSegment::Literal("/api/login".to_owned())],

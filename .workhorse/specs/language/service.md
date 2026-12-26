@@ -47,7 +47,8 @@ The service port carries both TCP and UDP, unless the service is an [HTTP servic
 ### Assigned ports
 
 The runtime MUST assign a service port to every service whose script gives it none.
-An assigned port MUST be from 49152 to 65535, and MUST differ from every other port assigned to a service of the same app, or recorded for one.
+An assigned port MUST be from 49152 to 65535.
+It MUST differ from every port recorded for a service of the same app, and from every other port assigned in the same evaluation, lifecycle operation or [shell session](../interface/shells.md#shell-session).
 Where no such port is left, the call that declares the service MUST throw.
 
 The runtime MUST record the port it assigns to a named service before the definition that declares the service takes effect.

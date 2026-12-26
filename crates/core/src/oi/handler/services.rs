@@ -1053,8 +1053,8 @@ mod tests {
             &oi,
             "svc-app",
             r#"
-            let api = app.service("api").exported(#{ description: "main API" });
-            api.http(8080);
+            let api = app.service("api", 8080).exported(#{ description: "main API" });
+            api.http();
             let metrics = app.service("metrics");
             "#,
         );
@@ -1160,7 +1160,7 @@ mod tests {
         register_app(
             &oi,
             "web-app",
-            r#"let auth = app.external_service("auth");"#,
+            r#"let auth = app.external_service("auth", 5432);"#,
         );
         oi.call("/services/site/create", json!({ "name": "sso" }))
             .unwrap();

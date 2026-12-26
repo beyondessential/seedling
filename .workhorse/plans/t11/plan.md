@@ -240,37 +240,40 @@ Only the tests for what changed are run locally. CI covers the rest.
 
 ### 4. One port per service
 
-- [ ] `defs/service.rs`: `ServiceDef` and `ExternalService` hold their port. Remove `ServicePort`, `HttpServiceDef.ports` and `HttpService.port`. `BoundService` stays as what a mount holds. `port()` returns the number and `http()` takes nothing
-- [ ] `defs/app/service.rs`: the four `service` signatures and two `external_service` ones, with a differing later port throwing in both contexts
-- [ ] `defs/pod.rs`: `mount`, `tcp` and `udp` take the service, and the mount clash check compares service ports
-- [ ] `defs/collection.rs`, `defs/summary.rs`, `system/session_mounts.rs`, `system/actuator/pod.rs` and `oi/shells/session.rs`: follow the type change
-- [ ] Errors for the old forms, `svc.port(80)` and `svc.http(80)`, that say where the port goes now
-- [ ] `runtime/postgres/definition.rs`: the generated cluster definition declares `app.service("postgres", PORT)`
-- [ ] `system/reconcile/rules.rs`: key `AppBackendMap` by service and protocol. An external mount uses its own port to match a site service and ignores it for an app's service
-- [ ] `system/reconcile/proxy.rs` and `site_proxy.rs`: upstreams use the service's port. Remove `fallback_port`, `lowest_http_port`, `scan_apps_for_service_port` and `pod_first_port`
-- [ ] Rewrite the scripts in tests, `defs/service.rs` docs and every demo. `etc/ci/check-definitions.sh` covers the demos
+- [x] `defs/service.rs`: `ServiceDef` and `ExternalService` hold their port. Remove `ServicePort`, `HttpServiceDef.ports` and `HttpService.port`. `BoundService` stays as what a mount holds. `port()` returns the number and `http()` takes nothing
+- [x] `defs/app/service.rs`: the four `service` signatures and two `external_service` ones, with a differing later port throwing in both contexts
+- [x] `defs/pod.rs`: `mount`, `tcp` and `udp` take the service, and the mount clash check compares service ports
+- [x] `defs/collection.rs`, `defs/summary.rs`, `system/session_mounts.rs`, `system/actuator/pod.rs` and `oi/shells/session.rs`: follow the type change
+- [x] Errors for the old forms, `svc.port(80)` and `svc.http(80)`, that say where the port goes now
+- [x] `runtime/postgres/definition.rs`: the generated cluster definition declares `app.service("postgres", PORT)`
+- [x] `system/reconcile/rules.rs`: key `AppBackendMap` by service and protocol. An external mount uses its own port to match a site service and ignores it for an app's service
+- [x] `system/reconcile/proxy.rs` and `site_proxy.rs`: upstreams use the service's port. Remove `fallback_port`, `lowest_http_port`, `scan_apps_for_service_port` and `pod_first_port`
+- [x] Rewrite the scripts in tests, `defs/service.rs` docs and every demo. `etc/ci/check-definitions.sh` covers the demos
+- [x] Services are told apart by a `ServiceId`, as every anonymous service of an app shares the empty name and only the port in the old keys kept them apart
+- [x] A Postgres cluster's stored definition uses the old form, so one that does not evaluate as the daemon starts is replaced by one built from the cluster's record
 
 ### 5. Assigned ports
 
-- [ ] `just migration service-ports`: a table keyed by app and service holding the port, deleted with the app's other rows on deregistration
-- [ ] A `runtime/service_ports.rs` modelled on `runtime/postgres/names.rs`: the recorded ports are installed for an evaluation, an unrecorded service takes a free port as a proposal, and the commit that adopts the graph records the proposals. Follow the retry in `evaluate_recorded_at_load` where a proposal was taken meanwhile
-- [ ] Pass it through `evaluate` and `evaluate_validated`, and so through registration, update, parameter changes, seed rotation, load, generations, gates and probes. Change planning and image discovery read the recorded ports and write nothing. Template preview and `definitions check` have none to read
-- [ ] An anonymous service takes a port derived from its instance ID, which a replay repeats, stepping past ports already in use in the app
-- [ ] `runtime/breakers.rs`: add the recorded ports to a run's inputs, only where there are any, so that breakers already tripped are not reset by the upgrade
+- [x] `just migration service-ports`: a table keyed by app and service holding the port, deleted with the app's other rows on deregistration
+- [x] A `runtime/service_ports.rs` modelled on `runtime/postgres/names.rs`: the recorded ports are installed for an evaluation, an unrecorded service takes a free port as a proposal, and the commit that adopts the graph records the proposals. Follow the retry in `evaluate_recorded_at_load` where a proposal was taken meanwhile
+- [x] Pass it through `evaluate` and `evaluate_validated`, and so through registration, update, parameter changes, seed rotation, load, generations, gates and probes. Change planning and image discovery read the recorded ports and write nothing. Template preview and `definitions check` have none to read
+- [x] An anonymous service takes a port derived from its instance ID, which a replay repeats, stepping past ports already in use in the app
+- [x] `runtime/breakers.rs`: add the recorded ports to a run's inputs, only where there are any, so that breakers already tripped are not reset by the upgrade
 
 ### 6. Definitions that fail
 
-- [ ] A check in `finish_evaluation` (`defs.rs`), beside `check_claim_conflicts`: HTTP services bound with `pod.tcp` or `pod.udp`, `Terminate.Dtls` on an HTTP service, and `Terminate.Https` on one that is not
-- [ ] In an action, throw from the `pod.tcp`, `pod.udp` and `http()` calls themselves
+- [x] A check in `finish_evaluation` (`defs.rs`), beside `check_claim_conflicts`: HTTP services bound with `pod.tcp` or `pod.udp`, `Terminate.Dtls` on an HTTP service, and `Terminate.Https` on one that is not
+- [x] In an action, throw from the `pod.tcp`, `pod.udp` and `http()` calls themselves
 
 ### 7. Pools and routes
 
-- [ ] `system/reconcile/proxy.rs`: `collect_http_routes` applies `select_pool` to each prefix and reports the prefixes that fell back
-- [ ] `system/translate/proxy.rs`: remove `service_level_proxy` and the fallback route, and with them `ServiceUpstream`'s address, port and settings
-- [ ] `system/caddy/config.rs`: a final 404 on every server. A route with no upstreams already answers 503
-- [ ] `system/reconcile/routes.rs`: `Ready` is any pool holding a backend, or a service with only redirects
-- [ ] `system/reconcile/faults.rs`: `service_degraded` names each route or protocol that fell back
-- [ ] `defs/summary.rs`: `served` loses its fallback case
+- [x] `system/reconcile/services.rs`: each app's services with their pools, worked out once and read by the routes, the rules, the proxy configuration and the fault
+- [x] `system/reconcile/proxy.rs`: `collect_http_routes` applies `select_pool` to each prefix and reports the prefixes that fell back
+- [x] `system/translate/proxy.rs`: remove `service_level_proxy` and the fallback route, and with them `ServiceUpstream`'s address, port and settings
+- [x] `system/caddy/config.rs`: a final 404 on every server. A route with no upstreams already answers 503
+- [x] `system/reconcile/routes.rs`: `Ready` is any pool holding a backend, or a service with only redirects
+- [x] `system/reconcile/faults.rs`: `service_degraded` names each route or protocol that fell back
+- [x] `defs/summary.rs`: `served` loses its fallback case
 
 ### 8. The listener
 
@@ -281,7 +284,7 @@ Only the tests for what changed are run locally. CI covers the rest.
 - [ ] Render the tested preamble on the listener. HTTPS ingresses keep `forwarding_handlers`
 - [ ] Set `stream_close_delay` to a day on every proxied route
 - [ ] Point plain and `Terminate.Tls` ingresses, and site `tcp` attachments, on an HTTP service at the listener over loopback with PROXY protocol v2
-- [ ] A site `udp` attachment to an HTTP service, and an `http` one to a service that is not HTTP, is unresolved. A redirect-only service is resolved
+- [x] A site `udp` attachment to an HTTP service, and an `http` one to a service that is not HTTP, is unresolved. A redirect-only service is resolved
 - [ ] `docker/caddy/required-modules.txt`, and a configuration using all of this among those the Caddy config workflow validates
 
 ### 9. Traffic to the listener

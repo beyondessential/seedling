@@ -82,7 +82,7 @@ fn evaluated(name: &str, params: &BTreeMap<String, String>) -> defs::app::App {
         &demo(name),
         params,
         &crate::runtime::seeds::AppSeed::for_tests(),
-        crate::runtime::postgres::names::Names::placeholders(),
+        crate::runtime::allocations::Allocations::placeholders(),
         &crate::ScriptLimits::default(),
     );
     assert!(err.is_none(), "{name} evaluates: {err:?}");
@@ -100,6 +100,9 @@ fn loaded(
         crate::setup_language(&crate::ScriptLimits::default(), Arc::clone(&bundle))
             .expect("the scope builds");
     app.seed = Some(seed.clone());
+    let allocations = crate::runtime::allocations::Allocations::placeholders().held();
+    let _allocations = allocations.install();
+    app.allocations = Some(allocations);
     *app.stored.lock() = params.clone();
     app.def.rcu(|d| {
         let mut d = (**d).clone();

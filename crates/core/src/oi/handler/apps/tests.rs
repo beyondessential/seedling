@@ -103,7 +103,7 @@ fn describe_and_plan_name_resource_types_as_the_wire_does() {
     let oi = TestOi::new();
     let script = r#"
         app.external_volume("shared");
-        app.external_service("upstream");
+        app.external_service("upstream", 5432);
         app.deployment("web");
         app.job("migrate");
         app.service("front");
@@ -1609,7 +1609,7 @@ fn resources_meant_to_have_nothing_ready_do_not_degrade_the_app() {
                 app.deployment("web")
                     .image("docker.io/library/nginx:1.29")
                     .scale(0..=4);
-                app.external_service("api");
+                app.external_service("api", 5432);
             "#,
         }),
     )
@@ -3675,4 +3675,82 @@ fn a_new_app_checks_kinds_against_the_declarations_it_reached() {
     .unwrap();
     let show = oi.call("/apps/show", json!({ "app": "demo" })).unwrap();
     assert_eq!(show["awaiting_param"], "host");
+}
+
+/// The port the app's current definition holds for `service`.
+fn service_port(oi: &TestOi, service: &str) -> u16 {
+    let registry = oi.state.registry.read();
+    let def = registry.get("demo").expect("registered").app.def.load();
+    let found = def.resources.values().find_map(|r| match r {
+        crate::defs::resource::Resource::Service(s) if s.name.as_str() == service => {
+            Some(s.port.get())
+        }
+        _ => None,
+    });
+    found.unwrap_or_else(|| panic!("no service {service}"))
+}
+
+fn recorded_ports(oi: &TestOi) -> std::collections::BTreeMap<String, u16> {
+    oi.state.db.call(|db| {
+        crate::runtime::service_ports::recorded(
+            db,
+            &seedling_protocol::names::AppName::new_unchecked("demo"),
+        )
+        .expect("readable")
+    })
+}
+
+// spec: SVC#assigned-ports
+#[test]
+fn an_assigned_port_outlives_updates_and_goes_with_the_app() {
+    let oi = TestOi::new();
+    let update = |script: &str| {
+        oi.call("/apps/update", json!({ "app": "demo", "script": script }))
+            .unwrap();
+    };
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": r#"app.service("web"); app.service("api");"# }),
+    )
+    .unwrap();
+    let (web, api) = (service_port(&oi, "web"), service_port(&oi, "api"));
+    assert_ne!(web, api);
+
+    // A plan reads what is recorded, so it shows no port changing, and
+    // records nothing of what it would assign.
+    let plan = oi
+        .call(
+            "/apps/plan",
+            json!({
+                "app": "demo",
+                "proposed_script":
+                    r#"app.service("web"); app.service("api"); app.service("extra");"#,
+            }),
+        )
+        .unwrap();
+    let changed: Vec<_> = plan["diff"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            (
+                d["change"].as_str().unwrap(),
+                d["resource_name"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(changed, [("added", "extra")], "{plan}");
+    assert_eq!(recorded_ports(&oi).len(), 2);
+
+    update(r#"app.service("api"); app.service("extra");"#);
+    let extra = service_port(&oi, "extra");
+    assert_eq!(service_port(&oi, "api"), api);
+    assert!(extra != web && extra != api, "web's stays recorded for it");
+    update(r#"app.service("extra"); app.service("web"); app.service("api");"#);
+    assert_eq!(service_port(&oi, "web"), web);
+    assert_eq!(service_port(&oi, "api"), api);
+    assert_eq!(service_port(&oi, "extra"), extra);
+
+    oi.call("/apps/remove", json!({ "app": "demo" })).unwrap();
+    assert!(recorded_ports(&oi).is_empty());
 }

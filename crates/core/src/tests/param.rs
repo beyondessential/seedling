@@ -670,11 +670,11 @@ fn a_validator_cannot_change_the_app_or_its_resources() {
         r#"
         let dep = app.deployment("api");
         let job = app.job("migrate");
-        let svc = app.service("web");
-        let svc_http = svc.http(80);
+        let svc = app.service("web", 80);
+        let svc_http = svc.http();
         let vol = app.volume("data");
         let ext_vol = app.external_volume("shared");
-        let ext_svc = app.external_service("upstream");
+        let ext_svc = app.external_service("upstream", 5432);
         let ing = svc.ingress("example.com", 443);
         let declared = app.param("declared");
         let act = app.on_action("mutate", |rt, p| {});
@@ -705,7 +705,7 @@ fn a_validator_cannot_change_the_app_or_its_resources() {
         r#"dep.description("changed")"#,
         r#"job.image("registry.example/migrate:1")"#,
         r#"job.deadline("60s")"#,
-        r#"svc.http(8080)"#,
+        r#"svc.http()"#,
         r#"svc.description("changed")"#,
         r#"svc.ingress("other.example.com", 443)"#,
         r#"svc.exported()"#,
@@ -784,7 +784,7 @@ fn rejections(
         &crate::runtime::apps::canonical_values(&proposed),
         &proposed,
         &crate::runtime::seeds::AppSeed::for_tests(),
-        crate::runtime::postgres::names::Names::placeholders(),
+        crate::runtime::allocations::Allocations::placeholders(),
         &crate::ScriptLimits::default(),
     );
     assert_eq!(outcome.failure, None, "evaluates");

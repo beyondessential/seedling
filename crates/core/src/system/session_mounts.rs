@@ -17,7 +17,7 @@ use ipnet::Ipv6Net;
 use seedling_protocol::names::AppName;
 
 use crate::{
-    defs::service::ServicePort,
+    defs::service::BoundService,
     runtime::db::DbHandle,
     system::{
         BoxError, ContainerRuntime, DataPlane, SessionTable,
@@ -33,7 +33,7 @@ pub struct SessionMount {
     pub app: AppName,
     /// The session's pod network prefix.
     pub prefix: Ipv6Net,
-    pub mounts: Vec<ServicePort>,
+    pub mounts: Vec<BoundService>,
     /// The Postgres databases the session's job mounts.
     pub postgres: Vec<crate::defs::postgres::PostgresMount>,
 }
@@ -271,7 +271,10 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::{
-        defs::resource::{Resource, ResourceKind},
+        defs::{
+            resource::{Resource, ResourceKind},
+            service::ServiceId,
+        },
         runtime::site_services::resolve::{EmptyLookup, ResolveCtx},
         system::{stub::StubDataPlane, types::ForwardProto},
     };
@@ -287,8 +290,8 @@ pub(crate) mod tests {
     pub(crate) fn tools_job(mount: &str) -> crate::defs::job::JobDef {
         let def = crate::tests::run_test_script_app(&format!(
             r#"
-            let db = app.service("database");
-            app.deployment("postgres").image("docker.io/library/postgres:16").tcp(5432, db.port(5432));
+            let db = app.service("database", 5432);
+            app.deployment("postgres").image("docker.io/library/postgres:16").tcp(5432, db);
             app.job("tools").image("docker.io/library/busybox:1.37"){mount};
             "#
         ))
@@ -305,8 +308,8 @@ pub(crate) mod tests {
         job.def.lock().clone()
     }
 
-    /// The service ports the `tools` job mounts.
-    pub(crate) fn tools_mounts(mount: &str) -> Vec<ServicePort> {
+    /// The services the `tools` job mounts.
+    pub(crate) fn tools_mounts(mount: &str) -> Vec<BoundService> {
         tools_job(mount).pod.lock().service_mounts.clone()
     }
 
@@ -319,7 +322,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// Backends of the `demo` app's `database` service at port 5432 over TCP.
+    /// Backends of the `demo` app's `database` service over TCP.
     pub(crate) fn backends(addrs: &[&str]) -> Arc<BackendView> {
         let pool = addrs
             .iter()
@@ -327,7 +330,7 @@ pub(crate) mod tests {
             .collect();
         let by_app = HashMap::from([(
             app(),
-            HashMap::from([(("database".to_owned(), 5432, ForwardProto::Tcp), pool)]),
+            HashMap::from([((ServiceId::named("database"), ForwardProto::Tcp), pool)]),
         )]);
         Arc::new(BackendView::new(
             by_app,
@@ -384,7 +387,7 @@ pub(crate) mod tests {
             .await;
 
         mounts
-            .register(&plane, &db, NET, session(".mount(db.port(5432))"))
+            .register(&plane, &db, NET, session(".mount(db)"))
             .await
             .unwrap();
         let rules = &plane.session_mounts()[NET];
@@ -418,7 +421,7 @@ pub(crate) mod tests {
         let backends = || backends(&["fd5e:ed11:9000:4001::2"]);
         mounts.follow(&plane, &db, backends()).await;
         mounts
-            .register(&plane, &db, NET, session(".mount(db.port(5432))"))
+            .register(&plane, &db, NET, session(".mount(db)"))
             .await
             .unwrap();
         let held = plane.session_mounts()[NET].clone();
@@ -475,7 +478,7 @@ pub(crate) mod tests {
         plane.refuse_sessions(true);
         assert!(
             mounts
-                .register(&plane, &db, NET, session(".mount(db.port(5432))"))
+                .register(&plane, &db, NET, session(".mount(db)"))
                 .await
                 .is_err()
         );
@@ -500,7 +503,7 @@ pub(crate) mod tests {
             .follow(&plane, &db, backends(&["fd5e:ed11:9000:4001::2"]))
             .await;
         mounts
-            .register(&plane, &db, NET, session(".mount(db.port(5432))"))
+            .register(&plane, &db, NET, session(".mount(db)"))
             .await
             .unwrap();
         allocated(&db);
@@ -550,7 +553,7 @@ pub(crate) mod tests {
             .follow(&plane, &db, backends(&["fd5e:ed11:9000:4001::2"]))
             .await;
         mounts
-            .register(&plane, &db, NET, session(".mount(db.port(5432))"))
+            .register(&plane, &db, NET, session(".mount(db)"))
             .await
             .unwrap();
         allocated(&db);
@@ -568,7 +571,7 @@ pub(crate) mod tests {
 
         plane.refuse_sessions(false);
         mounts
-            .register(&plane, &db, NET, session(".mount(db.port(5432))"))
+            .register(&plane, &db, NET, session(".mount(db)"))
             .await
             .unwrap();
         assert!(prefix_held(&db), "the new session on the network holds it");
@@ -595,7 +598,7 @@ pub(crate) mod tests {
             .follow(&plane, &db, backends(&["fd5e:ed11:9000:4001::2"]))
             .await;
         mounts
-            .register(&plane, &db, NET, session(".mount(db.port(5432))"))
+            .register(&plane, &db, NET, session(".mount(db)"))
             .await
             .unwrap();
 

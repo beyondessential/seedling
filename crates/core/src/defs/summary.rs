@@ -402,18 +402,13 @@ fn route_summaries(
     http: &HttpServiceDef,
     bound: &std::collections::BTreeSet<String>,
 ) -> Vec<RouteSummary> {
-    // A service whose pods bind no prefix is still served through "/", so the
-    // array is never empty for an HTTP service.
+    // A service that declares no route is reported with "/", so the array is
+    // never empty for an HTTP service.
     let prefixes: Vec<&str> = if http.routes.is_empty() {
         vec!["/"]
     } else {
         http.routes.keys().map(String::as_str).collect()
     };
-
-    // A service no pod binds a prefix on is still served through `/`, whether
-    // or not it also declares a redirect: the redirect answers for its own
-    // prefix and the fallback answers for the rest.
-    let fallback_serves = bound.is_empty();
 
     prefixes
         .into_iter()
@@ -421,9 +416,7 @@ fn route_summaries(
             let redirect = http.redirect(prefix);
             let resolved = resolve(service_level, http.settings(prefix));
             RouteSummary {
-                // The synthesised `/` route is served whenever it is the only
-                // one, which is the case exactly when nothing was bound.
-                served: redirect.is_some() || fallback_serves || bound.contains(prefix),
+                served: redirect.is_some() || bound.contains(prefix),
                 prefix: prefix.to_owned(),
                 // spec: PRX#redirect-routes
                 // Reported as nothing on a redirect route rather than as what
@@ -562,7 +555,7 @@ impl PodDef {
         let mut service_mounts: Vec<String> = self
             .service_mounts
             .iter()
-            .map(|sp| format!("{}:{}", sp.service.name().as_str(), sp.port.get()))
+            .map(|sp| format!("{}:{}", sp.name().as_str(), sp.port().get()))
             .collect();
         service_mounts.sort();
 
@@ -620,8 +613,8 @@ impl TcpUdpBinding {
         format!(
             "{} -> {}:{}",
             self.pod_port.get(),
-            self.service_port.service.name().as_str(),
-            self.service_port.port.get(),
+            self.service.name.as_str(),
+            self.service.port.get(),
         )
     }
 }

@@ -9,7 +9,7 @@ use crate::defs::resource::ResourceKind;
 /// Internally a randomly-generated 128-bit value; `Copy` because it is just
 /// 16 bytes and never needs heap allocation.
 // spec: IDN#instance-identity
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct InstanceId(pub Uuid);
 
 impl InstanceId {

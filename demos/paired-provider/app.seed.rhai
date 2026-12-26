@@ -26,12 +26,12 @@ let message = app.param("message")
 // An exported service is listed to operators with its description, as a
 // candidate for other apps' external services. Exporting only lists it: a
 // mapping may target any named service an app declares.
-let api = app.service("api")
+let api = app.service("api", 80)
     .exported(#{ description: "Request echo over HTTP on port 80" })
-    .http(80);
+    .http();
 
 // Exported with no description: listed all the same.
-let echo = app.service("echo").exported();
+let echo = app.service("echo", 7000).exported();
 
 // An exported volume is listed with its description and host path, and is the
 // only kind of app volume another app's external volume may be mapped to.
@@ -50,7 +50,7 @@ app.deployment("api")
 app.deployment("echo")
     .image("docker.io/alpine/socat:1.8.1.3")
     .arg(["TCP6-LISTEN:7000,fork,reuseaddr", "EXEC:cat"])
-    .tcp(7000, echo.port(7000));
+    .tcp(7000, echo);
 
 // A Unix socket in the exported volume, the way a database leaves its socket
 // for clients on the same host. The consumer connects to it through its own

@@ -109,12 +109,13 @@ pub struct Run {
 impl Run {
     /// An evaluation of the definition `bundle_hash` names, with the inputs
     /// every thing has: the app's stored parameter values, its host
-    /// constants, its app seed, the running Seedling version and the limit
-    /// in force.
+    /// constants, its app seed, the ports recorded for its services, the
+    /// running Seedling version and the limit in force.
     pub fn new(
         bundle_hash: &str,
         stored: &BTreeMap<String, String>,
         seed: Option<&crate::runtime::seeds::AppSeed>,
+        ports: &BTreeMap<String, u16>,
         limits: &crate::ScriptLimits,
     ) -> Self {
         let mut inputs = BTreeMap::new();
@@ -133,6 +134,12 @@ impl Run {
             None => Vec::new(),
         };
         inputs.insert("the app seed".to_owned(), seed);
+        for (service, port) in ports {
+            inputs.insert(
+                format!("the port assigned to service `{service}`"),
+                port.to_be_bytes().to_vec(),
+            );
+        }
         inputs.insert(
             "the Seedling version".to_owned(),
             env!("CARGO_PKG_VERSION").as_bytes().to_vec(),
@@ -147,12 +154,13 @@ impl Run {
         }
     }
 
-    /// The same run of `app`: its definition, stored values and seed.
+    /// The same run of `app`: its definition, stored values, seed and ports.
     pub fn of_app(app: &crate::defs::app::App, limits: &crate::ScriptLimits) -> Self {
         Self::new(
             app.bundle.hash(),
             &app.stored.lock(),
             app.seed.as_ref(),
+            &app.assigned_ports(),
             limits,
         )
     }

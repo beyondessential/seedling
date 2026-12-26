@@ -1,12 +1,7 @@
 use std::collections::HashSet;
 
 use super::registry::ForwardProto;
-use crate::defs::{
-    app::AppDef,
-    pod::PodDef,
-    resource::Resource,
-    service::{BoundService, ServicePort},
-};
+use crate::defs::{app::AppDef, pod::PodDef, resource::Resource, service::Service};
 
 /// The service-side ports an app's pods serve, as `(service, port, proto)`.
 pub type DeclaredPorts = HashSet<(String, u16, ForwardProto)>;
@@ -40,26 +35,17 @@ pub fn declares_port(def: &AppDef, service: &str, port: u16, proto: &ForwardProt
 }
 
 fn collect_pod_ports(pod: &PodDef, declared: &mut DeclaredPorts) {
-    let mut declare = |bound: &BoundService, port: u16, proto: ForwardProto| {
-        if let BoundService::App(service) = bound {
-            declared.insert((service.name.as_str().to_owned(), port, proto));
-        }
+    let mut declare = |service: &Service, proto: ForwardProto| {
+        declared.insert((service.name.as_str().to_owned(), service.port.get(), proto));
     };
-    let mut declare_bindings = |bindings: &[crate::defs::pod::TcpUdpBinding],
-                                proto: ForwardProto| {
-        for binding in bindings {
-            let ServicePort { service, port } = &binding.service_port;
-            declare(service, port.get(), proto.clone());
-        }
-    };
-    declare_bindings(&pod.tcp_bindings, ForwardProto::Tcp);
-    declare_bindings(&pod.udp_bindings, ForwardProto::Udp);
+    for binding in &pod.tcp_bindings {
+        declare(&binding.service, ForwardProto::Tcp);
+    }
+    for binding in &pod.udp_bindings {
+        declare(&binding.service, ForwardProto::Udp);
+    }
     for binding in &pod.http_bindings {
-        declared.insert((
-            binding.route.http.service.name.as_str().to_owned(),
-            binding.route.http.port.get(),
-            ForwardProto::Tcp,
-        ));
+        declare(&binding.route.http.service, ForwardProto::Tcp);
     }
 }
 
@@ -86,13 +72,14 @@ mod tests {
     fn ports_are_declared_per_proto_by_pod_bindings() {
         let def = appdef_from(
             r#"
-            let db = app.service("database");
-            let dns = app.service("dns");
-            let web = app.service("web");
-            app.deployment("postgres").image("docker.io/library/postgres:16").tcp(5432, db.port(5433));
+            let db = app.service("database", 5433);
+            let dns = app.service("dns", 53);
+            let queue = app.service("queue", 9999);
+            let web = app.service("web", 80);
+            app.deployment("postgres").image("docker.io/library/postgres:16").tcp(5432, db);
             app.job("resolver").image("docker.io/library/unbound:1").udp(53, dns);
-            app.deployment("site").image("docker.io/library/nginx:1").http(8080, web.http(80));
-            app.deployment("client").image("docker.io/library/psql:1").mount(db.port(9999));
+            app.deployment("site").image("docker.io/library/nginx:1").http(8080, web.http());
+            app.deployment("client").image("docker.io/library/psql:1").mount(queue);
         "#,
         );
 
@@ -103,8 +90,8 @@ mod tests {
         );
         assert!(!declares_port(&def, "database", 5433, &ForwardProto::Udp));
         assert!(
-            !declares_port(&def, "database", 9999, &ForwardProto::Tcp),
-            "a mount reaches a service port; it does not serve one"
+            !declares_port(&def, "queue", 9999, &ForwardProto::Tcp),
+            "a mount reaches a service; it does not serve one"
         );
         assert!(declares_port(&def, "dns", 53, &ForwardProto::Udp));
         assert!(!declares_port(&def, "dns", 53, &ForwardProto::Tcp));

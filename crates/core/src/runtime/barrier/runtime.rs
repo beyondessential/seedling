@@ -338,7 +338,7 @@ fn anon_vol_name(operation: uuid::Uuid, counter: u32) -> String {
 /// it on drop, ensuring the flag is always cleaned up even on early return.
 pub struct ActionClosureGuard {
     operation_seed: Option<crate::runtime::seeds::OperationSeedFrame>,
-    postgres_names: Option<crate::runtime::postgres::names::NamesFrame>,
+    allocations: Option<crate::runtime::allocations::Frame>,
 }
 
 impl ActionClosureGuard {
@@ -355,22 +355,18 @@ impl ActionClosureGuard {
         set_operation_volume_bindings(bindings);
         Self {
             operation_seed: None,
-            postgres_names: None,
+            allocations: None,
         }
     }
 
     // spec: PGDB#connection-details
-    /// Install the Postgres names and passwords the app's evaluation held, so
-    /// that a closure reads the same connection details as the definition
-    /// that declared them. An app evaluated with none installed has none to
-    /// give, and its closures throw as the evaluation would have.
-    pub fn with_postgres_names(
-        mut self,
-        held: Option<&crate::runtime::postgres::names::Held>,
-    ) -> Self {
-        self.postgres_names = held.map(|held| {
-            crate::runtime::postgres::names::NamesFrame::install(std::rc::Rc::new(held.names()))
-        });
+    // spec: SVC#assigned-ports
+    /// Install the allocations the app's evaluation held, so that a closure
+    /// reads the same connection details as the definition that declared them.
+    /// An app evaluated with none installed has none to give, and its closures
+    /// throw as the evaluation would have.
+    pub fn with_allocations(mut self, held: Option<&crate::runtime::allocations::Held>) -> Self {
+        self.allocations = held.map(|held| held.install());
         self
     }
 

@@ -47,7 +47,7 @@ let busybox = "docker.io/library/busybox:1.38.0-musl";
 let store = app.volume("store");
 let site = app.volume("site");
 
-let web_svc = app.service("web").http(80);
+let web_svc = app.service("web", 80).http();
 web_svc.ingress(hostname.value(), 443)
     .tls(Terminate.Https, Output.Http1)
     .redirect();

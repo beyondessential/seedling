@@ -20,6 +20,7 @@ fn run_with(definition: &str, value: &str) -> Run {
         definition,
         &stored,
         Some(&crate::runtime::seeds::AppSeed::for_tests()),
+        &BTreeMap::new(),
         &limits(),
     )
 }
@@ -328,13 +329,19 @@ fn raising_the_limit_is_a_change_of_inputs() {
     let (db, cipher) = (Db::open_in_memory().unwrap(), Cipher::for_tests());
     let stored = BTreeMap::new();
     let seed = crate::runtime::seeds::AppSeed::for_tests();
-    let run = Run::new("sha256:a", &stored, Some(&seed), &limits());
+    let run = Run::new(
+        "sha256:a",
+        &stored,
+        Some(&seed),
+        &BTreeMap::new(),
+        &limits(),
+    );
     trip(&db, &cipher, &app(), &Thing::Definition, &run, 1, &limits()).unwrap();
     let raised = crate::ScriptLimits {
         max_evaluation_time: 60,
         ..limits()
     };
-    let rerun = Run::new("sha256:a", &stored, Some(&seed), &raised);
+    let rerun = Run::new("sha256:a", &stored, Some(&seed), &BTreeMap::new(), &raised);
     assert_eq!(
         standing(&db, &cipher, &app(), &Thing::Definition, || Ok(
             rerun.clone()

@@ -13,6 +13,7 @@ use crate::{
     oi::{handler::RequestCtx, state::OiState},
     runtime::{
         AppPhase,
+        allocations::{Allocations, RecordError, Recording},
         apps::{AppEntry, AppRegistry, AppStatus, status as app_status},
         definition::{Source, version},
         desired::{DynamicCreator, list_dynamic_resources_for_app},
@@ -1392,7 +1393,7 @@ pub(crate) fn dry_run_plan(state: &OiState, params: PlanParams, ctx: &RequestCtx
         &proposed_param_map,
         &proposed_supplied,
         &seed,
-        postgres_names(state, &params.app)?,
+        allocations(state, &params.app)?,
         &state.script_limits,
     );
     if let Some(e) = &evaluation.failure
@@ -1606,35 +1607,27 @@ pub(crate) fn registered_seed(
         .ok_or_else(|| OiError::not_found(format!("app not found: {app}")))
 }
 
-/// The allocation for evaluating `app`'s definition, over the Postgres names
-/// and passwords the runtime has recorded.
+/// The allocations for evaluating `app`'s definition, over what the runtime
+/// has recorded.
 // spec: PGDA#allocation
-pub(crate) fn postgres_names(
-    state: &OiState,
-    app: &AppName,
-) -> Result<crate::runtime::postgres::names::Names, OiError> {
+// spec: SVC#assigned-ports
+pub(crate) fn allocations(state: &OiState, app: &AppName) -> Result<Allocations, OiError> {
     let (app, cipher) = (app.clone(), Arc::clone(&state.cipher));
     state
         .db
-        .call(move |db| crate::runtime::postgres::databases::names(db, &cipher, &app))
-        .map_err(|e| OiError::internal(format!("reading the app's Postgres names: {e}")))
+        .call(move |db| Allocations::recorded(db, &cipher, &app))
+        .map_err(|e| OiError::internal(format!("reading what the app is allotted: {e}")))
 }
 
-/// The refusal of a commit that could not record its evaluation's Postgres
-/// proposals, `context` naming what the commit was.
+/// The refusal of a commit that could not record what its evaluation
+/// proposed, `context` naming what the commit was.
 // spec: PGDA#allocation
-pub(crate) fn commit_error(
-    context: &str,
-    e: crate::runtime::postgres::databases::RecordError,
-) -> OiError {
-    use crate::runtime::postgres::databases::RecordError;
+pub(crate) fn commit_error(context: &str, e: RecordError) -> OiError {
     match e {
         // spec: PGDA#allocation
         // The change is refused as a whole, and the generation stays as it
         // was, since the commit that would have bumped it rolled back.
-        RecordError::NameTaken { .. } => {
-            OiError::new(ErrorCode::RequirementsInvalid, e.to_string())
-        }
+        RecordError::Taken { .. } => OiError::new(ErrorCode::RequirementsInvalid, e.to_string()),
         RecordError::Failed(e) => OiError::new(ErrorCode::Internal, format!("{context}: {e}")),
     }
 }
@@ -1658,6 +1651,7 @@ pub(crate) fn record_initial_run(
             bundle.hash(),
             &BTreeMap::new(),
             Some(app_seed),
+            &app.assigned_ports(),
             &state.script_limits,
         ),
         generation,
@@ -1709,7 +1703,7 @@ pub(crate) fn register_resolved(
         &bundle,
         &std::collections::BTreeMap::new(),
         &app_seed,
-        postgres_names(state, app_name)?,
+        allocations(state, app_name)?,
         &state.script_limits,
     );
 
@@ -1717,32 +1711,29 @@ pub(crate) fn register_resolved(
     let bundle_owned = Arc::clone(&bundle);
     let source_owned = source.clone();
     let cipher = Arc::clone(&state.cipher);
-    let recording =
-        crate::runtime::postgres::databases::Recording::of(&app, script_error.is_none());
+    let recording = Recording::of(&app, script_error.is_none());
     let generation = state
         .db
-        .call(
-            move |db| -> Result<u64, crate::runtime::postgres::databases::RecordError> {
-                let tx = db.conn.unchecked_transaction()?;
-                // The app row first, so the generation rows can FK against it.
-                persist_app_fields(db, &name_owned, 0, false, false)?;
-                crate::runtime::apps::seeds::store_app_seed(db, &cipher, &name_owned, &seed)?;
-                // spec: GEN#generation-numbers — initial registration creates
-                // generation 1.
-                let generation = crate::runtime::generations::bump_register(
-                    db,
-                    &name_owned,
-                    &bundle_owned,
-                    &source_owned,
-                )?;
-                persist_app_fields(db, &name_owned, generation, false, false)?;
-                // spec: PGDA#allocation
-                // spec: PGDA#declarations
-                recording.record(db, &cipher, &name_owned)?;
-                tx.commit()?;
-                Ok(generation)
-            },
-        )
+        .call(move |db| -> Result<u64, RecordError> {
+            let tx = db.conn.unchecked_transaction()?;
+            // The app row first, so the generation rows can FK against it.
+            persist_app_fields(db, &name_owned, 0, false, false)?;
+            crate::runtime::apps::seeds::store_app_seed(db, &cipher, &name_owned, &seed)?;
+            // spec: GEN#generation-numbers — initial registration creates
+            // generation 1.
+            let generation = crate::runtime::generations::bump_register(
+                db,
+                &name_owned,
+                &bundle_owned,
+                &source_owned,
+            )?;
+            persist_app_fields(db, &name_owned, generation, false, false)?;
+            // spec: PGDA#allocation
+            // spec: PGDA#declarations
+            recording.record(db, &cipher, &name_owned)?;
+            tx.commit()?;
+            Ok(generation)
+        })
         .map_err(|e| commit_error("db persist", e))?;
 
     record_initial_run(
@@ -1907,7 +1898,7 @@ pub(crate) fn discard_app_state(
     // spec: PGDA#allocation
     // Left behind, an app registered later under this name would connect
     // with the names and passwords this one held.
-    crate::runtime::postgres::databases::delete_app(db, name_owned)?;
+    crate::runtime::allocations::delete_app(db, name_owned)?;
     // spec: LIM#breakers
     crate::runtime::breakers::discard_app(db, name_owned)?;
     // Last, because clearing announces itself: nothing after it
@@ -2292,7 +2283,7 @@ pub(crate) fn update_app(
         &proposed,
         &proposed_supplied,
         &seed,
-        postgres_names(state, &params.app)?,
+        allocations(state, &params.app)?,
         &state.script_limits,
     );
     // spec: APPS#update
@@ -2348,62 +2339,60 @@ pub(crate) fn update_app(
         .keys()
         .map(|id| (id.kind, id.name.as_str().to_owned()))
         .collect();
-    let recording = crate::runtime::postgres::databases::Recording::of(&app, applied);
+    let recording = Recording::of(&app, applied);
     // spec: PGDA#mappings
     // Checked and committed under one hold of the tuning, so that the
     // connections the new declarations need are not taken by another change in
     // between.
     let changes = state.driver.postgres_tuner.hold_changes();
-    if let Some(declared) = &recording.declarations {
+    if let Some(declared) = &recording.postgres.declarations {
         super::postgres::databases::admit_declarations(state, &params.app, declared)?;
     }
     let (generation, stored) = state
         .db
-        .call(
-            move |db| -> Result<_, crate::runtime::postgres::databases::RecordError> {
-                let tx = db.conn.unchecked_transaction()?;
-                // spec: SEC#generation-history — whether each value being replaced
-                // is held in secret storage is read before anything is written,
-                // since this update may be what stops the definition marking it
-                // secret.
-                let stored = super::params::store_edits(
+        .call(move |db| -> Result<_, RecordError> {
+            let tx = db.conn.unchecked_transaction()?;
+            // spec: SEC#generation-history — whether each value being replaced
+            // is held in secret storage is read before anything is written,
+            // since this update may be what stops the definition marking it
+            // secret.
+            let stored = super::params::store_edits(
+                db,
+                &cipher,
+                &name_owned,
+                edits,
+                |name| secret[name],
+                !applied,
+            )?;
+            let generation = {
+                let records: Vec<_> = stored
+                    .iter()
+                    .map(super::params::StoredEdit::record)
+                    .collect();
+                crate::runtime::generations::bump_script_update(
                     db,
-                    &cipher,
                     &name_owned,
-                    edits,
-                    |name| secret[name],
-                    !applied,
-                )?;
-                let generation = {
-                    let records: Vec<_> = stored
-                        .iter()
-                        .map(super::params::StoredEdit::record)
-                        .collect();
-                    crate::runtime::generations::bump_script_update(
-                        db,
-                        &name_owned,
-                        &bundle_owned,
-                        &source_owned,
-                        (!records.is_empty()).then_some((records.as_slice(), cipher.as_ref())),
-                    )?
-                };
-                // spec: SEC#migration
-                crate::runtime::apps::migrate_param_storage(
-                    db,
-                    &cipher,
-                    &name_owned,
-                    &app_for_migration,
-                    applied,
-                );
-                // spec: CTL#resource-stop
-                stopped::discard_undeclared(db, &name_owned, &declared)?;
-                // spec: PGDA#allocation
-                // spec: PGDA#declarations
-                recording.record(db, &cipher, &name_owned)?;
-                tx.commit()?;
-                Ok((generation, stored))
-            },
-        )
+                    &bundle_owned,
+                    &source_owned,
+                    (!records.is_empty()).then_some((records.as_slice(), cipher.as_ref())),
+                )?
+            };
+            // spec: SEC#migration
+            crate::runtime::apps::migrate_param_storage(
+                db,
+                &cipher,
+                &name_owned,
+                &app_for_migration,
+                applied,
+            );
+            // spec: CTL#resource-stop
+            stopped::discard_undeclared(db, &name_owned, &declared)?;
+            // spec: PGDA#allocation
+            // spec: PGDA#declarations
+            recording.record(db, &cipher, &name_owned)?;
+            tx.commit()?;
+            Ok((generation, stored))
+        })
         .map_err(|e| commit_error("db generation", e))?;
     drop(changes);
 
@@ -2415,6 +2404,7 @@ pub(crate) fn update_app(
             bundle.hash(),
             &proposed,
             Some(&seed),
+            &app.assigned_ports(),
             &state.script_limits,
         );
         let (name, cipher, declared) = (

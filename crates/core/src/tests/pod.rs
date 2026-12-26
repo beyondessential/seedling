@@ -6,33 +6,32 @@ use defs::resource::ResourceKind;
 fn pod_is_an_interface_on_deployment_and_job() {
     run_test_script_app(
         r#"
-        let svc = app.service("ctrl");
-        let sp = svc.port(8080);
+        let ctrl = app.service("ctrl", 8080);
+        let web = app.service("web", 80).http();
 
         app.deployment("web")
             .image("docker.io/library/nginx:latest")
-            .mount(sp)
-            .tcp(8080, svc)
-            .http(3000, svc.http(80));
+            .mount(ctrl)
+            .tcp(8080, ctrl)
+            .http(3000, web);
 
         app.job("task")
             .image("docker.io/library/tools:latest")
-            .mount(sp)
-            .tcp(9090, svc);
+            .mount(web)
+            .tcp(9090, ctrl);
     "#,
     );
 }
 
 // spec: POD#service-mounts
 #[test]
-fn pod_mount_serviceport() {
+fn a_pod_mounts_a_service() {
     let app = run_test_script_app(
         r#"
-        let svc = app.service("ctrl");
-        let sp = svc.port(5432);
+        let svc = app.service("ctrl", 5432);
         app.deployment("web")
             .image("docker.io/library/nginx:latest")
-            .mount(sp);
+            .mount(svc);
     "#,
     );
     let def = app.def.load();
@@ -52,25 +51,25 @@ fn pod_mount_serviceport() {
 
 // spec: POD#service-mounts
 #[test]
-fn mounting_a_second_service_port_on_the_same_number_throws_and_keeps_the_first() {
+fn mounting_a_second_service_with_the_same_port_throws_and_keeps_the_first() {
     let err = run_test_script_err(
         r#"
         app.deployment("web")
             .image("docker.io/library/nginx:latest")
-            .mount(app.service("primary").port(5432))
-            .mount(app.service("replica").port(5432));
+            .mount(app.service("primary", 5432))
+            .mount(app.service("replica", 5432));
     "#,
     );
     assert!(
-        err.to_string().contains("already mounts port 5432"),
+        err.to_string().contains("already mounts service 'primary'"),
         "{err}"
     );
 
     let app = run_test_script_app(
         r#"
         let web = app.deployment("web").image("docker.io/library/nginx:latest");
-        web.mount(app.service("primary").port(5432));
-        try { web.mount(app.service("replica").port(5432)); } catch {}
+        web.mount(app.service("primary", 5432));
+        try { web.mount(app.service("replica", 5432)); } catch {}
     "#,
     );
     let def = app.def.load();
@@ -85,7 +84,7 @@ fn mounting_a_second_service_port_on_the_same_number_throws_and_keeps_the_first(
     let dep_def = dep.def.lock();
     let pod = dep_def.pod.lock();
     assert_eq!(pod.service_mounts.len(), 1);
-    assert_eq!(pod.service_mounts[0].service.name().as_str(), "primary");
+    assert_eq!(pod.service_mounts[0].name().as_str(), "primary");
 }
 
 // spec: POD#port-bindings
@@ -94,7 +93,7 @@ fn mounting_a_second_service_port_on_the_same_number_throws_and_keeps_the_first(
 fn pod_http_route_binding() {
     let app = run_test_script_app(
         r#"
-        let traffic = app.service("public").http(80);
+        let traffic = app.service("public", 80).http();
         app.deployment("api")
             .http(3000, traffic.route("/api"));
     "#,
@@ -121,7 +120,7 @@ fn pod_http_route_binding() {
 fn pod_http_service_defaults_to_root_route() {
     let app = run_test_script_app(
         r#"
-        let traffic = app.service("public").http(80);
+        let traffic = app.service("public", 80).http();
         app.deployment("web")
             .http(3000, traffic);
     "#,
@@ -147,7 +146,7 @@ fn pod_http_service_defaults_to_root_route() {
 fn pod_tcp_binding() {
     let app = run_test_script_app(
         r#"
-        let svc = app.service("ctrl");
+        let svc = app.service("ctrl", 8080);
         app.deployment("web")
             .tcp(8080, svc);
     "#,
@@ -173,8 +172,8 @@ fn pod_tcp_binding() {
 fn pod_tcp_with_service_port() {
     let app = run_test_script_app(
         r#"
-        let svc = app.service("ctrl");
-        let sp = svc.port(5432);
+        let svc = app.service("ctrl", 5432);
+        let sp = svc;
         app.deployment("web")
             .tcp(5432, sp);
     "#,
@@ -200,7 +199,7 @@ fn pod_tcp_with_service_port() {
 fn pod_udp_binding_with_service() {
     let app = run_test_script_app(
         r#"
-        let svc = app.service("dns");
+        let svc = app.service("dns", 53);
         app.deployment("resolver")
             .udp(53, svc);
     "#,
@@ -226,8 +225,8 @@ fn pod_udp_binding_with_service() {
 fn pod_udp_binding_with_service_port() {
     let app = run_test_script_app(
         r#"
-        let svc = app.service("dns");
-        let sp = svc.port(53);
+        let svc = app.service("dns", 53);
+        let sp = svc;
         app.deployment("resolver")
             .udp(53, sp);
     "#,

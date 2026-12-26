@@ -2035,7 +2035,7 @@ mod tests {
         oi.call(
             "/apps/create",
             json!({ "app": "shop", "script": r#"
-                let web = app.service("web").exported().http(80);
+                let web = app.service("web", 80).exported().http();
                 web.ingress("shop.example.com", 443).tls(Terminate.Https, Output.Http1);
                 app.deployment("web").image("docker.io/library/nginx:1.29").http(80, web.route("/"));
             "# }),

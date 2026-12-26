@@ -549,7 +549,7 @@ fn run_probe(
         let _guard = ActionClosureGuard::new(action_def, op_id.0.clone(), HashMap::new())
             .with_active_rt(active_rt)
             .with_operation_seed(&seed, &probe_sensitive)
-            .with_postgres_names(app.postgres.as_ref());
+            .with_allocations(app.allocations.as_ref());
         // spec: IMG#image-discovery
         let _probe_guard = ProbeGuard::new();
         // spec: IMG#image-discovery
@@ -902,16 +902,20 @@ mod tests {
             });
         "#,
         );
-        let names = crate::runtime::postgres::names::Names::new(
-            "testapp",
-            Default::default(),
-            Default::default(),
-            Default::default(),
-        );
-        names
+        let allocations = crate::runtime::allocations::Allocations {
+            postgres: crate::runtime::postgres::names::Names::new(
+                "testapp",
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            ),
+            ports: Default::default(),
+        };
+        allocations
+            .postgres
             .get(&crate::runtime::postgres::names::Key::database("orders"))
             .expect("a name is free");
-        app.postgres = Some(names.held());
+        app.allocations = Some(allocations.held());
 
         let registry: Arc<dyn InstanceRegistry> = Arc::new(EphemeralInstanceRegistry::new());
         let response =

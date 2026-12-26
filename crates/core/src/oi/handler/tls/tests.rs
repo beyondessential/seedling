@@ -1228,7 +1228,7 @@ fn set_acme_dns_accepts_the_shapes_the_spec_defines() {
 
 const TLS_APP: &str = r#"
     app.canopy_type("tamanu");
-    let web = app.service("web").exported().http(80);
+    let web = app.service("web", 80).exported().http();
     web.ingress("shop.example.com", 443).tls(Terminate.Https, Output.Http1);
     app.deployment("web")
         .image("docker.io/library/nginx:1.29")
@@ -1236,7 +1236,7 @@ const TLS_APP: &str = r#"
 "#;
 
 const UNTYPED_TLS_APP: &str = r#"
-    let web = app.service("web").exported().http(80);
+    let web = app.service("web", 80).exported().http();
     web.ingress("shop.example.com", 443).tls(Terminate.Https, Output.Http1);
     app.deployment("web")
         .image("docker.io/library/nginx:1.29")

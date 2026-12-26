@@ -722,8 +722,8 @@ pub fn reconstruct_app_def(
     let seed = apps::seeds::load_app_seed(db, cipher, app)?;
     // spec: PGDA#allocation
     // A reconstruction is adopted by nothing, so its proposals are discarded.
-    let names = crate::runtime::postgres::databases::names(db, cipher, app)?;
-    let (evaled, script_error) = apps::evaluate(app, &bundle, &params, &seed, names, limits);
+    let allocations = crate::runtime::allocations::Allocations::recorded(db, cipher, app)?;
+    let (evaled, script_error) = apps::evaluate(app, &bundle, &params, &seed, allocations, limits);
     if let Some(e) = script_error {
         return Err(Error::Script(e));
     }
