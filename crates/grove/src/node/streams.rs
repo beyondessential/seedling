@@ -74,6 +74,14 @@ fn encode_kind(kind: u64) -> Vec<u8> {
     cbor::encode(|out| out.u64(kind).map(drop))
 }
 
+/// Open a stream of one direction, and begin it with its kind.
+// spec: MWIR#streams
+async fn open(quic: &noq::Connection, kind: u64) -> io::Result<SendStream> {
+    let mut stream = quic.open_uni().await?;
+    stream.write_all(&encode_kind(kind)).await?;
+    Ok(stream)
+}
+
 pub(super) type Reader = BufReader<RecvStream>;
 
 /// Read the kind that a stream begins with.
@@ -97,10 +105,7 @@ fn refuse(stream: Reader) {
 /// Send a refusal, and wait until the other end has all of it.
 // spec: MWIR#counter-refusals
 pub(super) async fn send_refusal(quic: &noq::Connection, highest: &Statement) -> io::Result<()> {
-    let mut stream = quic.open_uni().await?;
-    stream
-        .write_all(&encode_kind(kind::COUNTER_REFUSAL))
-        .await?;
+    let mut stream = open(quic, kind::COUNTER_REFUSAL).await?;
     stream.write_all(highest.encoded()).await?;
     let _ = stream.finish();
     stream.stopped().await.map_err(io::Error::other)?;
@@ -223,9 +228,7 @@ pub(super) struct Passed {
 impl Passed {
     // spec: MWIR#statement-streams
     async fn open(quic: &noq::Connection) -> io::Result<Self> {
-        let mut stream = quic.open_uni().await?;
-        stream.write_all(&encode_kind(kind::STATEMENTS)).await?;
-        Ok(Self::on(stream))
+        Ok(Self::on(open(quic, kind::STATEMENTS).await?))
     }
 
     fn on(stream: SendStream) -> Self {
@@ -277,7 +280,7 @@ pub(super) async fn hand_over(connection: &Connection, statements: &[Signed]) ->
 struct Wanted {
     listed: Buckets,
     named: Arc<Named>,
-    /// Whether the other end keeps the approvals of members.
+    /// Whether the other end keeps the admissions of members.
     // spec: MWIR#what-is-sent
     members: bool,
 }
@@ -349,10 +352,7 @@ impl Inner {
 
             // spec: MWIR#retired-secrets
             if retired != told && is_signer && !connection.peer_type().signer {
-                let mut stream = connection.quic().open_uni().await?;
-                stream
-                    .write_all(&encode_kind(kind::RETIRED_SECRETS))
-                    .await?;
+                let mut stream = open(connection.quic(), kind::RETIRED_SECRETS).await?;
                 stream.write_all(&encode_retired(&retired)).await?;
                 let _ = stream.finish();
                 told = retired;
@@ -368,8 +368,7 @@ impl Inner {
     /// and give this node's own meanwhile if it asks and may have them.
     // spec: MWIR#untrusted-nodes
     async fn wait_for_admissions(&self, connection: &Connection) -> io::Result<Option<Passed>> {
-        let mut ask = connection.quic().open_uni().await?;
-        ask.write_all(&encode_kind(kind::HELD_STATEMENTS)).await?;
+        let mut ask = open(connection.quic(), kind::HELD_STATEMENTS).await?;
         let summary = Holdings::new(std::iter::empty()).summary(Asks::Admissions);
         ask.write_all(&summary.encode()).await?;
         let _ = ask.finish();
@@ -421,10 +420,7 @@ impl Inner {
         let gone = || io::Error::from(io::ErrorKind::NotConnected);
         let mut deadline = Instant::now() + COMPARING_LIMIT;
 
-        let mut stream = connection.quic().open_uni().await?;
-        stream
-            .write_all(&encode_kind(kind::HELD_STATEMENTS))
-            .await?;
+        let mut stream = open(connection.quic(), kind::HELD_STATEMENTS).await?;
         let asks = self.asks(connection);
         stream.write_all(&holdings.summary(asks).encode()).await?;
 
@@ -437,7 +433,7 @@ impl Inner {
             let shown = *showed_admissions;
             let heard =
                 compared.wait_for(|now| now.summary.is_some() || (now.asked_alone && !shown));
-            // One that asked for approvals alone is sent nothing else until it
+            // One that asked for admissions alone is sent nothing else until it
             // says what it holds.
             let heard = match asked {
                 true => Ok(heard.await),
