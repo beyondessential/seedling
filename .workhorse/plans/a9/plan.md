@@ -30,19 +30,19 @@ All of that is one transaction, so a failure anywhere leaves the database as the
 
 ## Transition release
 
-- [ ] Merge main, and confirm the last numbered migration
-- [ ] Move the numbered files and the old runner to `db/numbered/`, and extend the `check-insert-or-replace.sh` exemption
-- [ ] Build script that collects and validates migrations, SQL and Rust
-- [ ] `migrations` table, applying what is missing, and the unknown-migration rule
-- [ ] Transition from `schema_version`, with the exact-set check
-- [ ] Generate the baseline and the test comparing it with the old runner's result
-- [ ] Test helper that opens a database as it was before a named migration
-- [ ] Replace the assertions on the latest version number
-- [ ] Order check: the test, the script giving it the base branch's names, and the CI step
-- [ ] `just migration <name>`
-- [ ] `check-spec-citations.sh` reads citations in `.sql` files, since there are no constants left to hold them
-- [ ] AGENTS.md: replace the rule against editing a migration with how to add one, and say to undo a merged migration with a new one, not by deleting or renaming its file
-- [ ] `docs/deploying.md`: rolling back, and what the refusal means. `docs/dev-vm.md`: the warning, and resetting a database
+- [x] Merge main, and confirm the last numbered migration
+- [x] Move the numbered files and the old runner to `db/numbered/`, and extend the `check-insert-or-replace.sh` exemption
+- [x] Build script that collects and validates migrations, SQL and Rust
+- [x] `migrations` table, applying what is missing, and the unknown-migration rule
+- [x] Transition from `schema_version`, with the exact-set check
+- [x] Generate the baseline and the test comparing it with the old runner's result
+- [x] Test helper that opens a database as it was before a named migration
+- [x] Replace the assertions on the latest version number
+- [x] Order check: the test, the script giving it the base branch's names, and the CI step
+- [x] `just migration <name>`
+- [x] `check-spec-citations.sh` reads citations in `.sql` files, since there are no constants left to hold them
+- [x] AGENTS.md: replace the rule against editing a migration with how to add one, and say to undo a merged migration with a new one, not by deleting or renaming its file
+- [x] `docs/deploying.md`: rolling back, and what the refusal means. `docs/dev-vm.md`: the warning, and resetting a database
 
 ## Removal release
 

@@ -40,7 +40,12 @@ test *args:
 migration name:
     #!/usr/bin/env bash
     set -euo pipefail
-    file="crates/core/src/runtime/db/migrations/$(date -u +%Y%m%d%H%M%S)-{{ name }}.sql"
+    name={{ quote(name) }}
+    if ! [[ "$name" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+        echo "error: name it in lowercase words joined by hyphens, like add-host-notes" >&2
+        exit 1
+    fi
+    file="crates/core/src/runtime/db/migrations/$(date -u +%Y%m%d%H%M%S)-$name.sql"
     set -o noclobber
     : > "$file"
     echo "$file"
