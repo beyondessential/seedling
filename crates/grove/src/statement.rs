@@ -605,7 +605,12 @@ impl<'a> Fields<'a> {
     }
 }
 
+/// The ID of the statement that signing `content` would make.
 // spec: MWIR#statement-id
+pub(crate) fn id_of(signer: NodeId, mesh: MeshId, content: &Content) -> StatementId {
+    statement_id(&encode_body(signer, mesh, content))
+}
+
 fn statement_id(body: &[u8]) -> StatementId {
     let digest = digest::digest(&digest::SHA256, body);
     StatementId::from_bytes(digest.as_ref().try_into().expect("SHA-256 gives 32 bytes"))
