@@ -47,9 +47,11 @@ Settings declared through an `HttpService` MUST be recorded on the Service it vi
 
 ## HTTP service traffic
 
-The runtime MUST serve every TCP connection to an HTTP service as plaintext HTTP/1.1, answering each request by the route that [route selection](../runtime/proxy.md#route-selection) chooses, with the route's resolved proxy settings.
-It MUST do so whichever way the connection reaches the service: through an [ingress](ingress.md#declaration), a [mount](pod.md#service-mounts) or an [external service mapping](../runtime/site-resources.md#external-mappings), or from the host.
-It MUST do so whatever host the request names.
+The runtime MUST answer each request to an HTTP service by the route that [route selection](../runtime/proxy.md#route-selection) chooses, with the route's resolved proxy settings.
+It MUST do so whichever way the request reaches the service: through an [ingress](ingress.md#declaration), a [mount](pod.md#service-mounts) or an [external service mapping](../runtime/site-resources.md#external-mappings), or from the host.
+
+The runtime MUST serve a TCP connection to an HTTP service as plaintext HTTP/1.1, and answer its requests whatever host they name, unless the connection comes through an ingress that terminates HTTP.
+Such an ingress accepts the protocols its [termination](ingress.md#termination) gives, and only the requests that name its hostname, as [port scope](../runtime/proxy.md#port-scope) specifies.
 
 An HTTP service carries nothing else.
 Evaluation of the definition MUST fail once the definition has evaluated, with an error naming the Service and the pod or ingress, where either of these holds:
