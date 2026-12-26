@@ -157,11 +157,7 @@ fn encode_retired(retired: &BTreeSet<SecretId>) -> Vec<u8> {
 }
 
 pub(crate) fn decode_retired(encoded: &[u8]) -> Option<Vec<SecretId>> {
-    if !cbor::is_deterministic(encoded) {
-        return None;
-    }
-    let mut decoder = minicbor::Decoder::new(encoded);
-    let len = decoder.array().ok()??;
+    let (mut decoder, len) = cbor::array(encoded)?;
     (0..len)
         .map(|_| Some(SecretId::from_bytes(decoder.bytes().ok()?.try_into().ok()?)))
         .collect()

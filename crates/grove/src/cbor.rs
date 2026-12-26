@@ -129,6 +129,14 @@ pub(crate) fn is_deterministic(bytes: &[u8]) -> bool {
     checked_item(MAX_DEPTH).parse(bytes).is_ok()
 }
 
+/// Begin to read an array that is all of `encoded`, and say how many items it
+/// has. Nothing where that isn't one in deterministic encoding.
+pub(crate) fn array(encoded: &[u8]) -> Option<(Decoder<'_>, u64)> {
+    let mut decoder = Decoder::new(encoded);
+    let len = decoder.array().ok()??;
+    is_deterministic(encoded).then_some((decoder, len))
+}
+
 /// The bytes of the item that `decoder` is at.
 pub(crate) fn raw<'a>(decoder: &mut Decoder<'a>) -> Option<&'a [u8]> {
     let start = decoder.position();

@@ -157,13 +157,9 @@ impl Summary {
 }
 
 fn read_summary(encoded: &[u8]) -> Option<Summary> {
-    if !cbor::is_deterministic(encoded) {
+    let (mut decoder, 3) = cbor::array(encoded)? else {
         return None;
-    }
-    let mut decoder = minicbor::Decoder::new(encoded);
-    if decoder.array().ok()? != Some(3) {
-        return None;
-    }
+    };
     let number = decoder.u64().ok()?;
     let asks = Asks::ALL.into_iter().find(|asks| *asks as u64 == number)?;
     let mut hashes = |given: bool| {
@@ -185,13 +181,9 @@ fn encode_pair(main: &[u8], member: &[u8]) -> Vec<u8> {
 }
 
 fn decode_pair(encoded: &[u8]) -> Option<[&[u8]; 2]> {
-    if !cbor::is_deterministic(encoded) {
+    let (mut decoder, 2) = cbor::array(encoded)? else {
         return None;
-    }
-    let mut decoder = minicbor::Decoder::new(encoded);
-    if decoder.array().ok()? != Some(2) {
-        return None;
-    }
+    };
     Some([decoder.bytes().ok()?, decoder.bytes().ok()?])
 }
 

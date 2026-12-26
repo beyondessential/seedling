@@ -417,13 +417,9 @@ pub(crate) struct Unverified<'a> {
 impl<'a> Unverified<'a> {
     pub(crate) fn decode(encoded: &'a [u8]) -> Result<Self, Invalid> {
         // spec: MWIR#signed-statements
-        if !cbor::is_deterministic(encoded) {
+        let Some((mut decoder, 2)) = cbor::array(encoded) else {
             return Err(Invalid::Encoding);
-        }
-        let mut decoder = Decoder::new(encoded);
-        if !matches!(decoder.array(), Ok(Some(2))) {
-            return Err(Invalid::Encoding);
-        }
+        };
         let body = decoder.bytes().map_err(|_| Invalid::Encoding)?;
         let signature = decoder.bytes().map_err(|_| Invalid::Encoding)?;
         let fields = Fields::decode(body)?;
