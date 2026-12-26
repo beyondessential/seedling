@@ -144,7 +144,6 @@ fn write_active_container(conn: &rusqlite::Connection, name: &str) -> rusqlite::
 }
 
 /// Why the configuration last given to the proxy could not be read.
-// spec: PRX#proxy-upgrades
 #[derive(Debug, Snafu)]
 pub(crate) enum CachedConfigError {
     #[snafu(display("the recorded proxy configuration could not be read: {source}"))]
@@ -529,7 +528,6 @@ pub(crate) enum ProxyImageOutcome {
 }
 
 /// What the proxy serves as [`ensure_caddy_running`] hands it over.
-// spec: INFRA#service-translation
 #[derive(Debug, Clone)]
 pub(crate) enum ProxyServing {
     /// The proxy was started or replaced, and serves exactly these listeners:
@@ -548,7 +546,6 @@ pub(crate) struct EnsuredCaddy {
     pub image: ProxyImageOutcome,
     /// What it serves as it is handed over, which the rules translating
     /// traffic to its listeners follow.
-    // spec: INFRA#service-translation
     pub serving: ProxyServing,
 }
 

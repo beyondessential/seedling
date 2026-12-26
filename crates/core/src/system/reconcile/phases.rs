@@ -234,7 +234,6 @@ pub(super) fn classify_site_service_endpoints(
 
 /// The services of an app with a pool that fell back to unhealthy backends,
 /// each with the routes or protocols it fell back for.
-// spec: FLT#ingress-and-service-faults
 pub(super) type DegradedServices = std::collections::BTreeMap<String, Vec<String>>;
 
 /// Output of [`compute_nftables_rules`]: the rule set and the per-app set of
@@ -248,7 +247,6 @@ pub(super) struct NftablesBuild {
     pub backends: rules::BackendView,
     /// The proxy's listeners `rules` send traffic to, every one of which the
     /// proxy has to serve before they are applied.
-    // spec: INFRA#service-translation
     pub listeners: BTreeSet<ListenerPort>,
     /// `Partial` when an app's rules could not be built, or the site
     /// ingresses, or the site services and external service mappings, could
@@ -294,6 +292,7 @@ pub(super) fn compute_nftables_rules(
         let Some(services) = services_by_app.get(&app.name) else {
             continue;
         };
+        // spec: FLT#ingress-and-service-faults
         let degraded: DegradedServices = services
             .iter()
             .map(|(id, service)| (id, service.degraded()))
@@ -394,11 +393,9 @@ pub(super) struct ProxyBuildResult {
     /// The port each served HTTP service's traffic is to be sent to. A service
     /// that has just moved off a port an ingress claims is served at both, and
     /// this is the one the rules follow.
-    // spec: INFRA#service-translation
     pub service_ports: BTreeMap<HttpServiceRef, u16>,
     /// The HTTP services there is no way to have the proxy serve. `None`
     /// unless `coverage` is complete.
-    // spec: PRX#http-service-serving
     pub unserved_services: Option<Vec<HttpServiceRef>>,
 }
 

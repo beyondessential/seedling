@@ -24,7 +24,6 @@ pub(super) struct Ledger {
     /// The port each service's traffic was last to be sent to. A service that
     /// has moved holds a listener at the port it is leaving as well, and this
     /// is the other one, so that the service is not moved back to it.
-    // spec: INFRA#service-translation
     serving: BTreeMap<HttpServiceRef, u16>,
     /// The listeners the rules last applied send traffic to. `None` until this
     /// run has applied any, as those of the run before are not known.
@@ -40,14 +39,11 @@ pub(super) struct Assignment {
     /// Where each service served is to be reached now, which this tick's rules
     /// follow. A service that has just moved off a port an ingress claims has
     /// a listener at both, and only the one here is to be sent traffic.
-    // spec: INFRA#service-translation
     pub ports: BTreeMap<HttpServiceRef, u16>,
     /// The services there was no port left for.
-    // spec: PRX#http-service-serving
     pub unserved: Vec<HttpServiceRef>,
     /// Ports an ingress claims that a listener kept for the rules in force
     /// holds. The ingress is left out of the configuration while they do.
-    // spec: PRX#http-service-serving
     pub held_back: BTreeSet<u16>,
 }
 
