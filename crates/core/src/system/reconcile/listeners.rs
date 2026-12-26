@@ -29,10 +29,21 @@ pub(super) struct Ledger {
 /// The listeners for one configuration.
 #[derive(Debug, Default)]
 pub(super) struct Assignment {
+    /// Every listener the proxy is to serve: one for each service served, and
+    /// those kept for the rules in force.
     pub listeners: Vec<ServiceListener>,
+    /// Where each service served is to be reached now, which this tick's rules
+    /// follow. A service that has just moved off a port an ingress claims has
+    /// a listener at both, and only the one here is to be sent traffic.
+    // spec: INFRA#service-translation
+    pub ports: BTreeMap<HttpServiceRef, u16>,
     /// The services there was no port left for.
     // spec: PRX#http-service-serving
     pub unserved: Vec<HttpServiceRef>,
+    /// Ports an ingress claims that a listener kept for the rules in force
+    /// holds. The ingress is left out of the configuration while they do.
+    // spec: PRX#http-service-serving
+    pub held_back: BTreeSet<u16>,
 }
 
 impl Ledger {
@@ -68,8 +79,10 @@ impl Ledger {
     /// Give each of `wanted` a port, and keep the listeners the rules in force
     /// may still send traffic to.
     ///
-    /// A service keeps the port it had. No listener is on a port in `claimed`,
-    /// which ingresses are served at: one that was moves to another.
+    /// A service keeps the port it had. No service is served at a port in
+    /// `claimed`, which ingresses are served at: one that was takes another,
+    /// and the one it had is kept, and the port held back from the ingress,
+    /// while the rules in force still send the service's traffic there.
     // spec: PRX#http-service-serving
     // spec: INFRA#service-translation
     pub fn assign(&self, wanted: Vec<WantedListener>, claimed: &BTreeSet<u16>) -> Assignment {
@@ -80,16 +93,26 @@ impl Ledger {
             .map(|l| (&l.service, l.port))
             .collect();
         let services: BTreeSet<&HttpServiceRef> = wanted.iter().map(|w| &w.service).collect();
+        // Every listener the rules in force may still send traffic to whose
+        // service is not served at it below: one of a service that is gone,
+        // and one whose port an ingress has come to claim. Dropping either
+        // would leave the rules sending that service's traffic to whatever
+        // takes the port next, an ingress's own server among them.
         let kept: Vec<ServiceListener> = self
             .applied
             .iter()
-            .filter(|l| !services.contains(&l.service) && !claimed.contains(&l.port))
+            .filter(|l| claimed.contains(&l.port) || !services.contains(&l.service))
             .filter(|l| {
                 self.ruled
                     .as_ref()
                     .is_none_or(|ruled| ruled.contains(&(l.service.clone(), l.port)))
             })
             .cloned()
+            .collect();
+        let held_back: BTreeSet<u16> = kept
+            .iter()
+            .map(|l| l.port)
+            .filter(|port| claimed.contains(port))
             .collect();
 
         let mut taken: BTreeSet<u16> = claimed.clone();
@@ -99,7 +122,9 @@ impl Ledger {
 
         let mut assignment = Assignment {
             listeners: kept,
+            ports: BTreeMap::new(),
             unserved: Vec::new(),
+            held_back,
         };
         for WantedListener {
             service,
@@ -108,12 +133,15 @@ impl Ledger {
         } in wanted
         {
             match held.get(&service).copied().or_else(|| free.next()) {
-                Some(port) => assignment.listeners.push(ServiceListener {
-                    service,
-                    port,
-                    service_port,
-                    routes,
-                }),
+                Some(port) => {
+                    assignment.ports.insert(service.clone(), port);
+                    assignment.listeners.push(ServiceListener {
+                        service,
+                        port,
+                        service_port,
+                        routes,
+                    });
+                }
                 None => assignment.unserved.push(service),
             }
         }

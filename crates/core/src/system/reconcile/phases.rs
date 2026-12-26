@@ -392,6 +392,11 @@ pub(super) struct ProxyBuildResult {
     pub dtls_ingresses: Option<Vec<(AppName, String)>>,
     /// Every HTTP service the proxy is given to serve.
     pub http_services: Vec<HttpServiceRef>,
+    /// The port each served HTTP service's traffic is to be sent to. A service
+    /// that has just moved off a port an ingress claims is served at both, and
+    /// this is the one the rules follow.
+    // spec: INFRA#service-translation
+    pub service_ports: HashMap<HttpServiceRef, u16>,
     /// The HTTP services there is no way to have the proxy serve. `None`
     /// unless `coverage` is complete.
     // spec: PRX#http-service-serving
@@ -565,7 +570,7 @@ pub(super) fn compute_proxy_config(
             cert_endpoint_url,
             renewal_ratios,
         );
-        let (http_services, _) = serve_http_services(&mut config, wanted_listeners, ledger);
+        let served = serve_http_services(&mut config, wanted_listeners, ledger);
         return ProxyBuildResult {
             config,
             coverage: Coverage::Partial,
@@ -574,7 +579,8 @@ pub(super) fn compute_proxy_config(
             conflicts: None,
             unresolved_site_attachments: None,
             dtls_ingresses: None,
-            http_services,
+            http_services: served.services,
+            service_ports: served.ports,
             unserved_services: None,
         };
     };
@@ -634,7 +640,7 @@ pub(super) fn compute_proxy_config(
         cert_endpoint_url,
         renewal_ratios,
     );
-    let (http_services, unserved) = serve_http_services(&mut config, wanted_listeners, ledger);
+    let http = serve_http_services(&mut config, wanted_listeners, ledger);
     ProxyBuildResult {
         config,
         coverage,
@@ -642,32 +648,71 @@ pub(super) fn compute_proxy_config(
         ready_observations,
         conflicts: decided.then_some(conflicts),
         unresolved_site_attachments: decided.then_some(surviving_site_data.unresolved),
-        dtls_ingresses: decided.then_some(served.dtls_owners),
-        http_services,
-        unserved_services: decided.then_some(unserved),
+        dtls_ingresses: decided.then_some(dtls_owners),
+        http_services: http.services,
+        service_ports: http.ports,
+        unserved_services: decided.then_some(http.unserved),
     }
 }
 
+/// What [`serve_http_services`] made of the HTTP services wanted.
+struct ServedHttpServices {
+    /// The services the configuration serves.
+    services: Vec<HttpServiceRef>,
+    /// Where each of them is to be sent traffic.
+    ports: HashMap<HttpServiceRef, u16>,
+    /// Those there is no way to have the proxy serve.
+    unserved: Vec<HttpServiceRef>,
+}
+
 /// Add a listener to `config` for each of `wanted`, clear of every port its
-/// ingresses are served at. Returns the services `config` serves and those it
-/// cannot.
+/// ingresses are served at, and keep those the rules in force still send
+/// traffic to.
+///
+/// An ingress claiming the port of a listener that has to be kept is left out
+/// of `config` for this tick, port and all: the server it would be served by
+/// would otherwise answer the traffic the rules still send to the listener,
+/// which for a forwarding ingress is another app's. The service is served at a
+/// new port as well, so this tick's rules move to it and the next tick has the
+/// port to give.
 // spec: PRX#http-service-serving
 fn serve_http_services(
     config: &mut crate::system::types::ProxyConfig,
     wanted: Vec<WantedListener>,
     ledger: &Ledger,
-) -> (Vec<HttpServiceRef>, Vec<HttpServiceRef>) {
+) -> ServedHttpServices {
     let claimed = config
         .listeners
         .iter()
         .map(|l| l.port)
         .chain(config.l4_routes.iter().map(|r| r.port))
+        .chain(config.dtls_routes.iter().map(|r| r.port))
         .collect();
     let mut services: Vec<HttpServiceRef> = wanted.iter().map(|w| w.service.clone()).collect();
     let assignment = ledger.assign(wanted, &claimed);
     services.retain(|service| !assignment.unserved.contains(service));
+    if !assignment.held_back.is_empty() {
+        let ports = &assignment.held_back;
+        tracing::warn!(
+            ?ports,
+            "the rules in force still send an HTTP service's traffic to a port an ingress              claims; leaving the ingress out of the proxy until they do not"
+        );
+        config.listeners.retain(|l| !ports.contains(&l.port));
+        config.virtual_hosts.retain(|v| !ports.contains(&v.port));
+        for vhost in &mut config.virtual_hosts {
+            // Its own port is served; the plaintext port its redirect answers
+            // on is not, and nothing listens there this tick.
+            vhost.redirect.take_if(|r| ports.contains(&r.from_port));
+        }
+        config.l4_routes.retain(|r| !ports.contains(&r.port));
+        config.dtls_routes.retain(|r| !ports.contains(&r.port));
+    }
     config.service_listeners = assignment.listeners;
-    (services, assignment.unserved)
+    ServedHttpServices {
+        services,
+        ports: assignment.ports.into_iter().collect(),
+        unserved: assignment.unserved,
+    }
 }
 
 /// The app ingresses the proxy serves, by what each is served as.
