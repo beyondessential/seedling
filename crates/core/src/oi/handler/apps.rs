@@ -486,6 +486,19 @@ pub(crate) fn list_apps(state: &OiState) -> HandlerResult {
 /// An app's Canopy applications as the listing and the description report
 /// them: the app's own first, then the rest in ascending order of type, each
 /// with its type and status. An app that does not rely on Canopy has none.
+fn canopy_applications_json(applications: Option<&app_status::ApplicationStatuses>) -> Vec<Value> {
+    applications
+        .map(|applications| {
+            applications
+                .each()
+                .map(|(canopy_type, _, status)| json!({ "type": canopy_type, "status": status.name() }))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The app backups a definition declares, each with what it covers, ordered by
+/// backup type.
 // spec: APPS#description
 fn backups_json(def: &crate::defs::app::AppDef) -> Vec<Value> {
     def.declared_backups()
@@ -498,17 +511,6 @@ fn backups_json(def: &crate::defs::app::AppDef) -> Vec<Value> {
             })
         })
         .collect()
-}
-
-fn canopy_applications_json(applications: Option<&app_status::ApplicationStatuses>) -> Vec<Value> {
-    applications
-        .map(|applications| {
-            applications
-                .each()
-                .map(|(canopy_type, _, status)| json!({ "type": canopy_type, "status": status.name() }))
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 // spec: APPS#description
