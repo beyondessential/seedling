@@ -251,7 +251,11 @@ mod tests {
             description: "login with Hoiho-Quarry-35 refused".into(),
             actor: None,
         };
-        let event = PublishedEvent { event_id: 1, event };
+        let event = PublishedEvent {
+            event_id: 1,
+            recorded: false,
+            event,
+        };
         let entry = oi.block_on(async { entries(&event) }).unwrap();
         assert_eq!(entry["description"], "login with <redacted> refused");
     }

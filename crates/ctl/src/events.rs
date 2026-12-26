@@ -10,7 +10,7 @@ use seedling_protocol::{
 };
 use serde_json::{Map, Value, json};
 
-use super::{logs::one_line, range, request};
+use super::{output::one_line, range, request};
 
 #[derive(Subcommand)]
 pub(super) enum EventsCommand {

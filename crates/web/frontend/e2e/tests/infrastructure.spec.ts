@@ -5,7 +5,7 @@ import { expect, test } from "../test-fixtures";
 
 test("infrastructure lists every component, and leads to its logs", async ({ page, stack }) => {
   await page.goto(`${stack.baseUrl}/infrastructure`);
-  for (const name of ["Proxy", "Resolver", "NAT64", "Daemon", "Web"]) {
+  for (const name of ["Proxy", "Resolver", "NAT64", "Daemon", "Web", "Mesh"]) {
     await expect(page.getByRole("cell", { name, exact: true })).toBeVisible();
   }
   for (const name of ["Daemon", "Web"]) {

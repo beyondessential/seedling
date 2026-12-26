@@ -220,7 +220,11 @@ impl ProcessManager for UnavailableProcessManager {
         &'a self,
         name: &'a str,
         content: &'a str,
-    ) -> BoxFuture<'a, Result<(), BoxError>> {
+    ) -> BoxFuture<'a, Result<bool, BoxError>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+
+    fn enable_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, BoxError>> {
         Box::pin(async { Err(unavailable()) })
     }
 
@@ -233,6 +237,10 @@ impl ProcessManager for UnavailableProcessManager {
     }
 
     fn start_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+
+    fn restart_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
         Box::pin(async { Err(unavailable()) })
     }
 }

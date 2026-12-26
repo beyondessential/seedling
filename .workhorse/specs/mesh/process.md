@@ -1,0 +1,118 @@
+---
+id: MPRC
+---
+
+# Mesh process control
+
+Applies to the [mesh process](overview.md#mesh-process) as a program on a [host](../overview.md#host): what it keeps on disk, how the [runtime](../overview.md#runtime) directs it, and how one is replaced by another version.
+
+## Terminology
+
+### Mesh directory
+
+The directory in which the mesh process keeps its keys and its state.
+
+### Mesh state
+
+Everything the mesh process has to remember between runs other than its [identity keys](identity.md#identity-keys): its [stealth secrets](connections.md#stealth-secrets), its [membership statements](trust.md#membership-statement), the [removals an operator has dismissed](trust.md#removing-a-host-node), the [remembered addresses](connections.md#finding-peers) and latest [announcement](wire.md#announcements) of each node it knows of, host nodes that were removed or have departed included, its [invites](joining.md#invites), its [counters](identity.md#counters), how long since it last heard from each node, whether each node's last connection was closed for being [out of use](connections.md#open-connections), the [secret endings](wire.md#secret-endings) and statements of [unknown kinds](wire.md#unknown-kinds) it keeps, the [reports](#reports) the runtime has not taken, and what the runtime last [told it](#direction).
+
+### State key
+
+The key under which the secret parts of the mesh state are encrypted.
+
+### Control interface
+
+The interface through which the runtime directs the mesh process.
+
+## Mesh directory contents
+
+The mesh directory MUST be the directory `mesh` in the [data directory](../runtime/actuation.md#data-directory), and MUST be closed to every user but the one the daemon runs as.
+
+| file | holds |
+| --- | --- |
+| `<node ID>.key.sealed` or `<node ID>.key` | the identity key with that [node ID](identity.md#node-id), sealed or unsealed |
+| `mesh.db` | the mesh state |
+| `mesh.db.key.sealed` or `mesh.db.key` | the state key, sealed or unsealed |
+| `mesh.sock` | the [control interface](#control-interface) |
+
+`<node ID>` is the node ID in its [text form](wire.md#keys-and-identifiers).
+
+The state key MUST be 32 bytes drawn from a cryptographically secure random number generator.
+The mesh process MUST keep the state key and each identity key under the rules for the runtime's [secret key](../runtime/secrets.md#secret-key), with the names above, and MUST [change their form](../runtime/secrets.md#changing-form) when the runtime tells it that the secret key's has changed.
+The mesh process MUST protect every stealth secret in the mesh state, every statement that holds one, and the token of every invite with authenticated encryption under the state key.
+
+> [!NOTE]
+> The identity key cannot protect the state itself, since it is [only ever used to sign](identity.md#identity-keys).
+
+The mesh process MUST have saved a change to the mesh state durably before it acts on the change or tells another node or the runtime of it.
+A change that cannot be saved MUST leave the mesh state as it was.
+
+### Unreadable state
+
+The runtime MUST record that the mesh process has begun a [mesh of one](joining.md#mesh-of-one), once it has.
+A mesh process MUST begin a mesh of one by itself only where it finds no identity key and no mesh state, and the runtime has [told it](#direction) that there is no such record.
+One that finds neither MUST wait to be told.
+
+A mesh process that cannot read its mesh state, its state key or an identity key, or that finds one missing where it is not to begin a mesh of one, MUST NOT listen on the [mesh port](connections.md#mesh-port), send a [beacon](connections.md#beacons) or connect to any peer.
+It MUST go on answering the runtime, and MUST tell it which file is missing or cannot be read.
+The runtime MUST then hold a [`mesh_identity_unreadable`](../runtime/faults.md#mesh-faults) fault with that file as its subject, a missing file counting as one that cannot be read, as [identity keys](identity.md#identity-keys) requires.
+The mesh process MUST begin a new mesh of one there, with a new identity key, only when an operator [asks for it](../interface/mesh.md#discarding-an-unreadable-node).
+
+## Direction
+
+The mesh process MUST offer the control interface as a local socket in the mesh directory, and MUST refuse a connection to it from a process of any user but its own.
+Each request and response on it MUST have the form of a [control request](../interface/wire.md#control-requests) and its response.
+Where an operator asked for what a request does, the request MUST carry that operator as its [actor](../interface/wire.md#actor-attribution).
+The mesh process MUST NOT act on the actor of a request, other than to give it back in the [reports](#reports) of what the request did.
+
+Each time the runtime connects to the mesh process, and whenever any of it changes, the runtime MUST tell the mesh process the whole of the following:
+
+- the host's [description](addresses.md#descriptions);
+- the [DNS names](connections.md#finding-peers) the host announces;
+- the further addresses an operator has given for each [peer](overview.md#peer);
+- whether keys are to be kept sealed;
+- whether it has a record of a mesh of one having been [begun](#unreadable-state);
+- which of the host's network interfaces are the runtime's own, made for containers.
+
+The mesh process MUST keep what it was last told, and MUST go on by it while the runtime is away.
+
+The mesh process MUST NOT send a beacon on an interface that is the runtime's own, answer one that arrives there, or [announce](wire.md#announcements) an address that is on one.
+
+> [!NOTE]
+> A beacon on a pod network would reach the host's own containers, and an address there means nothing to another host.
+
+### Reports
+
+The mesh process MUST report to the runtime each change that the runtime emits an [event](../interface/events.md#mesh-events) for, including those made while the runtime was away.
+It MUST save each report together with the change it is of, and MUST keep it in the mesh state until the runtime has taken it.
+The runtime MUST have recorded the event a report asks for before it takes the report.
+An event recorded from a report MUST carry the actor of the request that made the change, and none where no request did.
+
+The mesh process MUST tell the runtime which conditions it finds that the runtime holds a [fault](../runtime/faults.md#mesh-faults) for, as they stand each time the runtime connects to it and whenever they change.
+While the runtime cannot reach the mesh process, it MUST leave every mesh fault other than `mesh_unavailable` as it was.
+
+> [!NOTE]
+> Another host can redeem a ticket while the daemon is being upgraded, and the audit log is to show it all the same.
+> A mesh process that cannot be asked has not said that a fault is over.
+
+## Network changes
+
+When the host's addresses or network interfaces change, the mesh process MUST go on without restarting.
+It MUST keep each connection that still works, connect again to each peer whose connection does not, and [announce](connections.md#finding-peers) its new addresses.
+
+## Versions
+
+The mesh process MUST tell the runtime its own version, and the revision of the control interface it offers, before the runtime directs it.
+Whenever the runtime asks, the mesh process MUST also tell it which libraries it uses have been replaced on the host since it started.
+Where the mesh process cannot tell, it MUST say so rather than that there are none.
+
+Each release of Seedling MUST be able to direct the mesh process of the release before it.
+A mesh process MUST ignore a member of a request that it does not know, and the runtime MUST ignore a member of a response that it does not know.
+
+Where the running mesh process is of a revision that the runtime cannot direct, the runtime MUST replace it with the installed one, without an operator asking.
+Otherwise the runtime MUST replace a running mesh process of another version only when an operator [asks for it](../interface/mesh.md#replacing-the-mesh-process).
+A mesh process that stops and is started again MUST be started from the installed version.
+
+> [!NOTE]
+> A host that skips releases, or goes back to an earlier one, can be left with a mesh process its daemon cannot speak to.
+> Leaving it running would leave the operator with a mesh they can neither see nor change.

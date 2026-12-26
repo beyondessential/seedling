@@ -67,6 +67,11 @@ impl StealthSecret {
         self.derive(&[b"grove node", node.as_bytes(), random])
     }
 
+    // spec: MWIR#keys-derived-from-a-stealth-secret
+    pub(crate) fn beacon_key(&self) -> [u8; 32] {
+        self.derive(&[b"grove beacon"])
+    }
+
     fn derive<const N: usize>(&self, info: &[&[u8]]) -> [u8; N] {
         struct Length(usize);
         impl hkdf::KeyType for Length {

@@ -1,7 +1,10 @@
-use serde::Serialize;
+use std::fmt;
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 
 // spec: WIRE#error-codes
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     NotFound,
@@ -33,6 +36,12 @@ pub enum ErrorCode {
     CanopyRefused,
     // spec: WIRE#error-codes
     CanopyUnreachable,
+    // spec: WIRE#error-codes
+    MeshUnavailable,
+    // spec: WIRE#error-codes
+    MeshRefused,
+    // spec: WIRE#error-codes
+    MeshUnreachable,
 }
 
 impl ErrorCode {
@@ -63,11 +72,14 @@ impl ErrorCode {
             Self::NotEnrolled => "not_enrolled",
             Self::CanopyRefused => "canopy_refused",
             Self::CanopyUnreachable => "canopy_unreachable",
+            Self::MeshUnavailable => "mesh_unavailable",
+            Self::MeshRefused => "mesh_refused",
+            Self::MeshUnreachable => "mesh_unreachable",
         }
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OiError {
     pub code: ErrorCode,
     pub message: String,
@@ -85,6 +97,10 @@ impl OiError {
         Self::new(ErrorCode::NotFound, message)
     }
 
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::RequirementsInvalid, message)
+    }
+
     pub fn script_error(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::ScriptError, message)
     }
@@ -92,18 +108,60 @@ impl OiError {
     /// A failure inside the server, such as a failed database read: never
     /// an answer about what was asked for.
     // spec: WIRE#error-codes
-    pub fn internal(message: impl Into<String>) -> Self {
-        Self::new(ErrorCode::Internal, message)
+    pub fn internal(message: impl fmt::Display) -> Self {
+        Self::new(ErrorCode::Internal, message.to_string())
     }
 }
 
-pub type HandlerResult = Result<serde_json::Value, OiError>;
+pub type HandlerResult = Result<Value, OiError>;
+
+/// What a request is answered with, on the operator interface and between the
+/// daemon and its own processes.
+// spec: WIRE#control-requests
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Response {
+    Result(Value),
+    Error(OiError),
+}
+
+impl From<HandlerResult> for Response {
+    fn from(answered: HandlerResult) -> Self {
+        answered.map_or_else(Self::Error, Self::Result)
+    }
+}
+
+/// Read the params of a request to a method that defines some.
+// spec: WIRE#control-requests
+pub fn read_params<T: DeserializeOwned>(params: Value) -> Result<T, OiError> {
+    serde_json::from_value(params).map_err(|error| OiError::invalid(error.to_string()))
+}
+
+/// Write what a method answers.
+pub fn to_answer(result: impl Serialize) -> HandlerResult {
+    serde_json::to_value(result).map_err(OiError::internal)
+}
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
+
+    // spec: WIRE#control-requests
+    #[test]
+    fn a_response_holds_a_result_or_an_error() {
+        for (answered, expected) in [
+            (Ok(json!({"n": 1})), r#"{"result":{"n":1}}"#),
+            (
+                Err(OiError::not_found("no")),
+                r#"{"error":{"code":"not_found","message":"no"}}"#,
+            ),
+        ] {
+            let written = serde_json::to_string(&Response::from(answered)).unwrap();
+            assert_eq!(written, expected);
+        }
+    }
 
     // spec: WIRE#error-codes
     #[test]
@@ -128,10 +186,15 @@ mod tests {
             (ErrorCode::NotEnrolled, "not_enrolled"),
             (ErrorCode::CanopyRefused, "canopy_refused"),
             (ErrorCode::CanopyUnreachable, "canopy_unreachable"),
+            (ErrorCode::MeshUnavailable, "mesh_unavailable"),
+            (ErrorCode::MeshRefused, "mesh_refused"),
+            (ErrorCode::MeshUnreachable, "mesh_unreachable"),
         ];
         for (code, expected) in cases {
             assert_eq!(serde_json::to_value(code).unwrap(), json!(expected));
             assert_eq!(code.wire_name(), expected);
+            let read: ErrorCode = serde_json::from_value(json!(expected)).unwrap();
+            assert_eq!(read, code);
         }
     }
 }

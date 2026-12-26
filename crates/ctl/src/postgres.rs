@@ -10,7 +10,7 @@ use seedling_protocol::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::print_result;
+use super::{needs_yes, print_result};
 
 #[derive(Subcommand)]
 pub(super) enum PostgresCommand {
@@ -296,11 +296,6 @@ fn delete_params(name: &PostgresClusterName, unmap: bool) -> Value {
     params
 }
 
-fn refuse(notice: &str, doing: &str) -> ! {
-    eprintln!("{notice} Run again with --yes to {doing}.");
-    std::process::exit(1);
-}
-
 /// Set `params[key]` to `value`, leaving it absent where `value` is `None`.
 fn set(params: &mut Value, key: &str, value: Option<impl Serialize>) {
     if let Some(value) = value {
@@ -355,16 +350,12 @@ async fn databases(client: &OiClient, command: DatabasesCommand) {
             cluster,
             yes,
         } => {
-            if !yes {
-                refuse(REMAP_NOTICE, "remap the database");
-            }
+            needs_yes(yes, REMAP_NOTICE, "remap the database");
             let params = json!({ "app": app, "database": database, "cluster": cluster });
             print_result(client.request("/postgres/databases/remap", params).await);
         }
         DatabasesCommand::Unmap { app, database, yes } => {
-            if !yes {
-                refuse(UNMAP_NOTICE, "unmap the database");
-            }
+            needs_yes(yes, UNMAP_NOTICE, "unmap the database");
             let params = json!({ "app": app, "database": database });
             print_result(client.request("/postgres/databases/unmap", params).await);
         }
@@ -374,7 +365,7 @@ async fn databases(client: &OiClient, command: DatabasesCommand) {
 async fn held(client: &OiClient, command: HeldCommand) {
     match held_request(&command) {
         Some((method, params)) => print_result(client.request(method, params).await),
-        None => refuse(DROP_NOTICE, "drop the held database"),
+        None => needs_yes(false, DROP_NOTICE, "drop the held database"),
     }
 }
 
@@ -477,9 +468,7 @@ async fn clusters(client: &OiClient, command: ClustersCommand) {
             print_result(client.request("/postgres/clusters/settings", params).await);
         }
         ClustersCommand::Restart { name, yes } => {
-            if !yes {
-                refuse(RESTART_NOTICE, "restart the cluster");
-            }
+            needs_yes(yes, RESTART_NOTICE, "restart the cluster");
             print_result(
                 client
                     .request("/postgres/clusters/restart", json!({ "name": name }))
@@ -506,10 +495,8 @@ async fn clusters(client: &OiClient, command: ClustersCommand) {
                     .request("/postgres/clusters/list", json!({}))
                     .await
                     .ok();
-                refuse(
-                    &delete_notice(&name, unmap, clusters.as_ref()),
-                    "delete the cluster",
-                );
+                let notice = delete_notice(&name, unmap, clusters.as_ref());
+                needs_yes(false, &notice, "delete the cluster");
             }
             print_result(
                 client

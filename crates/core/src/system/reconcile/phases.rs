@@ -476,6 +476,9 @@ pub(super) fn compute_proxy_config(
         }
     }
 
+    // spec: MCON#port-reservation
+    let (all_ingresses, apps_on_mesh_port) = site_proxy::keep_mesh_port_from_apps(all_ingresses);
+
     // spec: ING#claims-across-apps
     let install_seqs: HashMap<&AppName, Option<i64>> =
         apps.iter().map(|a| (&a.name, a.install_seq)).collect();
@@ -516,6 +519,9 @@ pub(super) fn compute_proxy_config(
         registry,
     );
 
+    // spec: MCON#port-reservation
+    let (site_data, sites_on_mesh_port) = site_proxy::keep_mesh_port_from_sites(site_data);
+
     // spec: SITE#ingress-conflicts
     let (site_data, lost_site_claims) = site_proxy::resolve_site_claims(site_data);
 
@@ -523,6 +529,8 @@ pub(super) fn compute_proxy_config(
     let mut conflicts = site_proxy::detect_conflicts(&all_ingresses, &site_data);
     conflicts.app_claims = lost_app_claims;
     conflicts.site_claims = lost_site_claims;
+    conflicts.apps_on_mesh_port = apps_on_mesh_port;
+    conflicts.sites_on_mesh_port = sites_on_mesh_port;
     let (surviving_app, surviving_site_data) =
         site_proxy::drop_conflicting(all_ingresses, site_data, &conflicts);
 

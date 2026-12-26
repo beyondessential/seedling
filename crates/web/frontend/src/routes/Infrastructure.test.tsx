@@ -13,6 +13,7 @@ const instance = (members: Partial<InfraInstance> = {}): InfraInstance => ({
   version: "0.26.1",
   image: null,
   started_at: hoursAgo(3),
+  replaced_libraries: null,
   ...members,
 });
 const seedling: InfraComponent = {
@@ -47,7 +48,9 @@ const status: InfraStatus = {
   },
   daemon: seedling,
   web: seedling,
+  mesh: { ...seedling, instances: [instance({ replaced_libraries: [] })] },
 };
+const outdatedMesh = { ...seedling, instances: [instance({ version: "0.25.0" })] };
 
 function renderStatus(overrides: Partial<InfraStatus> = {}) {
   return renderWithSession(<Infrastructure />, {
@@ -177,5 +180,48 @@ describe("Infrastructure", () => {
     });
     expect(screen.getByText("Proxy", { selector: "p" })).toBeTruthy();
     expect(screen.getByText("Resolver", { selector: "p" })).toBeTruthy();
+  });
+
+  it("offers to replace a mesh process of another version than the one installed", async () => {
+    const { request } = renderWithSession(<Infrastructure />, {
+      safetyMode: "dangerous",
+      fixtures: {
+        "/infra/status": { ...status, mesh: outdatedMesh },
+        "/mesh/process/replace": { version: "0.26.1", previous_version: "0.25.0" },
+      },
+    });
+    expect((await rowOf("Mesh")).textContent).toContain("Seedling 0.25.00.26.1 installed");
+    fireEvent.click(screen.getByRole("button", { name: "Replace the mesh process" }));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("Connections over the mesh can drop.");
+    expect(request).not.toHaveBeenCalledWith("/mesh/process/replace", expect.anything());
+    fireEvent.click(within(dialog).getByRole("button", { name: "Replace" }));
+    await waitFor(() => expect(request).toHaveBeenCalledWith("/mesh/process/replace", {}));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("offers to replace a mesh process whose libraries were updated", async () => {
+    const mesh = { ...seedling, instances: [instance({ replaced_libraries: ["libc.so.6"] })] };
+    renderWithSession(<Infrastructure />, {
+      safetyMode: "dangerous",
+      fixtures: { "/infra/status": { ...status, mesh } },
+    });
+    expect((await rowOf("Mesh")).textContent).toContain("libc.so.6 has been updated since it started");
+    fireEvent.click(screen.getByRole("button", { name: "Replace the mesh process" }));
+    expect(screen.getByRole("dialog").textContent).toContain("uses the updated libc.so.6");
+  });
+
+  it("offers no replacement where the mesh process is current or unknown", async () => {
+    const { unmount } = renderStatus();
+    expect((await rowOf("Mesh")).textContent).not.toContain("updates");
+    expect(screen.queryByRole("button", { name: "Replace the mesh process" })).toBeNull();
+    unmount();
+    const unsure = renderStatus({ mesh: seedling });
+    expect((await rowOf("Mesh")).textContent).toContain("library updates unknown");
+    expect(screen.queryByRole("button", { name: "Replace the mesh process" })).toBeNull();
+    unsure.unmount();
+    renderStatus({ mesh: { ...seedling, instances: null } });
+    await rowOf("Mesh");
+    expect(screen.queryByRole("button", { name: "Replace the mesh process" })).toBeNull();
   });
 });

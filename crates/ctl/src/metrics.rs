@@ -14,7 +14,7 @@ use seedling_protocol::{
 };
 use serde_json::json;
 
-use super::{range, request};
+use super::{output::time, range, request};
 
 #[derive(Subcommand)]
 pub(super) enum MetricsCommand {
@@ -156,7 +156,7 @@ fn render(result: &MetricsResult, out: &mut impl Write) -> io::Result<()> {
             writeln!(
                 out,
                 "  {:20}  {:>14}  {:>14}  {:>14}",
-                point.at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                time(point.at),
                 number(point.min),
                 number(point.max),
                 number(point.avg)
@@ -171,6 +171,7 @@ mod tests {
     use seedling_protocol::metrics::{MetricInfo, MetricPoint, MetricSeries};
 
     use super::*;
+    use crate::output::written;
 
     fn args() -> QueryArgs {
         QueryArgs {
@@ -317,9 +318,7 @@ mod tests {
                 },
             ],
         };
-        let mut out = Vec::new();
-        render(&result, &mut out).unwrap();
-        let text = String::from_utf8(out).unwrap();
+        let text = written(|out| render(&result, out));
         assert!(text.contains("period=\"1m\""), "{text}");
         assert!(text.contains("period=\"5m\""), "{text}");
         assert!(text.contains("2026-12-03T12:00:00Z"), "{text}");
@@ -338,9 +337,7 @@ mod tests {
                 labels: vec!["period".to_owned()],
             }],
         };
-        let mut out = Vec::new();
-        render_list(&list, &mut out).unwrap();
-        let text = String::from_utf8(out).unwrap();
+        let text = written(|out| render_list(&list, out));
         assert!(text.contains("host_load") && text.contains("gauge") && text.contains("[period]"));
     }
 }

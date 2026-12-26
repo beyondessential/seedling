@@ -10,7 +10,9 @@ exclude = ["models"]
 
 [dependencies]
 aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+base64 = "0.23.1"
 bytes = "1.12.2"
+futures-util.workspace = true
 minicbor = { version = "2.3.1", features = ["std"] }
 noq-proto = { version = "1.7.0", default-features = false, features = ["aws-lc-rs", "rustls"] }
 rand.workspace = true
@@ -18,7 +20,7 @@ rcgen.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
 snafu.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tracing.workspace = true
 winnow = "1.0.5"
 x509-parser = "0.18.1"

@@ -332,6 +332,7 @@ While `AVAILABLE_MEMORY` is undetermined, the evaluation MUST fail where the scr
 ## Infrastructure status
 
 `infra status` MUST show each component of the [infrastructure status](status.md#infrastructure-status) with its state, software, version and image, and each of its instances with its name, version, image, when it started and whether it is serving.
+For the mesh process, it MUST name the [libraries replaced since it started](status.md#infrastructure-status).
 It MUST show what the server could not determine as undetermined.
 
 ## Reported checks
@@ -389,6 +390,50 @@ After setting them, it MUST show the DNS addresses as set.
 `canopy dns enable` MUST turn [DNS publishing](canopy.md#changing-dns-settings) on.
 `canopy dns disable` MUST turn DNS publishing off only when given `--yes`.
 Without it, the CLI MUST send no request that changes anything, and MUST report that the host's [accepted names](../runtime/canopy-dns.md#accepted-name) will be withdrawn from Canopy and will no longer resolve in public DNS unless something other than Canopy publishes them, naming each of them.
+
+## Mesh
+
+`mesh status` MUST show the [mesh status](mesh.md#status), and `mesh nodes` MUST [list the nodes](mesh.md#listing-nodes) of the mesh, each with its description, mesh name, node type, route and the node that admitted it, showing an `idle` node with when it was last connected and not as out of reach, marking those admitted by a revoked signer and those that are [dormant](../mesh/trust.md#dormant-node), with when each was last heard from.
+`mesh removals` MUST [list the removals](mesh.md#listing-removals) the host holds, each with its state and signers, and for one awaiting an operator the options that would start from its signer's choices.
+
+`mesh join [<ticket>]` MUST [redeem](mesh.md#joining) the ticket given, or the ticket read from standard input when none is.
+`mesh invite` MUST [issue a ticket](mesh.md#issuing-an-invite), writing the ticket alone to standard output, with `--days` choosing how long it lasts, and when it expires to standard error.
+
+| command | calls |
+| --- | --- |
+| `mesh status` | `/mesh/status` |
+| `mesh nodes` | `/mesh/nodes/list` |
+| `mesh describe <description>`, `mesh describe --clear` | `/mesh/describe` |
+| `mesh addresses <node> [<address>...]` | `/mesh/nodes/addresses` |
+| `mesh names [<name>...]` | `/mesh/names` |
+| `mesh invite [--member] [--address <address>]... [--days <days>]` | `/mesh/invites/issue` |
+| `mesh invites list` | `/mesh/invites/list` |
+| `mesh invites cancel <id>` | `/mesh/invites/cancel` |
+| `mesh join [<ticket>] [--confirm <node>]...` | `/mesh/join` |
+| `mesh remove <node> [--retired] [--revoked] [--keep <node>]... [--keep-all] [--undo <node>]... [--undo-all]` | `/mesh/removals/review`, `/mesh/removals/add` |
+| `mesh removals` | `/mesh/removals/list` |
+| `mesh removals dismiss <node>` | `/mesh/removals/dismiss` |
+| `mesh leave` | `/mesh/leave` |
+| `mesh rotate-secret` | `/mesh/secret/rotate` |
+| `mesh end-former-secrets` | `/mesh/status`, `/mesh/secret/end-former` |
+| `mesh identities add [<ticket>]` | `/mesh/identities/add` |
+| `mesh identities make-primary <node>` | `/mesh/identities/make-primary` |
+| `mesh identities give-up <node>` | `/mesh/identities/give-up` |
+| `mesh discard` | `/mesh/discard` |
+| `mesh replace-process` | `/mesh/process/replace` |
+
+These commands MUST send the request that makes the change only when given `--yes`: `mesh invites cancel`, `mesh remove`, `mesh removals dismiss`, `mesh leave`, `mesh identities give-up`, `mesh discard`, `mesh replace-process` and `mesh end-former-secrets`.
+Without it, the CLI MUST send no request that changes anything, and MUST report the consequence.
+For `mesh remove`, the CLI MUST ask for the [review](mesh.md#reviewing-a-removal) with the choices given, and MUST report, with or without `--yes`, everything it shows.
+Given `--yes`, it MUST also be given `--review <review>`, the `review` value that the report without `--yes` showed, and MUST pass that value on.
+
+`mesh leave` and `mesh identities give-up` MUST show the peers [told of the departure](mesh.md#leaving), or that none was.
+`mesh end-former-secrets` MUST report, with or without `--yes`, every node not known to hold the current secret and what [ending them](mesh.md#rotating-the-stealth-secret) means for it.
+`--keep-all` MUST keep every node that the review lists as admitted, and `--undo-all` MUST undo every removal it lists.
+Where the other host has hosts that have not been confirmed, `mesh join` MUST list them with how many devices there are, MUST say that nothing has changed, and MUST exit with a failure and the command that would confirm them.
+
+> [!NOTE]
+> Passing the value along ties the change to what the operator read, and not to whatever has arrived since.
 
 ## Postgres
 

@@ -1,4 +1,5 @@
 import ArticleIcon from "@mui/icons-material/Article";
+import PublishIcon from "@mui/icons-material/Publish";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import {
   Box,
@@ -16,9 +17,11 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { IconActionButton } from "../components/ActionButton";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { MetricGraph } from "../components/MetricGraph";
 import { MetricGroup, MetricsSection } from "../components/MetricsSection";
 import { OiErrorAlert } from "../components/OiErrorAlert";
+import { useDialogAction } from "../hooks/useDialogAction";
 import { useOiQuery } from "../hooks/useOi";
 import { PROXY_GRAPHS, RESOLVER_GRAPHS } from "../lib/metricGraphs";
 import { formatRelative } from "../lib/relative";
@@ -32,6 +35,7 @@ const COMPONENTS: [InfraComponentKey, string][] = [
   ["nat64", "NAT64"],
   ["daemon", "Daemon"],
   ["web", "Web"],
+  ["mesh", "Mesh"],
 ];
 
 const STATE_COLORS: Record<
@@ -100,7 +104,20 @@ function Started({ instance }: { instance: InfraInstance }) {
 }
 
 // spec: UI#infrastructure
-function ComponentRows({ id, label, component }: { id: InfraComponentKey; label: string; component: InfraComponent }) {
+function ComponentRows({
+  id,
+  label,
+  component,
+  note,
+  onReplace,
+}: {
+  id: InfraComponentKey;
+  label: string;
+  component: InfraComponent;
+  note?: string;
+  /** Given where the component is behind what the host has installed. */
+  onReplace?: () => void;
+}) {
   const navigate = useNavigate();
   const { instances } = component;
   const several = instances !== null && instances.length > 1;
@@ -119,15 +136,29 @@ function ComponentRows({ id, label, component }: { id: InfraComponentKey; label:
           {several ? (
             <>
               {component.software} {from && `${from} → `}
-              {component.version}
+              {component.version ?? "of an unknown version"}
             </>
           ) : (
             <InstanceSoftware component={component} instance={only} />
           )}
+          {note && (
+            <Typography variant="caption" sx={{ ...secondary, display: "block" }}>
+              {note}
+            </Typography>
+          )}
         </TableCell>
         <TableCell sx={only?.name ? mono : secondary}>{only ? (only.name ?? "—") : absent}</TableCell>
         <TableCell sx={startedCell}>{only ? <Started instance={only} /> : absent}</TableCell>
-        <TableCell align="right">
+        <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
+          {onReplace && (
+            <IconActionButton
+              safety="dangerous"
+              tooltip="Replace the mesh process"
+              onClick={onReplace}
+            >
+              <PublishIcon fontSize="small" />
+            </IconActionButton>
+          )}
           <IconActionButton
             safety="read"
             tooltip={`View ${label} logs`}
@@ -158,10 +189,35 @@ function ComponentRows({ id, label, component }: { id: InfraComponentKey; label:
   );
 }
 
+/** How the running mesh process is behind what the host has installed, or that
+ *  it can't be told, and what replacing it would do where it is behind. */
+// spec: UI#infrastructure
+function meshNote(status: InfraStatus | null): { shown: string; replacing?: string } | null {
+  const running = status?.mesh.instances?.[0];
+  const installed = status?.mesh.version;
+  if (running?.version && installed && running.version !== installed) {
+    return {
+      shown: `${installed} installed`,
+      replacing: `Version ${installed} takes over from ${running.version}.`,
+    };
+  }
+  const libraries = running?.replaced_libraries;
+  if (libraries?.length) {
+    const have = libraries.length === 1 ? "has" : "have";
+    return {
+      shown: `${libraries.join(", ")} ${have} been updated since it started`,
+      replacing: `The new process uses the updated ${libraries.join(", ")}.`,
+    };
+  }
+  return libraries === null ? { shown: "library updates unknown" } : null;
+}
+
 // spec: UI#infrastructure
 export default function Infrastructure() {
   const { data, loading, error, refetch } = useOiQuery<InfraStatus>("/infra/status", {});
   const [metricsRefresh, setMetricsRefresh] = useState(0);
+  const replace = useDialogAction<true>(refetch);
+  const mesh = meshNote(data);
 
   const refresh = useCallback(() => {
     refetch();
@@ -204,11 +260,32 @@ export default function Infrastructure() {
             </TableHead>
             <TableBody>
               {COMPONENTS.map(([id, label]) => (
-                <ComponentRows key={id} id={id} label={label} component={data[id]} />
+                <ComponentRows
+                  key={id}
+                  id={id}
+                  label={label}
+                  component={data[id]}
+                  {...(id === "mesh" && {
+                    note: mesh?.shown,
+                    onReplace: mesh?.replacing ? () => replace.open(true) : undefined,
+                  })}
+                />
               ))}
             </TableBody>
           </Table>
         </TableContainer>
+      )}
+      {replace.on && data && (
+        <ConfirmDialog
+          title="Replace the mesh process?"
+          consequence={
+            `${mesh?.replacing ?? "The installed version is running already."} Connections over the mesh can drop.`
+          }
+          confirmLabel="Replace"
+          safety="dangerous"
+          onConfirm={() => void replace.run("/mesh/process/replace", {})}
+          {...replace.dialog}
+        />
       )}
       <MetricsSection refreshKey={metricsRefresh} variant="subtitle1" sx={{ mt: 4 }}>
         <MetricGroup heading="Proxy">

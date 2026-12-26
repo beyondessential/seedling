@@ -205,15 +205,14 @@ mod tests {
     use serde_json::{Map, Value};
 
     use super::*;
+    use crate::output::written;
 
     fn detail(members: Value) -> Map<String, Value> {
         members.as_object().unwrap().clone()
     }
 
     fn rendered(host: &HostResult) -> String {
-        let mut out = Vec::new();
-        render(host, &mut out).unwrap();
-        String::from_utf8(out).unwrap()
+        written(|out| render(host, out))
     }
 
     fn line_of<'a>(text: &'a str, start: &str) -> &'a str {

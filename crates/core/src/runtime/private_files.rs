@@ -14,21 +14,21 @@ use std::{
 /// private file must not give them; `None` when it is private.
 // spec: INFRA#file-permissions
 #[cfg(unix)]
-pub(crate) fn exposed_mode(path: &Path) -> io::Result<Option<u32>> {
+pub fn exposed_mode(path: &Path) -> io::Result<Option<u32>> {
     use std::os::unix::fs::PermissionsExt;
     let mode = path.metadata()?.permissions().mode() & 0o777;
     Ok((mode & 0o077 != 0).then_some(mode))
 }
 
 #[cfg(not(unix))]
-pub(crate) fn exposed_mode(_path: &Path) -> io::Result<Option<u32>> {
+pub fn exposed_mode(_path: &Path) -> io::Result<Option<u32>> {
     todo!("private file modes on a platform without Unix permissions")
 }
 
 /// Ready the database file at `path` for opening: create it empty and private
 /// when it does not exist, and refuse it when it does and is exposed.
 // spec: INFRA#file-permissions
-pub(crate) fn prepare_private_database(path: &Path) -> io::Result<()> {
+pub fn prepare_private_database(path: &Path) -> io::Result<()> {
     if !path.try_exists()? {
         // SQLite creates the journal, WAL and shared-memory files with the
         // database file's own mode, so creating it owner-only here makes them
@@ -79,7 +79,7 @@ pub(crate) fn open_private_append(_path: &Path) -> io::Result<File> {
 /// Create the directory at `path`, and any above it that is missing, readable
 /// and writable by its owner alone.
 #[cfg(unix)]
-pub(crate) fn create_private_dir_all(path: &Path) -> io::Result<()> {
+pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new()
         .recursive(true)
@@ -88,7 +88,7 @@ pub(crate) fn create_private_dir_all(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(unix))]
-pub(crate) fn create_private_dir_all(_path: &Path) -> io::Result<()> {
+pub fn create_private_dir_all(_path: &Path) -> io::Result<()> {
     todo!("private directory modes on a platform without Unix permissions")
 }
 
@@ -121,6 +121,16 @@ pub(crate) fn file_identity(meta: &Metadata) -> u64 {
 #[cfg(not(unix))]
 pub(crate) fn file_identity(_meta: &Metadata) -> u64 {
     todo!("file identity on a platform without inodes")
+}
+
+/// Whether anything is at `path`, a link included, so that a link planted where
+/// a private file belongs is never written through.
+pub fn exists(path: &Path) -> io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Write `contents` to `path` readable and writable by its owner alone, such
@@ -166,7 +176,8 @@ pub(crate) fn temporary_path(path: &Path) -> std::path::PathBuf {
     name.into()
 }
 
-fn remove_if_present(path: &Path) -> io::Result<()> {
+/// Remove `path`, if anything is there.
+pub fn remove_if_present(path: &Path) -> io::Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         other => other,

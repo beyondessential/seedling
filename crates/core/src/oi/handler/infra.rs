@@ -84,6 +84,7 @@ impl Software {
                         version: self.version_of(c.version, c.image.as_deref()),
                         image: c.image,
                         started_at: c.started_at.and_then(|t| Timestamp::try_from(t).ok()),
+                        replaced_libraries: None,
                     });
                 }
                 Ok(_) => {}
@@ -100,7 +101,7 @@ impl Software {
         Component {
             state,
             software: self.name.to_owned(),
-            version: self.version().to_owned(),
+            version: Some(self.version().to_owned()),
             image: Some(self.image.to_owned()),
             instances: found.whole.then_some(found.running),
         }
@@ -193,7 +194,7 @@ fn seedling(state: ComponentState, instances: Vec<Instance>) -> Component {
     Component {
         state: Some(state),
         software: "Seedling".to_owned(),
-        version: SEEDLING_VERSION.to_owned(),
+        version: Some(SEEDLING_VERSION.to_owned()),
         image: None,
         instances: Some(instances),
     }
@@ -201,11 +202,10 @@ fn seedling(state: ComponentState, instances: Vec<Instance>) -> Component {
 
 fn seedling_instance(version: String, started_at: Timestamp) -> Instance {
     Instance {
-        name: None,
         serving: Some(true),
         version: Some(version),
-        image: None,
         started_at: Some(started_at),
+        ..Instance::default()
     }
 }
 
@@ -225,9 +225,48 @@ fn web(state: &OiState) -> Component {
     seedling(component_state, instances)
 }
 
+/// The mesh process, which outlives the daemon's upgrades and so may be of
+/// another version than the one installed.
+// spec: STS#infrastructure-status
+// spec: MPRC#versions
+async fn mesh(state: &OiState) -> Component {
+    let (installed, runs) = tokio::join!(state.mesh.installed(), state.mesh.runs());
+    let installed = installed
+        .inspect_err(|error| tracing::warn!("cannot tell which mesh process is installed: {error}"))
+        .ok();
+    let runs = runs
+        .inspect_err(|error| tracing::warn!("cannot tell whether the mesh process runs: {error}"))
+        .ok();
+    let instances = match (state.mesh.running(), runs) {
+        (Ok(running), _) => Some(vec![Instance {
+            // spec: MESH#mesh-process-lifetime
+            replaced_libraries: state.mesh.replaced_libraries().await,
+            ..seedling_instance(running.version, running.started_at)
+        }]),
+        (Err(_), Some(true)) => Some(vec![Instance::default()]),
+        (Err(_), Some(false)) => Some(Vec::new()),
+        (Err(_), None) => None,
+    };
+    let component_state = instances.as_ref().map(|running| match running[..] {
+        [] => ComponentState::Stopped,
+        _ => ComponentState::Running,
+    });
+    Component {
+        state: component_state,
+        version: installed,
+        instances,
+        ..seedling(ComponentState::Running, Vec::new())
+    }
+}
+
 // spec: STS#infrastructure-status
 pub(crate) async fn status(state: &Arc<OiState>) -> HandlerResult {
-    let (proxy, resolver, nat64) = tokio::join!(proxy(state), resolver(state), translator(state));
+    let (proxy, resolver, nat64, mesh) = tokio::join!(
+        proxy(state),
+        resolver(state),
+        translator(state),
+        mesh(state)
+    );
     serde_json::to_value(InfraStatus {
         proxy,
         resolver,
@@ -240,6 +279,7 @@ pub(crate) async fn status(state: &Arc<OiState>) -> HandlerResult {
             )],
         ),
         web: web(state),
+        mesh,
     })
     .map_err(|e| OiError::internal(format!("cannot encode the infrastructure status: {e}")))
 }

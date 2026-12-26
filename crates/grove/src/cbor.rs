@@ -129,6 +129,14 @@ pub(crate) fn is_deterministic(bytes: &[u8]) -> bool {
     checked_item(MAX_DEPTH).parse(bytes).is_ok()
 }
 
+/// Begin to read an array that is all of `encoded`, and say how many items it
+/// has. Nothing where that isn't one in deterministic encoding.
+pub(crate) fn array(encoded: &[u8]) -> Option<(Decoder<'_>, u64)> {
+    let mut decoder = Decoder::new(encoded);
+    let len = decoder.array().ok()??;
+    is_deterministic(encoded).then_some((decoder, len))
+}
+
 /// The bytes of the item that `decoder` is at.
 pub(crate) fn raw<'a>(decoder: &mut Decoder<'a>) -> Option<&'a [u8]> {
     let start = decoder.position();
@@ -136,11 +144,10 @@ pub(crate) fn raw<'a>(decoder: &mut Decoder<'a>) -> Option<&'a [u8]> {
     decoder.input().get(start..decoder.position())
 }
 
-pub(crate) fn encode(
-    write: impl FnOnce(
-        &mut Encoder<&mut Vec<u8>>,
-    ) -> Result<(), minicbor::encode::Error<std::convert::Infallible>>,
-) -> Vec<u8> {
+pub(crate) type Writer<'a> = Encoder<&'a mut Vec<u8>>;
+pub(crate) type Encoding = Result<(), minicbor::encode::Error<std::convert::Infallible>>;
+
+pub(crate) fn encode(write: impl FnOnce(&mut Writer<'_>) -> Encoding) -> Vec<u8> {
     let mut bytes = Vec::new();
     write(&mut Encoder::new(&mut bytes)).expect("writing to memory cannot fail");
     bytes

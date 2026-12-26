@@ -59,6 +59,8 @@ Each member in the table below has the same type and meaning in every event type
 | `external_name` | string | the name of an app's external volume or external service slot |
 | `deployment` | string | a deployment's name |
 | `description` | string | text for an operator to read |
+| `node_id` | string | the [node ID](../mesh/identity.md#node-id) of a [mesh node](../overview.md#mesh-node) |
+| `invite_id` | string | an [invite](mesh.md#listing-invites)'s identifier |
 
 A volume target is a [volume reference](volumes.md#volume-reference) with `kind` `"site"` or `"app"`.
 A service target is the object that [service targets](services.md#service-targets) defines.
@@ -194,6 +196,32 @@ In `PostgresBudgetUpdated`, `changes` holds each member the [set](postgres.md#se
 In `PostgresClusterRestarted`, `cause` is `operator` for a restart an operator asked for, or `base_image` for one a change of base image made.
 In `PostgresCatalogChanged`, `name` is present for an extension image, and `image` is present where an entry was added, and absent where one was removed; `library_dirs` and `env` are present where an extension image's entry was added, holding the entry's.
 In `PostgresDatabaseMapped`, `restored` is present where the mapping restored a held database, giving that held database's identifier.
+
+### Mesh events
+
+| `type` | members | emitted |
+| --- | --- | --- |
+| `MeshInviteIssued` | `invite_id`, `node_type` (string), `expires_at` (string) | when an operator [issues an invite](mesh.md#issuing-an-invite) |
+| `MeshInviteCancelled` | `invite_id` | when an invite is [cancelled](mesh.md#cancelling-an-invite), by an operator or because the host [left its mesh](mesh.md#leaving) or [changed its primary identity](mesh.md#identities) |
+| `MeshNodeAdmitted` | `node_id`, `node_type` (string), `invite_id` (optional) | when the host [admits](../mesh/joining.md#admission) a node, or an operator adds an [identity](mesh.md#identities) |
+| `MeshJoined` | `node_id`, `node_type` (string) | when the host [joins another](../mesh/joining.md#joining-two-hosts) by redeeming a ticket |
+| `MeshLeft` | `node_id`, `previous_node_id` (string, optional) | when the host [leaves its mesh](mesh.md#leaving), or [discards](mesh.md#discarding-an-unreadable-node) a node it cannot read |
+| `MeshNodeRemoved` | `node_id`, `signer` (string), `reason` (string or null) | when the host starts to go by a [removal](../mesh/trust.md#removal), of a node that it trusted or by its own node |
+| `MeshRemovalUndone` | `node_id`, `signer` (string) | when the host trusts a device node again because it has [revoked](../mesh/trust.md#revoking-a-signer) the signer that removed it |
+| `MeshRemovalPending` | `node_id`, `signer` (string), `reason` (string or null) | when a removal of a host node comes to [await an operator](../mesh/trust.md#removing-a-host-node) of the host |
+| `MeshRemovalDismissed` | `node_id` | when an operator [dismisses](mesh.md#dismissing-a-removal) one |
+| `MeshDescriptionChanged` | `text` (string or null) | when an operator changes the host's [description](mesh.md#setting-the-description) |
+| `MeshNamesChanged` | `names` (array of string) | when an operator changes the [DNS names](mesh.md#setting-the-names-the-host-announces) the host announces |
+| `MeshPeerAddressesChanged` | `node_id`, `addresses` (array of string) | when an operator changes a [peer's further addresses](mesh.md#setting-a-peers-addresses) |
+| `MeshSecretRotated` | none | when an operator [rotates](mesh.md#rotating-the-stealth-secret) the stealth secret on this host |
+| `MeshFormerSecretsEnded` | `count` (integer) | when an operator [ends the former stealth secrets](mesh.md#rotating-the-stealth-secret) |
+| `MeshPrimaryIdentityChanged` | `node_id` | when an operator [makes an identity primary](mesh.md#identities) |
+| `MeshIdentityGivenUp` | `node_id` | when an operator [gives an identity up](mesh.md#identities) |
+| `MeshProcessReplaced` | `version` (string), `previous_version` (string or null) | when the mesh process is [replaced](../mesh/process.md#versions) by another version |
+
+`node_id` in `MeshJoined` is the host whose ticket was redeemed, and `node_type` is the type it admitted this host with.
+`node_id` in `MeshLeft` is the host's new node ID, and `previous_node_id` the one it had, absent for a host that could not read it.
+`reason` is `retired` or `revoked`, and `null` where the removed node was not a signer.
 
 ### Server events
 

@@ -625,8 +625,8 @@ impl Reconciler {
 
     /// Converge `ingress_conflict` faults to the current set of conflicting
     /// claims: one fault per involved app ingress, one per app ingress left
-    /// out for another app's claim, and one against `_system` per involved
-    /// site ingress, and nothing else.
+    /// out for another app's claim or for the port kept for the mesh, and one
+    /// against `_system` per involved site ingress, and nothing else.
     ///
     /// This used to clear only `prior \\ current`, where `prior` was a
     /// `Reconciler` field that starts empty on every daemon start — so a
@@ -643,6 +643,8 @@ impl Reconciler {
         let parties = report.parties.clone();
         let app_claims = report.app_claims.clone();
         let site_claims = report.site_claims.clone();
+        let apps_on_mesh_port = report.apps_on_mesh_port.clone();
+        let sites_on_mesh_port = report.sites_on_mesh_port.clone();
         self.db.call(move |db| {
             let system = AppName::new_unchecked("_system");
             // One fault covers every claim of its subject that conflicts, so
@@ -657,6 +659,44 @@ impl Reconciler {
                     .1
                     .push(text);
             };
+
+            // spec: MCON#port-reservation
+            // spec: PRX#shared-ports
+            for left_out in &apps_on_mesh_port {
+                let what = if left_out.redirect {
+                    "the HTTP redirect of this ingress claims"
+                } else {
+                    "this ingress claims"
+                };
+                add(
+                    faults::FaultKey::new(
+                        &left_out.app,
+                        "ingress_conflict",
+                        left_out.ingress.as_str(),
+                    ),
+                    faults::FaultMeta::resource("ingress", left_out.ingress.as_str()),
+                    format!(
+                        "{what} {}, which is on the port this host keeps for the mesh, so it is \
+                         left out of the proxy",
+                        left_out.claim
+                    ),
+                );
+            }
+            for left_out in &sites_on_mesh_port {
+                add(
+                    faults::FaultKey::new(
+                        &system,
+                        "ingress_conflict",
+                        left_out.site_ingress.as_str(),
+                    ),
+                    faults::FaultMeta::resource("site_ingress", left_out.site_ingress.as_str()),
+                    format!(
+                        "an attachment claims {}, which is on the port this host keeps for the \
+                         mesh, so it is left out of the proxy",
+                        left_out.claim
+                    ),
+                );
+            }
 
             // spec: ING#claims-across-apps
             for lost in &app_claims {

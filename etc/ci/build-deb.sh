@@ -37,6 +37,7 @@ mkdir -p "$deb_dir/DEBIAN"
 install -Dm755 "$d/seedling"     "$deb_dir/usr/bin/seedling"
 install -Dm755 "$d/seedling-ctl" "$deb_dir/usr/bin/seedling-ctl"
 install -Dm755 "$d/seedling-web" "$deb_dir/usr/bin/seedling-web"
+install -Dm755 "$d/seedling-mesh" "$deb_dir/usr/bin/seedling-mesh"
 
 install -Dm644 services/seedling.service     "$deb_dir/usr/lib/systemd/system/seedling.service"
 install -Dm644 services/seedling-web.service "$deb_dir/usr/lib/systemd/system/seedling-web.service"
@@ -47,6 +48,10 @@ install -Dm644 etc/logrotate.d/seedling      "$deb_dir/etc/logrotate.d/seedling"
 install -Dm644 etc/seedling/web.toml          "$deb_dir/etc/seedling/web.toml"
 # spec: DEB#container-confinement
 install -Dm644 etc/apparmor.d/seedling-container "$deb_dir/etc/apparmor.d/seedling-container"
+# spec: DEB#upgrade
+# needrestart runs after apt, and otherwise restarts any unit whose binary has
+# been replaced.
+install -Dm644 etc/needrestart/seedling.conf  "$deb_dir/etc/needrestart/conf.d/seedling.conf"
 install -Dm644 README.md                      "$deb_dir/usr/share/doc/seedling/README.md"
 
 # spec: DEB#contents
@@ -70,6 +75,7 @@ cat > "$deb_dir/DEBIAN/conffiles" << 'EOF'
 /etc/seedling/web.toml
 /etc/logrotate.d/seedling
 /etc/apparmor.d/seedling-container
+/etc/needrestart/conf.d/seedling.conf
 EOF
 
 # spec: DEB#host-firewall
@@ -81,6 +87,7 @@ each_firewall_rule() {
   "$1" "certificates for the proxy" "in on sdl-proxy to any port 7892 proto tcp"
   "$1" "DNS for the resolver" "in on sdl-resolver to any port 53"
   "$1" "metadata endpoint for pods" "in on sdp-+ to any port 80 proto tcp"
+  "$1" "other servers of the mesh" "6374/udp"
 }
 EOF
 
@@ -165,7 +172,7 @@ if [ "$1" = configure ]; then
       rule_traffic="$(printf '%s\n' "$rules" | sed -nE "s/ comment '.*'\$//; s/ log(-all)?( |\$)/\\2/; s/^ufw (allow|deny|reject|limit) //p")"
       each_firewall_rule add_firewall_rule
     else
-      echo "WARNING: could not list ufw's rules, so none were added for Seedling's own containers; see 'Host firewall' in Seedling's deployment guide" >&2
+      echo "WARNING: could not list ufw's rules, so none were added for Seedling; see 'Host firewall' in Seedling's deployment guide" >&2
     fi
   fi
 fi
@@ -225,6 +232,9 @@ if [ -d /run/systemd/system ]; then
   else
     # Upgrade: pick up the new binaries. Workloads keep running, so a
     # restart is non-disruptive.
+    # spec: DEB#upgrade
+    # The mesh process is left as it is, since restarting it would drop the
+    # connections of the mesh. The daemon says when it is out of date.
     systemctl try-restart seedling.service || true
     systemctl try-restart seedling-web.service || true
   fi
@@ -261,6 +271,11 @@ if [ "$1" = remove ] || [ "$1" = deconfigure ]; then
     systemctl --no-reload disable --now seedling-web-tailscale-serve.service || true
     systemctl --no-reload disable --now seedling-web.service || true
     systemctl --no-reload disable --now seedling.service || true
+    # spec: DEB#removal
+    # After the daemon, which would start it again.
+    if [ -e /etc/systemd/system/seedling-mesh.service ]; then
+      systemctl --no-reload disable --now seedling-mesh.service || true
+    fi
   fi
 fi
 exit 0
@@ -270,6 +285,14 @@ chmod 755 "$deb_dir/DEBIAN/prerm"
 cat > "$deb_dir/DEBIAN/postrm" << 'EOF'
 #!/bin/sh
 set -e
+
+# spec: DEB#removal
+# The daemon wrote it, so no package holds it.
+if [ "$1" = remove ]; then
+  rm -f /etc/systemd/system/seedling-mesh.service \
+    /etc/systemd/system/multi-user.target.wants/seedling-mesh.service
+fi
+
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload || true
 fi
@@ -330,7 +353,8 @@ Maintainer: BES Developers <support@bes.au>
 Description: Lightweight high-level container app management
  Seedling manages container apps on a single host using podman, systemd,
  and nftables. This package ships the daemon (seedling), the web
- interface (seedling-web), and the operator CLI (seedling-ctl).
+ interface (seedling-web), the operator CLI (seedling-ctl), and the
+ process that connects hosts to each other (seedling-mesh).
 Homepage: https://github.com/beyondessential/seedling
 EOF
 

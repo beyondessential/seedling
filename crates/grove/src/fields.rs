@@ -1,0 +1,181 @@
+//! The fields of the maps that nodes sign and send, and what several hold.
+
+use std::{
+    collections::BTreeMap,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+};
+
+use minicbor::{Decoder, data::Int};
+
+use crate::{
+    address::{Description, NamedPort},
+    cbor::{self, Encoding, Writer},
+    id::NodeId,
+    statement::{Environment, Invalid},
+    trust::NodeType,
+};
+
+/// The fields of one map, each still encoded.
+pub(crate) struct Fields<'a>(BTreeMap<i128, &'a [u8]>);
+
+impl<'a> Fields<'a> {
+    pub(crate) fn decode(body: &'a [u8]) -> Result<Self, Invalid> {
+        // spec: MWIR#signed-statements
+        if !cbor::is_deterministic(body) {
+            return Err(Invalid::Encoding);
+        }
+        let mut decoder = Decoder::new(body);
+        let Ok(Some(len)) = decoder.map() else {
+            return Err(Invalid::Encoding);
+        };
+        let mut fields = BTreeMap::new();
+        for _ in 0..len {
+            let key: Int = decoder.int().map_err(|_| Invalid::Encoding)?;
+            let value = cbor::raw(&mut decoder).ok_or(Invalid::Encoding)?;
+            fields.insert(key.into(), value);
+        }
+        Ok(Self(fields))
+    }
+
+    /// Whether it has a field with a negative key, all of which are limits not
+    /// known here.
+    // spec: MWIR#unknown-fields
+    pub(crate) fn is_limited(&self) -> bool {
+        self.0.keys().any(|field| *field < 0)
+    }
+
+    // spec: MWIR#announcements
+    pub(crate) fn addresses(&self, field: i64) -> Result<Vec<SocketAddr>, Invalid> {
+        self.list(field, decode_address)
+    }
+
+    /// The first `most` names, less any of those that is no DNS name.
+    // spec: MWIR#announcements
+    pub(crate) fn names(&self, field: i64, most: usize) -> Result<Vec<NamedPort>, Invalid> {
+        let mut names = self.list(field, decode_name)?;
+        names.truncate(most);
+        Ok(names.into_iter().flatten().collect())
+    }
+
+    fn get(&self, field: i64) -> Result<Decoder<'a>, Invalid> {
+        self.0
+            .get(&field.into())
+            .map(|value| Decoder::new(value))
+            .ok_or(Invalid::Field)
+    }
+
+    pub(crate) fn unsigned(&self, field: i64) -> Result<u64, Invalid> {
+        self.get(field)?.u64().map_err(|_| Invalid::Field)
+    }
+
+    pub(crate) fn node(&self, field: i64) -> Result<NodeId, Invalid> {
+        self.array(field).map(NodeId::from_bytes)
+    }
+
+    pub(crate) fn has(&self, field: i64) -> bool {
+        self.0.contains_key(&field.into())
+    }
+
+    /// An array of maps.
+    pub(crate) fn maps(&self, field: i64) -> Result<Vec<Self>, Invalid> {
+        self.list(field, |item| {
+            let map = cbor::raw(item).ok_or(Invalid::Field)?;
+            Self::decode(map).map_err(|_| Invalid::Field)
+        })
+    }
+
+    pub(crate) fn environments(&self, field: i64) -> Result<Vec<Environment>, Invalid> {
+        self.list(field, |item| {
+            let bytes = item.bytes().map_err(|_| Invalid::Field)?;
+            Environment::from_bytes(bytes).ok_or(Invalid::Field)
+        })
+    }
+
+    /// Nothing for a type not known here.
+    // spec: MWIR#membership-statements
+    pub(crate) fn node_type(&self, field: i64) -> Result<Option<NodeType>, Invalid> {
+        self.unsigned(field).map(NodeType::from_number)
+    }
+
+    /// One that breaks the rules for a description counts as absent.
+    // spec: MWIR#announcements
+    pub(crate) fn description(&self, field: i64) -> Option<Description> {
+        self.get(field).ok()?.str().ok()?.parse().ok()
+    }
+
+    pub(crate) fn bytes(&self, field: i64) -> Result<&'a [u8], Invalid> {
+        self.get(field)?.bytes().map_err(|_| Invalid::Field)
+    }
+
+    pub(crate) fn array<const N: usize>(&self, field: i64) -> Result<[u8; N], Invalid> {
+        self.bytes(field)?.try_into().map_err(|_| Invalid::Field)
+    }
+
+    pub(crate) fn list<T>(
+        &self,
+        field: i64,
+        item: impl Fn(&mut Decoder<'a>) -> Result<T, Invalid>,
+    ) -> Result<Vec<T>, Invalid> {
+        let mut decoder = self.get(field)?;
+        let Ok(Some(len)) = decoder.array() else {
+            return Err(Invalid::Field);
+        };
+        (0..len).map(|_| item(&mut decoder)).collect()
+    }
+}
+
+pub(crate) fn decode_array<const N: usize>(decoder: &mut Decoder<'_>) -> Result<[u8; N], Invalid> {
+    let bytes = decoder.bytes().map_err(|_| Invalid::Field)?;
+    bytes.try_into().map_err(|_| Invalid::Field)
+}
+
+/// A name of the right type, or nothing where what it holds is no DNS name.
+// spec: MWIR#announcements
+fn decode_name(decoder: &mut Decoder<'_>) -> Result<Option<NamedPort>, Invalid> {
+    if !matches!(decoder.array(), Ok(Some(2))) {
+        return Err(Invalid::Field);
+    }
+    let name = decoder.str().map_err(|_| Invalid::Field)?;
+    let port = decoder.u16().map_err(|_| Invalid::Field)?;
+    Ok(name.parse().ok().map(|name| NamedPort { name, port }))
+}
+
+// spec: MWIR#announcements
+fn decode_address(decoder: &mut Decoder<'_>) -> Result<SocketAddr, Invalid> {
+    if !matches!(decoder.array(), Ok(Some(2))) {
+        return Err(Invalid::Field);
+    }
+    let bytes = decoder.bytes().map_err(|_| Invalid::Field)?;
+    let ip: IpAddr = if let Ok(v4) = <[u8; 4]>::try_from(bytes) {
+        Ipv4Addr::from(v4).into()
+    } else if let Ok(v6) = <[u8; 16]>::try_from(bytes) {
+        Ipv6Addr::from(v6).into()
+    } else {
+        return Err(Invalid::Field);
+    };
+    let port = decoder.u16().map_err(|_| Invalid::Field)?;
+    Ok(SocketAddr::new(ip, port))
+}
+
+// spec: MWIR#announcements
+pub(crate) fn encode_addresses(out: &mut Writer<'_>, addresses: &[SocketAddr]) -> Encoding {
+    out.array(addresses.len() as u64)?;
+    for address in addresses {
+        out.array(2)?;
+        match address.ip() {
+            IpAddr::V4(ip) => out.bytes(&ip.octets())?,
+            IpAddr::V6(ip) => out.bytes(&ip.octets())?,
+        };
+        out.u16(address.port())?;
+    }
+    Ok(())
+}
+
+// spec: MWIR#announcements
+pub(crate) fn encode_names(out: &mut Writer<'_>, names: &[NamedPort]) -> Encoding {
+    out.array(names.len() as u64)?;
+    for named in names {
+        out.array(2)?.str(named.name.as_str())?.u16(named.port)?;
+    }
+    Ok(())
+}

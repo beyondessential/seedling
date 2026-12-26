@@ -171,15 +171,14 @@ fn table(out: &mut impl Write, header: [&str; 5], rows: &[[String; 5]]) -> io::R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::output::written;
 
     fn parsed(value: Value) -> Checks {
         serde_json::from_value(value).unwrap()
     }
 
     fn rendered(checks: &Checks) -> String {
-        let mut out = Vec::new();
-        render(checks, &mut out).unwrap();
-        String::from_utf8(out).unwrap()
+        written(|out| render(checks, out))
     }
 
     // spec: CLI#reported-checks

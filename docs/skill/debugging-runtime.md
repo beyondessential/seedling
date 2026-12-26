@@ -30,8 +30,10 @@ Key commands:
 | `seedling-ctl events` | Stream the live event feed (JSON) |
 | `seedling-ctl events list` | Past events, most recent first; narrow with `--since 2h`, `--app`, `--type`, `--actor` or `--text` |
 | `seedling-ctl events filters` | The apps and actors that past events can be narrowed by |
-| `seedling-ctl infra status` | The state, version, image and instances of the proxy, resolver, NAT64, daemon and web interface |
-| `seedling-ctl infra logs <proxy\|resolver\|daemon\|web>` | Stream infrastructure logs, the daemon's and the web interface's included |
+| `seedling-ctl infra status` | The state, version, image and instances of the proxy, resolver, NAT64, daemon, web interface and mesh process |
+| `seedling-ctl infra logs <proxy\|resolver\|daemon\|web\|mesh>` | Stream infrastructure logs, those of the daemon, the web interface and the mesh process included |
+| `seedling-ctl mesh status` | This host's place in its mesh, or why the mesh process cannot say |
+| `seedling-ctl mesh nodes` | The other nodes, with how each is reached and when it was last heard from |
 
 Run any command with `--help` for full usage.
 
@@ -41,6 +43,23 @@ The server writes logs to `seedling.log` in the current working directory
 (not journald — it runs outside systemd in development). Grep for the app
 name, instance IDs, or keywords like `error`, `fault`, `reconcil`, `tick`,
 `desired`, `unschedul`.
+
+### The mesh process
+
+`seedling-mesh` runs beside the daemon in `seedling-mesh.service`, and goes on
+while the daemon is down. Its keys and state are in `mesh/` under the data
+directory: an identity key named for its node ID, `mesh.db` with its key beside
+it, and the socket the daemon directs it through.
+
+| Seen | Look at |
+|---|---|
+| `mesh_unavailable` | `systemctl status seedling-mesh` and its logs. The daemon keeps trying, and the fault says what it last met |
+| `mesh_identity_unreadable` | The file it names. The process runs but is out of its mesh until the file can be read, or an operator discards it |
+| `mesh_port_blocked` | The firewalls between the two hosts, for UDP 6374. A listing with `tcpdump -n udp port 6374` on each host shows which way the packets are lost |
+| A peer that is `unreachable` with no fault | Whether any address of the peer answers at all. A ticket that has expired and a node that has been removed get no answer either |
+
+Never copy `mesh/` to another machine, or start a restored copy beside the
+original: both would have one identity, and each would file `mesh_identity_shared`.
 
 ### SQLite database
 

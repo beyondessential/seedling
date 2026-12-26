@@ -28,6 +28,7 @@ const COMPONENT_LABELS: Record<string, string> = {
   nat64: "NAT64 translator (Tayga)",
   daemon: "Daemon",
   web: "Web interface",
+  mesh: "Mesh",
 };
 
 function LogLine({ entry }: { entry: LogEntry }) {

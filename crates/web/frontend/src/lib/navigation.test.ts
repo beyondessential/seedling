@@ -11,7 +11,7 @@ describe("navigation", () => {
     expect(NAVIGATION.map((s) => [s.name, s.pages.map((p) => p.name)])).toEqual([
       ["Apps", ["Apps", "Images", "Postgres", "Restarts", "Templates"]],
       ["Logs", ["Events", "Faults"]],
-      ["Network", ["Services", "Ingresses", "TLS certificates"]],
+      ["Network", ["Services", "Ingresses", "TLS certificates", "Mesh"]],
       ["Storage", ["Volumes", "Backups"]],
       [
         "System",

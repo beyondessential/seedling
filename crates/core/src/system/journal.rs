@@ -231,15 +231,17 @@ pub enum InfraComponent {
     Nat64,
     Daemon,
     Web,
+    Mesh,
 }
 
 impl InfraComponent {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Proxy,
         Self::Resolver,
         Self::Nat64,
         Self::Daemon,
         Self::Web,
+        Self::Mesh,
     ];
 
     /// The component's `SEEDLING_INFRA` value.
@@ -250,6 +252,7 @@ impl InfraComponent {
             Self::Nat64 => "nat64",
             Self::Daemon => "daemon",
             Self::Web => "web",
+            Self::Mesh => "mesh",
         }
     }
 

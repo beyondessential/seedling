@@ -138,7 +138,7 @@ fn address(text: &str) -> SocketAddr {
 
 /// A node that takes every connection and says what it was opened under.
 fn acceptor(network: &Network, secrets: &[&StealthSecret]) -> Arc<Transport> {
-    let transport = Arc::new(Transport::new(network.socket(address(ACCEPTOR))).unwrap());
+    let transport = Arc::new(Transport::new(network.socket(address(ACCEPTOR)), true).unwrap());
     transport.accept_secrets(secrets.iter().copied().cloned().collect());
     let taking = transport.clone();
     tokio::spawn(async move {
@@ -161,7 +161,7 @@ fn acceptor(network: &Network, secrets: &[&StealthSecret]) -> Arc<Transport> {
 }
 
 fn opener(network: &Network) -> Transport {
-    Transport::new(network.socket(address(OPENER))).unwrap()
+    Transport::new(network.socket(address(OPENER)), true).unwrap()
 }
 
 /// Open a connection and learn which secret the acceptor took it to be under.
@@ -212,7 +212,7 @@ async fn recording(network: &Network, secret: &StealthSecret) -> Vec<Datagram> {
     network.forget();
     let opener = opener(network);
     let connection = open(&opener, secret).await.expect("connected");
-    connection.close(REFUSED, b"");
+    connection.close(Closing::Refused.code(), b"");
     settle().await;
     network.recorded()
 }

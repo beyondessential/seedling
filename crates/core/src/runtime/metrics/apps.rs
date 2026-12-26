@@ -401,7 +401,11 @@ mod tests {
             &'a self,
             name: &'a str,
             content: &'a str,
-        ) -> BoxFuture<'a, Result<(), BoxError>> {
+        ) -> BoxFuture<'a, Result<bool, BoxError>> {
+            Box::pin(async { Err(unused()) })
+        }
+
+        fn enable_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, BoxError>> {
             Box::pin(async { Err(unused()) })
         }
 
@@ -414,6 +418,10 @@ mod tests {
         }
 
         fn start_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
+            Box::pin(async { Err(unused()) })
+        }
+
+        fn restart_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
             Box::pin(async { Err(unused()) })
         }
     }

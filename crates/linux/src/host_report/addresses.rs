@@ -116,7 +116,7 @@ impl Link {
 
 /// The address an interface holds: its local end, which on a point-to-point
 /// IPv4 link differs from the peer address the kernel also gives.
-fn address_of(message: &AddressMessage) -> Option<(u32, IpAddr)> {
+pub(crate) fn address_of(message: &AddressMessage) -> Option<(u32, IpAddr)> {
     let local = message.attributes.iter().find_map(|a| match a {
         AddressAttribute::Local(addr) => Some(*addr),
         _ => None,

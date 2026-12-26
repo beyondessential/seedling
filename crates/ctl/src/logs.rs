@@ -2,6 +2,8 @@ use std::io::{self, Write};
 
 use seedling_protocol::client::OiClient;
 
+use super::output::one_line;
+
 /// Run a log streaming session against an already-connected client.
 ///
 /// `params` is the JSON object sent as the `params` field of the
@@ -126,20 +128,6 @@ fn format_entry(line: &[u8]) -> String {
         one_line(display),
         one_line(message)
     )
-}
-
-/// `text` with every control character other than a tab written as an escape,
-/// so that an entry stays on one line and cannot drive the terminal.
-pub(super) fn one_line(text: &str) -> String {
-    text.chars()
-        .flat_map(|c| {
-            if c.is_control() && c != '\t' {
-                c.escape_default().collect::<Vec<_>>()
-            } else {
-                vec![c]
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]

@@ -133,8 +133,12 @@ impl ProcessManager for OneShotProcess {
         &'a self,
         name: &'a str,
         content: &'a str,
-    ) -> BoxFuture<'a, Result<(), BoxError>> {
+    ) -> BoxFuture<'a, Result<bool, BoxError>> {
         self.inner.write_unit(name, content)
+    }
+
+    fn enable_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, BoxError>> {
+        self.inner.enable_unit(name)
     }
 
     fn remove_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
@@ -147,6 +151,10 @@ impl ProcessManager for OneShotProcess {
 
     fn start_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
         self.inner.start_unit(name)
+    }
+
+    fn restart_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
+        self.inner.restart_unit(name)
     }
 }
 

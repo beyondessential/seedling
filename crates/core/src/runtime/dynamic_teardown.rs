@@ -21,7 +21,7 @@ use crate::{
         desired::{DynamicResourceRecord, list_dynamic_resources},
         faults,
         identity::InstanceId,
-        retry::RetryGate,
+        retry::Backoff,
         scheduler::Scheduler,
     },
     system::{System, actuator},
@@ -290,7 +290,7 @@ fn live_owners(scheduler: &Mutex<Scheduler>, registry: &RwLock<AppRegistry>) -> 
 /// is neither running nor queued is read again and torn down, with
 /// `dynamic_resources_unreadable` held until the read succeeds.
 ///
-/// Back-off: a [`RetryGate`] doubling from two seconds to five minutes.
+/// Back-off: a [`Backoff`] doubling from two seconds to five minutes.
 /// Every failure, of a read or of a teardown, is taken as transient, and
 /// nothing gives the teardown up. Once [`STALL_AFTER`] has passed with any
 /// left, `operation_cleanup_stalled` is held for each operation still with
@@ -305,7 +305,7 @@ pub async fn keep_tearing_down(
     mut left: Option<Vec<DynamicResourceRecord>>,
 ) {
     let started = tokio::time::Instant::now();
-    let mut gate = RetryGate::new(RETRY_BASE, RETRY_CAP);
+    let mut backoff = Backoff::new(RETRY_BASE, RETRY_CAP);
     loop {
         match &left {
             Some(records) if records.is_empty() => return,
@@ -325,8 +325,7 @@ pub async fn keep_tearing_down(
             }
             Some(_) | None => {}
         }
-        gate.record_failure(std::time::Instant::now());
-        tokio::time::sleep(gate.delay()).await;
+        tokio::time::sleep(backoff.failed()).await;
 
         let records = match left.take() {
             Some(records) => records,

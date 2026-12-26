@@ -23,7 +23,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
@@ -36,7 +36,7 @@ use crate::{
         canopy::link::{CanopyLink, Standing},
         db::DbHandle,
         faults, private_files,
-        retry::RetryGate,
+        retry::Backoff,
     },
     system::journal::{Followed, JournalExport, JournalSource, Owner, export},
 };
@@ -188,24 +188,21 @@ impl JournalStaging {
     /// Follow the journal logs and stage them, for as long as the runtime
     /// runs, retrying a failure after a back-off.
     async fn follow(self: &Arc<Self>) {
-        let mut gate = RetryGate::new(RETRY_BASE, RETRY_CAP);
+        let mut backoff = Backoff::new(RETRY_BASE, RETRY_CAP);
         loop {
-            if !gate.should_attempt(Instant::now()) {
-                tokio::time::sleep(gate.delay()).await;
-            }
-            match self.follow_once(&mut gate).await {
-                Ok(()) => gate.record_success(),
+            match self.follow_once(&mut backoff).await {
+                Ok(()) => backoff.reset(),
                 Err(e) => {
                     self.failed(&e);
-                    gate.record_failure(Instant::now());
+                    tokio::time::sleep(backoff.failed()).await;
                 }
             }
         }
     }
 
     /// One attempt at following, from the committed cursor, until it fails
-    /// or the stream ends, recording each success in `gate`.
-    async fn follow_once(self: &Arc<Self>, gate: &mut RetryGate) -> Result<(), String> {
+    /// or the stream ends, resetting `backoff` at each success.
+    async fn follow_once(self: &Arc<Self>, backoff: &mut Backoff) -> Result<(), String> {
         let after = self
             .blocking(|staging| staging.with_state(|_, state| Ok(state.cursor.clone())))
             .await?;
@@ -221,7 +218,7 @@ impl JournalStaging {
             let first = match tokio::time::timeout(QUIET, rx.recv()).await {
                 Err(_) => {
                     // Reading the journal works, and nothing is waiting.
-                    self.succeeded(gate);
+                    self.succeeded(backoff);
                     continue;
                 }
                 Ok(None) => return Err("the journal stopped being followed".to_owned()),
@@ -249,7 +246,7 @@ impl JournalStaging {
             }
             if !batch.is_empty() {
                 self.append(batch, std::mem::take(&mut gap)).await?;
-                self.succeeded(gate);
+                self.succeeded(backoff);
             }
         }
     }
@@ -262,8 +259,8 @@ impl JournalStaging {
             .call(move |db| faults::hold_log_staging_failed(db, &why));
     }
 
-    fn succeeded(&self, gate: &mut RetryGate) {
-        gate.record_success();
+    fn succeeded(&self, backoff: &mut Backoff) {
+        backoff.reset();
         self.error.lock().take();
         if self.fault_may_be_held.swap(false, Ordering::SeqCst) {
             self.db.call(faults::clear_log_staging_failed);
