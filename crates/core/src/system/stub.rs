@@ -1667,6 +1667,16 @@ fn copy_tree(source: &std::path::Path, dest: &std::path::Path) -> std::io::Resul
 /// A path component marking stub storage as on an unmappable filesystem.
 pub const UNMAPPABLE_COMPONENT: &str = "stub-unmappable";
 
+/// A path component marking stub storage whose mount is one that cannot be
+/// taken away, which the stub reports as a mount that is gone, as the host
+/// does.
+pub const STUCK_MOUNT_COMPONENT: &str = "stub-stuck-mount";
+
+/// Whether `path` carries `marker` as one of its components.
+fn marked(path: &std::path::Path, marker: &str) -> bool {
+    path.components().any(|c| c.as_os_str() == marker)
+}
+
 /// A path component marking stub storage as one whose mappability cannot be
 /// probed.
 pub const UNPROBEABLE_COMPONENT: &str = "stub-unprobeable";
@@ -1713,7 +1723,7 @@ impl super::volume_store::VolumeStorage for StubVolumeStorage {
         path: &'a std::path::Path,
     ) -> BoxFuture<'a, std::io::Result<super::volume_store::Mappability>> {
         async move {
-            let marked = |marker: &str| path.components().any(|c| c.as_os_str() == marker);
+            let marked = |marker: &str| marked(path, marker);
             if marked(UNPROBEABLE_COMPONENT) {
                 Err(std::io::Error::other("the filesystem cannot be probed"))
             } else if marked(UNMAPPABLE_COMPONENT) {
@@ -1805,6 +1815,9 @@ impl super::volume_store::VolumeStorage for StubVolumeStorage {
 
     fn unmount<'a>(&'a self, path: &'a std::path::Path) -> BoxFuture<'a, std::io::Result<()>> {
         async move {
+            if marked(path, STUCK_MOUNT_COMPONENT) {
+                return Ok(());
+            }
             if tokio::fs::symlink_metadata(path).await?.is_symlink() {
                 tokio::fs::remove_file(path).await?;
                 tokio::fs::create_dir(path).await?;
@@ -1812,6 +1825,11 @@ impl super::volume_store::VolumeStorage for StubVolumeStorage {
             Ok(())
         }
         .boxed()
+    }
+
+    /// The symlink standing in for a mount is what being mounted is here.
+    fn is_mounted<'a>(&'a self, path: &'a std::path::Path) -> BoxFuture<'a, std::io::Result<bool>> {
+        async move { Ok(tokio::fs::symlink_metadata(path).await?.is_symlink()) }.boxed()
     }
 
     fn write_confined<'a>(

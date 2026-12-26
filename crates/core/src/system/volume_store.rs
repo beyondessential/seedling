@@ -164,6 +164,10 @@ pub trait VolumeStorage: Send + Sync + 'static {
     /// be there; nothing being mounted is not one.
     fn unmount<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<()>>;
 
+    /// Whether anything is mounted at `path`. An `Err` is an answer that could
+    /// not be had, never a "no".
+    fn is_mounted<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<bool>>;
+
     /// Whether the storage at `path` is on a filesystem that can be mounted
     /// into a container through an ID mapping. An `Err` is a probe that could
     /// not be made, never a "no".
@@ -1089,11 +1093,23 @@ impl VolumeStore {
     /// view whose mount could not be taken away, through which that would
     /// delete the volume itself, so a view that is not a snapshot has only its
     /// emptied directory removed, which fails where anything is left in it.
+    ///
+    /// Nothing is removed at all until the mount is confirmed gone, since
+    /// everything that could be removed there would be reached through it.
     // spec: BKP#freezing-app-volumes
     pub async fn remove_view(&self, path: &Path) -> std::io::Result<()> {
         // First, since the volume beneath a live view may itself be a
         // snapshottable volume.
         self.storage.unmount(path).await?;
+        // Asked of the path itself rather than taken from the unmount, which
+        // reports an unmount it was refused the same way as a path nothing was
+        // mounted on.
+        if self.storage.is_mounted(path).await? {
+            return Err(std::io::Error::other(format!(
+                "{} is still mounted, so nothing of it is removed",
+                path.display()
+            )));
+        }
         if self.storage.is_snapshottable(path).await {
             self.storage.remove(path).await
         } else {
@@ -1308,6 +1324,39 @@ mod tests {
             store.postgres_socket_dir(&name).starts_with(data.path()),
             "cluster sockets went outside the data directory: {}",
             store.postgres_socket_dir(&name).display()
+        );
+    }
+
+    /// A view whose mount an unmount said was gone and was not: nothing at
+    /// its path may be removed, since everything there is the volume.
+    // spec: BKP#freezing-app-volumes
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_view_still_mounted_after_its_unmount_has_nothing_removed() {
+        let (data, store) = store();
+        let volume = data.path().join("volume");
+        std::fs::create_dir_all(&volume).unwrap();
+        std::fs::write(volume.join("kept"), b"the volume's contents").unwrap();
+        let view = data
+            .path()
+            .join(crate::system::stub::STUCK_MOUNT_COMPONENT)
+            .join("view");
+        std::fs::create_dir_all(view.parent().unwrap()).unwrap();
+        store.live_view(&volume, &view).await.unwrap();
+
+        let err = store
+            .remove_view(&view)
+            .await
+            .expect_err("the mount is still there");
+
+        assert!(
+            err.to_string().contains("is still mounted"),
+            "it was not the mount that stopped it: {err}"
+        );
+        assert!(view.exists(), "the view was taken away");
+        assert_eq!(
+            std::fs::read(volume.join("kept")).unwrap(),
+            b"the volume's contents"
         );
     }
 

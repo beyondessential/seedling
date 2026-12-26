@@ -217,6 +217,16 @@ impl VolumeStorage for HostVolumeStorage {
         blocking([path], |[path]| unmount_all(&path)).boxed()
     }
 
+    fn is_mounted<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<bool>> {
+        let path = path.to_path_buf();
+        async move {
+            tokio::task::spawn_blocking(move || is_mount_point(&path))
+                .await
+                .map_err(std::io::Error::other)?
+        }
+        .boxed()
+    }
+
     // spec: ACTU#storage-confinement
     fn write_confined<'a>(
         &'a self,
@@ -374,9 +384,9 @@ fn mount_read_only(source: &Path, dest: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Whether something is mounted at `path`, or `None` where the kernel does not
-/// say.
-fn is_mount_point(path: &Path) -> std::io::Result<Option<bool>> {
+/// Whether something is mounted at `path`. An `Err` is a kernel that does not
+/// say, never a "no".
+fn is_mount_point(path: &Path) -> std::io::Result<bool> {
     use rustix::fs::{AtFlags, CWD, StatxAttributes, StatxFlags, statx};
 
     let stat = statx(
@@ -385,10 +395,16 @@ fn is_mount_point(path: &Path) -> std::io::Result<Option<bool>> {
         AtFlags::SYMLINK_NOFOLLOW | AtFlags::NO_AUTOMOUNT,
         StatxFlags::empty(),
     )?;
-    Ok(stat
+    if !stat
         .stx_attributes_mask
         .contains(StatxAttributes::MOUNT_ROOT)
-        .then(|| stat.stx_attributes.contains(StatxAttributes::MOUNT_ROOT)))
+    {
+        return Err(std::io::Error::other(format!(
+            "the kernel does not say whether anything is mounted at {}",
+            path.display()
+        )));
+    }
+    Ok(stat.stx_attributes.contains(StatxAttributes::MOUNT_ROOT))
 }
 
 /// Take away every mount over `path`, one over another included. Each leaves
@@ -399,11 +415,18 @@ fn unmount_all(path: &Path) -> std::io::Result<()> {
         mount::{UnmountFlags, unmount},
     };
 
-    while is_mount_point(path)? != Some(false) {
+    while is_mount_point(path)? {
         match unmount(path, UnmountFlags::DETACH | UnmountFlags::NOFOLLOW) {
             Ok(()) => {}
-            // Nothing is mounted there.
-            Err(Errno::INVAL) => break,
+            // The same answer as for a path nothing is mounted on, which the
+            // kernel has just said is not this one: the mount is one this
+            // namespace may not take away.
+            Err(Errno::INVAL) => {
+                return Err(std::io::Error::other(format!(
+                    "{} is still mounted and this cannot take the mount away",
+                    path.display()
+                )));
+            }
             Err(e) => return Err(e.into()),
         }
     }
@@ -511,18 +534,45 @@ mod tests {
         assert_eq!(std::fs::read_to_string(view.join("kept")).unwrap(), "live");
         std::fs::write(view.join("new"), "x").expect_err("the view is read-only");
         std::fs::write(volume.join("later"), "x").expect("the volume is not");
-        assert_eq!(is_mount_point(&view).unwrap(), Some(true));
+        assert!(is_mount_point(&view).unwrap());
         std::fs::remove_dir(&view).expect_err("a mount point is not removed");
 
         // One mount over another, as an interrupted run could leave.
         mount_read_only(&volume, &view).unwrap();
         unmount_all(&view).unwrap();
-        assert_eq!(is_mount_point(&view).unwrap(), Some(false));
+        assert!(!is_mount_point(&view).unwrap());
         std::fs::remove_dir(&view).unwrap();
         assert_eq!(
             std::fs::read_to_string(volume.join("kept")).unwrap(),
             "live"
         );
+    }
+
+    // spec: BKP#freezing-app-volumes
+    #[test]
+    fn a_mount_that_cannot_be_taken_away_is_not_reported_gone_or_removed() {
+        if !in_a_mount_namespace(
+            "volume_storage::tests::a_mount_that_cannot_be_taken_away_is_not_reported_gone_or_removed",
+        ) {
+            return;
+        }
+        // A mount namespace owned by a user namespace of its own cannot take
+        // away the mounts it was given, which the kernel refuses as though
+        // nothing were mounted there.
+        let locked = Path::new("/proc");
+        assert!(is_mount_point(locked).unwrap());
+
+        unmount_all(locked).expect_err("it is still mounted");
+        assert!(is_mount_point(locked).unwrap());
+
+        let data = tempfile::tempdir().unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(store(data.path()).remove_view(locked))
+            .expect_err("it is still mounted");
+        assert!(is_mount_point(locked).unwrap());
+        assert!(locked.join("self").exists());
     }
 
     // spec: BKP#freezing-app-volumes
