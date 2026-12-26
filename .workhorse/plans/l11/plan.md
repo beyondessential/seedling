@@ -247,3 +247,17 @@ Grove comes first, since everything else stands on it and its simulated network 
 - [x] Manual test cases on the card for what needs real hosts: two sites with address translation between them, and restoring or cloning a sealed host with a TPM
 - [x] Check that MWIR, MPRC, MSHM, MTRU and MJN are each cited in the code, section by section, apart from what other cards build
 - [x] The final run of clippy, fmt, the tests of what changed and both spec checks, with the full suites left to CI
+
+## Refactor ledger
+
+The refactor loop's record. Behaviour does not change in any of it; a bug found is filed, not fixed here.
+
+### Round 1 baseline (base 8281754b, the tracker's branch)
+
+| measure | lines |
+| --- | --- |
+| product code (.rs, .ts, .tsx, tests aside) | +20,088 / -1,694 |
+| tests | +6,604 / -302 |
+| everything the branch changed | +29,072 / -2,051 |
+
+65 files of code added. The largest added or grown: grove's admission (997), book (974/-549), the mesh process's answers (950) and store (791), the daemon's mesh (688) and its stub (666), grove's statement (611/-76), the mesh process itself (588), the protocol's mesh forms (528), grove's node (522/-355) and trust list (520).
