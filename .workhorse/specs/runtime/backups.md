@@ -272,7 +272,7 @@ A run MUST:
 
 1. fetch the backup target;
 2. fetch credentials for the run's backup source, with the `backup` purpose;
-3. freeze what the type holds, recording the moment it did so as the snapshot moment;
+3. freeze what the type holds, recording the moment it did so as the snapshot moment, unless it reads the data live as [freezing app volumes](#freezing-app-volumes) allows;
 4. snapshot it into the repository;
 5. report the run's outcome.
 
