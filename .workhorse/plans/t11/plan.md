@@ -14,13 +14,14 @@ These were settled with Felix.
 3. **An ingress on an HTTP service delivers to the service's HTTP port.** This is the rule, whatever the ingress's own port number, and not a fallback for when the numbers differ.
 4. **`pod.tcp` on an HTTP service port fails the definition.** There is no exception, including for a service no pod binds a route of.
 5. **A `Terminate.Https` ingress on a service with no HTTP view fails the definition.** It would hand HTTP to something that is not HTTP.
+6. **`Output.Http2` is removed.** Pods and services have no cleartext HTTP/2 support for it to hand traffic to. It can come back with that support.
 
 ## The listener
 
 - One listener for each (app, service, HTTP port), in the same proxy process as the ingresses. It has no host matcher, so it routes by path under any `Host`.
 - Its routes come from the code that already builds an HTTPS ingress's routes, so both kinds of way in are the same by construction. All HTTP views of a service serve all of its routes.
 - It listens on IPv6 only. The forwarding policy does not cover the proxy's IPv4 address, so a listener there would be reachable without a mount.
-- It accepts HTTP/1.1 and cleartext HTTP/2, and passes a request on in the version it arrived in. A gRPC client on a mount works today because the connection is raw, and it has to keep working.
+- It accepts HTTP/1.1 only, and passes HTTP/1.1 to the pods, in line with decision 6. Cleartext HTTP/2 to an HTTP service port, such as gRPC over a mount, works today because the connection is raw, and would stop. Such a service uses `service.port()` with `pod.tcp`.
 - Raw non-HTTP traffic, TLS included, stops working on a port viewed as HTTP. A service whose pods terminate TLS themselves uses `service.port(443)` with `pod.tcp`.
 
 ### Listener ports
@@ -44,7 +45,7 @@ These were settled with Felix.
 | pod or shell session mount | mount endpoint, translated to the listener |
 | another app's external service mapping | as a mount |
 | ingress with no `tls()`, or `Terminate.Tls`; site `tcp` attachment | layer 4 proxy, to the listener over loopback with PROXY protocol v2 |
-| `Terminate.Https` ingress; site `http` or `http2` attachment | its own routes, as today |
+| `Terminate.Https` ingress; site `http` attachment | its own routes, as today |
 
 The first three share one substitution. `collect_service_backends` in `reconcile/rules.rs` gives the TCP backends of an HTTP port as the listener rather than the pods, and the service translation, mounts, shell mounts and external mappings all read from there.
 UDP on the same port number stays raw.
@@ -121,10 +122,21 @@ The PRX notes saying the proxy trusts nothing in front of it, and that a pod lea
 - `Terminate.Tls` with `Output.Tcp` on an HTTP service is still allowed, since HTTP is carried over TCP.
 - Many tests in `crates/core` declare such an ingress on a bare `app.service("web")`, and need `.http()` added. No demo does. Installed definitions that do it stop evaluating after an upgrade, so this goes in the same release note.
 
-A site ingress's `http` or `http2` attachment to a service with no HTTP view is the same mistake, made by an operator.
+A site ingress's `http` attachment to a service with no HTTP view is the same mistake, made by an operator.
 It cannot fail the definition, and an attachment is accepted even where its target does not exist yet.
 So it is accepted, not served, and raises `site_ingress_target_missing` until the service has an HTTP view.
 Today it is served through the fallback route.
+
+## Removing `Output.Http2`
+
+`Output.Http2` never took effect. The ingress records it, but the proxy's configuration has nowhere to carry it, so pods are always sent HTTP/1.1.
+Removing it therefore changes nothing for traffic. HTTPS clients can still use HTTP/2 and HTTP/3 to reach an ingress.
+
+- **`http2` site attachments go too.** They promise the same thing and have the same defect. The protocols left are `tcp`, `udp` and `http`.
+- **Stored attachments need a migration.** `site_ingress_attachments.protocol` may hold `http2`, which the daemon could no longer read. The migration turns those rows into `http`. The key is (site ingress, port, protocol), so where a port has both, it keeps the older row, as conflicting attachments are already decided by age.
+- **Definitions that use it stop evaluating** after an upgrade, so it joins the release note. The fix is to write `Output.Http1`. The error should say which pairings are valid, and not that a function is missing for the argument types.
+- `Output.Http1` keeps its name, and `http_terminate` in the operator interface keeps its shape with `"http1"` or null, so that HTTP/2 can be added back without renaming anything.
+- The change also touches the CLI's help, the web UI's protocol list and types, the `protocol-tour` demo's `h2` ingress, `docs/bsl-scripting.md` and `docs/networking.md`. The last of those mentions `.http()` and `.http2()` on ingresses, which do not exist.
 
 ## Applying changes
 
@@ -145,11 +157,12 @@ While the proxy refuses its configuration, pod changes do not reach mounts eithe
 | SVC "Routing" | HTTP ports go by route for every way in; round-robin is for other ports. The note on external services says mounts have no HTTP proxy in the path |
 | HTTP "Declaration", "Routes" | what viewing a port as HTTP means; remove the fallback route and the settings it takes |
 | POD "Port bindings" | `pod.tcp` on an HTTP port fails the definition |
-| ING "Declaration", "Termination" | delivery to the HTTP port; an HTTPS ingress on a service with no HTTP view fails the definition |
+| ING "Declaration", "Termination" | delivery to the HTTP port; an HTTPS ingress on a service with no HTTP view fails the definition; remove `Output.Http2` |
 | PRX | scope, route emission without the fallback route, 404 for unclaimed requests, balancing note, rate-limit attribution, forwarding fields, connections surviving a configuration change |
 | INFRA "Mount endpoint addressing", "Service translation" | HTTP ports translate to the proxy; source address of pod to proxy traffic |
 | LCY "Routing pool" | pool per route |
-| SITE "Attachments" | which service port a `tcp` attachment reaches; `http` attachments need a service with an HTTP view |
+| SITE "Attachments" | which service port a `tcp` attachment reaches; `http` attachments need a service with an HTTP view; remove `http2` |
+| `interface/apps.md`, `interface/site-ingresses.md` | remove `http2` |
 | FLT | listener ports exhausted; `service_degraded` per route; `site_ingress_target_missing` where the service has no HTTP view |
 
 Docs: `docs/networking.md`, `docs/bsl-scripting.md`, `docs/threat-model.md`.
@@ -163,6 +176,7 @@ Docs: `docs/networking.md`, `docs/bsl-scripting.md`, `docs/threat-model.md`.
 - A WebSocket on a mount survives an unrelated app's install.
 - `pod.tcp` on an HTTP port in both declaration orders, and from an action.
 - An HTTPS ingress on a service with no HTTP view fails, and passes with `http()` called before or after it. A site `http` attachment to such a service raises its fault, which clears once the service gains the view.
+- The migration turns an `http2` attachment into `http`, and keeps the older of two on one port.
 - The emitted configuration is accepted by the proxy image, whose required modules gain the PROXY protocol listener wrapper.
 
 ## What was tested
@@ -172,7 +186,7 @@ Run with the released proxy image's own binary, in a separate network namespace,
 - Routing by path with no host matcher, over HTTP/1.1 and cleartext HTTP/2.
 - Loopback dialling with PROXY protocol, from IPv4 and IPv6 clients, giving the right client and port. A PROXY header from any other address is answered 400.
 - The forwarding field rules above, with the image's existing modules. A single preamble on the listener picks the values, so the routes stay the same for every way in. Placeholder syntax in a field a pod sends is passed on as text and not expanded.
-- HTTP/2 preserved to the backend.
+- HTTP/2 preserved to the backend. Not needed now, but it shows the image can do it if support is added.
 - WebSockets cut by a reload without a stream close delay, and kept with one.
 - A quote in `Host` or `:authority` is refused with 400, so a client cannot add parameters to `Forwarded` on a listener that takes any host.
 
