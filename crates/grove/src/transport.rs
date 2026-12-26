@@ -4,16 +4,25 @@
 //! works out which secret a packet that opens a connection is under, and
 //! everything `noq` would send to someone who has shown none goes nowhere.
 
-use std::{io, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    io,
+    net::{IpAddr, SocketAddr},
+    pin::Pin,
+    sync::Arc,
+    time::Duration,
+};
 
 use noq::{
     AsyncUdpSocket, ConnectError, Connecting, ConnectionError, EndpointConfig, IdleTimeout,
-    NoneTokenStore, TokioRuntime, TransportConfig, VarInt,
+    NoneTokenStore, TokioRuntime, TransportConfig, UdpSender, VarInt,
     crypto::rustls::{QuicClientConfig, QuicServerConfig},
+    udp::Transmit,
 };
+use tokio::sync::{Mutex, mpsc};
 
 use crate::{id::NodeId, secret::StealthSecret};
 
+pub(crate) use self::socket::Arrived;
 use self::{
     connection_id::UnansweredConnectionIds,
     door::Door,
@@ -49,13 +58,19 @@ const MAX_WAITING: usize = 1024;
 const KEEP_ALIVE: Duration = Duration::from_secs(10);
 const IDLE: Duration = Duration::from_secs(30);
 
-fn transport_config() -> Arc<TransportConfig> {
+/// Beacons received and not looked at yet.
+const MAX_BEACONS: usize = 64;
+
+fn transport_config(reports: bool) -> Arc<TransportConfig> {
     let mut config = TransportConfig::default();
     config
         .keep_alive_interval(Some(KEEP_ALIVE))
         .max_idle_timeout(Some(
             IdleTimeout::try_from(IDLE).expect("within what QUIC can carry"),
-        ));
+        ))
+        // spec: MWIR#address-reports
+        .send_observed_address_reports(reports)
+        .receive_observed_address_reports(reports);
     Arc::new(config)
 }
 
@@ -63,10 +78,18 @@ pub(crate) struct Transport {
     endpoint: noq::Endpoint,
     door: Arc<Door>,
     config: Arc<TransportConfig>,
+    is_ipv6: bool,
+    beacons: Mutex<mpsc::Receiver<Arrived>>,
+    sender: Mutex<Pin<Box<dyn UdpSender>>>,
 }
 
 impl Transport {
-    pub(crate) fn new(socket: Box<dyn AsyncUdpSocket>) -> io::Result<Self> {
+    /// `reports` is whether to tell others the addresses they are seen at, and
+    /// to be told.
+    pub(crate) fn new(socket: Box<dyn AsyncUdpSocket>, reports: bool) -> io::Result<Self> {
+        let is_ipv6 = socket.local_addr()?.is_ipv6();
+        let sender = Mutex::new(socket.create_sender());
+        let (arrived, beacons) = mpsc::channel(MAX_BEACONS);
         let door = Arc::new(Door::default());
 
         let mut endpoint = EndpointConfig::default();
@@ -85,13 +108,16 @@ impl Transport {
         let endpoint = noq::Endpoint::new_with_abstract_socket(
             endpoint,
             Some(server),
-            Box::new(HiddenSocket::new(socket, door.clone())),
+            Box::new(HiddenSocket::new(socket, door.clone(), arrived)),
             Arc::new(TokioRuntime),
         )?;
         Ok(Self {
             endpoint,
             door,
-            config: transport_config(),
+            config: transport_config(reports),
+            is_ipv6,
+            beacons: Mutex::new(beacons),
+            sender,
         })
     }
 
@@ -141,6 +167,41 @@ impl Transport {
         }
         // rustls wants a name and doesn't send it.
         self.endpoint.connect_with(config, address, "mesh")
+    }
+
+    /// The next datagram that may be a beacon, or nothing once closed.
+    pub(crate) async fn next_beacon(&self) -> Option<Arrived> {
+        self.beacons.lock().await.recv().await
+    }
+
+    /// Send a beacon, from one address of this machine if that's given.
+    pub(crate) async fn send_beacon(
+        &self,
+        to: SocketAddr,
+        from: Option<IpAddr>,
+        sealed: &[u8],
+    ) -> io::Result<()> {
+        let destination = match to {
+            SocketAddr::V4(to) if self.is_ipv6 => {
+                SocketAddr::new(to.ip().to_ipv6_mapped().into(), to.port())
+            }
+            to => to,
+        };
+        let transmit = Transmit {
+            destination,
+            ecn: None,
+            contents: sealed,
+            segment_size: None,
+            src_ip: from,
+        };
+        let mut sender = self.sender.lock().await;
+        std::future::poll_fn(|cx| sender.as_mut().poll_send(&transmit, cx)).await
+    }
+
+    /// Check on every connection after a change to this machine's network.
+    // spec: MPRC#network-changes
+    pub(crate) fn network_changed(&self) {
+        self.endpoint.handle_network_change(None);
     }
 
     pub(crate) fn close(&self, closing: Closing) {

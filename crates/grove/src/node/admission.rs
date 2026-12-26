@@ -128,7 +128,7 @@ impl Candidate {
     fn contact(&self, before: Option<&Contact>) -> Change {
         let address = ReachedAddress {
             address: self.0.address,
-            local: false,
+            local: self.0.is_local,
         };
         Change::Contact {
             node: self.peer(),

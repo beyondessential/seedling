@@ -1,0 +1,428 @@
+//! How the hosts of a mesh find each other and stay within reach.
+
+use std::time::SystemTime;
+
+use super::*;
+use crate::{
+    address::MESH_PORT,
+    beacon::{Beacon, QUIC_BIT},
+    state::{Contact, Heard, ReachedAddress},
+    testing::Datagram,
+    trust::EntryState,
+};
+
+const HOUR: Duration = Duration::from_secs(60 * 60);
+const LAN: u32 = 2;
+
+/// Where a node was once reached.
+fn reached(seed: u8, address: SocketAddr, local: bool) -> Change {
+    Change::Contact {
+        node: id(seed),
+        contact: Contact {
+            addresses: vec![ReachedAddress { address, local }],
+            last_connected: None,
+            idle: false,
+        },
+    }
+}
+
+/// When a node was last heard from, by how long the one holding it had run.
+fn heard(seed: u8, at: Duration) -> Change {
+    let clock = Some(SystemTime::now());
+    Change::Heard {
+        node: id(seed),
+        heard: Heard { at, clock },
+    }
+}
+
+fn knows(setup: Setup, changes: impl IntoIterator<Item = Change>) -> Setup {
+    let mut saved = setup.state.snapshot();
+    for change in changes {
+        saved.apply(&change);
+    }
+    let state = Arc::new(MemoryState::new(saved));
+    Setup { state, ..setup }
+}
+
+impl Mesh {
+    /// A host that goes looking for the others.
+    fn finder(&self, seed: u8) -> Setup {
+        Setup {
+            finds_hosts: true,
+            ..self.setup(seed)
+        }
+    }
+
+    /// A finder on the one local network there is here.
+    fn on_lan(&self, seed: u8) -> Setup {
+        self.network.put_on(address(seed), LAN);
+        let networks = vec![LocalAddress {
+            interface: LAN,
+            ip: address(seed).ip(),
+            prefix: 24,
+        }];
+        Setup {
+            networks,
+            ..self.finder(seed)
+        }
+    }
+
+    fn beacons(&self) -> Vec<Datagram> {
+        let mut sent = self.network.recorded();
+        sent.retain(|datagram| datagram.bytes[0] & QUIC_BIT == 0);
+        sent
+    }
+}
+
+impl Running {
+    fn reaches(&self, other: u8) -> usize {
+        let connections = self.node.connections().into_iter();
+        connections
+            .filter(|connection| connection.peer() == id(other))
+            .count()
+    }
+}
+
+async fn minutes(minutes: u64) {
+    tokio::time::sleep(Duration::from_secs(60 * minutes)).await;
+}
+
+// spec: MCON#open-connections
+#[tokio::test(start_paused = true)]
+async fn hosts_come_to_have_one_connection_each_and_devices_are_left_alone() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_MEMBER, DEVICE_SIGNER]);
+    let known: Vec<_> = (1..=4)
+        .map(|seed| reached(seed, address(seed), false))
+        .collect();
+    let start = |seed| mesh.start(knows(mesh.finder(seed), known.clone()));
+    let (one, two, three) = (start(1), start(2), start(3));
+    let device = mesh.start(mesh.setup(4));
+    minutes(2).await;
+    for (node, others) in [(&one, [2, 3]), (&two, [1, 3]), (&three, [1, 2])] {
+        for other in others {
+            assert_eq!(node.reaches(other), 1);
+        }
+        assert_eq!(node.reaches(4), 0);
+    }
+    drop(device);
+
+    // One that stops is connected to again once it's back, by either end.
+    let state = two.state.clone();
+    drop(two);
+    settle().await;
+    assert_eq!(one.reaches(2), 0);
+    let two = mesh.start(Setup {
+        state,
+        ..mesh.finder(2)
+    });
+    settle().await;
+    assert!(one.reaches(2) > 0 && two.reaches(3) > 0);
+}
+
+// spec: MCON#open-connections
+#[tokio::test(start_paused = true)]
+async fn a_host_that_is_away_for_hours_is_found_when_it_comes_back() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let known = || [1, 2].map(|seed| reached(seed, address(seed), false));
+    let one = mesh.start(knows(mesh.finder(1), known()));
+    tokio::time::sleep(HOUR * 5).await;
+    // The other end only answers.
+    let _two = mesh.start(mesh.setup(2));
+    minutes(6).await;
+    assert_eq!(one.reaches(2), 1);
+}
+
+// spec: MTRU#dormant-node
+#[tokio::test(start_paused = true)]
+async fn a_dormant_host_is_still_tried_every_hour() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let changes = [
+        reached(2, address(2), false),
+        heard(2, Duration::ZERO),
+        Change::Ran(DAY * 40),
+    ];
+    let one = mesh.start(knows(mesh.finder(1), changes));
+    minutes(2).await;
+    mesh.network.forget();
+    tokio::time::sleep(HOUR * 3).await;
+    let sent = mesh.network.sent_by(address(1)).len();
+    // Trying it as often as any other would send more than 400.
+    assert!((3..250).contains(&sent), "{sent} datagrams");
+    let _two = mesh.start(mesh.setup(2));
+    tokio::time::sleep(HOUR + DAY / 48).await;
+    assert_eq!(one.reaches(2), 1);
+}
+
+// spec: MCON#finding-peers
+#[tokio::test(start_paused = true)]
+async fn a_server_that_replaced_another_is_found_where_that_one_was() {
+    // 3 was replaced by 4 while 2 was away, and 1, which admitted 4, is off.
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);
+    let mut with_new = mesh.nodes.clone();
+    with_new.push((4, HOST_SIGNER));
+    let new = Setup {
+        host: 3,
+        ..mesh.setup_with(4, &with_new)
+    };
+    let _new = mesh.start(new);
+    let two = mesh.start(knows(mesh.finder(2), [reached(3, address(3), false)]));
+    minutes(3).await;
+    assert_eq!(two.reaches(4), 1);
+}
+
+// spec: MCON#finding-peers
+// spec: MTRU#distrust-entries
+#[tokio::test(start_paused = true)]
+async fn a_distrusted_server_found_where_it_always_was_is_still_distrusted() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);
+    let old = mesh.node(3);
+    let two = mesh.start(knows(mesh.finder(2), [reached(3, address(3), false)]));
+    let entry = two.distrust(3);
+    minutes(3).await;
+    assert_eq!(two.reaches(3), 0);
+    let changing = two.node.inner.changing.lock().unwrap();
+    assert_eq!(
+        changing.book.assessment().state(entry),
+        Some(EntryState::Applied)
+    );
+    drop(changing);
+    // It was tried, and heard of the entry against it.
+    assert!(!mesh.network.sent_by(address(3)).is_empty());
+    drop(old);
+}
+
+// spec: MCON#beacons
+// spec: MWIR#beacon-answers
+#[tokio::test(start_paused = true)]
+async fn hosts_with_no_address_for_each_other_meet_on_a_local_network() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let (one, two) = (mesh.start(mesh.on_lan(1)), mesh.start(mesh.on_lan(2)));
+    minutes(1).await;
+    assert_eq!((one.reaches(2), two.reaches(1)), (1, 1));
+    let contact = one.state.snapshot().contacts[&id(2)].clone();
+    assert_eq!(
+        contact.addresses,
+        [ReachedAddress {
+            address: address(2),
+            local: true,
+        }]
+    );
+
+    // Nothing more is sent once they have.
+    minutes(1).await;
+    mesh.network.forget();
+    tokio::time::sleep(HOUR).await;
+    assert_eq!(mesh.beacons(), []);
+
+    // They are again as soon as one is out of reach, less and less often.
+    drop(two);
+    tokio::time::sleep(HOUR).await;
+    let sent = mesh.beacons().len();
+    assert!((8..=14).contains(&sent), "{sent} beacons in an hour");
+}
+
+// spec: MCON#beacons
+#[tokio::test(start_paused = true)]
+async fn a_beacon_is_no_sign_of_anything_to_whoever_has_no_secret() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let _one = mesh.start(mesh.on_lan(1));
+    settle().await;
+    let beacons = mesh.beacons();
+    assert!(!beacons.is_empty());
+    for beacon in beacons {
+        assert_eq!(beacon.bytes.len(), Beacon::LEN);
+        let sealed = beacon.bytes.try_into().unwrap();
+        assert!(Beacon::open(&first_secret(), &sealed).is_some());
+        assert!(Beacon::open(&StealthSecret::generate(), &sealed).is_none());
+    }
+}
+
+// spec: MCON#beacons
+#[tokio::test(start_paused = true)]
+async fn a_node_on_its_own_neither_sends_beacons_nor_answers_them() {
+    let mesh = Mesh::new(&[HOST_SIGNER]);
+    let one = mesh.start(mesh.on_lan(1));
+    minutes(10).await;
+    assert_eq!(mesh.beacons(), []);
+    mesh.network.put_on(address(9), LAN);
+    let sealed = Beacon::call().0.seal(&first_secret()).to_vec();
+    mesh.network.send(Datagram {
+        from: address(9),
+        to: address(1),
+        bytes: sealed,
+    });
+    settle().await;
+    assert_eq!(mesh.network.sent_by(address(1)), []);
+    drop(one);
+}
+
+// spec: MWIR#beacon-answers
+#[tokio::test(start_paused = true)]
+async fn a_beacon_from_elsewhere_or_a_stray_answer_gets_nothing() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let one = mesh.start(mesh.on_lan(1));
+    settle().await;
+    let send = |from, beacon: Beacon| {
+        mesh.network.forget();
+        mesh.network.send(Datagram {
+            from,
+            to: address(1),
+            bytes: beacon.seal(&first_secret()).to_vec(),
+        });
+    };
+    let call = Beacon::call().0;
+    let answered = || {
+        let sent = mesh.network.sent_by(address(1));
+        sent.iter()
+            .any(|sent| sent.to.ip().to_string() != "255.255.255.255")
+    };
+
+    mesh.network.put_on(address(9), LAN);
+    send(address(9), call);
+    settle().await;
+    assert!(answered());
+
+    let far = "10.9.9.9:6374".parse().unwrap();
+    send(far, call);
+    settle().await;
+    assert!(!answered(), "it came from outside the local network");
+
+    let Beacon::Call(value) = call else {
+        unreachable!()
+    };
+    send(address(9), Beacon::Answer(value));
+    settle().await;
+    assert!(!answered(), "it answers a beacon that was never sent");
+
+    // An answer to a beacon of this node's own, but too late.
+    mesh.network.forget();
+    one.node.network_changed(mesh.on_lan(1).networks);
+    settle().await;
+    let own = mesh.beacons().remove(0).bytes.try_into().unwrap();
+    let Some(Beacon::Call(value)) = Beacon::open(&first_secret(), &own) else {
+        panic!("not a beacon");
+    };
+    settle().await;
+    settle().await;
+    settle().await;
+    send(address(9), Beacon::Answer(value));
+    settle().await;
+    assert!(!answered(), "it came more than 10 seconds later");
+}
+
+fn outside() -> SocketAddr {
+    "203.0.113.7:40000".parse().unwrap()
+}
+
+// spec: MCON#learned-addresses
+// spec: MWIR#address-reports
+#[tokio::test(start_paused = true)]
+async fn a_host_behind_address_translation_learns_and_announces_its_address() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, DEVICE_MEMBER]);
+    mesh.network.put_on(address(2), LAN);
+    mesh.network.translate(address(2), outside(), false);
+    let (one, two) = (mesh.node(1), mesh.node(2));
+    let connection = two.reach(&one).await.unwrap();
+    settle().await;
+    let learned = |node: &Running| node.node.announced(id(2)).unwrap().learned;
+    let expected = [SocketAddr::new(outside().ip(), MESH_PORT)];
+    assert_eq!(learned(&two), expected);
+    assert_eq!(learned(&one), expected);
+    // The address it calls from is no way back to it.
+    let contacts = one.state.snapshot().contacts;
+    assert_eq!(contacts[&id(2)].addresses, []);
+    // The other end is seen where it says it is, so it learns nothing.
+    assert_eq!(one.node.announced(id(1)).unwrap().learned, []);
+
+    // It goes on being announced for a day after it was last seen.
+    connection.close();
+    tokio::time::sleep(HOUR * 22).await;
+    assert_eq!(learned(&two), expected);
+    tokio::time::sleep(HOUR * 3).await;
+    assert_eq!(learned(&two), []);
+}
+
+// spec: MWIR#address-reports
+#[tokio::test(start_paused = true)]
+async fn nothing_is_learned_from_a_device_nor_by_one() {
+    let mesh = Mesh::new(&[HOST_SIGNER, DEVICE_SIGNER]);
+    for behind in [1, 2] {
+        mesh.network.put_on(address(behind), u32::from(behind));
+        let outside = SocketAddr::new([203, 0, 113, behind].into(), 40000);
+        mesh.network.translate(address(behind), outside, true);
+    }
+    let (host, device) = (mesh.node(1), mesh.node(2));
+    let to = SocketAddr::new([203, 0, 113, 1].into(), 40000);
+    device.node.connect(Some(id(1)), &[to]).await.unwrap();
+    settle().await;
+    assert_eq!(host.node.announced(id(1)).unwrap().learned, []);
+    assert_eq!(device.node.announced(id(2)).unwrap().learned, []);
+}
+
+// spec: MCON#blocked-port
+#[tokio::test(start_paused = true)]
+async fn a_host_says_which_announced_addresses_have_not_answered() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let one = mesh.start(knows(mesh.finder(1), [reached(2, address(2), false)]));
+    let _two = mesh.start(mesh.setup(2));
+    minutes(1).await;
+    assert_eq!(one.reaches(2), 1);
+    assert_eq!(one.node.unanswered(), []);
+
+    // A firewall comes between them.
+    mesh.network.rule(|_| Fate::Drop);
+    minutes(20).await;
+    let unanswered = one.node.unanswered();
+    let [silent] = &unanswered[..] else {
+        panic!("{unanswered:?}");
+    };
+    assert_eq!((silent.node, silent.address), (id(2), address(2)));
+    assert!(silent.lasting > Duration::from_secs(15 * 60));
+
+    mesh.network.rule(|_| Fate::Deliver);
+    minutes(6).await;
+    assert_eq!(one.reaches(2), 1);
+    assert_eq!(one.node.unanswered(), []);
+    // What happened before doesn't count towards the next time.
+    mesh.network.rule(|_| Fate::Drop);
+    minutes(10).await;
+    let lasting = one.node.unanswered()[0].lasting;
+    assert!(lasting < Duration::from_secs(10 * 60));
+}
+
+// spec: MPRC#network-changes
+#[tokio::test(start_paused = true)]
+async fn a_change_of_network_keeps_what_still_works() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let one = mesh.start(mesh.on_lan(1));
+    let _two = mesh.start(mesh.on_lan(2));
+    minutes(1).await;
+    let [kept] = &one.node.connections()[..] else {
+        panic!("expected one connection");
+    };
+    mesh.network.forget();
+    one.node.network_changed(mesh.on_lan(1).networks);
+    minutes(2).await;
+    assert!(!kept.is_closed());
+    assert_eq!(one.reaches(2), 1);
+    // spec: MCON#beacons
+    let from_one = mesh.beacons();
+    let from_one = from_one.iter().filter(|sent| sent.from == address(1));
+    assert_eq!(from_one.count(), 1);
+}
+
+// spec: MCON#open-connections
+// spec: MWIR#closing-connections
+#[tokio::test(start_paused = true)]
+async fn a_node_that_has_no_use_for_a_connection_is_left_alone() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let one = mesh.start(knows(mesh.finder(1), [reached(2, address(2), false)]));
+    let mut two = mesh.start(mesh.setup(2));
+    two.connected().await.close();
+    minutes(30).await;
+    assert_eq!(one.reaches(2), 0);
+    assert!(one.state.snapshot().contacts[&id(2)].idle);
+    two.reach(&one).await.unwrap();
+    settle().await;
+    assert!(!one.state.snapshot().contacts[&id(2)].idle);
+}

@@ -14,6 +14,7 @@ use crate::{
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
+mod finding;
 mod joining;
 mod lists;
 
@@ -83,6 +84,8 @@ struct Setup {
     host: u8,
     accepted: Accepted,
     state: Arc<MemoryState>,
+    networks: Vec<LocalAddress>,
+    finds_hosts: bool,
 }
 
 struct Running {
@@ -161,6 +164,8 @@ impl Mesh {
             host: seed,
             accepted: Accepted::default(),
             state: Arc::new(MemoryState::new(admitted(&[seed], MESH, nodes))),
+            networks: vec![],
+            finds_hosts: false,
         }
     }
 
@@ -193,6 +198,8 @@ impl Mesh {
                 },
                 state: setup.state.clone(),
                 resolver: Arc::new(SystemResolver),
+                networks: setup.networks,
+                finds_hosts: setup.finds_hosts,
             },
             setup.accepted,
         )
@@ -1211,6 +1218,8 @@ async fn two_nodes_connect_over_udp() {
                 announces: Announces::default(),
                 state: Arc::new(MemoryState::new(admitted(&[seed], MESH, &nodes))),
                 resolver: Arc::new(SystemResolver),
+                networks: vec![],
+                finds_hosts: false,
             },
         )
         .unwrap()

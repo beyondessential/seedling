@@ -6,10 +6,17 @@
 use std::sync::LazyLock;
 
 use crate::{
+    address::{DnsName, MeshName, Place},
+    beacon::Beacon,
     cbor, certificate,
     key::{Algorithm, IdentityKey, MeshKey},
-    node::{Signers, decode_retired},
+    node::{
+        AdmissionAnswer, AdmissionRequest, Head, Signers, Summary, decode_buckets, decode_named,
+        decode_retired,
+    },
+    secret::StealthSecret,
     statement::{Statement, sign_body},
+    ticket::Ticket,
     transport::inspect_first_packet,
 };
 
@@ -107,6 +114,57 @@ pub fn statement_stream(data: &[u8]) {
         if signers.read(&passed).is_err() {
             break;
         }
+    }
+}
+
+/// The three items of a held statements stream.
+pub fn held_statements(data: &[u8]) {
+    let summary = Summary::decode(data);
+    assert_eq!(
+        Summary::decode(&summary.encode()).encode(),
+        summary.encode()
+    );
+    let _ = decode_buckets(Some(data));
+    let _ = decode_named(Some(data));
+}
+
+pub fn admission(data: &[u8]) {
+    let _ = AdmissionRequest::decode(data);
+    let _ = AdmissionAnswer::decode(data);
+    let _ = Head::decode(data);
+}
+
+pub fn ticket(data: &[u8]) {
+    if let Ok(text) = std::str::from_utf8(data)
+        && let Ok(ticket) = text.parse::<Ticket>()
+    {
+        assert!(ticket.to_text().parse() == Ok(ticket));
+    }
+    // The fuzzer would be long in finding the text around the map.
+    if let Ok(ticket) = Ticket::decode(data) {
+        assert!(ticket.to_text().parse() == Ok(ticket));
+    }
+}
+
+/// What an operator types.
+pub fn typed(data: &[u8]) {
+    let Ok(text) = std::str::from_utf8(data) else {
+        return;
+    };
+    if let Ok(place) = text.parse::<Place>() {
+        assert_eq!(place.to_string().parse(), Ok(place));
+    }
+    if let Ok(name) = text.parse::<DnsName>() {
+        assert_eq!(name.to_string().parse(), Ok(name));
+    }
+    if let Ok(name) = text.parse::<MeshName>() {
+        assert_eq!(name.to_string().parse(), Ok(name));
+    }
+}
+
+pub fn beacon(data: &[u8]) {
+    if let Ok(datagram) = data.try_into() {
+        let _ = Beacon::open(&StealthSecret::from_bytes([3; 32]), datagram);
     }
 }
 

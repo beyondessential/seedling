@@ -1,4 +1,12 @@
-use std::{fmt, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    fmt,
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use noq::{Connecting, ConnectionError, PathId};
 use snafu::Snafu;
@@ -6,21 +14,22 @@ use tokio::{
     sync::watch,
     time::{Instant, timeout},
 };
-use tracing::{debug, warn};
+use tracing::{debug, error, warn};
 
 use super::{
-    Changing, Event, Inner,
+    Event, Inner,
     held::{Asks, Buckets, Ends, Named, Summary},
     streams,
 };
 use crate::{
+    address::{MESH_PORT, canonical},
     book::{Book, ConnectionNumber},
     certificate::Shown,
     handshake::{Handshake, Refused},
     id::{MeshId, NodeId},
     key::strongest,
     secret::SecretId,
-    state::StateError,
+    state::{ReachedAddress, StateError},
     statement::{Content, Signed, Statement},
     transport::{Arrival, Closing},
     trust::{NodeType, Standing},
@@ -92,6 +101,8 @@ struct Shared {
     /// Where the other end was when the connection opened.
     first_address: SocketAddr,
     opened: Instant,
+    /// Whether this end closed it for being out of use.
+    out_of_use: AtomicBool,
     reception: watch::Sender<Reception>,
     compared: watch::Sender<Compared>,
 }
@@ -128,7 +139,7 @@ impl Connection {
             .quic
             .path(PathId::ZERO)
             .and_then(|path| path.remote_address().ok())
-            .unwrap_or(self.0.first_address)
+            .map_or(self.0.first_address, canonical)
     }
 
     pub fn is_closed(&self) -> bool {
@@ -149,7 +160,21 @@ impl Connection {
     }
 
     pub(super) fn close_as(&self, closing: Closing) {
+        if closing == Closing::OutOfUse {
+            self.0.out_of_use.store(true, Ordering::Relaxed);
+        }
         self.0.quic.close(closing.code(), b"");
+    }
+
+    /// Whether either end closed it for having no use for it.
+    // spec: MCON#open-connections
+    fn was_out_of_use(&self) -> bool {
+        self.0.out_of_use.load(Ordering::Relaxed)
+            || self
+                .0
+                .quic
+                .close_reason()
+                .is_some_and(|reason| End::of(&reason) == End::OutOfUse)
     }
 
     pub(super) fn was_closed_here(&self) -> bool {
@@ -338,6 +363,7 @@ pub(super) struct Shaken {
     pub(super) local: NodeId,
     secret: SecretId,
     pub(super) address: SocketAddr,
+    pub(super) is_local: bool,
 }
 
 impl Inner {
@@ -368,7 +394,7 @@ impl Inner {
         connecting: Connecting,
         terms: Terms,
     ) -> Result<Shaken, Failure> {
-        let address = connecting.remote_address();
+        let address = canonical(connecting.remote_address());
         // spec: MWIR#connection-opening
         let quic = match timeout(HANDSHAKE_LIMIT, connecting).await {
             Err(_) | Ok(Err(ConnectionError::TimedOut)) => return Err(Failure::NoAnswer),
@@ -405,6 +431,7 @@ impl Inner {
             local: terms.local,
             secret: terms.secret,
             address,
+            is_local: self.is_local(address),
         })
     }
 
@@ -434,6 +461,7 @@ impl Inner {
             secret: shaken.secret,
             first_address: shaken.address,
             opened: Instant::now(),
+            out_of_use: AtomicBool::new(false),
             reception: watch::Sender::new(Reception::Waiting),
             compared: watch::Sender::default(),
         }));
@@ -569,27 +597,66 @@ impl Inner {
                         () = inner.send_statements(&connection) => {}
                     }
                 },
+                async {
+                    tokio::select! {
+                        _ = connection.closed() => {}
+                        () = inner.learn_from(&connection) => {}
+                    }
+                },
                 // Whatever reached this node ahead of the end of the connection
                 // is still taken in.
                 inner.receive_streams(&connection),
             );
-            connection.closed().await;
-            inner.parted(&connection);
+            let end = connection.closed().await;
+            inner.parted(&connection, end);
         });
     }
 
     /// Go on from a connection having opened with a node that is trusted.
     fn met(&self, connection: &Connection) {
-        self.use_up(connection.peer());
+        let (peer, address) = (connection.peer(), connection.remote_address());
+        let noted = {
+            let changing = &mut *self.changing.lock().unwrap();
+            changing.ended.remove(&peer);
+            let announced = changing.book.announced(peer);
+            // Where a node behind address translation calls from is no place to
+            // reach it.
+            let leads_back = connection.is_opener()
+                || address.port() == MESH_PORT
+                || announced.is_some_and(|said| said.addresses.contains(&address));
+            let reached = leads_back.then(|| ReachedAddress {
+                address,
+                local: self.is_local(address),
+            });
+            changing.book.note_met(peer, reached)
+        };
+        if let Err(error) = noted {
+            error!("could not remember where a node was reached: {error}");
+        }
+        self.silences.lock().unwrap().break_at(address);
+        self.use_up(peer);
         // spec: MTRU#approvals
         self.judged();
         self.announce_if_old();
     }
 
     /// Go on from the end of a connection.
-    fn parted(&self, connection: &Connection) {
-        let changing: &mut Changing = &mut self.changing.lock().unwrap();
-        changing.connections.remove(&connection.number());
+    fn parted(&self, connection: &Connection, end: End) {
+        let peer = connection.peer();
+        {
+            let changing = &mut *self.changing.lock().unwrap();
+            changing.connections.remove(&connection.number());
+            changing.seen_at.remove(&connection.number());
+            if connection.is_trusted() && !changing.connected().contains(&peer) {
+                changing.ended.insert(peer, end);
+                // spec: MCON#open-connections
+                let idle = connection.was_out_of_use();
+                if let Err(error) = changing.book.note_apart(peer, idle, true) {
+                    error!("could not remember when a node was last connected: {error}");
+                }
+            }
+        }
+        self.stir();
     }
 
     /// Answer everyone who opens a connection under an accepted secret.

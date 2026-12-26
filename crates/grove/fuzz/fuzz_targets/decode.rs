@@ -9,12 +9,17 @@ fuzz_target!(|data: &[u8]| {
     let Some((decoder, data)) = data.split_first() else {
         return;
     };
-    match decoder % 6 {
+    match decoder % 11 {
         0 => fuzzing::cbor(data),
         1 => fuzzing::statement(data),
         2 => fuzzing::certificate(data),
         3 => fuzzing::certificate_extension(data),
         4 => fuzzing::statement_stream(data),
+        5 => fuzzing::held_statements(data),
+        6 => fuzzing::admission(data),
+        7 => fuzzing::ticket(data),
+        8 => fuzzing::typed(data),
+        9 => fuzzing::beacon(data),
         _ => fuzzing::first_packet(data),
     }
 });

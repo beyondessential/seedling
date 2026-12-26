@@ -55,6 +55,47 @@ pub fn can_be_announced(ip: IpAddr) -> bool {
     }
 }
 
+/// An address of this machine, and the local network that it's on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LocalAddress {
+    /// The index of its network interface.
+    pub interface: u32,
+    pub ip: IpAddr,
+    /// How many bits of the address are those of the network.
+    pub prefix: u8,
+}
+
+impl LocalAddress {
+    /// Whether an address is on the same local network.
+    pub fn is_beside(&self, address: SocketAddr) -> bool {
+        let scoped = match address {
+            SocketAddr::V6(address) if address.scope_id() != 0 => {
+                address.scope_id() == self.interface
+            }
+            _ => true,
+        };
+        let differing = match (self.ip.to_canonical(), address.ip().to_canonical()) {
+            (IpAddr::V4(own), IpAddr::V4(other)) => {
+                (own.to_bits() ^ other.to_bits()).leading_zeros()
+            }
+            (IpAddr::V6(own), IpAddr::V6(other)) => {
+                (own.to_bits() ^ other.to_bits()).leading_zeros()
+            }
+            _ => return false,
+        };
+        scoped && differing >= self.prefix.into()
+    }
+}
+
+/// An address in the one form it has here, where a socket for both versions of
+/// IP gives those of version 4 inside version 6.
+pub(crate) fn canonical(address: SocketAddr) -> SocketAddr {
+    match address.ip().to_canonical() {
+        ip @ IpAddr::V4(_) => SocketAddr::new(ip, address.port()),
+        IpAddr::V6(_) => address,
+    }
+}
+
 /// Those of `addresses` that can be announced, each once.
 // spec: MWIR#announcements
 pub(crate) fn announceable(addresses: impl IntoIterator<Item = SocketAddr>) -> Vec<SocketAddr> {

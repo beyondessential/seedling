@@ -389,6 +389,8 @@ async fn a_ticket_can_be_redeemed_by_a_name_alone() {
             "central.example.org".into(),
             found,
         )]))),
+        networks: vec![],
+        finds_hosts: false,
     };
     let socket = network.network.socket(address(2));
     let (joiner, _events) = Node::start(socket, config).unwrap();

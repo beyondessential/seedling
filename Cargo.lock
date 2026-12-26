@@ -2581,6 +2581,7 @@ dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
  "bytes",
+ "futures-util",
  "hex",
  "minicbor",
  "noq",

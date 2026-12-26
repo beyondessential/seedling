@@ -129,34 +129,37 @@ impl FromStr for Ticket {
             .decode(encoded)
             .ok()
             .context(ContentsSnafu)?;
-        let read = read(&map);
+        let read = Self::decode(&map);
         map.zeroize();
         read
     }
 }
 
-fn read(map: &[u8]) -> Result<Ticket, ParseTicketError> {
-    let fields = Fields::decode(map).ok().context(ContentsSnafu)?;
-    ensure!(!fields.is_limited(), LimitedSnafu);
-    let ticket = || {
-        Ok::<_, crate::statement::Invalid>(Ticket {
-            node: fields.node(field::NODE)?,
-            addresses: fields
-                .addresses(field::ADDRESSES)?
-                .into_iter()
-                .filter(|address| can_be_announced(address.ip()))
-                .collect(),
-            names: fields.names(field::NAMES, usize::MAX)?,
-            token: Token::from_bytes(fields.array(field::TOKEN)?),
-            secret: StealthSecret::from_bytes(fields.array(field::SECRET)?),
-        })
-    };
-    let ticket = ticket().ok().context(ContentsSnafu)?;
-    ensure!(
-        !(ticket.addresses.is_empty() && ticket.names.is_empty()),
-        NowhereToGoSnafu
-    );
-    Ok(ticket)
+impl Ticket {
+    /// Read the map that is inside the text.
+    pub(crate) fn decode(map: &[u8]) -> Result<Self, ParseTicketError> {
+        let fields = Fields::decode(map).ok().context(ContentsSnafu)?;
+        ensure!(!fields.is_limited(), LimitedSnafu);
+        let ticket = || {
+            Ok::<_, crate::statement::Invalid>(Ticket {
+                node: fields.node(field::NODE)?,
+                addresses: fields
+                    .addresses(field::ADDRESSES)?
+                    .into_iter()
+                    .filter(|address| can_be_announced(address.ip()))
+                    .collect(),
+                names: fields.names(field::NAMES, usize::MAX)?,
+                token: Token::from_bytes(fields.array(field::TOKEN)?),
+                secret: StealthSecret::from_bytes(fields.array(field::SECRET)?),
+            })
+        };
+        let ticket = ticket().ok().context(ContentsSnafu)?;
+        ensure!(
+            !(ticket.addresses.is_empty() && ticket.names.is_empty()),
+            NowhereToGoSnafu
+        );
+        Ok(ticket)
+    }
 }
 
 #[cfg(test)]

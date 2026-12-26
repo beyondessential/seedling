@@ -1,10 +1,10 @@
 //! A network in memory, for tests to watch and interfere with.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fmt,
     io::{self, IoSliceMut},
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context, Poll, Waker},
@@ -35,7 +35,7 @@ type Rule = Box<dyn FnMut(&Datagram) -> Fate + Send>;
 
 #[derive(Debug, Default)]
 struct Inbox {
-    datagrams: VecDeque<Datagram>,
+    datagrams: VecDeque<(Datagram, Option<u32>)>,
     reader: Option<Waker>,
 }
 
@@ -44,6 +44,19 @@ struct State {
     inboxes: HashMap<SocketAddr, Arc<Mutex<Inbox>>>,
     recorded: Vec<Datagram>,
     rule: Rule,
+    /// The local network that each address is on, apart from those on none.
+    networks: HashMap<SocketAddr, u32>,
+    translations: Vec<Translation>,
+}
+
+/// What a site's router does with one address behind it.
+struct Translation {
+    inside: SocketAddr,
+    outside: SocketAddr,
+    /// Whom it has sent to, and will take an answer from.
+    called: HashSet<SocketAddr>,
+    /// Whether it lets in whoever calls.
+    forwards: bool,
 }
 
 #[derive(Clone)]
@@ -55,7 +68,25 @@ impl Network {
             inboxes: HashMap::new(),
             recorded: Vec::new(),
             rule: Box::new(|_| Fate::Deliver),
+            networks: HashMap::new(),
+            translations: Vec::new(),
         })))
+    }
+
+    /// Put an address on a local network, whose interface has the same index on
+    /// each machine.
+    pub(crate) fn put_on(&self, address: SocketAddr, network: u32) {
+        self.0.lock().unwrap().networks.insert(address, network);
+    }
+
+    /// Have everyone off its own local network see `inside` as `outside`.
+    pub(crate) fn translate(&self, inside: SocketAddr, outside: SocketAddr, forwards: bool) {
+        self.0.lock().unwrap().translations.push(Translation {
+            inside,
+            outside,
+            called: HashSet::new(),
+            forwards,
+        });
     }
 
     pub(crate) fn socket(&self, address: SocketAddr) -> Box<dyn AsyncUdpSocket> {
@@ -114,13 +145,61 @@ impl Network {
     }
 
     fn deliver(&self, datagram: Datagram) {
-        if let Some(inbox) = self.0.lock().unwrap().inboxes.get(&datagram.to) {
-            let mut inbox = inbox.lock().unwrap();
-            inbox.datagrams.push_back(datagram);
-            if let Some(reader) = inbox.reader.take() {
-                reader.wake();
+        let state = &mut *self.0.lock().unwrap();
+        for (to, datagram) in state.route(datagram) {
+            let interface = state.networks.get(&to).copied();
+            if let Some(inbox) = state.inboxes.get(&to) {
+                let mut inbox = inbox.lock().unwrap();
+                inbox.datagrams.push_back((datagram, interface));
+                if let Some(reader) = inbox.reader.take() {
+                    reader.wake();
+                }
             }
         }
+    }
+}
+
+impl State {
+    /// The sockets a datagram reaches, and how each sees it.
+    fn route(&mut self, mut datagram: Datagram) -> Vec<(SocketAddr, Datagram)> {
+        let network = self.networks.get(&datagram.from).copied();
+        if is_for_all(datagram.to.ip()) {
+            let beside = self.networks.iter();
+            return beside
+                .filter(|(_, other)| Some(**other) == network)
+                .map(|(to, _)| (*to, datagram.clone()))
+                .collect();
+        }
+        if network.is_some() && self.networks.get(&datagram.to).copied() == network {
+            return vec![(datagram.to, datagram)];
+        }
+        let sent = (self.translations.iter_mut()).find(|other| other.inside == datagram.from);
+        if let Some(translation) = sent {
+            translation.called.insert(datagram.to);
+            datagram.from = translation.outside;
+        }
+        if self
+            .translations
+            .iter()
+            .any(|other| other.inside == datagram.to)
+        {
+            // Nobody outside can send to an address inside.
+            return Vec::new();
+        }
+        let to = datagram.to;
+        let to = match self.translations.iter().find(|other| other.outside == to) {
+            Some(other) if other.forwards || other.called.contains(&datagram.from) => other.inside,
+            Some(_) => return Vec::new(),
+            None => to,
+        };
+        vec![(to, datagram)]
+    }
+}
+
+fn is_for_all(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.is_broadcast(),
+        IpAddr::V6(ip) => ip.is_multicast(),
     }
 }
 
@@ -151,13 +230,14 @@ impl AsyncUdpSocket for Socket {
         let mut inbox = self.inbox.lock().unwrap();
         let mut received = 0;
         for (buffer, meta) in buffers.iter_mut().zip(meta) {
-            let Some(datagram) = inbox.datagrams.pop_front() else {
+            let Some((datagram, interface)) = inbox.datagrams.pop_front() else {
                 break;
             };
             let len = datagram.bytes.len();
             buffer[..len].copy_from_slice(&datagram.bytes);
             *meta = RecvMeta::default();
             meta.addr = datagram.from;
+            meta.interface_index = interface;
             meta.len = len;
             meta.stride = len;
             received += 1;

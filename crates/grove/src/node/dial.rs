@@ -98,7 +98,7 @@ impl Inner {
         })
     }
 
-    async fn dial(
+    pub(super) async fn dial(
         self: &Arc<Self>,
         secrets: &[StealthSecret],
         node: Option<NodeId>,
@@ -179,7 +179,7 @@ impl Inner {
     {
         enum Step<T> {
             Found(Vec<SocketAddr>),
-            Tried(Result<T, Failure>),
+            Tried(SocketAddr, Result<T, Failure>),
         }
 
         let mut steps = JoinSet::new();
@@ -192,7 +192,7 @@ impl Inner {
                 let attempt = try_one(address, secret.clone());
                 steps.spawn(async move {
                     tokio::time::sleep(HEAD_START * nth).await;
-                    Step::Tried(attempt.await)
+                    Step::Tried(address, attempt.await)
                 });
             }
         };
@@ -207,6 +207,7 @@ impl Inner {
         }
 
         let mut failed = Failure::NoAnswer;
+        let mut answered = BTreeSet::new();
         while let Some(step) = steps.join_next().await {
             match step {
                 Ok(Step::Found(addresses)) => {
@@ -214,13 +215,17 @@ impl Inner {
                         try_at(&mut steps, address);
                     }
                 }
-                Ok(Step::Tried(Ok(opened))) => return Ok(opened),
-                Ok(Step::Tried(Err(failure))) if failure.is_final(node) => return Err(failure),
-                Ok(Step::Tried(Err(Failure::NoAnswer))) => {}
-                Ok(Step::Tried(Err(failure))) => failed = failure,
+                Ok(Step::Tried(_, Ok(opened))) => return Ok(opened),
+                Ok(Step::Tried(_, Err(Failure::NoAnswer))) => {}
+                Ok(Step::Tried(_, Err(failure))) if failure.is_final(node) => return Err(failure),
+                Ok(Step::Tried(address, Err(failure))) => {
+                    answered.insert(address);
+                    failed = failure;
+                }
                 Err(error) => debug!("an attempt to connect did not finish: {error}"),
             }
         }
+        self.note_silence(&tried - &answered);
         Err(failed)
     }
 }

@@ -112,7 +112,7 @@ Grove comes first, since everything else stands on it and its simulated network 
 - [x] A statement of an unknown kind kept and passed on, 64 at a time, oldest out first, and never acted on
 - [x] Mesh addresses and mesh names (proquints) computed from a node ID and mesh ID, with test vectors worked out by another tool, as F11 did for the secret's
 - [x] The description's limits and permitted characters, checked where one is set and where one arrives
-- [ ] Extend `fuzzing.rs` and the `decode` target to the new kinds, held statements, tickets and admissions
+- [x] Extend `fuzzing.rs` and the `decode` target to the new kinds, held statements, tickets and admissions
 
 ### Grove: the trust list
 
@@ -160,16 +160,16 @@ Grove comes first, since everything else stands on it and its simulated network 
 
 ### Grove: finding peers
 
-- [ ] Turn on `noq`'s address reports for host nodes only, in `transport.rs`, and act on them only from trusted hosts on a direct connection
-- [ ] Learned addresses: the mesh port in place of the reported one, at most 8, dropped after 24 hours unseen, marked in the announcement
-- [ ] A loop that keeps a path to every trusted host node that isn't dormant, and never seeks out a device node, trying remembered, announced, learned, configured and beacon addresses at once, with DNS names looked up afresh at each try and what they resolve to checked as an announced address is. It backs off from seconds to a cap, never gives up, and starts again when the network changes
-- [ ] While trying to reach host nodes and connected to none, every address and name held for a host node, distrusted and departed ones included, tried with no given node in mind as often as dormant hosts are, and whoever answers judged as any other node. Test with a host replaced by a new node at the old one's address, and with the distrusted old node still answering there
-- [ ] New `beacon.rs`: the 46 bytes sealed under the beacon key, with test vectors, and decoding added to the fuzz target
-- [ ] `HiddenSocket` hands datagrams with the QUIC bit clear to the beacon code, with the interface and address they arrived on from `RecvMeta`, and never to `noq`
-- [ ] When beacons are sent: at the start, on a network change, and while a host last met on a local network, or every host, is out of reach, dormant hosts left out. Waits of 5 seconds doubling to an hour, shortened at random. None in a mesh of one. A device expects to reach a peer only while it is trying to connect, which grove takes as an input for the phones card
-- [ ] What is answered: only the same local network, never the node's own, and answers only to a beacon sent in the last 10 seconds
-- [ ] A network change that calls `handle_network_change`, announces the new addresses, and drops only connections that no longer work
-- [ ] Extend `testing.rs` with local networks, broadcast and address translation, and `examples/two_machines.rs` to join by ticket
+- [x] Turn on `noq`'s address reports for host nodes only, in `transport.rs`, and act on them only from trusted hosts on a direct connection
+- [x] Learned addresses: the mesh port in place of the reported one, at most 8, dropped after 24 hours unseen, marked in the announcement
+- [x] A loop that keeps a path to every trusted host node that isn't dormant, and never seeks out a device node, trying remembered, announced, learned, configured and beacon addresses at once, with DNS names looked up afresh at each try and what they resolve to checked as an announced address is. It backs off from seconds to a cap, never gives up, and starts again when the network changes
+- [x] While trying to reach host nodes and connected to none, every address and name held for a host node, distrusted and departed ones included, tried with no given node in mind as often as dormant hosts are, and whoever answers judged as any other node. Test with a host replaced by a new node at the old one's address, and with the distrusted old node still answering there
+- [x] New `beacon.rs`: the 46 bytes sealed under the beacon key, with test vectors, and decoding added to the fuzz target
+- [x] `HiddenSocket` hands datagrams with the QUIC bit clear to the beacon code, with the interface and address they arrived on from `RecvMeta`, and never to `noq`
+- [x] When beacons are sent: at the start, on a network change, and while a host last met on a local network, or every host, is out of reach, dormant hosts left out. Waits of 5 seconds doubling to an hour, shortened at random. None in a mesh of one. A device expects to reach a peer only while it is trying to connect, which grove takes as an input for the phones card
+- [x] What is answered: only the same local network, never the node's own, and answers only to a beacon sent in the last 10 seconds
+- [x] A network change that calls `handle_network_change`, announces the new addresses, and drops only connections that no longer work
+- [x] Extend `testing.rs` with local networks, broadcast and address translation, and `examples/two_machines.rs` to join by ticket
 
 ### The mesh process
 

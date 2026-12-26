@@ -740,15 +740,17 @@ impl Book {
         self.saved.contacts.get(&node)
     }
 
-    /// Remember where a node was reached.
+    /// Remember that a node was reached, and where if that leads back to it.
     // spec: MCON#finding-peers
-    pub(crate) fn note_reached(
+    pub(crate) fn note_met(
         &mut self,
         node: NodeId,
-        reached: ReachedAddress,
+        reached: Option<ReachedAddress>,
     ) -> Result<(), StateError> {
-        let contact = self.contact(node).cloned().unwrap_or_default();
-        let mut contact = contact.and_at(reached);
+        let mut contact = self.contact(node).cloned().unwrap_or_default();
+        if let Some(reached) = reached {
+            contact = contact.and_at(reached);
+        }
         contact.last_connected = Some(SystemTime::now());
         contact.idle = false;
         self.commit(&[Change::Contact { node, contact }], None)
@@ -891,14 +893,6 @@ impl Book {
 
     pub(crate) fn list(&self) -> &TrustList {
         &self.list
-    }
-
-    pub(crate) fn roots(&self) -> impl Iterator<Item = NodeId> {
-        self.standpoint
-            .roots
-            .keys()
-            .copied()
-            .filter(|root| self.assessment.applied_against(*root).next().is_none())
     }
 
     pub(crate) fn identities(&self) -> &[NodeId] {

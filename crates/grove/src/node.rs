@@ -1,9 +1,9 @@
 //! A node of a mesh: its keys, its connections and what it passes on.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io,
-    net::{SocketAddr, UdpSocket},
+    net::{IpAddr, SocketAddr, UdpSocket},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -23,7 +23,7 @@ use tokio::{
 use tracing::{debug, error};
 
 use crate::{
-    address::{Description, NamedPort, announceable},
+    address::{Description, LocalAddress, NamedPort, Place, announceable},
     book::{Book, BookError, ConnectionNumber, mesh_of_one},
     certificate,
     handshake::Credential,
@@ -39,7 +39,7 @@ use crate::{
     trust::{NodeType, Standing},
 };
 
-use self::admission::Holding;
+use self::{admission::Holding, beacons::Called, finding::Silences};
 #[cfg(fuzzing)]
 pub(crate) use self::{
     admission::{AdmissionAnswer, AdmissionRequest, Head},
@@ -50,14 +50,17 @@ pub use self::{
     admission::{JoinError, Outcome, Redeemed, Refusal},
     connection::{Connection, End},
     dial::ConnectError,
+    finding::Unanswered,
     invites::{InviteError, Offer},
     lookup::{Looking, Resolver, SystemResolver},
     trusting::{ChangeError, Left},
 };
 
 mod admission;
+mod beacons;
 mod connection;
 mod dial;
+mod finding;
 mod held;
 mod invites;
 mod lookup;
@@ -85,6 +88,12 @@ pub struct Config {
     /// What it has saved, in which a mesh has to have been [begun](begin).
     pub state: Arc<dyn State>,
     pub resolver: Arc<dyn Resolver>,
+    /// The local networks to look for other nodes on.
+    pub networks: Vec<LocalAddress>,
+    /// Whether to go looking for the hosts of the mesh and keep a connection
+    /// with each, as a host does.
+    // spec: MCON#open-connections
+    pub finds_hosts: bool,
 }
 
 /// What a node says of itself to the others.
@@ -127,7 +136,7 @@ pub enum NodeError {
 /// Something the program around a node may have to act on.
 #[derive(Debug)]
 pub enum Event {
-    /// Another node connected to this one.
+    /// A connection has opened, other than one the program asked for.
     Connected(Connection),
     /// Another machine has the same identity as this one. It comes again each
     /// time the other machine shows itself.
@@ -170,6 +179,12 @@ struct Changing {
     announced_at: Instant,
     connections: HashMap<ConnectionNumber, Connection>,
     moving: Option<Holding>,
+    /// How the last connection with each node ended, until it's acted on.
+    ended: HashMap<NodeId, End>,
+    /// Where to try each node, as an operator gave it.
+    given: BTreeMap<NodeId, Vec<Place>>,
+    /// The address the other end of each connection sees this node at.
+    seen_at: HashMap<ConnectionNumber, IpAddr>,
 }
 
 struct Inner {
@@ -178,7 +193,12 @@ struct Inner {
     transport: Transport,
     resolver: Arc<dyn Resolver>,
     changing: Mutex<Changing>,
+    called: Mutex<Called>,
+    silences: Mutex<Silences>,
     connections_so_far: AtomicU64,
+    networks: watch::Sender<Vec<LocalAddress>>,
+    /// Goes off when who is within reach, or who is to be, may have changed.
+    stirred: watch::Sender<()>,
     /// The revision of the book, for those that pass on what is in it.
     revision: watch::Sender<u64>,
     events: mpsc::Sender<Event>,
@@ -237,11 +257,13 @@ impl Node {
                 Ok(keys.swap_remove(held.context(MissingKeySnafu { node: *node })?))
             })
             .collect::<Result<_, NodeError>>()?;
+        let own_type = book.standing(book.identities()[0]).trusted();
+        let is_host = own_type.is_some_and(|own| own.host);
         let (events, receiver) = mpsc::channel(EVENTS);
         let inner = Arc::new(Inner {
             mesh: book.mesh(),
             accepted,
-            transport: Transport::new(socket).context(SocketSnafu)?,
+            transport: Transport::new(socket, is_host).context(SocketSnafu)?,
             connections_so_far: AtomicU64::new(0),
             revision: watch::Sender::new(book.revision()),
             changing: Mutex::new(Changing {
@@ -254,18 +276,32 @@ impl Node {
                 announced_at: Instant::now(),
                 connections: HashMap::new(),
                 moving: None,
+                ended: HashMap::new(),
+                given: BTreeMap::new(),
+                seen_at: HashMap::new(),
             }),
+            called: Mutex::default(),
+            silences: Mutex::default(),
+            networks: watch::Sender::new(config.networks),
+            stirred: watch::Sender::new(()),
             resolver: config.resolver,
             events,
         });
         // spec: MIDN#mesh-keys
         inner.renew_mesh_keys()?;
         inner.judged();
-        let tasks = vec![
+        let mut tasks = vec![
             tokio::spawn(inner.clone().answer_everyone()).abort_handle(),
             tokio::spawn(inner.clone().renew_from_time_to_time()).abort_handle(),
             tokio::spawn(inner.clone().tick()).abort_handle(),
+            tokio::spawn(inner.clone().hear_beacons()).abort_handle(),
         ];
+        if config.finds_hosts {
+            tasks.extend([
+                tokio::spawn(inner.clone().find_hosts()).abort_handle(),
+                tokio::spawn(inner.clone().call_out()).abort_handle(),
+            ]);
+        }
         let running = Arc::new(Running {
             inner: inner.clone(),
             tasks,
@@ -501,6 +537,7 @@ impl Inner {
                 .collect(),
         );
         self.revision.send_replace(changing.book.revision());
+        self.stir();
     }
 
     /// Go on from holding another stealth secret of the mesh.
@@ -667,6 +704,8 @@ impl Inner {
                 error!("could not save how long the node has been running: {error}");
             }
             self.drop_expired();
+            // spec: MCON#learned-addresses
+            self.see(|_| true);
             self.announce_if_old();
             // Whatever could not be saved before is tried again here.
             self.judged();
