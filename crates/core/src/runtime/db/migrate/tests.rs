@@ -275,7 +275,7 @@ mod conversion {
         assert_eq!(names(&conn), [BASELINE, FIRST.name]);
         assert!(!has_table(&conn, "schema_version"));
         // v102 ran, and the baseline's own SQL did not.
-        assert!(has_table(&conn, "IF"));
+        assert!(has_table(&conn, "postgres_held_databases"));
         assert!(!has_table(&conn, "existing"));
         let kept: i64 = conn
             .query_row(
