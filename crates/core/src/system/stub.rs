@@ -401,7 +401,10 @@ impl StubContainerRuntime {
 
     /// Have inspecting the container `name` report `size` as its shared memory
     /// size, or report none.
-    #[cfg(test)]
+    ///
+    /// Only where the test that calls it runs: it needs a PostgreSQL server
+    /// reached over a unix socket.
+    #[cfg(all(test, unix))]
     pub(crate) fn set_shm_size(&self, name: &str, size: Option<u64>) {
         self.state
             .lock()
