@@ -419,6 +419,12 @@ many. A service keeps its port for as long as it has one, and moves only if
 an ingress claims it. With no port left, the service is not served and holds
 an `http_service_unserved` fault.
 
+An ingress claiming a listener's port does not get it at once, as the rules
+in force still send the service's traffic there. The service takes a second
+port, Caddy serves it at both, and the ingress is left out of the proxy until
+rules naming the new port have been applied. No fault is filed for the wait:
+the daemon logs `leaving the ingress out of the proxy`.
+
 A listener:
 
 - answers for its service whatever the `Host`, over HTTP/1.0 and HTTP/1.1;
@@ -446,8 +452,24 @@ The rules send traffic to a listener that Caddy must already have, so each
 tick applies the Caddy configuration first. The rules are applied only when
 every listener they name is in the configuration Caddy last took; otherwise
 the previous rules stay. A listener is removed only after rules without it
-have been applied. After a daemon restart the listeners are read back from
-the cached configuration.
+have been applied. The configuration Caddy takes is cached before the rules
+are applied; where it cannot be, the rules stay and a `proxy_failed` fault is
+held. Caddy has ten seconds to take a configuration, after which the apply
+has failed.
+
+The routes to service addresses lead to Caddy for HTTP services, so until
+Caddy has come up once since the daemon started, and while any HTTP service
+is declared, none of those routes are applied, raw services' included. The
+host keeps the routes it already has.
+
+A daemon that starts or replaces Caddy knows what it serves: the cached
+configuration it replayed into it, or nothing where there was none or it could
+not be read. One that finds Caddy already running reads the listeners back
+from the cache. Where the cache cannot be read, it gives Caddy a configuration
+serving nothing and carries on from there, which leaves ingresses unserved
+until the next apply, normally later in the same tick. If Caddy will not take
+that, a `proxy_failed` fault is held, the Caddy configuration and the rules
+stay as they are, and each tick tries again.
 
 ### Forwarding fields
 
