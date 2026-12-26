@@ -154,13 +154,15 @@ impl Node {
 }
 
 impl Changing {
+    /// Every connection now open with a node that is trusted.
+    pub(super) fn live(&self) -> impl Iterator<Item = &Connection> {
+        let connections = self.connections.values();
+        connections.filter(|connection| connection.is_trusted() && !connection.is_closed())
+    }
+
     /// Every node that this one has a connection open with.
     pub(super) fn connected(&self) -> BTreeSet<NodeId> {
-        let connections = self.connections.values();
-        connections
-            .filter(|connection| connection.is_trusted() && !connection.is_closed())
-            .map(Connection::peer)
-            .collect()
+        self.live().map(Connection::peer).collect()
     }
 
     /// Everywhere a node could be.
@@ -192,9 +194,8 @@ impl Changing {
     // spec: MCON#open-connections
     fn needless(&self) -> (Vec<Connection>, Option<Instant>) {
         let mut open: BTreeMap<_, Vec<&Connection>> = BTreeMap::new();
-        for connection in self.connections.values() {
-            let mine = connection.local() < connection.peer();
-            if mine && connection.is_trusted() && !connection.is_closed() {
+        for connection in self.live() {
+            if connection.local() < connection.peer() {
                 open.entry(connection.ends()).or_default().push(connection);
             }
         }

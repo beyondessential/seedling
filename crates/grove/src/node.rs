@@ -411,11 +411,7 @@ impl Node {
     /// Every connection now open with a node that is trusted.
     pub fn connections(&self) -> Vec<Connection> {
         let changing = self.inner.changing.lock().unwrap();
-        let connections = changing.connections.values();
-        connections
-            .filter(|connection| connection.is_trusted() && !connection.is_closed())
-            .cloned()
-            .collect()
+        changing.live().cloned().collect()
     }
 
     /// Close every connection, and wait for the other ends to hear of it.
