@@ -213,10 +213,12 @@ fn assert_same(one: Saved, other: Saved) {
 #[test]
 fn all_that_is_saved_is_there_again_after_a_restart() {
     let files = Files::new();
+    // Signing twice gives two signatures, so both are to take the same changes.
+    let changes = everything();
     let memory = MemoryState::default();
-    memory.save(&everything()).unwrap();
+    memory.save(&changes).unwrap();
     let store = files.open();
-    for change in everything() {
+    for change in changes {
         store.save(&[change]).unwrap();
     }
     assert_same(store.load().unwrap(), memory.snapshot());
