@@ -63,7 +63,7 @@ Each is a question on R10, and cheap to change here if the answer differs.
 - **The control types live in `seedling-core`,** which both ends depend on. They aren't in `seedling-protocol`, since that crate is published and this interface isn't for others. The binary is therefore built for Linux only, as the daemon is.
 - **A review's value is a hash** over the choices made and everything the review shows. Asking for the change recomputes it, which is what refuses a review that has gone stale.
 - **The unit file is written only when its text changes,** and writing it never restarts the running process.
-- **The year-long entry is read but never signed here.** Its announcement number has a negative key, so a node of this version that met one without knowing the field would apply it for good, where a later announcement is meant to undo it. Reading it correctly is what this card owes.
+- **The year-long entry is read but never signed here.** Its announcement number has a negative key, so a node that doesn't know the field disregards the entry rather than applying it for good. Reading it correctly, disregarded while a later announcement is held, is what this card owes.
 - **A statement of a kind this version doesn't know is kept and passed on,** up to 64 at a time, rather than dropped. R10 expects more kinds (taking a rebuilt server over from the old one may bring one), and an older node sits between two newer ones often enough that dropping what it can't read would strand them.
 - **A DNS name is a hint like any other,** looked up afresh at each try, so nothing caches it and a name that resolves to a loopback or mesh address is ignored. This is what lets a central server change its public address without every facility being told.
 - **Taking in and giving out statements doesn't depend on a mesh connection.** The held statements list, the order statements go in and the judging of what arrives work over any pair of byte streams, so that the automatic joining card can carry them in requests to Canopy. An announcement with no addresses is valid for the same reason, since a Canopy node has none.
@@ -185,7 +185,7 @@ Grove comes first, since everything else stands on it and its simulated network 
 
 ### Operator interface
 
-- [ ] `ErrorCode` gains `mesh_unavailable`, `mesh_refused` and `mesh_unreachable`, and `OiEvent` the seventeen mesh events
+- [ ] `ErrorCode` gains `mesh_unavailable`, `mesh_refused` and `mesh_unreachable`, and `OiEvent` the eighteen mesh events
 - [ ] New `crates/protocol/src/mesh.rs` with the types of MSHM, tickets kept out of `Debug`
 - [ ] New `oi/handler/mesh.rs`: status, the lists, describe, the announced names, peers' addresses, and the invites with their 1 to 30 days
 - [ ] Join, review, distrust, confirm, dismiss, leave, rotate, ending the former secrets, the identity methods, discard and replace. These wait on the mesh process, so they go with the async methods in `oi/server.rs`
@@ -202,11 +202,10 @@ Grove comes first, since everything else stands on it and its simulated network 
 
 ### Console
 
-- [ ] New invite offering how long the ticket lasts, up to 30 days, as R10's mockup shows it
 - [ ] The route, the navigation entry under Network, and the events that refresh the page, in `App.tsx`, `lib/navigation.ts`, `lib/events.ts` and `lib/types.ts`
 - [ ] New `routes/Mesh.tsx`: the host's own node and identities, host nodes, dormant nodes with when each was last heard from, the stealth secret row, invites, and requests awaiting an operator above everything else, following R10's mockups. Relaying, services and device parts are left out
 - [ ] The page in a mesh of one, and in place of everything else when the mesh is unreachable or unreadable, with Discard
-- [ ] The dialogs: New invite with its addresses, the ticket to copy, Join with a ticket with the warning for a host alone, distrust with its review and choices including Keep all, confirm and dismiss, leave, give up an identity, rotate, end the former secrets with the nodes that would need a new invite, describe, the announced names, and peers' addresses
+- [ ] The dialogs: New invite with its addresses and how many days the ticket lasts, up to 30, the ticket to copy, Join with a ticket with the warning for a host alone, distrust with its review and choices including Keep all, confirm and dismiss, leave, give up an identity, rotate, end the former secrets with the nodes that would need a new invite, describe, the announced names, and peers' addresses
 - [ ] The review asked for again at each choice, and once more with a word of explanation when it has gone stale
 - [ ] Leaving and giving up say who heard, and never suggest distrusting
 - [ ] Actions the host's node type doesn't allow aren't shown, and each has its safety mode from UI's table

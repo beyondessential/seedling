@@ -14,7 +14,7 @@ The directory in which the mesh process keeps its keys and its state.
 
 ### Mesh state
 
-Everything the mesh process has to remember between runs other than its [identity keys](identity.md#identity-keys): the [mesh ID](joining.md#mesh-id), its [stealth secrets](connections.md#stealth-secrets), its [trust list](trust.md#trust-list) and [distrust list](trust.md#distrust-list), the [remembered addresses](connections.md#finding-peers) and latest [announcement](wire.md#announcements) of each node it knows of, host nodes it distrusts or that have departed included, its [invites](joining.md#invites), its [counters](identity.md#counters), the [reports](#reports) the runtime has not taken, and what the runtime last [told it](#direction).
+Everything the mesh process has to remember between runs other than its [identity keys](identity.md#identity-keys): the [mesh ID](joining.md#mesh-id), its [stealth secrets](connections.md#stealth-secrets), its [trust list](trust.md#trust-list) and [distrust list](trust.md#distrust-list), the [remembered addresses](connections.md#finding-peers) and latest [announcement](wire.md#announcements) of each node it knows of, host nodes it distrusts or that have departed included, its [invites](joining.md#invites), its [counters](identity.md#counters), how long since it last heard from each node, the [secret endings](wire.md#secret-endings) and statements of [unknown kinds](wire.md#unknown-kinds) it keeps, the [reports](#reports) the runtime has not taken, and what the runtime last [told it](#direction).
 
 ### State key
 
@@ -66,6 +66,7 @@ Each request and response on it MUST have the form of a [control request](../int
 Each time the runtime connects to the mesh process, and whenever any of it changes, the runtime MUST tell the mesh process the whole of the following:
 
 - the host's [description](addresses.md#descriptions);
+- the [DNS names](connections.md#finding-peers) the host announces;
 - the further addresses an operator has given for each [peer](overview.md#peer);
 - the addresses at which Canopy has seen the host, with when it last saw each, as [learned addresses](connections.md#learned-addresses) sets out;
 - whether keys are to be kept sealed;

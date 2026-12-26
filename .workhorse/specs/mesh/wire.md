@@ -273,7 +273,7 @@ A node MUST disregard an entry that has it while the node holds an [announcement
 
 > [!NOTE]
 > The announcement number limits what the entry means, so it takes a negative key.
-> A node that did not know the field would go on applying an entry that a later announcement is meant to undo.
+> A node that did not know the field would otherwise go on applying an entry that a later announcement is meant to undo.
 
 ### Departures
 
@@ -305,6 +305,7 @@ A statement that [ends former stealth secrets](connections.md#rotation) MUST hav
 
 A node MUST disregard a secret ending signed by a node it does not trust as a host signer.
 A node MUST keep one and pass it on while it holds any secret the ending names, and MAY discard it once it holds none.
+A node MUST treat a secret ending as a trust statement where it sends [statements](#statement-streams) and lists those it [holds](#held-statements).
 
 ### Kept trust statements
 

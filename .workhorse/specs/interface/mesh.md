@@ -96,7 +96,7 @@ The server MUST refuse with `requirements_invalid` a description that an [announ
 | `names` | array of string | yes | the names, empty for none |
 
 The result is `{}`.
-The server MUST refuse with `requirements_invalid` more than 8 names, and a name it is given an IP address for.
+The server MUST refuse with `requirements_invalid` more than 8 names, and an IP address given as a name.
 
 > [!NOTE]
 > The host does not check that a name resolves to it, since it is often given before the name is pointed at the host.
@@ -302,7 +302,8 @@ The server MUST refuse the request with `requirements_invalid` where the host ac
 A client MUST show the operator the `secret_behind` nodes from the [status](#status) first, and MUST tell them that a node which has not received the current secret by then can return only with a new [invite](../mesh/joining.md#invites).
 
 > [!NOTE]
-> A [dormant](../mesh/trust.md#dormant-node) node does not hold a former secret open, so the host ends one by itself 30 days after the last node it hears from has the new one.
+> A [dormant](../mesh/trust.md#dormant-node) node does not hold a former secret open, so a host signer stops accepting one by itself once every node that is not dormant is known to hold a later one.
+> This request ends them before then.
 
 ## Identities
 
