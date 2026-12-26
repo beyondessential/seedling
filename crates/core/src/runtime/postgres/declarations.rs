@@ -12,7 +12,10 @@ use seedling_protocol::names::{AppName, PostgresClusterName};
 use crate::defs::app::AppDef;
 use crate::defs::postgres::Connections;
 use crate::defs::resource::Resource;
-use crate::runtime::{db::Db, postgres::mappings};
+use crate::runtime::{
+    db::{Db, from_json, to_json},
+    postgres::mappings,
+};
 
 /// What one Postgres database's declaration says.
 // spec: PGDA#declarations
@@ -56,16 +59,6 @@ pub fn declared_by(def: &AppDef) -> Declarations {
         .collect()
 }
 
-fn to_json(names: &BTreeSet<String>) -> String {
-    serde_json::to_string(names).expect("a set of strings serialises")
-}
-
-fn from_json(text: &str) -> rusqlite::Result<BTreeSet<String>> {
-    serde_json::from_str(text).map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
-    })
-}
-
 fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, Declared)> {
     let extensions: String = row.get("extensions")?;
     let roles: String = row.get("roles")?;
@@ -79,8 +72,8 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, Declared)> {
                 min: row.get("connections_min")?,
                 max: row.get("connections_max")?,
             },
-            extensions: from_json(&extensions)?,
-            roles: from_json(&roles)?,
+            extensions: from_json(0, &extensions)?,
+            roles: from_json(0, &roles)?,
         },
     ))
 }

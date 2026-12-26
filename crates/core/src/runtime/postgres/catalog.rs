@@ -11,7 +11,10 @@ use std::collections::BTreeMap;
 use rusqlite::{OptionalExtension, params};
 use seedling_protocol::names::check_postgres_extension_name;
 
-use crate::{defs::container::check_image_ref, runtime::db::Db};
+use crate::{
+    defs::container::check_image_ref,
+    runtime::db::{Db, from_json, to_json},
+};
 
 pub mod fetch;
 pub mod published;
@@ -196,16 +199,6 @@ impl HostCatalog {
             .map(|e| &e.entry)
             .find(|e| e.key == Key::base(major))
     }
-}
-
-fn to_json<T: serde::Serialize>(value: &T) -> String {
-    serde_json::to_string(value).expect("a list or map of strings always serialises")
-}
-
-fn from_json<T: serde::de::DeserializeOwned>(column: usize, raw: &str) -> rusqlite::Result<T> {
-    serde_json::from_str(raw).map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(e))
-    })
 }
 
 const COLUMNS: &str = "kind, major, name, image, library_dirs, env";

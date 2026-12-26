@@ -3,8 +3,9 @@ use std::{
     time::Duration,
 };
 
-use rusqlite::{Connection, Result as SqlResult};
+use rusqlite::{Connection, Result as SqlResult, types::Type};
 use seedling_protocol::names::{ActionName, AppName};
+use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
 mod migrations {
@@ -930,6 +931,16 @@ impl Db {
         }
         Ok(())
     }
+}
+
+/// Write a list or map of strings for a column that holds JSON.
+pub fn to_json(value: &(impl Serialize + ?Sized)) -> String {
+    serde_json::to_string(value).expect("a list or map of strings always serialises")
+}
+
+pub fn from_json<T: DeserializeOwned>(column: usize, text: &str) -> rusqlite::Result<T> {
+    serde_json::from_str(text)
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(e)))
 }
 
 // ---------------------------------------------------------------------------

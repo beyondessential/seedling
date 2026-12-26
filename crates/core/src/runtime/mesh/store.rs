@@ -2,12 +2,14 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::{OptionalExtension as _, params, types::Type};
+use rusqlite::{OptionalExtension as _, params};
 use seedling_protocol::events::PublishedEvent;
-use serde::de::DeserializeOwned;
 
 use super::control::Taken;
-use crate::runtime::{db::Db, event_history};
+use crate::runtime::{
+    db::{Db, from_json, to_json},
+    event_history,
+};
 
 /// What an operator has set.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -19,25 +21,18 @@ pub struct Settings {
     pub addresses: BTreeMap<String, Vec<String>>,
 }
 
-fn list<T: DeserializeOwned>(column: usize, text: &str) -> rusqlite::Result<T> {
-    serde_json::from_str(text)
-        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(e)))
-}
-
-fn json(of: &[String]) -> String {
-    serde_json::to_string(of).expect("text serialises")
-}
-
 pub fn settings(db: &Db) -> rusqlite::Result<Settings> {
     let (description, names) =
         db.conn
             .query_row("SELECT description, names FROM mesh_settings", [], |r| {
-                Ok((r.get(0)?, list(1, &r.get::<_, String>(1)?)?))
+                Ok((r.get(0)?, from_json(1, &r.get::<_, String>(1)?)?))
             })?;
     let addresses = db
         .conn
         .prepare("SELECT node_id, addresses FROM mesh_peer_addresses")?
-        .query_map([], |r| Ok((r.get(0)?, list(1, &r.get::<_, String>(1)?)?)))?
+        .query_map([], |r| {
+            Ok((r.get(0)?, from_json(1, &r.get::<_, String>(1)?)?))
+        })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(Settings {
         description,
@@ -56,7 +51,7 @@ pub fn set_description(db: &Db, description: Option<&str>) -> rusqlite::Result<(
 // spec: MSHM#setting-the-names-the-host-announces
 pub fn set_names(db: &Db, names: &[String]) -> rusqlite::Result<()> {
     db.conn
-        .execute("UPDATE mesh_settings SET names = ?1", [json(names)])
+        .execute("UPDATE mesh_settings SET names = ?1", [to_json(names)])
         .map(drop)
 }
 
@@ -72,7 +67,7 @@ pub fn set_addresses(db: &Db, node: &str, addresses: &[String]) -> rusqlite::Res
         .execute(
             "INSERT INTO mesh_peer_addresses (node_id, addresses) VALUES (?1, ?2)
              ON CONFLICT (node_id) DO UPDATE SET addresses = excluded.addresses",
-            [node, &json(addresses)],
+            [node, &to_json(addresses)],
         )
         .map(drop)
 }
