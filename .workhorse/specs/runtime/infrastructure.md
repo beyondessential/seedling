@@ -210,7 +210,7 @@ The translation MUST apply to traffic arriving from the [proxy network](proxy.md
 The runtime MUST NOT translate traffic addressed to a service's address that arrives from anywhere else.
 Where translation is to a backend and the service has several, the runtime MUST distribute new connections across them.
 TCP traffic from the host to an HTTP service MUST reach the proxy whether or not the service has a backend.
-In an iteration in which an HTTP service is declared and the runtime cannot determine where its traffic is to be directed, the runtime MUST NOT apply the routes for any service, as for an app whose contribution it cannot compute when [applying absolute state](reconciliation.md#applying-absolute-state).
+In an iteration in which an HTTP service is declared and the runtime does not know the [proxy's address](proxy.md#proxy-addresses), to which the host's traffic for that service is to be directed, the runtime MUST NOT apply the host's routes to the address of any service, as for an app whose contribution it cannot compute when [applying absolute state](reconciliation.md#applying-absolute-state).
 
 > [!NOTE]
 > A pod reaches a service through the mount endpoint, never through the service's address.
