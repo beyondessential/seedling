@@ -2,6 +2,7 @@ use clap::Parser;
 use seedling_protocol::mesh::{NodeSummary, RemovalState};
 
 use super::*;
+use crate::output::written;
 
 #[derive(Parser)]
 struct TestCli {
@@ -21,12 +22,6 @@ fn node(id: &str, description: Option<&str>) -> NodeSummary {
         node_type: Some(NodeType::HostSigner),
         dormant: false,
     }
-}
-
-fn written(show: impl FnOnce(&mut Vec<u8>) -> io::Result<()>) -> String {
-    let mut out = Vec::new();
-    show(&mut out).unwrap();
-    String::from_utf8(out).unwrap()
 }
 
 // spec: CLI#mesh

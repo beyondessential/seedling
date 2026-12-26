@@ -1,4 +1,5 @@
 use super::*;
+use crate::output::written;
 
 fn status() -> InfraStatus {
     let seedling = |state: &str, instances| {
@@ -44,10 +45,8 @@ fn status() -> InfraStatus {
 // spec: CLI#infrastructure-status
 #[test]
 fn each_component_is_shown_with_its_instances() {
-    let mut out = Vec::new();
-    render(&status(), &mut out).unwrap();
     assert_eq!(
-        String::from_utf8(out).unwrap(),
+        written(|out| render(&status(), out)),
         "\
 proxy     upgrading     Caddy 2.11.9  example.com/caddy:2.11.9-2
     seedling-caddy-blue  version undetermined  serving  started 2026-12-01T00:00:00Z  image example.com/caddy:edge
@@ -71,9 +70,7 @@ fn libraries_that_cannot_be_told_are_not_shown_as_up_to_date() {
     let shown = |libraries| {
         let mut status = status();
         status.mesh.instances.as_mut().unwrap()[0].replaced_libraries = libraries;
-        let mut out = Vec::new();
-        render(&status, &mut out).unwrap();
-        String::from_utf8(out).unwrap()
+        written(|out| render(&status, out))
     };
     assert!(shown(None).contains("updated since it started: undetermined"));
     assert!(!shown(Some(vec![])).contains("libraries"));
@@ -92,9 +89,7 @@ fn what_the_server_says_cannot_drive_the_terminal() {
         ..Instance::default()
     }]);
     status.web.image = Some("example.com/web\u{1b}[31m".to_owned());
-    let mut out = Vec::new();
-    render(&status, &mut out).unwrap();
-    let shown = String::from_utf8(out).unwrap();
+    let shown = written(|out| render(&status, out));
     assert!(
         shown.contains(
             "\

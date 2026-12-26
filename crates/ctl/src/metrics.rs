@@ -171,6 +171,7 @@ mod tests {
     use seedling_protocol::metrics::{MetricInfo, MetricPoint, MetricSeries};
 
     use super::*;
+    use crate::output::written;
 
     fn args() -> QueryArgs {
         QueryArgs {
@@ -317,9 +318,7 @@ mod tests {
                 },
             ],
         };
-        let mut out = Vec::new();
-        render(&result, &mut out).unwrap();
-        let text = String::from_utf8(out).unwrap();
+        let text = written(|out| render(&result, out));
         assert!(text.contains("period=\"1m\""), "{text}");
         assert!(text.contains("period=\"5m\""), "{text}");
         assert!(text.contains("2026-12-03T12:00:00Z"), "{text}");
@@ -338,9 +337,7 @@ mod tests {
                 labels: vec!["period".to_owned()],
             }],
         };
-        let mut out = Vec::new();
-        render_list(&list, &mut out).unwrap();
-        let text = String::from_utf8(out).unwrap();
+        let text = written(|out| render_list(&list, out));
         assert!(text.contains("host_load") && text.contains("gauge") && text.contains("[period]"));
     }
 }

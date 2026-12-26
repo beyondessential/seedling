@@ -22,3 +22,10 @@ pub(super) fn one_line(text: &str) -> String {
         })
         .collect()
 }
+
+#[cfg(test)]
+pub(super) fn written(write: impl FnOnce(&mut Vec<u8>) -> std::io::Result<()>) -> String {
+    let mut out = Vec::new();
+    write(&mut out).unwrap();
+    String::from_utf8(out).unwrap()
+}

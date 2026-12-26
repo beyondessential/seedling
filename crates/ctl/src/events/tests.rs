@@ -2,6 +2,7 @@ use clap::Parser;
 use seedling_protocol::event_history::RecordedActor;
 
 use super::*;
+use crate::output::written;
 
 fn now() -> Timestamp {
     "2026-12-03T12:00:00Z".parse().unwrap()
@@ -79,12 +80,6 @@ fn a_range_in_both_forms_and_an_actor_without_an_id_are_refused() {
     assert!(query(&["--actor", "web"]).is_err());
 }
 
-fn text(render: impl FnOnce(&mut Vec<u8>) -> io::Result<()>) -> String {
-    let mut out = Vec::new();
-    render(&mut out).unwrap();
-    String::from_utf8(out).unwrap()
-}
-
 // spec: CLI#event-history
 #[test]
 fn an_event_is_shown_with_its_head_and_other_members() {
@@ -100,7 +95,7 @@ fn an_event_is_shown_with_its_head_and_other_members() {
         })],
         more: false,
     };
-    let shown = text(|out| render(&page, out));
+    let shown = written(|out| render(&page, out));
     assert!(
         shown.starts_with("2026-12-03T12:00:00Z  FaultFiled  app demo  by Ari (web)\n"),
         "{shown}"
@@ -110,7 +105,7 @@ fn an_event_is_shown_with_its_head_and_other_members() {
     assert!(!shown.contains("older events"), "{shown}");
 
     page.more = true;
-    let shown = text(|out| render(&page, out));
+    let shown = written(|out| render(&page, out));
     assert!(shown.contains("older events than these 1"), "{shown}");
 }
 
@@ -132,6 +127,6 @@ fn an_actor_is_listed_as_the_condition_takes_it() {
             },
         ],
     };
-    let shown = text(|out| render_filters(&filters, out));
+    let shown = written(|out| render_filters(&filters, out));
     assert_eq!(shown, "Apps:\n  demo\n\nActors:\n  web:u1  Ari\n  ctl:u2\n");
 }
