@@ -288,7 +288,10 @@ mod tests {
 
         let claimed = BTreeSet::from([61000]);
         let moved = ledger.assign(wanted(&["web"]), &claimed);
-        assert_eq!(moved.held_back, claimed, "the ingress does not get the port");
+        assert_eq!(
+            moved.held_back, claimed,
+            "the ingress does not get the port"
+        );
         assert_eq!(
             moved.ports,
             BTreeMap::from([(service("web"), 61001)]),
