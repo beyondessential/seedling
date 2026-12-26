@@ -70,6 +70,17 @@ mod state;
 /// timeout for that component and the tick moves on.
 const INFRA_ENSURE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// What one tick may spend on having the proxy take its configuration.
+///
+/// The packet-filtering rules follow the proxy's apply, because a rule may
+/// only send traffic to a listener the proxy already serves. An apply that
+/// never returns would therefore hold back every rule on the host, and with
+/// them the mount and service translations of apps that have nothing to do
+/// with the proxy. Well under the tick budget, so an apply that hangs costs
+/// one tick's rules rather than the tick itself.
+// spec: INFRA#service-translation
+const PROXY_APPLY_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// What one tick may spend on having the NAT64 translator set up.
 ///
 /// The pull is counted apart from the host work because it waits on the
@@ -4016,9 +4027,20 @@ async fn apply_proxy_plane(
     config: &crate::system::types::ProxyConfig,
     coverage: Coverage,
 ) -> Option<Result<(), super::BoxError>> {
-    match coverage.is_complete() {
-        true => Some(proxy.apply_config(config).await),
-        false => None,
+    if !coverage.is_complete() {
+        return None;
+    }
+    // An apply that does not finish is one that did not happen, and is
+    // reported as the failure it is: the proxy serves what it served before,
+    // and the rules that would send traffic to a listener of this
+    // configuration are withheld by the ledger as for any other failure.
+    match tokio::time::timeout(PROXY_APPLY_TIMEOUT, proxy.apply_config(config)).await {
+        Ok(result) => Some(result),
+        Err(_) => Some(Err(format!(
+            "the proxy did not take its configuration within {}s",
+            PROXY_APPLY_TIMEOUT.as_secs()
+        )
+        .into())),
     }
 }
 
@@ -4138,6 +4160,45 @@ mod tests {
 
         assert!(outcome.is_none(), "withheld, so no conclusion is drawn");
         assert!(proxy.0.lock().is_empty(), "nothing was pushed");
+    }
+
+    /// A proxy whose admin call never answers.
+    struct HangingProxy;
+
+    impl NetworkProxy for HangingProxy {
+        fn is_healthy<'a>(&'a self) -> BoxFuture<'a, Result<bool, BoxError>> {
+            Box::pin(async { Ok(true) })
+        }
+
+        fn apply_config<'a>(
+            &'a self,
+            _config: &'a ProxyConfig,
+        ) -> BoxFuture<'a, Result<(), BoxError>> {
+            Box::pin(std::future::pending())
+        }
+
+        fn dtls_refusals<'a>(
+            &'a self,
+        ) -> BoxFuture<'a, Result<std::collections::BTreeMap<String, jiff::Timestamp>, BoxError>>
+        {
+            Box::pin(async { Ok(Default::default()) })
+        }
+    }
+
+    // spec: INFRA#service-translation
+    // spec: FLT#host-faults
+    // The rules wait on the proxy's apply, so an admin call that hangs would
+    // hold back every translation on the host. The apply is bounded, and an
+    // apply that did not finish is reported as the failure it is rather than
+    // as a success the rules could follow.
+    #[tokio::test(start_paused = true)]
+    async fn a_proxy_apply_that_never_finishes_is_a_failed_apply() {
+        let outcome = apply_proxy_plane(&HangingProxy, &ProxyConfig::default(), Coverage::Complete)
+            .await
+            .expect("the apply was not withheld");
+
+        let e = outcome.expect_err("an apply that did not finish is not a success");
+        assert!(e.to_string().contains("did not take its configuration"), "{e}");
     }
 
     fn standing(
