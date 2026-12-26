@@ -166,7 +166,8 @@ While the runtime cannot have the proxy serve an HTTP service for want of a mean
 ## Route emission
 
 The runtime MUST emit routes for every [HTTP service](../language/http-service.md#http-service).
-It MUST serve them to direct requests, and at every [ingress](../language/ingress.md) on the service that is not [stopped](../language/ingress.md#stopped-ingresses), whether declared by an app or attached as a [site ingress](site-resources.md#attachments).
+It MUST serve them to direct requests, and at every [ingress](../language/ingress.md) on the service that it serves, whether declared by an app or attached as a [site ingress](site-resources.md#attachments).
+An ingress that is [stopped](../language/ingress.md#stopped-ingresses), or left out for a [conflicting claim](#shared-ports), is not served.
 The routes MUST be the same whichever way a request arrives.
 Each route's settings MUST be resolved against the app that declares the service.
 
