@@ -1,6 +1,6 @@
 # Migrations named by timestamp
 
-Two releases. The transition release carries the old and new systems together; the removal release drops the old one. The behaviour is in Host infrastructure (INFRA), under Database migrations.
+The release with this card carries the old and new systems together. P11 drops the old one later, once every host has passed through this release. The behaviour is in Host infrastructure (INFRA), under Database migrations.
 
 ## Design
 
@@ -43,18 +43,6 @@ All of that is one transaction, so a failure anywhere leaves the database as the
 - [x] `check-spec-citations.sh` reads citations in `.sql` files, since there are no constants left to hold them
 - [x] AGENTS.md: replace the rule against editing a migration with how to add one, and say to undo a merged migration with a new one, not by deleting or renaming its file
 - [x] `docs/deploying.md`: rolling back, and what the refusal means. `docs/dev-vm.md`: the warning, and resetting a database
-
-## Removal release
-
-Waits until the versions hosts report to Canopy show they have all passed through the transition release. It goes out in this card's next pull request.
-
-- [ ] Confirm from Canopy that every host has passed through
-- [ ] Delete `db/numbered/`, the old runner, the transition, their tests and the exemption
-- [ ] New databases start from the baseline
-- [ ] Refuse a database that has `schema_version` and no `migrations`, naming the transition release to install first
-- [ ] `docs/deploying.md`: the upgrade path for a host or copied database that missed the transition release
-
-The transition release stays installable: the APT repository serves every release back to 0.1.0.
 
 ## Notes
 
