@@ -217,6 +217,7 @@ These rules are [absolute state](reconciliation.md#absolute-state).
 
 The runtime MUST NOT apply rules that translate traffic to the proxy for an HTTP service until the proxy serves that service.
 An iteration in which the proxy does not come to serve every HTTP service the rules name MUST withhold them, as for an app whose contribution it cannot compute when [applying absolute state](reconciliation.md#applying-absolute-state).
+The runtime MUST leave out of the rules an HTTP service that it [cannot have the proxy serve](proxy.md#http-service-serving), and that service MUST NOT cause the rules to be withheld.
 The runtime MUST keep the proxy serving an HTTP service for as long as the rules it last applied translate traffic to it.
 
 ## Ingress redirection
