@@ -82,6 +82,10 @@ frontend-test:
 frontend-test-watch:
     cd crates/web/frontend && npm run test:watch
 
+# Check the formal models of the mesh design (needs a JVM; fetches Alloy and TLC)
+models:
+    etc/ci/check-models.sh
+
 # Run the OWASP ZAP baseline (passive) scan against a stubbed stack (needs docker)
 dast: build
     #!/usr/bin/env bash

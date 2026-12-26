@@ -27,3 +27,20 @@ jobs:
         run: etc/ci/check-spec-style.sh
       - name: Code citations resolve
         run: etc/ci/check-spec-citations.sh
+
+  models:
+    name: Mesh design models
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-java@v5.1.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Cache the checkers
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/seedling/model-tools
+          key: model-tools-alloy-6.2.0-tla-1.7.4
+      - name: Check the models
+        run: etc/ci/check-models.sh

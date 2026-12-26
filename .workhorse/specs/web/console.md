@@ -420,17 +420,18 @@ The console MUST NOT offer an action that the host's [node type](../mesh/overvie
 The console MUST show a ticket, invite link or PIN it has issued, with a control to copy it, only until the operator closes it.
 The console MUST let the operator show an invite link as a QR code in place of its text, with the PIN beside it, for a person to scan from the screen.
 It MUST show each removal [awaiting an operator](../mesh/trust.md#removing-a-host-node) above everything else on the page, with who signed it and what confirming does.
-Before redeeming a ticket [joins two meshes that each have other hosts](../mesh/joining.md#joining-two-hosts), it MUST list the hosts of the other one, with how many devices it has, and ask the operator to confirm.
+Where redeeming a ticket brings in [hosts the operator is asked about](../mesh/joining.md#joining-two-hosts), it MUST list those hosts, with how many devices the other mesh has, and ask the operator to confirm.
 
 Before the console removes a node, it MUST ask the operator to confirm, stating the consequence:
 
 | node | consequence |
 | --- | --- |
-| a device node | every node stops trusting it, and it can return only as a new node |
-| a host node | this host stops trusting it at once, and each other host does once its own operator confirms |
+| a device node | it is cut off from the whole mesh, and needs a new invite to come back |
+| a host node | this server cuts it off at once, each other server does once its own operator confirms, and it needs a new invite to come back |
 
 Where the node is a signer, the console MUST have the operator choose whether it is [retired or revoked](../mesh/trust.md#retired-and-revoked-signers), and MUST NOT choose for them.
 It MUST offer the two as "Replaced or returned" and "Lost or stolen", each with what becomes of the nodes the signer let in.
+The Mesh page MUST name what happens to a node or a person, and SHOULD NOT rely on the operator knowing the terms of the [mesh trust rules](../mesh/trust.md).
 Where it is revoked, the console MUST list [the nodes it let in and the devices it removed](../mesh/trust.md#revoking-a-signer), and MUST let the operator keep or undo each, all at once or one by one.
 
 The console MUST let the operator search the host's [connection log](../mesh/services.md#connection-log) by node, service and time, and export what it finds.

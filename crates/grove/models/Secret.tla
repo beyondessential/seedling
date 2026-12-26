@@ -6,7 +6,9 @@
    Left out: dormant nodes, which are allowed to end up needing a ticket.
 
    Run with TLC: java -cp tla2tools.jar tlc2.TLC -config Secret-merge.cfg Secret.tla
-   Secret-number-only.cfg is meant to fail. *)
+   Secret-number-only.cfg is meant to fail.
+
+   spec: MCON#rotation, MJN#stealth-secrets-of-two-meshes *)
 EXTENDS Naturals, FiniteSets
 CONSTANTS MeshA, MeshB, New,   \* two meshes, and nodes not yet in either
           Rotations, WholeSecretReported

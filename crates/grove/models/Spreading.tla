@@ -6,7 +6,9 @@
 
    Run with TLC: java -cp tla2tools.jar tlc2.TLC -config Spreading-late.cfg Spreading.tla
    In the snapshot and stolen runs, Kept isn't checked, since a server put back
-   in time or a thief does lose people their trust. *)
+   in time or a thief does lose people their trust.
+
+   spec: MTRU#trusted-nodes, MTRU#taking-over, MTRU#retired-and-revoked-signers *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS Thieves,        \* nodes whose key somebody else holds, who sign what they like

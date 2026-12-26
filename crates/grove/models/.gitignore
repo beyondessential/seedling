@@ -1,0 +1,5 @@
+# Written here by Alloy and TLC when the models are run by hand, as each
+# model's header shows. etc/ci/check-models.sh keeps its own output elsewhere.
+/checks/
+/states/
+*.jar

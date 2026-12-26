@@ -6,6 +6,7 @@ description = "The mesh protocol: hidden, encrypted connections between nodes th
 license.workspace = true
 repository = "https://github.com/beyondessential/seedling"
 publish.workspace = true
+exclude = ["models"]
 
 [dependencies]
 aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
