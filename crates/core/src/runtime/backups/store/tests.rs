@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime::canopy::seedling_app;
+use crate::runtime::{backups::OwnType, canopy::seedling_app};
 
 fn db() -> Db {
     Db::open_in_memory().expect("in-memory db")
@@ -22,6 +22,17 @@ fn ended(outcome: Outcome, when: &str) -> Ended {
     }
 }
 
+/// What is recorded of a run of `source` that ended as `ended`.
+fn record(
+    db: &Db,
+    source: impl Into<BackupSource>,
+    ended: &Ended,
+) -> rusqlite::Result<SourceRecord> {
+    let source = source.into();
+    let claim = claim(db, &source)?.expect("the source is one of the host's");
+    Ok(record_outcome(db, claim.row, &source, ended)?.expect("the row is there"))
+}
+
 fn fault_subjects(db: &Db) -> Vec<String> {
     let mut subjects: Vec<String> = faults::list_active_faults_in_scope(
         db,
@@ -38,7 +49,10 @@ fn fault_subjects(db: &Db) -> Vec<String> {
 // spec: BKP#outcome
 #[test]
 fn nothing_is_stored_of_a_type_that_has_not_run() {
-    assert_eq!(load(&db(), "seedling-logs").unwrap(), TypeRecord::default());
+    assert_eq!(
+        load(&db(), &OwnType::Logs.into()).unwrap(),
+        SourceRecord::default()
+    );
 }
 
 // spec: BKP#outcome
@@ -46,11 +60,11 @@ fn nothing_is_stored_of_a_type_that_has_not_run() {
 fn the_latest_run_and_the_last_success_are_each_kept() {
     let db = db();
     let success = ended(Outcome::Success, "2026-06-01T12:00:00Z");
-    record_outcome(&db, "seedling-logs", &success).unwrap();
+    record(&db, OwnType::Logs, &success).unwrap();
     let failure = ended(Outcome::Failure, "2026-06-01T13:00:00Z");
-    record_outcome(&db, "seedling-logs", &failure).unwrap();
+    record(&db, OwnType::Logs, &failure).unwrap();
 
-    let record = load(&db, "seedling-logs").unwrap();
+    let record = load(&db, &OwnType::Logs.into()).unwrap();
     assert_eq!(record.last_run, Some(failure));
     assert_eq!(record.last_success, Some(at("2026-06-01T12:00:00Z")));
     assert_eq!(record.consecutive_failures, 1);
@@ -85,14 +99,14 @@ fn failures_and_skips_lengthen_the_back_off_and_a_success_resets_it() {
         ),
     ];
     for (outcome, when, retry_after) in outcomes {
-        let record = record_outcome(&db, "seedling-config", &ended(outcome, when)).unwrap();
+        let record = record(&db, OwnType::Config, &ended(outcome, when)).unwrap();
         assert_eq!(
             record.retry_after,
             retry_after.map(at),
             "{outcome:?} at {when}"
         );
         assert_eq!(
-            load(&db, "seedling-config").unwrap().retry_after,
+            load(&db, &OwnType::Config.into()).unwrap().retry_after,
             record.retry_after
         );
     }
@@ -103,31 +117,31 @@ fn failures_and_skips_lengthen_the_back_off_and_a_success_resets_it() {
 #[test]
 fn a_failure_files_the_fault_for_its_type_a_skip_leaves_it_and_a_success_clears_it() {
     let db = db();
-    record_outcome(
+    record(
         &db,
-        "seedling-logs",
+        OwnType::Logs,
         &ended(Outcome::Failure, "2026-06-01T12:00:00Z"),
     )
     .unwrap();
-    record_outcome(
+    record(
         &db,
-        "seedling-config",
+        OwnType::Config,
         &ended(Outcome::Failure, "2026-06-01T12:00:00Z"),
     )
     .unwrap();
     assert_eq!(fault_subjects(&db), ["seedling-config", "seedling-logs"]);
 
-    record_outcome(
+    record(
         &db,
-        "seedling-logs",
+        OwnType::Logs,
         &ended(Outcome::Skipped, "2026-06-01T12:10:00Z"),
     )
     .unwrap();
     assert_eq!(fault_subjects(&db), ["seedling-config", "seedling-logs"]);
 
-    record_outcome(
+    record(
         &db,
-        "seedling-logs",
+        OwnType::Logs,
         &ended(Outcome::Failure, "2026-06-01T12:20:00Z"),
     )
     .unwrap();
@@ -147,9 +161,9 @@ fn a_failure_files_the_fault_for_its_type_a_skip_leaves_it_and_a_success_clears_
         .unwrap();
     assert_eq!(logs.description, "Failure at 2026-06-01T12:20:00Z");
 
-    record_outcome(
+    record(
         &db,
-        "seedling-logs",
+        OwnType::Logs,
         &ended(Outcome::Success, "2026-06-01T12:30:00Z"),
     )
     .unwrap();
@@ -227,9 +241,9 @@ fn without_a_registration_it_can_read_the_runtime_says_only_what_it_can_tell() {
 #[test]
 fn discarding_forgets_what_was_held_and_counts_the_configuration_as_never_backed_up() {
     let db = db();
-    record_outcome(
+    record(
         &db,
-        "seedling-logs",
+        OwnType::Logs,
         &ended(Outcome::Failure, "2026-06-01T12:00:00Z"),
     )
     .unwrap();
@@ -237,7 +251,10 @@ fn discarding_forgets_what_was_held_and_counts_the_configuration_as_never_backed
     mark_config_synced(&db, 0, "reg-1").unwrap();
 
     discard(&db).unwrap();
-    assert_eq!(load(&db, "seedling-logs").unwrap(), TypeRecord::default());
+    assert_eq!(
+        load(&db, &OwnType::Logs.into()).unwrap(),
+        SourceRecord::default()
+    );
     assert!(unsent_after(&db, 0, i64::MAX).unwrap().is_empty());
     assert!(fault_subjects(&db).is_empty());
     assert!(config_state(&db).unwrap().pending("reg-1"));
@@ -285,4 +302,23 @@ fn past_the_most_kept_the_oldest_report_is_dropped() {
     assert_eq!(kept.len(), usize::try_from(MAX_UNSENT).unwrap());
     assert_eq!(kept.first().map(String::as_str), Some("run-1"));
     assert_eq!(kept.last().map(String::as_str), Some("newest"));
+}
+
+// spec: BKP#runs-outliving-their-app-backup
+#[test]
+fn a_run_whose_row_is_gone_records_and_files_nothing_under_the_one_made_since() {
+    let db = db();
+    let source = BackupSource::from(OwnType::Logs);
+    let earlier = claim(&db, &source).unwrap().unwrap();
+    db.conn.execute("DELETE FROM backup_sources", []).unwrap();
+    let later = claim(&db, &source).unwrap().unwrap();
+    assert_ne!(earlier.row, later.row, "a row's identifier is never reused");
+
+    let failure = ended(Outcome::Failure, "2026-06-01T12:00:00Z");
+    assert_eq!(
+        record_outcome(&db, earlier.row, &source, &failure).unwrap(),
+        None
+    );
+    assert_eq!(load(&db, &source).unwrap(), SourceRecord::default());
+    assert!(fault_subjects(&db).is_empty());
 }

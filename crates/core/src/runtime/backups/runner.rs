@@ -24,6 +24,7 @@ use parking_lot::Mutex;
 use seedling_protocol::backups::Progress;
 use uuid::Uuid;
 
+use super::BackupSource;
 use crate::runtime::canopy::link::Session;
 
 #[cfg(test)]
@@ -32,7 +33,7 @@ pub(crate) mod testing;
 /// Whose run it is.
 #[derive(Debug, Clone)]
 pub struct Identity {
-    pub backup_type: String,
+    pub source: BackupSource,
     pub server_id: String,
     pub device_id: String,
     pub run_id: Uuid,
@@ -81,10 +82,11 @@ pub trait Running: Send {
 }
 
 /// The report of a run that failed before it could be started.
-pub fn failure_report(run_id: Uuid, backup_type: &str, error: &str) -> ReportArgs {
+pub fn failure_report(run_id: Uuid, source: &BackupSource, error: &str) -> ReportArgs {
     ReportArgs::builder()
         .run_id(run_id)
-        .type_(backup_type.to_owned())
+        .type_(source.backup_type().to_owned())
+        .maybe_instance(source.instance().map(str::to_owned))
         .purpose(BackupPurpose::Backup)
         .outcome(RunOutcome::Failure)
         .error(error.to_owned())
@@ -115,7 +117,8 @@ impl Runner for KopiaRunner {
         let started = BackupRun::start(
             client,
             RunIdentity {
-                backup_type: &identity.backup_type,
+                backup_type: identity.source.backup_type(),
+                instance: identity.source.instance(),
                 server_id: &identity.server_id,
                 device_id: Some(&identity.device_id),
                 run_id: identity.run_id,
@@ -170,8 +173,9 @@ impl Running for KopiaRun {
                     tags: &BTreeMap::new(),
                     ignore: &[],
                     // The staged folder is readable by the daemon's account
-                    // alone, and the audit log's directory by it and no other
-                    // account that has to exist.
+                    // alone, the audit log's directory by it and no other
+                    // account that has to exist, and an app's volumes by
+                    // whichever accounts its containers run as.
                     run_as: RunAs::CurrentUser,
                 },
                 Some(lines),

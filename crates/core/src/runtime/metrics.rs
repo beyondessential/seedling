@@ -66,6 +66,14 @@ impl Reading {
         }
     }
 
+    /// The reading with a label more, where `value` gives one.
+    pub fn labelled(mut self, key: &str, value: Option<&str>) -> Self {
+        if let Some(value) = value {
+            self.labels.insert(key.to_owned(), value.to_owned());
+        }
+        self
+    }
+
     pub fn from_part(mut self, part: impl Into<String>) -> Self {
         self.part = Some(part.into());
         self

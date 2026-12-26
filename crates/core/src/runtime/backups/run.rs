@@ -14,9 +14,10 @@ use seedling_protocol::{
 use uuid::Uuid;
 
 use super::{
-    Backups, LiveRun, OwnType, Refusal,
+    BackupSource, Backups, LiveRun, Refusal,
     runner::{self, Identity, Snapshot},
-    store,
+    staging::Stage,
+    store::{self, Claim},
 };
 use crate::runtime::canopy::link::{Session, write_if_current};
 
@@ -70,22 +71,31 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
         .unwrap_or("for no reason given")
 }
 
-/// Holds the type's one run slot for as long as the run has it, and gives it
+/// Holds the source's one run slot for as long as the run has it, and gives it
 /// back however the run ends, an unwind included: a slot left behind would
-/// refuse every later run of the type as one already in progress, until the
+/// refuse every later run of the source as one already in progress, until the
 /// daemon restarted.
 struct Slot {
     backups: Arc<Backups>,
-    ty: OwnType,
+    source: BackupSource,
 }
 
 impl Drop for Slot {
     // spec: BKP#starting-a-run
     fn drop(&mut self) {
         let mut live = self.backups.live.lock();
-        live.runs.remove(&self.ty);
-        *live.ended.entry(self.ty).or_default() += 1;
+        live.runs.remove(&self.source);
+        *live.ended.entry(self.source.clone()).or_default() += 1;
     }
+}
+
+/// A run that has been started.
+struct Run {
+    source: BackupSource,
+    claim: Claim,
+    run_id: Uuid,
+    started_at: Timestamp,
+    trigger: Trigger,
 }
 
 /// What came of sending a report.
@@ -113,12 +123,12 @@ fn transient(error: &bestool_canopy::Error) -> bool {
 impl Backups {
     // spec: BKP#starting-a-run
     // spec: BKP#running-a-backup
-    /// Start a run of `ty`, unless one is in progress or a back-off is in
+    /// Start a run of `source`, unless one is in progress or a back-off is in
     /// force for it, which an operator's run is not held back by. Returns the
     /// run's identifier without waiting for it to end.
     pub(super) fn start(
         self: &Arc<Self>,
-        ty: OwnType,
+        source: BackupSource,
         trigger: Trigger,
         session: Session,
         actor: Option<Arc<Actor>>,
@@ -129,40 +139,45 @@ impl Backups {
         let run_id = Uuid::new_v4();
         let started_at = self.now();
         let progress = Arc::new(Mutex::new(Progress::default()));
-        {
+        let claim = {
             let mut live = self.live.lock();
-            loop {
-                if let Some(run) = live.runs.get(&ty) {
+            let claim = loop {
+                if let Some(run) = live.runs.get(&source) {
                     return Err(Refusal::InProgress {
                         run_id: run.run_id.clone(),
                     });
                 }
-                if !respect_backoff {
-                    break;
-                }
-                // The back-off is read without the lock, so that the database
-                // thread being busy holds up nothing else that needs it. A run
-                // records its outcome before it gives its type back, so if no
-                // run of the type ended while the read was under way, the read
-                // saw the outcome of every run that had.
-                let seen = live.ended.get(&ty).copied().unwrap_or_default();
-                let record = MutexGuard::unlocked(&mut live, || {
-                    self.db.call(move |db| store::load(db, ty.as_str()))
+                // The source is claimed, and its back-off read, without the
+                // lock, so that the database thread being busy holds up
+                // nothing else that needs it. A run records its outcome before
+                // it gives its source back, so if no run of the source ended
+                // while the read was under way, the read saw the outcome of
+                // every run that had.
+                let seen = live.ended.get(&source).copied().unwrap_or_default();
+                let claim = MutexGuard::unlocked(&mut live, || {
+                    let source = source.clone();
+                    self.db.call(move |db| store::claim(db, &source))
                 })
-                .map_err(|e| Refusal::Unavailable(format!("cannot read the back-off: {e}")))?;
+                .map_err(|e| Refusal::Unavailable(format!("cannot read the back-off: {e}")))?
+                .ok_or(Refusal::NotASource)?;
                 // A run started or ended while the lock was let go: look again.
-                if live.runs.contains_key(&ty)
-                    || live.ended.get(&ty).copied().unwrap_or_default() != seen
+                if live.runs.contains_key(&source)
+                    || live.ended.get(&source).copied().unwrap_or_default() != seen
                 {
                     continue;
                 }
-                if record.retry_after.is_some_and(|after| after > started_at) {
+                if respect_backoff
+                    && claim
+                        .record
+                        .retry_after
+                        .is_some_and(|after| after > started_at)
+                {
                     return Err(Refusal::BackingOff);
                 }
-                break;
-            }
+                break claim;
+            };
             live.runs.insert(
-                ty,
+                source.clone(),
                 LiveRun {
                     run_id: run_id.to_string(),
                     started_at,
@@ -170,58 +185,77 @@ impl Backups {
                     progress: Arc::clone(&progress),
                 },
             );
-        }
-        self.events
-            .backup_started(ty.as_str(), &run_id.to_string(), trigger, actor);
+            claim
+        };
+        self.events.backup_started(
+            source.backup_type(),
+            source.instance(),
+            &run_id.to_string(),
+            trigger,
+            actor,
+        );
         let this = Arc::clone(self);
-        tokio::spawn(async move {
-            this.execute(ty, session, run_id, started_at, trigger, progress)
-                .await;
-        });
+        let run = Run {
+            source,
+            claim,
+            run_id,
+            started_at,
+            trigger,
+        };
+        tokio::spawn(async move { this.execute(run, session, progress).await });
         Ok(run_id.to_string())
     }
 
-    async fn execute(
-        self: Arc<Self>,
-        ty: OwnType,
-        session: Session,
-        run_id: Uuid,
-        started_at: Timestamp,
-        trigger: Trigger,
-        progress: Arc<Mutex<Progress>>,
-    ) {
+    async fn execute(self: Arc<Self>, run: Run, session: Session, progress: Arc<Mutex<Progress>>) {
+        let Run {
+            source,
+            claim,
+            run_id,
+            started_at,
+            trigger,
+        } = run;
         let slot = Slot {
             backups: Arc::clone(&self),
-            ty,
+            source: source.clone(),
         };
+        let stage = Stage::new(&self.paths.staging, &source);
         let token = session.active().token().clone();
         // spec: BKP#outcome
         // A run that panics has still been started, so it fails like any
         // other rather than vanishing with nothing recorded or held back.
-        let performed = AssertUnwindSafe(self.perform(ty, &session, run_id, progress))
-            .catch_unwind()
-            .map(|performed| {
-                performed.unwrap_or_else(|panic| {
-                    let error = format!("the backup run panicked: {}", panic_message(&*panic));
-                    let report = runner::failure_report(run_id, ty.as_str(), &error);
-                    Finished::failed(error, report)
-                })
-            });
+        let performed =
+            AssertUnwindSafe(self.perform(&source, &claim, &stage, &session, run_id, progress))
+                .catch_unwind()
+                .map(|performed| {
+                    performed.unwrap_or_else(|panic| {
+                        let error = format!("the backup run panicked: {}", panic_message(&*panic));
+                        let report = runner::failure_report(run_id, &source, &error);
+                        Finished::failed(error, report)
+                    })
+                });
         let finished = tokio::select! {
             biased;
             () = token.cancelled() => None,
             finished = performed => Some(finished),
         };
+        // spec: BKP#freezing-app-volumes
+        // However the run ended, and before its source is given back, so the
+        // next run finds nothing of this one's.
+        self.clear_stage(&stage).await;
         let run = run_id.to_string();
 
         // spec: BKP#outcome
         // A run under a registration that was discarded is not recorded, nor
         // reported, nor faulted: everything held for it went with it.
         let Some(finished) = finished else {
-            tracing::info!(backup_type = ty.as_str(), run_id = %run, "the backup was cancelled as the Canopy registration was discarded");
+            tracing::info!(backup_type = source.backup_type(), instance = source.instance(), run_id = %run, "the backup was cancelled as the Canopy registration was discarded");
             drop(slot);
-            self.events
-                .backup_ended(ty.as_str(), &run, Ending::Cancelled);
+            self.events.backup_ended(
+                source.backup_type(),
+                source.instance(),
+                &run,
+                Ending::Cancelled,
+            );
             return;
         };
 
@@ -237,14 +271,14 @@ impl Backups {
         };
         match finished.outcome {
             Outcome::Success => {
-                tracing::info!(backup_type = ty.as_str(), run_id = %run, "the backup succeeded")
+                tracing::info!(backup_type = source.backup_type(), instance = source.instance(), run_id = %run, "the backup succeeded")
             }
             // spec: BKP#failure-fault
             Outcome::Failure => {
-                tracing::error!(backup_type = ty.as_str(), run_id = %run, "the backup failed: {}", ended.error.as_deref().unwrap_or("for no reason given"))
+                tracing::error!(backup_type = source.backup_type(), instance = source.instance(), run_id = %run, "the backup failed: {}", ended.error.as_deref().unwrap_or("for no reason given"))
             }
             Outcome::Skipped => {
-                tracing::warn!(backup_type = ty.as_str(), run_id = %run, "the backup was skipped: {}", ended.error.as_deref().unwrap_or("for no reason given"))
+                tracing::warn!(backup_type = source.backup_type(), instance = source.instance(), run_id = %run, "the backup was skipped: {}", ended.error.as_deref().unwrap_or("for no reason given"))
             }
         }
         // spec: BKP#outcome
@@ -260,21 +294,27 @@ impl Backups {
         let config_seq = finished.config_seq;
         let recorded = write_if_current(&self.db, token.clone(), {
             let ended = ended.clone();
+            let source = source.clone();
             move |db| {
                 db.atomically(|db| {
-                    store::record_outcome(db, ty.as_str(), &ended)?;
+                    let recorded = store::record_outcome(db, claim.row, &source, &ended)?;
                     if let (Outcome::Success, Some(seq)) = (ended.outcome, config_seq) {
                         store::mark_config_synced(db, seq, &registration)?;
                     }
-                    match &keep {
-                        Some(report) => store::keep_unsent(db, &ended.run_id, report),
-                        None => Ok(Vec::new()),
-                    }
+                    let dropped = match &keep {
+                        Some(report) => store::keep_unsent(db, &ended.run_id, report)?,
+                        None => Vec::new(),
+                    };
+                    Ok((recorded.is_some(), dropped))
                 })
             }
         });
+        // Whether the run counts towards its source's figures, which it does
+        // unless the source it was a run of has been forgotten.
+        let mut counts = true;
         let kept = match recorded {
-            Some(Ok(dropped)) => {
+            Some(Ok((held, dropped))) => {
+                counts = held;
                 // spec: BKP#outcome
                 for dropped in dropped {
                     tracing::warn!(run_id = %dropped, "a backup report waiting to be sent was dropped to keep a newer one, so Canopy will not hear of that run");
@@ -282,24 +322,28 @@ impl Backups {
                 Some(keeping)
             }
             Some(Err(e)) => {
-                tracing::error!(backup_type = ty.as_str(), run_id = %run, "cannot record the outcome of the backup: {e}");
+                tracing::error!(backup_type = source.backup_type(), instance = source.instance(), run_id = %run, "cannot record the outcome of the backup: {e}");
                 Some(false)
             }
             None => {
-                tracing::info!(backup_type = ty.as_str(), run_id = %run, "the backup is not reported, as the Canopy registration was discarded");
+                counts = false;
+                tracing::info!(backup_type = source.backup_type(), instance = source.instance(), run_id = %run, "the backup is not reported, as the Canopy registration was discarded");
                 None
             }
         };
         // spec: MTR#seedling-metrics
         // A run that was cancelled ended with no outcome, so is not counted.
-        if kept.is_some() {
+        if counts {
             let mut live = self.live.lock();
             *live
                 .outcomes
-                .entry((ty, super::outcome_label(finished.outcome)))
+                .entry(source.clone())
+                .or_default()
+                .entry(super::outcome_label(finished.outcome))
                 .or_default() += 1;
             if let (Outcome::Success, Some(bytes)) = (finished.outcome, finished.bytes_uploaded) {
-                *live.uploaded.entry(ty).or_default() += u64::try_from(bytes).unwrap_or(0);
+                *live.uploaded.entry(source.clone()).or_default() +=
+                    u64::try_from(bytes).unwrap_or(0);
             }
         }
         match (kept, &finished.report) {
@@ -308,7 +352,7 @@ impl Backups {
             }
             (Some(false), Some(report)) => {
                 if let Delivery::Keep = self.deliver(&session, report).await {
-                    tracing::error!(backup_type = ty.as_str(), run_id = %run, "a backup report that could not be sent cannot be kept either, and is lost");
+                    tracing::error!(backup_type = source.backup_type(), instance = source.instance(), run_id = %run, "a backup report that could not be sent cannot be kept either, and is lost");
                 }
             }
             _ => {}
@@ -322,21 +366,24 @@ impl Backups {
             Some(_) => finished.outcome.into(),
             None => Ending::Cancelled,
         };
-        self.events.backup_ended(ty.as_str(), &run, ending);
+        self.events
+            .backup_ended(source.backup_type(), source.instance(), &run, ending);
         self.wake.notify_one();
     }
 
     /// Carry out the run, from fetching its target to building its report.
     async fn perform(
         &self,
-        ty: OwnType,
+        source: &BackupSource,
+        claim: &Claim,
+        stage: &Stage,
         session: &Session,
         run_id: Uuid,
         progress: Arc<Mutex<Progress>>,
     ) -> Finished {
         let registration = session.active().registration();
         let identity = Identity {
-            backup_type: ty.as_str().to_owned(),
+            source: source.clone(),
             server_id: registration.server_id.clone(),
             device_id: registration.device_id.clone(),
             run_id,
@@ -346,7 +393,7 @@ impl Backups {
             // spec: BKP#skipped-runs
             Ok(runner::Start::Dormant(reason)) => return Finished::skipped(reason),
             Err(error) => {
-                let report = runner::failure_report(run_id, ty.as_str(), &error);
+                let report = runner::failure_report(run_id, source, &error);
                 return Finished::failed(error, report);
             }
         };
@@ -354,22 +401,27 @@ impl Backups {
         let mut taken_at = None;
         let mut config_seq = None;
         let mut seal = None;
-        let outcome: Result<Snapshot, String> = match self.stage(ty).await {
-            Ok(staged) => {
-                run.set_taken_at(staged.taken_at);
-                taken_at = Some(staged.taken_at);
-                config_seq = staged.config_seq;
-                seal = staged.seal;
-                let snapshot = run.snapshot(&staged.source, progress).await;
-                // The staged copy goes as soon as it has been read.
-                drop(staged);
-                snapshot.and_then(|snapshot| match snapshot.id {
-                    Some(_) => Ok(snapshot),
-                    None => Err("kopia did not report the snapshot it made".to_owned()),
-                })
-            }
-            Err(error) => Err(error),
-        };
+        let outcome: Result<Snapshot, String> =
+            match self.stage(source, claim.covers.as_ref(), stage).await {
+                Ok(staged) => {
+                    // spec: BKP#freezing-app-volumes
+                    // Volumes read live have no moment to give.
+                    if let Some(at) = staged.taken_at {
+                        run.set_taken_at(at);
+                    }
+                    taken_at = staged.taken_at;
+                    config_seq = staged.config_seq;
+                    seal = staged.seal;
+                    let snapshot = run.snapshot(&staged.source, progress).await;
+                    // The staged copy goes as soon as it has been read.
+                    drop(staged);
+                    snapshot.and_then(|snapshot| match snapshot.id {
+                        Some(_) => Ok(snapshot),
+                        None => Err("kopia did not report the snapshot it made".to_owned()),
+                    })
+                }
+                Err(error) => Err(error),
+            };
         // spec: BKP#staging-retention
         // The journal logs the snapshot holds are no longer kept on the host.
         if let (Ok(_), Some(seal)) = (&outcome, seal) {

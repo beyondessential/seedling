@@ -12,13 +12,18 @@ use super::{
     runner::testing::{FakeRunner, Starting},
     *,
 };
-use crate::runtime::{
-    canopy::{
-        link::testing::{EMPTY_STATUS, FakeCanopy, FakeEnroller, registration},
-        seedling_app,
+use crate::{
+    runtime::{
+        canopy::{
+            link::testing::{EMPTY_STATUS, FakeCanopy, FakeEnroller, registration},
+            seedling_app,
+        },
+        faults,
     },
-    faults,
+    system::stub::StubVolumeStorage,
 };
+
+mod apps;
 
 const SERVER: &str = "6f8a2b1c-0000-4000-8000-000000000000";
 const OTHER: &str = "7deb2793-0425-427e-8a19-7213946fa9be";
@@ -41,6 +46,7 @@ struct Harness {
     runner: Arc<FakeRunner>,
     backups: Arc<Backups>,
     journal: Arc<JournalStaging>,
+    volumes: Arc<VolumeStore>,
     events: EventSender,
     now: Arc<Mutex<Timestamp>>,
     paths: Paths,
@@ -49,6 +55,11 @@ struct Harness {
 
 impl Harness {
     async fn new() -> Self {
+        Self::storing(StubVolumeStorage::default()).await
+    }
+
+    /// A host that keeps volumes in `storage`.
+    async fn storing(storage: StubVolumeStorage) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths {
             staging: dir.path().join("staging"),
@@ -105,8 +116,9 @@ impl Harness {
                 Arc::new(move || *now.lock())
             },
         );
+        let volumes = Arc::new(VolumeStore::new(dir.path(), Arc::new(storage)).unwrap());
         let backups = Self::backups_over(
-            &db, &link, &cipher, &events, &paths, &journal, &runner, &now,
+            &db, &link, &cipher, &events, &paths, &journal, &volumes, &runner, &now,
         );
         Self {
             db,
@@ -117,6 +129,7 @@ impl Harness {
             runner,
             backups,
             journal,
+            volumes,
             events,
             now,
             paths,
@@ -147,6 +160,7 @@ impl Harness {
         events: &EventSender,
         paths: &Paths,
         journal: &Arc<JournalStaging>,
+        volumes: &Arc<VolumeStore>,
         runner: &Arc<FakeRunner>,
         now: &Arc<Mutex<Timestamp>>,
     ) -> Arc<Backups> {
@@ -158,6 +172,7 @@ impl Harness {
             events.clone(),
             paths.clone(),
             Arc::clone(journal),
+            Arc::clone(volumes),
             Arc::clone(runner) as _,
             Arc::new(move || *now.lock()),
         )
@@ -173,6 +188,7 @@ impl Harness {
             &self.events,
             &self.paths,
             &self.journal,
+            &self.volumes,
             &self.runner,
             &self.now,
         )
@@ -229,7 +245,7 @@ impl Harness {
 
     /// Canopy asks for `types`, and the runs started end.
     async fn ask(&self, types: &[&str]) {
-        let listed: Vec<String> = types.iter().map(|t| (*t).to_owned()).collect();
+        let listed: Vec<_> = types.iter().map(|t| named(t)).collect();
         self.backups.host_reported(&self.session(), &listed);
         self.idle().await;
     }
@@ -266,6 +282,13 @@ impl Harness {
     }
 }
 
+/// The source of no instance Canopy names by its type alone.
+fn named(backup_type: &str) -> BackupSourceRef {
+    BackupSourceRef::builder()
+        .type_(backup_type.to_owned())
+        .build()
+}
+
 fn failing(why: &str) -> Result<runner::Snapshot, String> {
     Err(why.to_owned())
 }
@@ -278,7 +301,10 @@ async fn both_types_are_registered_once_the_host_is_enrolled() {
     let sent = h.requests("/backup-capabilities");
     assert_eq!(
         sent,
-        [json!({ "types": ["seedling-config", "seedling-logs"] })]
+        [json!({
+            "types": [],
+            "sources": [{ "type": "seedling-config" }, { "type": "seedling-logs" }],
+        })]
     );
 
     h.backups.tick().await;
@@ -348,7 +374,7 @@ async fn a_listed_own_type_starts_one_run_and_another_type_is_ignored() {
 
     let started = h.runner.started();
     assert_eq!(started.len(), 1);
-    assert_eq!(started[0].backup_type, "seedling-logs");
+    assert_eq!(started[0].source.backup_type(), "seedling-logs");
     assert_eq!(started[0].server_id, SERVER);
     assert_eq!(started[0].device_id, format!("device-of-{SERVER}"));
     assert_eq!(
@@ -377,11 +403,9 @@ async fn a_type_runs_one_run_at_a_time_and_the_other_type_can_run_alongside() {
         bytes_estimated: None,
     });
     let session = h.session();
-    h.backups
-        .host_reported(&session, &["seedling-logs".to_owned()]);
+    h.backups.host_reported(&session, &[named("seedling-logs")]);
     h.runner.held().await;
-    h.backups
-        .host_reported(&session, &["seedling-logs".to_owned()]);
+    h.backups.host_reported(&session, &[named("seedling-logs")]);
     tokio::task::yield_now().await;
     assert_eq!(
         h.runner.started().len(),
@@ -390,7 +414,7 @@ async fn a_type_runs_one_run_at_a_time_and_the_other_type_can_run_alongside() {
     );
 
     h.backups
-        .host_reported(&session, &["seedling-config".to_owned()]);
+        .host_reported(&session, &[named("seedling-config")]);
     h.runner.held().await;
     assert_eq!(h.runner.started().len(), 2);
 
@@ -455,7 +479,7 @@ async fn a_back_off_survives_a_restart_and_a_success_ends_it() {
     h.ask(&["seedling-logs"]).await;
 
     let restarted = h.restarted();
-    restarted.host_reported(&h.session(), &["seedling-logs".to_owned()]);
+    restarted.host_reported(&h.session(), &[named("seedling-logs")]);
     tokio::task::yield_now().await;
     assert_eq!(
         h.runner.started().len(),
@@ -464,7 +488,7 @@ async fn a_back_off_survives_a_restart_and_a_success_ends_it() {
     );
 
     h.advance(MINUTE).await;
-    restarted.host_reported(&h.session(), &["seedling-logs".to_owned()]);
+    restarted.host_reported(&h.session(), &[named("seedling-logs")]);
     h.until("the run after the back-off did not end", || {
         restarted.live.lock().runs.is_empty() && h.runner.started().len() == 2
     })
@@ -474,7 +498,7 @@ async fn a_back_off_survives_a_restart_and_a_success_ends_it() {
     assert_eq!(logs.last_run.as_ref().unwrap().outcome, Outcome::Success);
     assert_eq!(logs.retry_after, None);
     assert!(h.db.call(|db| {
-        store::load(db, "seedling-logs")
+        store::load(db, &OwnType::Logs.into())
             .unwrap()
             .consecutive_failures
             == 0
@@ -492,7 +516,7 @@ async fn one_types_back_off_does_not_hold_the_other_back() {
         .runner
         .started()
         .into_iter()
-        .map(|i| i.backup_type)
+        .map(|i| i.source.backup_type().to_owned())
         .collect();
     assert_eq!(types, ["seedling-logs", "seedling-config"]);
 }
@@ -508,7 +532,7 @@ async fn an_operators_run_starts_at_once_during_a_back_off() {
 
     let run_id = h
         .backups
-        .run_now("seedling-logs", None)
+        .run_now("seedling-logs", None, None)
         .expect("the run starts");
     h.idle().await;
     assert_eq!(h.runner.started().len(), 2);
@@ -525,19 +549,19 @@ async fn an_operators_run_starts_at_once_during_a_back_off() {
 async fn an_operators_run_is_refused_for_an_unknown_type_while_not_enrolled_and_while_running() {
     let h = Harness::new().await;
     assert_eq!(
-        h.backups.run_now("seedling-logs", None),
+        h.backups.run_now("seedling-logs", None, None),
         Err(OperatorRefusal::NotEnrolled)
     );
     assert_eq!(
-        h.backups.run_now("tamanu-postgres", None),
+        h.backups.run_now("tamanu-postgres", None, None),
         Err(OperatorRefusal::UnknownType("tamanu-postgres".into()))
     );
 
     h.enrol(SERVER).await;
     h.runner.holding();
-    let run_id = h.backups.run_now("seedling-logs", None).unwrap();
+    let run_id = h.backups.run_now("seedling-logs", None, None).unwrap();
     assert_eq!(
-        h.backups.run_now("seedling-logs", None),
+        h.backups.run_now("seedling-logs", None, None),
         Err(OperatorRefusal::InProgress { run_id })
     );
     h.runner.release();
@@ -552,7 +576,7 @@ async fn a_run_that_panics_fails_like_any_other_and_gives_its_type_back() {
     let h = Harness::enrolled().await;
     let mut events = h.events.subscribe();
     h.runner.inspecting(|_| panic!("the run driver fell over"));
-    h.backups.run_now("seedling-logs", None).unwrap();
+    h.backups.run_now("seedling-logs", None, None).unwrap();
     h.idle().await;
 
     let status = h.status(OwnType::Logs);
@@ -587,7 +611,7 @@ async fn a_run_that_panics_fails_like_any_other_and_gives_its_type_back() {
 
     h.runner.inspecting(|_| ());
     h.backups
-        .run_now("seedling-logs", None)
+        .run_now("seedling-logs", None, None)
         .expect("another run starts");
     h.idle().await;
 }
@@ -801,7 +825,7 @@ async fn the_configuration_is_staged_for_the_run_and_gone_when_it_ends() {
             *seen.lock() = Some((source.to_path_buf(), mode, format));
         }
     });
-    h.backups.run_now("seedling-config", None).unwrap();
+    h.backups.run_now("seedling-config", None, None).unwrap();
     h.idle().await;
 
     let (source, mode, format) = seen.lock().take().expect("a snapshot was made");
@@ -816,7 +840,7 @@ async fn the_configuration_is_staged_for_the_run_and_gone_when_it_ends() {
 
     h.runner.holding();
     h.runner.then_snapshot(failing("upload failed"));
-    h.backups.run_now("seedling-config", None).unwrap();
+    h.backups.run_now("seedling-config", None, None).unwrap();
     h.runner.held().await;
     assert!(source.exists());
     h.runner.release();
@@ -838,7 +862,7 @@ async fn a_configuration_that_cannot_be_decrypted_fails_the_run_and_leaves_nothi
             )
             .unwrap()
     });
-    h.backups.run_now("seedling-config", None).unwrap();
+    h.backups.run_now("seedling-config", None, None).unwrap();
     h.idle().await;
 
     assert!(h.runner.sources().is_empty(), "nothing was snapshotted");
@@ -857,10 +881,9 @@ async fn staging_left_behind_by_a_killed_daemon_is_removed_when_it_starts() {
     std::fs::create_dir_all(left.join("apps/x")).unwrap();
     std::fs::write(left.join("apps/x/seed"), "secret").unwrap();
     std::fs::write(h.paths.staging.join("stray"), "x").unwrap();
-    let task = h.backups.spawn();
+    h.backups.sweep_staging().await;
     assert!(!left.exists());
     assert!(!h.paths.staging.join("stray").exists());
-    task.abort();
 }
 
 /// Every file under `dir`, by its path within it, with its contents.
@@ -954,7 +977,7 @@ async fn the_logs_snapshot_carries_the_staged_journal_logs_until_a_run_succeeds(
 
     h.advance(Duration::from_secs(3600)).await;
     let seen = seen_by(&h.runner);
-    h.backups.run_now("seedling-logs", None).unwrap();
+    h.backups.run_now("seedling-logs", None, None).unwrap();
     h.idle().await;
     assert!(
         seen.lock()
@@ -1076,7 +1099,7 @@ async fn a_run_reports_once_whether_it_succeeded_or_failed() {
 
     h.runner.then_snapshot(failing("upload failed"));
     h.advance(Duration::from_secs(1)).await;
-    h.backups.run_now("seedling-logs", None).unwrap();
+    h.backups.run_now("seedling-logs", None, None).unwrap();
     h.idle().await;
     let reports = h.requests("/backup-report");
     assert_eq!(reports.len(), 2);
@@ -1109,7 +1132,7 @@ async fn the_metrics_count_runs_by_outcome_and_read_ages_from_the_record() {
         h.backups
             .figures()
             .into_iter()
-            .find(|f| f.backup_type == "seedling-logs")
+            .find(|f| f.source == OwnType::Logs.into())
             .unwrap()
     };
     let before = logs(&h);
@@ -1129,7 +1152,7 @@ async fn the_metrics_count_runs_by_outcome_and_read_ages_from_the_record() {
     assert_eq!(after.last_duration, Some(0.0));
 
     h.runner.then_snapshot(failing("upload failed"));
-    h.backups.run_now("seedling-logs", None).unwrap();
+    h.backups.run_now("seedling-logs", None, None).unwrap();
     h.idle().await;
     let failed = logs(&h);
     assert_eq!(
@@ -1155,7 +1178,7 @@ async fn a_backlog_longer_than_a_page_is_sent_in_full_oldest_first() {
     let kept = runs.clone();
     h.db.call(move |db| {
         for run in &kept {
-            let report = runner::failure_report(run.parse().unwrap(), "seedling-logs", "no");
+            let report = runner::failure_report(run.parse().unwrap(), &OwnType::Logs.into(), "no");
             store::keep_unsent(db, run, &serde_json::to_string(&report).unwrap()).unwrap();
         }
     });
@@ -1215,7 +1238,7 @@ async fn the_outcome_is_recorded_and_its_report_kept_before_the_report_is_sent()
         let seen = Arc::clone(&seen);
         move || {
             let held = db.call(|db| {
-                let record = store::load(db, OwnType::Logs.as_str()).unwrap();
+                let record = store::load(db, &OwnType::Logs.into()).unwrap();
                 let unsent = store::unsent_after(db, 0, i64::MAX).unwrap();
                 (record.last_run.map(|r| r.run_id), unsent.len())
             });
@@ -1237,7 +1260,7 @@ async fn the_outcome_is_recorded_and_its_report_kept_before_the_report_is_sent()
 async fn a_run_is_recorded_while_another_report_is_sent_and_never_sends_one_already_dealt_with() {
     let h = Harness::enrolled().await;
     let delivering = h.backups.delivering.lock().await;
-    h.backups.run_now("seedling-logs", None).unwrap();
+    h.backups.run_now("seedling-logs", None, None).unwrap();
     h.until("the run was not recorded", || {
         h.status(OwnType::Logs).last_run.is_some()
     })
@@ -1350,7 +1373,7 @@ async fn unenrolling_cancels_a_run_reports_nothing_and_discards_what_was_held() 
     );
 
     h.runner.holding();
-    h.backups.run_now("seedling-logs", None).unwrap();
+    h.backups.run_now("seedling-logs", None, None).unwrap();
     h.runner.held().await;
     let reports = h.requests("/backup-report").len();
     let mut events = h.events.subscribe();
@@ -1390,7 +1413,7 @@ async fn every_run_emits_when_it_starts_with_its_trigger_and_when_it_ends_with_i
     h.runner.then_snapshot(failing("no"));
     h.ask(&["seedling-logs"]).await;
     h.advance(Duration::from_secs(1)).await;
-    let run_id = h.backups.run_now("seedling-config", None).unwrap();
+    let run_id = h.backups.run_now("seedling-config", None, None).unwrap();
     h.idle().await;
 
     let events: Vec<Value> = std::iter::from_fn(|| events.try_recv().ok())

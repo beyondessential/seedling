@@ -300,7 +300,9 @@ pub(crate) async fn report(state: &Arc<OiState>) -> TickReports {
         // spec: BKP#starting-a-run
         // The answer to the host report lists the backups to run now.
         if let Outcome::Reported(session, response) = &outcome {
-            state.backups.host_reported(session, &response.backup_now);
+            state
+                .backups
+                .host_reported(session, &response.backup_sources_now);
         }
         outcome.result()
     };
@@ -1048,7 +1050,7 @@ mod tests {
             Ok(http::Response::builder()
                 .status(200)
                 .body(
-                    br#"{"backup_now":[],"check_severities":{},"names":{"certificates":[],"domains":[],"may_manage_dns":false,"may_manage_tls":false,"paused":false,"registered_names":[]},"tags":{},"wal_archive":[]}"#
+                    br#"{"backup_now":[],"backup_sources_now":[],"check_severities":{},"names":{"certificates":[],"domains":[],"may_manage_dns":false,"may_manage_tls":false,"paused":false,"registered_names":[]},"tags":{},"wal_archive":[]}"#
                         .to_vec()
                         .into(),
                 )

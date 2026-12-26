@@ -167,6 +167,7 @@ mod tests {
             ipv6: Some(false),
             nat64: Some(false),
             instance_tags: None,
+            pm2_version: None,
         }
     }
 

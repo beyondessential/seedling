@@ -183,7 +183,8 @@ impl Running for FakeRun {
     async fn report(self: Box<Self>, outcome: Result<Snapshot, String>) -> ReportArgs {
         let builder = ReportArgs::builder()
             .run_id(self.identity.run_id)
-            .type_(self.identity.backup_type.clone())
+            .type_(self.identity.source.backup_type().to_owned())
+            .maybe_instance(self.identity.source.instance().map(str::to_owned))
             .purpose(BackupPurpose::Backup)
             .maybe_snapshot_taken_at(*self.taken_at.lock());
         match outcome {

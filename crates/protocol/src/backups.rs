@@ -1,19 +1,21 @@
 //! Params and results of the backup methods, and the vocabulary the backup
 //! events share with them.
 //!
-//! The runtime backs up its own state through Canopy and makes every request
-//! that involves Canopy itself; these are the shapes an operator's client
+//! The runtime backs up its own state and apps' volumes through Canopy and
+//! makes every request that involves Canopy itself; these are the shapes an operator's client
 //! exchanges with it to observe the backups and start one.
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+
+use crate::names::AppName;
 
 // spec: BKPM#status
 /// What started a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Trigger {
-    /// Canopy listed the type to back up now.
+    /// Canopy listed the backup source to back up now.
     Canopy,
     /// The configuration changed and then settled.
     Change,
@@ -98,6 +100,8 @@ impl From<Outcome> for Ending {
 pub struct StatusResult {
     /// One entry per own backup type, ordered by type.
     pub types: Vec<TypeStatus>,
+    /// One entry per app backup, ordered by app and then by type.
+    pub apps: Vec<AppStatus>,
 }
 
 // spec: BKPM#status
@@ -121,6 +125,23 @@ pub struct TypeStatus {
     /// any other type.
     // spec: BKPM#status
     pub staging: Option<Staging>,
+}
+
+// spec: BKPM#status
+/// What the runtime reports of one backup an app declares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppStatus {
+    pub app: AppName,
+    #[serde(rename = "type")]
+    pub backup_type: String,
+    /// The run in progress.
+    pub running: Option<Running>,
+    /// The latest run to have ended.
+    pub last_run: Option<LastRun>,
+    /// When the latest successful run ended.
+    pub last_success: Option<Timestamp>,
+    /// When the back-off in force for the backup ends.
+    pub retry_after: Option<Timestamp>,
 }
 
 /// The state of the journal log staging.
@@ -181,6 +202,9 @@ pub struct RunParams {
     /// The backup type to run.
     #[serde(rename = "type")]
     pub backup_type: String,
+    /// The app whose backup of the type to run, absent for an own type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<AppName>,
 }
 
 // spec: BKPM#running-a-backup

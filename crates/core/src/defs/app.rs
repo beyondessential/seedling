@@ -13,6 +13,7 @@ use seedling_bundle::Bundle;
 use super::{
     Holder,
     action::{ActionDef, ShellDef},
+    backup::{Backup, BackupDef},
     collection::Collection,
     gate::GateDef,
     param_def::ParamDef,
@@ -20,6 +21,7 @@ use super::{
 };
 
 mod action;
+mod backup;
 mod collection;
 mod deployment;
 mod file;
@@ -480,6 +482,9 @@ pub struct AppDef {
     /// declare. Their bodies are recovered from the capture buffer.
     // spec: GATE#declaration
     pub gates: BTreeMap<GateName, GateDef>,
+    /// Backups declared by the BSL script via `app.backup()`, by backup type.
+    // spec: BKD#declaration
+    pub backups: BTreeMap<String, Backup>,
     /// Values the evaluation derived from the app seed, withheld wherever
     /// secret parameter values are.
     pub derived: crate::runtime::redact::SensitiveValues,
@@ -524,6 +529,15 @@ impl AppDef {
         Some(CanopyApplications { own, others })
     }
 
+    /// What each backup the definition declares covers, by backup type.
+    // spec: BKD#declaration
+    pub fn declared_backups(&self) -> BTreeMap<String, BackupDef> {
+        self.backups
+            .iter()
+            .map(|(backup_type, backup)| (backup_type.clone(), backup.def.lock().clone()))
+            .collect()
+    }
+
     // spec: SEC#matching
     /// The sensitive values of an app with this definition and `stored`
     /// parameter values: the stored and default values of the parameters it
@@ -566,8 +580,9 @@ fn extract_description(options: &Map) -> Result<Option<String>, Box<rhai::EvalAl
         .transpose()
 }
 
-/// Whether `value` is a type Canopy accepts: lowercase letters and digits in
-/// hyphen-separated segments, beginning with a letter.
+/// Whether `value` is a type Canopy accepts, of an application or a backup:
+/// lowercase letters and digits in hyphen-separated segments, beginning with a
+/// letter.
 pub(crate) fn is_valid_canopy_type(value: &str) -> bool {
     value.split('-').all(|segment| {
         !segment.is_empty()
@@ -850,6 +865,7 @@ impl CustomType for App {
         job::on_app(&mut builder);
         volume::on_app(&mut builder);
         postgres::on_app(&mut builder);
+        backup::on_app(&mut builder);
         collection::on_app(&mut builder);
         action::on_app(&mut builder);
         shell::on_app(&mut builder);

@@ -92,6 +92,7 @@ impl PartialEq<u16> for Port {
 
 pub mod action;
 pub mod app;
+pub mod backup;
 pub mod collection;
 pub mod compare;
 pub mod container;
@@ -140,6 +141,7 @@ pub fn register(engine: &mut Engine) {
     engine.build_type::<gate::Gate>();
     engine.build_type::<volume::Volume>();
     engine.build_type::<volume::ExternalVolume>();
+    engine.build_type::<backup::Backup>();
     engine.build_type::<postgres::PostgresDatabase>();
     engine.build_type::<postgres::PostgresRole>();
     engine.build_type::<runtime::RuntimeInstance>();
@@ -245,6 +247,8 @@ pub fn finish_evaluation(app: &app::App, limits: &crate::ScriptLimits) -> Result
     // spec: POD#check-reports
     // spec: APP#resource-canopy-types
     pod::check_canopy_declarations(&def)?;
+    // spec: BKD#builder-methods
+    backup::check_backups(&def)?;
     gate::check_gates(&def)
 }
 
