@@ -767,45 +767,47 @@ impl AppRegistry {
             }
             let mut current_generation = current_gen as generations::Generation;
 
-            let (hash, mut source) = match generations::definition_at(db, &name, current_generation)
-            {
-                Ok(d) => d,
-                Err(e) => {
-                    tracing::warn!(app = %name, generation = current_generation, "failed to resolve definition: {e}");
-                    continue;
-                }
-            };
-            let mut bundle = match generations::load_bundle(db, &hash) {
-                Ok(b) => b,
-                Err(e) => {
-                    tracing::warn!(app = %name, hash = %hash, "failed to load definition bundle: {e}");
-                    continue;
-                }
-            };
-            let stored = match load_all_params_for_app(db, cipher, &name) {
-                Ok(stored) => stored,
-                Err(e) => {
-                    tracing::warn!(app = %name, "failed to load stored params: {e}");
-                    continue;
-                }
-            };
-            let seed = match seeds::load_app_seed(db, cipher, &name) {
-                Ok(seed) => seed,
-                Err(e) => {
-                    tracing::warn!(app = %name, "failed to load app seed: {e}");
-                    continue;
-                }
-            };
             // spec: RCN#applying-absolute-state
-            // Ports that cannot be read fail the evaluation: left out of the
-            // registry, the app would read as deleted.
+            // A record that cannot be read fails the evaluation: left out of
+            // the registry, the app would read as deleted. An empty bundle
+            // stands in for a definition that cannot be loaded; it declares
+            // nothing and does not evaluate.
+            let (mut source, loaded) =
+                match generations::definition_at(db, &name, current_generation) {
+                    Ok((hash, source)) => (source, generations::load_bundle(db, &hash)),
+                    Err(e) => (Source::unknown_push(), Err(e)),
+                };
+            let (mut bundle, unloaded) = match loaded {
+                Ok(bundle) => (bundle, None),
+                Err(e) => (
+                    Arc::new(Bundle::empty()),
+                    Some(format!("the app's definition could not be read: {e}")),
+                ),
+            };
+            let stored = load_all_params_for_app(db, cipher, &name)
+                .map_err(|e| format!("the app's stored parameters could not be read: {e}"));
+            // spec: SEC#app-seeds
+            let (seed, unseeded) = match seeds::load_app_seed(db, cipher, &name) {
+                Ok(seed) => (seed, None),
+                Err(e) => {
+                    let why = format!("the app's seed could not be read: {e}");
+                    (
+                        crate::runtime::seeds::AppSeed::Unreadable(why.as_str().into()),
+                        Some(why),
+                    )
+                }
+            };
             let ports = service_ports::recorded(db, &name)
                 .map_err(|e| format!("the ports assigned to its services could not be read: {e}"));
+            let inputs = match (unloaded.or(unseeded), stored, ports) {
+                (None, Ok(stored), Ok(ports)) => Ok((stored, ports)),
+                (Some(why), _, _) | (None, Err(why), _) | (None, _, Err(why)) => Err(why),
+            };
             // spec: APPS#persistence — reload runs no validators: the stored
             // combination was validated when it was written.
             let load = |bundle: &Arc<Bundle>, generation| {
-                let ports = match &ports {
-                    Ok(ports) => ports,
+                let (stored, ports) = match &inputs {
+                    Ok(inputs) => inputs,
                     Err(why) => {
                         tracing::error!(app = %name, "{why}");
                         return (
@@ -817,7 +819,7 @@ impl AppRegistry {
                 // spec: LIM#breakers
                 let tracked = DefinitionRun::new(
                     &name,
-                    breakers::Run::new(bundle.hash(), &stored, Some(&seed), ports, limits),
+                    breakers::Run::new(bundle.hash(), stored, Some(&seed), ports, limits),
                     generation,
                     limits,
                 );
@@ -825,7 +827,7 @@ impl AppRegistry {
                     Err(refusal) => (App::with_bundle(Arc::clone(bundle)), Some(refusal)),
                     Ok(standing) => {
                         let (app, raw_error) = evaluate_recorded_at_load(
-                            db, cipher, &name, bundle, &stored, &seed, limits,
+                            db, cipher, &name, bundle, stored, &seed, limits,
                         );
                         tracked.record(db, cipher, standing, raw_error.as_ref(), &app.def.load());
                         (app, raw_error)
@@ -837,7 +839,7 @@ impl AppRegistry {
             // The runtime wrote this definition, so one an earlier release
             // wrote that this one does not accept is the runtime's to replace.
             if let Some(e) = &raw_error
-                && ports.is_ok()
+                && inputs.is_ok()
                 && let Some(record) = clusters.get(&name)
             {
                 let rebuilt = crate::runtime::postgres::definition::bundle(record);

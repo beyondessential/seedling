@@ -1361,6 +1361,89 @@ fn an_app_whose_assigned_ports_cannot_be_read_is_loaded_as_not_evaluated() {
     assert_eq!(entry.current_generation, 1);
 }
 
+// spec: RCN#applying-absolute-state, APPS#persistence
+#[test]
+fn an_app_with_a_record_that_cannot_be_read_is_loaded_as_not_evaluated() {
+    let cases = [
+        (
+            "definition",
+            "UPDATE generations SET provenance = 'garbled'",
+        ),
+        ("bundle", "UPDATE definition_bundles SET contents = x'00'"),
+        (
+            "parameters",
+            "INSERT INTO params (app_name, param_name, value) VALUES ('myapp', 'p', x'ff')",
+        ),
+        (
+            "seed",
+            "INSERT INTO app_seeds (app_name, ciphertext) VALUES ('myapp', 'garbled')",
+        ),
+    ];
+    for (what, garble) in cases {
+        let db = Db::open_in_memory().expect("open");
+        let name = app("myapp");
+        stored(&db, &name, &bundle_of(r#"app.service("web");"#));
+        db.conn.execute(garble, []).expect("garble a record");
+
+        let registry = restarted(&db);
+
+        let entry = registry.get("myapp").expect(what);
+        let (error, _) = entry.script_error.as_ref().expect(what);
+        assert!(error.to_string().contains(what), "{what}: {error}");
+        assert!(entry.provisional, "{what}");
+        assert_eq!(*entry.phase.lock(), AppPhase::Installed, "{what}");
+        assert_eq!(entry.current_generation, 1, "{what}");
+        assert!(service_ports::recorded(&db, &name).unwrap().is_empty());
+    }
+}
+
+// spec: RCN#applying-absolute-state
+#[test]
+fn an_app_whose_definition_could_not_be_loaded_stays_unevaluated_on_reload() {
+    let db = Db::open_in_memory().expect("open");
+    let name = app("myapp");
+    stored(&db, &name, &bundle_of(trivial_script()));
+    db.conn
+        .execute("DELETE FROM definition_bundles", [])
+        .expect("lose the bundle");
+    let registry = RwLock::new(restarted(&db));
+    let db = crate::runtime::db::DbHandle::from_db(db);
+
+    let outcome = reload(
+        &registry,
+        &db,
+        &Arc::new(crate::runtime::secrets::Cipher::for_tests()),
+        &name,
+        &BTreeMap::new(),
+        &crate::ScriptLimits::default(),
+    );
+
+    assert!(
+        matches!(outcome, ReloadOutcome::KeptPrevious(_)),
+        "{outcome:?}"
+    );
+    assert!(registry.read().get("myapp").unwrap().provisional);
+}
+
+// spec: PGCL#clusters
+#[test]
+fn a_cluster_whose_definition_cannot_be_read_is_not_given_a_new_one() {
+    let db = Db::open_in_memory().expect("open");
+    let record = ClusterRecord::for_tests("main");
+    let name = record.key();
+    crate::runtime::postgres::clusters::insert(&db, &record).unwrap();
+    stored(&db, &name, &bundle_of(trivial_script()));
+    db.conn
+        .execute("UPDATE definition_bundles SET contents = x'00'", [])
+        .expect("garble the bundle");
+
+    let registry = restarted(&db);
+
+    let entry = registry.get(name.as_str()).expect("registered");
+    assert!(entry.script_error.is_some());
+    assert_eq!(entry.current_generation, 1);
+}
+
 // spec: PGCL#clusters
 #[test]
 fn a_cluster_whose_stored_definition_no_longer_evaluates_is_given_a_new_one() {
