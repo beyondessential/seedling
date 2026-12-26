@@ -86,6 +86,8 @@ A node that hears of a distrust entry against a device node MUST apply it at onc
 A host node that hears of a distrust entry against a host node MUST pass it on, and MUST NOT apply it until an operator of its own host confirms it.
 Until then, the runtime MUST hold a [`mesh_confirmation_pending`](../runtime/faults.md#mesh-faults) fault.
 An operator who asks for a distrust entry has confirmed it for their own host.
+A host MUST apply without asking its operator each entry against a host node that the signer admitting it had applied, as that signer's statements given with its [admission](joining.md#invites) show, and MUST show those entries to its operator.
+It MUST NOT apply any other entry against a host node in this way, including one that the same signer applies later.
 A host that already applies a distrust entry against the same node MUST apply another without asking its operator, unless applying it would bring into force an entry made [by that node](#entries-by-a-distrusted-signer) or [by a signer it let in](#entries-by-signers-that-a-distrusted-signer-let-in) that the host does not already apply, or would stop an [approval made by that node](#approvals-by-a-distrusted-signer) from counting.
 An operator MAY instead dismiss an entry, which MUST NOT withdraw it from other hosts, and MAY confirm it later.
 A host that hears of a distrust entry against itself MUST NOT ask its operator to confirm it, and the runtime MUST hold a [`mesh_distrusted`](../runtime/faults.md#mesh-faults) fault instead.
@@ -99,6 +101,7 @@ A device node with no such host node among its trust roots MUST apply it once it
 > Removing a server is rare, and waiting for each host's operator means that one compromised server cannot cut the other servers off from each other.
 > It can cut the devices admitted through it off from other servers, and they then have to join again.
 > A root that is gone for good would otherwise keep a device trusting a removed server for ever.
+> A host that joins already takes the signer admitting it at its word for its trust roots and the lists it keeps, so asking its operator about each server removed before it joined would only leave it trusting a stolen one meanwhile.
 > A second entry against a server the host already distrusts changes nothing for the host, except where it would put back in force something that server did and the operator chose to undo, or cut off a node that the operator chose to keep.
 
 A distrust entry overrides every approval of the node.

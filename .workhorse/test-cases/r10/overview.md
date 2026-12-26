@@ -79,6 +79,7 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 - [ ] A device signer with no server in reach distrusts a device, and the entry spreads once it next meets a peer (verifies spec: MTRU)
 - [ ] A distrust entry against a device applies at once, and closes its open connections (verifies spec: MTRU)
 - [ ] A distrust entry against a host node waits on each host for an operator, so one compromised server cannot cut the others off (verifies spec: MTRU)
+- [ ] A host that joins applies the entries against servers that its admitting signer applied, asks about those it had dismissed or not decided, and does not apply one the signer confirms after the admission (verifies spec: MTRU)
 - [ ] A device signer's distrust entry against a host node is ignored by every node (verifies spec: MTRU)
 - [ ] The confirmation for distrusting a signer lists every node it let in, including one that stays trusted through another signer and one that joined by its link (verifies spec: MTRU)
 
