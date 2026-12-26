@@ -708,8 +708,7 @@ impl Book {
         self.commit(&[Change::Contact { node, contact }], None)
     }
 
-    /// Every address or name held for a node known to be a host, whether it is
-    /// still trusted or not.
+    /// Every other node known to be a host, whether it is still trusted or not.
     // spec: MCON#finding-peers
     pub(crate) fn known_hosts(&self) -> impl Iterator<Item = NodeId> {
         self.view.known_hosts().filter(|node| !self.is_own(*node))

@@ -321,8 +321,7 @@ impl Changing {
         self.identities.iter().map(|identity| identity.node_id())
     }
 
-    /// Admit the other end, and take up all that it gives, together. Says which
-    /// hosts that has this node remove.
+    /// Admit the other end, and take up all that it gives, together.
     // spec: MJN#joining-two-hosts
     // spec: MWIR#admission-grants
     fn admit(&mut self, meeting: Meeting<'_>) -> Result<(), StateError> {

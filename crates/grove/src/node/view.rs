@@ -123,8 +123,8 @@ impl Node {
                 };
                 let view = book.view();
                 let is_revoked = |signer: &NodeId| {
-                    let removals = view.removed(*signer).iter();
-                    removals.into_iter().any(|removed| {
+                    let mut removals = view.removed(*signer).iter();
+                    removals.any(|removed| {
                         removed.signer == book.primary()
                             && removed.removal.reason == Some(Reason::Revoked)
                     })

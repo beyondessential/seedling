@@ -286,7 +286,7 @@ impl Mesh {
 
     async fn converse(&self, hello: Hello, reached: &mut bool) -> Result<Infallible, String> {
         let mut watching = WatchParams {
-            taken: self.read(store::taken)?,
+            taken: self.records(store::taken)?,
             seen: None,
         };
         let directing = hello.started_at;
@@ -307,12 +307,12 @@ impl Mesh {
             let watched = self.ask_for::<Watched>(WATCH, &watching, WATCH_FOR + GRACE);
             let watched = watched.await.map_err(|e| e.to_string())?;
             let mut begun = false;
-            if watched.standing == Standing::Running && !self.read(store::begun)? {
-                self.read(store::note_begun)?;
+            if watched.standing == Standing::Running && !self.records(store::begun)? {
+                self.records(store::note_begun)?;
                 begun = true;
             }
             let (standing, conditions) = (watched.standing, watched.conditions);
-            self.read(move |db| {
+            self.records(move |db| {
                 faults::settle(db, &standing, &conditions)?;
                 faults::available(db)
             })?;
@@ -338,12 +338,12 @@ impl Mesh {
         }
     }
 
-    fn read<T: Send + 'static>(
+    fn records<T: Send + 'static>(
         &self,
-        read: impl FnOnce(&Db) -> rusqlite::Result<T> + Send + 'static,
+        with: impl FnOnce(&Db) -> rusqlite::Result<T> + Send + 'static,
     ) -> Result<T, String> {
         self.db
-            .call(read)
+            .call(with)
             .map_err(|e| format!("the daemon cannot use its records of it: {e}"))
     }
 
@@ -378,7 +378,7 @@ impl Mesh {
     // spec: MPRC#direction
     async fn tell(&self) -> Result<(), String> {
         let mut told = self.told.lock().await;
-        let (settings, begun) = self.read(|db| Ok((store::settings(db)?, store::begun(db)?)))?;
+        let (settings, begun) = self.records(|db| Ok((store::settings(db)?, store::begun(db)?)))?;
         let tell = Told {
             description: settings.description,
             names: settings.names,
@@ -453,7 +453,7 @@ impl Mesh {
             Err(e) if e.code == ErrorCode::MeshUnavailable => e.message,
             answered => return answered,
         };
-        let settings = self.read(store::settings).map_err(OiError::internal)?;
+        let settings = self.records(store::settings).map_err(OiError::internal)?;
         to_answer(StatusResult::without_a_node(
             MeshState::Unavailable,
             problem,

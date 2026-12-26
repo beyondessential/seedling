@@ -66,7 +66,7 @@ type Result<T, E = StoreError> = std::result::Result<T, E>;
 /// read without its key.
 pub struct Store {
     connection: Mutex<Connection>,
-    /// Goes up with each report there is to take.
+    /// Goes off when there is another report to take.
     reported: watch::Sender<()>,
 }
 
