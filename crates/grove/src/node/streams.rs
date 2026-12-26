@@ -39,6 +39,7 @@ mod kind {
     pub(super) const STATEMENTS: u64 = 2;
     pub(super) const RETIRED_SECRETS: u64 = 3;
     pub(super) const HELD_STATEMENTS: u64 = 4;
+    pub(super) const ADMISSION: u64 = 5;
 }
 
 // spec: MWIR#counter-refusals
@@ -73,7 +74,7 @@ fn encode_kind(kind: u64) -> Vec<u8> {
     cbor::encode(|out| out.u64(kind).map(drop))
 }
 
-type Reader = BufReader<RecvStream>;
+pub(super) type Reader = BufReader<RecvStream>;
 
 /// Read the kind that a stream begins with.
 ///
@@ -106,14 +107,41 @@ pub(super) async fn send_refusal(quic: &noq::Connection, highest: &Statement) ->
     Ok(())
 }
 
-/// The statement in a refusal, on a connection where nothing else is acted on.
-pub(super) async fn receive_refusal(quic: &noq::Connection) -> Option<Vec<u8>> {
-    let stream = quic.accept_uni().await.ok()?;
-    match read_kind(stream).await.ok()? {
-        (Some(kind::COUNTER_REFUSAL), mut stream) => {
-            cbor::read_item(&mut stream, MAX_MESSAGE).await.ok()?
+/// The statement in a refusal, on a connection where no other stream of one
+/// direction is acted on. This never ends where there is none.
+pub(super) async fn receive_refusal(quic: &noq::Connection) -> Vec<u8> {
+    while let Ok(stream) = quic.accept_uni().await {
+        match read_kind(stream).await {
+            Ok((Some(kind::COUNTER_REFUSAL), mut stream)) => {
+                if let Ok(Some(statement)) = cbor::read_item(&mut stream, MAX_MESSAGE).await {
+                    return statement;
+                }
+            }
+            Ok((_, stream)) => refuse(stream),
+            Err(error) => debug!("a stream did not begin: {error}"),
         }
-        _ => None,
+    }
+    std::future::pending().await
+}
+
+// spec: MWIR#admission
+pub(super) async fn open_admission(quic: &noq::Connection) -> io::Result<(Passed, Reader)> {
+    let (mut send, receive) = quic.open_bi().await?;
+    send.write_all(&encode_kind(kind::ADMISSION)).await?;
+    Ok((Passed::on(send), BufReader::new(receive)))
+}
+
+// spec: MWIR#admission
+pub(super) async fn accept_admission(quic: &noq::Connection) -> io::Result<(Passed, Reader)> {
+    loop {
+        let (mut send, receive) = quic.accept_bi().await?;
+        match read_kind(receive).await? {
+            (Some(kind::ADMISSION), receive) => return Ok((Passed::on(send), receive)),
+            (_, receive) => {
+                let _ = send.reset(UNREAD);
+                refuse(receive);
+            }
+        }
     }
 }
 
@@ -176,10 +204,22 @@ impl Signers {
             statement,
         }))
     }
+
+    /// Read the next statement of a stream, or nothing at its end.
+    pub(super) async fn next(&mut self, stream: &mut Reader) -> Result<Option<Heard>, Undecodable> {
+        match cbor::read_item(stream, MAX_PASSED).await {
+            Ok(Some(passed)) => self.read(&passed).map(Some),
+            Ok(None) => Ok(None),
+            Err(_) => Err(Undecodable),
+        }
+    }
 }
 
+/// A statement of a stream, or nothing for one to disregard.
+type Heard = Option<Signed>;
+
 /// A statement stream being written.
-struct Passed {
+pub(super) struct Passed {
     stream: SendStream,
     named: BTreeSet<NodeId>,
 }
@@ -189,13 +229,26 @@ impl Passed {
     async fn open(quic: &noq::Connection) -> io::Result<Self> {
         let mut stream = quic.open_uni().await?;
         stream.write_all(&encode_kind(kind::STATEMENTS)).await?;
-        Ok(Self {
-            stream,
-            named: BTreeSet::new(),
-        })
+        Ok(Self::on(stream))
     }
 
-    async fn write(&mut self, signed: &Signed) -> io::Result<()> {
+    fn on(stream: SendStream) -> Self {
+        Self {
+            stream,
+            named: BTreeSet::new(),
+        }
+    }
+
+    pub(super) async fn write_raw(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.stream.write_all(bytes).await?;
+        Ok(())
+    }
+
+    pub(super) fn finish(&mut self) {
+        let _ = self.stream.finish();
+    }
+
+    pub(super) async fn write(&mut self, signed: &Signed) -> io::Result<()> {
         let first = self.named.insert(signed.statement.signer());
         let key = first.then_some(&signed.key);
         let passed = encode_passed(key, &signed.statement);
@@ -212,7 +265,7 @@ pub(super) async fn hand_over(connection: &Connection, statements: &[Signed]) ->
         for signed in statements {
             passed.write(signed).await?;
         }
-        let _ = passed.stream.finish();
+        passed.finish();
         passed.stream.stopped().await.map_err(io::Error::other)
     };
     match timeout(RECEIVING_LIMIT, send).await {
@@ -269,7 +322,7 @@ impl Inner {
         let pass = |signed: &Signed| wanted.members || Set::of(signed, ends) == Set::Main;
         let lacking = {
             let book = &self.changing.lock().unwrap().book;
-            let mut lacking = book.passing_between(0, sent, connection.number());
+            let mut lacking = book.passing_between(0, sent, Some(connection.number()));
             lacking.retain(|signed| {
                 let set = Set::of(signed, ends);
                 pass(signed) && is_lacking(set, signed.id(), &wanted.listed, &wanted.named)
@@ -288,7 +341,7 @@ impl Inner {
                 let book = &changing.book;
                 (
                     book.revision(),
-                    book.passing_between(sent, u64::MAX, connection.number()),
+                    book.passing_between(sent, u64::MAX, Some(connection.number())),
                     book.retired().clone(),
                     changing.own_type().is_some_and(|own| own.signer),
                 )

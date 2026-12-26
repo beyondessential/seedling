@@ -243,7 +243,7 @@ async fn nodes_that_hold_the_same_send_each_other_only_summaries() {
 #[tokio::test(start_paused = true)]
 async fn a_node_that_never_says_what_it_holds_is_sent_everything() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);
-    let one = mesh.node(1);
+    let _one = mesh.node(1);
     let two = mesh.start(mesh.setup_with(2, &[FOUNDER, (2, HOST_SIGNER)]));
     let inner = &two.node.inner;
     let terms = inner.terms(two.id(), MESH, first_secret().id(), None, None);

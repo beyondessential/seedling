@@ -254,7 +254,7 @@ impl Connection {
 }
 
 impl End {
-    fn of(error: &ConnectionError) -> Self {
+    pub(super) fn of(error: &ConnectionError) -> Self {
         let code = match error {
             ConnectionError::LocallyClosed => return Self::Here,
             ConnectionError::ApplicationClosed(closed) => closed.error_code,
@@ -519,10 +519,10 @@ impl Inner {
         };
         // spec: MWIR#connection-checks
         let receive = async {
-            if let Some(statement) = streams::receive_refusal(quic).await {
+            loop {
+                let statement = streams::receive_refusal(quic).await;
                 self.hear_refusal(local, &statement).await;
             }
-            std::future::pending::<()>().await;
         };
         tokio::select! {
             () = send => {}
@@ -579,7 +579,8 @@ impl Inner {
     }
 
     /// Go on from a connection having opened with a node that is trusted.
-    fn met(&self, _connection: &Connection) {
+    fn met(&self, connection: &Connection) {
+        self.use_up(connection.peer());
         // spec: MTRU#approvals
         self.judged();
         self.announce_if_old();
@@ -598,16 +599,17 @@ impl Inner {
             tokio::spawn(async move {
                 let from = arrival.remote_address();
                 match inner.answer(arrival).await {
-                    Ok(connection) => inner.tell(Event::Connected(connection)).await,
+                    Ok(Some(connection)) => inner.tell(Event::Connected(connection)).await,
+                    Ok(None) => {}
                     Err(failure) => debug!(%from, "a connection came to nothing: {failure}"),
                 }
             });
         }
     }
 
-    async fn answer(self: &Arc<Self>, arrival: Arrival) -> Result<Connection, Failure> {
+    async fn answer(self: &Arc<Self>, arrival: Arrival) -> Result<Option<Connection>, Failure> {
         let secret = arrival.secret().id();
-        let (local, mesh) = {
+        let (local, mesh, invite) = {
             let changing = self.changing.lock().unwrap();
             // spec: MWIR#first-packets
             // spec: MIDN#several-identities
@@ -623,13 +625,23 @@ impl Inner {
                 .former
                 .iter()
                 .find(|former| former.secret == *arrival.secret());
-            (local, former.map_or(self.mesh, |former| former.mesh))
+            let mut invites = changing.book.invites();
+            let invite = invites.find(|invite| invite.secret == *arrival.secret());
+            (
+                local,
+                former.map_or(self.mesh, |former| former.mesh),
+                invite.cloned(),
+            )
         };
+        if let Some(invite) = invite {
+            self.answer_ticket(arrival, local, invite).await?;
+            return Ok(None);
+        }
         let terms = self.terms(local, mesh, secret, Some(mesh), None);
         let connecting = arrival
             .accept(terms.handshake.server())
             .map_err(|source| Failure::Lost { source })?;
-        Ok(self.establish(connecting, terms).await?.take())
+        Ok(Some(self.establish(connecting, terms).await?.take()))
     }
 
     /// What this node asks of the other end, for how far its lists go.

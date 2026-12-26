@@ -30,8 +30,8 @@ pub enum ChangeError {
     NotPending { entry: StatementId },
     #[snafu(display("{node} is not an identity of this node that it can do without"))]
     NotSpare { node: NodeId },
-    #[snafu(display("this node is in a mesh of its own"))]
-    Alone,
+    #[snafu(display("only a host signer admits an identity of its own"))]
+    NotHostSigner,
     #[snafu(display("{source}"), context(false))]
     State { source: StateError },
 }
@@ -173,7 +173,12 @@ impl Node {
             },
             asked_by: asked_by.clone(),
         });
-        self.inner.changing.lock().unwrap().book.leave(&changes)?;
+        self.inner
+            .changing
+            .lock()
+            .unwrap()
+            .book
+            .leave(changes, None, asked_by)?;
         self.inner.transport.close(Closing::Again);
         Ok(Left { told })
     }

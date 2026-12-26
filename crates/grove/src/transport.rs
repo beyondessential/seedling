@@ -190,6 +190,11 @@ impl Arrival {
         self.incoming.remote_address()
     }
 
+    /// Leave it without any answer.
+    pub(crate) fn ignore(self) {
+        self.incoming.ignore();
+    }
+
     /// Whether the opener chose `node` as the one to reach.
     // spec: MWIR#first-packets
     pub(crate) fn is_for(&self, node: NodeId) -> bool {

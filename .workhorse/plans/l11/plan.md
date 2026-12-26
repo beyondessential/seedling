@@ -74,6 +74,12 @@ Each is a question on R10, and cheap to change here if the answer differs.
 - **An announcement with no addresses is valid,** since a host with only link-local addresses has none to give.
 - **Two dependencies need no choosing:** `rusqlite` and `rtnetlink` are already in the tree, and grove already has `aws-lc-rs` for AES-GCM and HKDF.
 
+- **What a node has to tell is saved with the change it tells of,** as `Change::Happened`, in one transaction. The mesh process stores these as its reports, so neither is ever there without the other.
+- **Whoever asked for a change is an opaque value to grove,** which hands it back with what the change led to. The runtime puts the operator in it, and gets them back in the report.
+- **An admission that ends in a change of mesh saves the new mesh whole,** and from then on the old `Node` refuses to save anything. The program starts another from the same state, on hearing `Event::Moved`.
+- **Only one admission can change a host's mesh at a time.** A host that has redeemed a ticket answers its own tickets with "changing mesh" until that's done, or two hosts redeeming each other's at once would swap meshes. The node that a host is waiting on may start over, since its first try can still look alive.
+- **A host's further identities count as nodes in the table of joining,** as MWIR's wording has it, so a host with two of its own in a mesh of one has to give one up before it can join another mesh. Nothing is lost without being asked for.
+
 These parts of the specs on this branch are left to other cards:
 
 | part | card |
@@ -100,57 +106,57 @@ Grove comes first, since everything else stands on it and its simulated network 
 
 ### Grove: statements
 
-- [ ] `statement.rs`: kinds 4 to 7 (approval, distrust entry, departure, confirmation), with their fields checked as MWIR has them
-- [ ] A `StatementId` type, the hash of the body, with its text form and the 16-byte prefix used in held statements
-- [ ] Announcement keys 8 (description), 9 (learned addresses) and 10 (DNS names), written by `announce()` in `node.rs` and ignored by older readers, and an announcement with no address or name at all accepted
-- [ ] A statement of an unknown kind kept and passed on, 64 at a time, oldest out first, and never acted on
-- [ ] Mesh addresses and mesh names (proquints) computed from a node ID and mesh ID, with test vectors worked out by another tool, as F11 did for the secret's
-- [ ] The description's limits and permitted characters, checked where one is set and where one arrives
-- [ ] Extend `fuzzing.rs` and the `decode` target to the new kinds
+- [x] `statement.rs`: kinds 4 to 7 (approval, distrust entry, departure, confirmation), with their fields checked as MWIR has them
+- [x] A `StatementId` type, the hash of the body, with its text form and the 16-byte prefix used in held statements
+- [x] Announcement keys 8 (description), 9 (learned addresses) and 10 (DNS names), written by `announce()` in `node.rs` and ignored by older readers, and an announcement with no address or name at all accepted
+- [x] A statement of an unknown kind kept and passed on, 64 at a time, oldest out first, and never acted on
+- [x] Mesh addresses and mesh names (proquints) computed from a node ID and mesh ID, with test vectors worked out by another tool, as F11 did for the secret's
+- [x] The description's limits and permitted characters, checked where one is set and where one arrives
+- [ ] Extend `fuzzing.rs` and the `decode` target to the new kinds, held statements, tickets and admissions
 
 ### Grove: the trust list
 
-- [ ] New `trust/list.rs`: a store of trust statements by ID that keeps them whether or not the signer is trusted, with the limit of 1,024 from signers nothing vouches for, oldest out first
-- [ ] Trust worked out from the roots down, so that two nodes approving only each other aren't trusted: a host's rule that only a host approves a host, a signer's type fixed by its approval, and departures that keep the listed approvals counting
-- [ ] Dormancy: how long since each node was heard from, counted in the node's own running time and kept on disk across restarts, with a node dormant at 30 days and out of it as soon as a later announcement arrives
-- [ ] An approval kept by a distrust entry counts as though its signer were trusted, and counts only where every entry the node applies against that signer lists it
-- [ ] A year-long entry against a device read correctly: disregarded while a later announcement is held, judged afresh when one arrives, and never signed here
-- [ ] A device applying an entry against a host node on the confirmation of a trust root that is neither that node nor dormant, or of any other trusted host where no such root is left. Dormancy is given to the trust functions as an input, so they stay free of clocks and I/O
-- [ ] Distrust entries: which signers may make which, those against devices applied at once, and those against host nodes `pending`, `applied`, `dismissed`, `against_self` or `disregarded`
-- [ ] Entries by a distrusted signer, with only those listed staying in force, and two signers that distrust each other both distrusted
-- [ ] A second entry against a node already distrusted, applied without asking unless it brings something back into force. Work this out again whenever an operator's own entry lands while another is pending
-- [ ] The signer of an applied entry becoming a trust root where the host's own admitter is the one distrusted
-- [ ] The review: what a node let in, its entries, and the outcome under given choices to undo, keep, approve or also distrust. Applying the choices gives one batch of statements, all made or none
-- [ ] `Trust` implemented by the list, in place of the tests' `Roster`, with "can't tell" while it can't be read. Keep `Roster` only where a test is about connections and not trust
-- [ ] Property tests: the result doesn't depend on the order statements arrive in, and nothing a distrusted key signs later changes it
-- [ ] `state.rs`: `Change` and `Saved` gain trust statements, dismissals, confirmations given, remembered addresses (distrusted and departed host nodes' included), invites and learned addresses, saved before they are acted on
+- [x] New `trust/list.rs`: a store of trust statements by ID that keeps them whether or not the signer is trusted, with the limit of 1,024 from signers nothing vouches for, oldest out first
+- [x] Trust worked out from the roots down, so that two nodes approving only each other aren't trusted: a host's rule that only a host approves a host, a signer's type fixed by its approval, and departures that keep the listed approvals counting
+- [x] Dormancy: how long since each node was heard from, counted in the node's own running time and kept on disk across restarts, with a node dormant at 30 days and out of it as soon as a later announcement arrives
+- [x] An approval kept by a distrust entry counts as though its signer were trusted, and counts only where every entry the node applies against that signer lists it
+- [x] A year-long entry against a device read correctly: disregarded while a later announcement is held, judged afresh when one arrives, and never signed here
+- [x] A device applying an entry against a host node on the confirmation of a trust root that is neither that node nor dormant, or of any other trusted host where no such root is left. Dormancy is given to the trust functions as an input, so they stay free of clocks and I/O
+- [x] Distrust entries: which signers may make which, those against devices applied at once, and those against host nodes `pending`, `applied`, `dismissed`, `against_self` or `disregarded`
+- [x] Entries by a distrusted signer, with only those listed staying in force, and two signers that distrust each other both distrusted
+- [x] A second entry against a node already distrusted, applied without asking unless it brings something back into force. Work this out again whenever an operator's own entry lands while another is pending
+- [x] The signer of an applied entry becoming a trust root where the host's own admitter is the one distrusted
+- [x] The review: what a node let in, its entries, and the outcome under given choices to undo, keep, approve or also distrust. Applying the choices gives one batch of statements, all made or none
+- [x] The trust list held by the node itself, in place of the `Trust` trait and the tests' `Roster`. State that can't be read stops the node from starting, so a running one can always tell
+- [x] Property tests: the result doesn't depend on the order statements arrive in, and nothing a distrusted key signs later changes it
+- [x] `state.rs`: `Change` and `Saved` gain trust statements, dismissals, confirmations given, remembered addresses (distrusted and departed host nodes' included), invites and learned addresses, saved before they are acted on
 
 ### Grove: spreading the lists
 
-- [ ] `node/connection.rs`: a state between the handshake and "trusted" in place of today's silent close on `NotTrusted`. It hands over the entry against a distrusted node, closes on a departed one, and otherwise waits up to 30 seconds for approvals, with a limit on how many wait at once
-- [ ] An acceptor that doesn't trust the opener sends no approvals of its own. Test with a stranger who holds the stealth secret
-- [ ] `node/streams.rs`: the held statements stream (kind 4): the summary with 256 bucket hashes for the main and member sets, the buckets that differ, then the IDs in those buckets, with the 16 MiB limit and undecodable items read as MWIR says. Announcements, stealth secret statements, secret endings and unknown kinds go in the comparison with the trust statements
-- [ ] Bucket hashes kept up to date as statements arrive and go, so that a connection doesn't hash the whole store
-- [ ] `passing_since` holds everything back until the comparison is done or 30 seconds pass, sends only what the other end lacks, and sends trust statements and secret endings ahead of every other kind
-- [ ] Tests that two nodes holding the same statements send each other nothing but the summaries, and that a phone-sized member and a signer with thousands of member approvals list no buckets once agreed
-- [ ] Close codes 1, 2 and 3 in `node/connection.rs`. A node stopping closes with 3, as does the end of an admission, and anything else counts as lost. Nothing that arrives after closing a connection as out of use is acted on. Every code is understood, though no host closes a connection with another host as out of use in this card
-- [ ] A signer approves each node it trusts and connects with, where it may admit that type and hasn't yet, naming who admitted it. A host confirms each entry against a host node that it applies
-- [ ] Judge the kept statements again on each arrival, and close connections to nodes that stop being trusted. `trust_changed` does the closing today
-- [ ] A departing node announces itself, waits up to 30 seconds, and reports which peers received it
-- [ ] A fresh announcement when what it says changes, and weekly while connected to a peer, which is how nodes that never meet know each other is still there
-- [ ] A former secret held open only by nodes that aren't dormant, and the statement that ends former secrets by secret ID, passed on as the lists are and acted on once a later secret is held
-- [ ] Test that a host just admitted by A reaches C, which has never heard of it, with A switched off
+- [x] `node/connection.rs`: a state between the handshake and "trusted" in place of today's silent close on `NotTrusted`. It hands over the entry against a distrusted node, closes on a departed one, and otherwise waits up to 30 seconds for approvals, with a limit on how many wait at once
+- [x] An acceptor that doesn't trust the opener sends no approvals of its own. Test with a stranger who holds the stealth secret
+- [x] `node/streams.rs`: the held statements stream (kind 4): the summary with 256 bucket hashes for the main and member sets, the buckets that differ, then the IDs in those buckets, with the 16 MiB limit and undecodable items read as MWIR says. Announcements, stealth secret statements, secret endings and unknown kinds go in the comparison with the trust statements
+- [x] Bucket hashes worked out once for each connection as it opens. Keeping them up to date all along would cost more code than it saves at these sizes
+- [x] `passing_since` holds everything back until the comparison is done or 30 seconds pass, sends only what the other end lacks, and sends trust statements and secret endings ahead of every other kind
+- [x] Tests that two nodes holding the same statements send each other nothing but the summaries, and that a phone-sized member and a signer with thousands of member approvals list no buckets once agreed
+- [x] Close codes 1, 2 and 3 in `node/connection.rs`. A node stopping closes with 3, as does the end of an admission, and anything else counts as lost. Nothing that arrives after closing a connection as out of use is acted on. Every code is understood, though no host closes a connection with another host as out of use in this card
+- [x] A signer approves each node it trusts and connects with, where it may admit that type and hasn't yet, naming who admitted it. A host confirms each entry against a host node that it applies
+- [x] Judge the kept statements again on each arrival, and close connections to nodes that stop being trusted. `trust_changed` does the closing today
+- [x] A departing node announces itself, waits up to 30 seconds, and reports which peers received it
+- [x] A fresh announcement when what it says changes, and weekly while connected to a peer, which is how nodes that never meet know each other is still there
+- [x] A former secret held open only by nodes that aren't dormant, and the statement that ends former secrets by secret ID, passed on as the lists are and acted on once a later secret is held
+- [x] Test that a host just admitted by A reaches C, which has never heard of it, with A switched off
 
 ### Grove: tickets and admission
 
-- [ ] New `ticket.rs`: the text form, DNS names beside addresses, white space ignored, unknown fields by their sign, and `Debug` output that shows no secret. Add it to the fuzz target
-- [ ] Invites held as state with their token, secret, type, expiry from 1 to 30 days and who holds them, each secret accepted only while its invite lasts. A used, cancelled or expired one goes unanswered
-- [ ] New `node/admission.rs`: the admission stream (kind 5), refusing every other stream on a connection under an invite's secret, and giving up after 30 seconds of silence
-- [ ] The joining table of MJN, one test a row, with each of MWIR's six refusals
-- [ ] The grant: approval first, then the line of roots, the rest of the lists and the current secret. The joiner saves all of it at once before leaving its mesh
-- [ ] The invite is used up by the first connection under the mesh's own secret, so an admission cut off at each step finishes when tried again. Test by severing at every message
-- [ ] Changing mesh on a running node: a new `Node` over the kept socket, with a mesh of one begun the same way on leaving
-- [ ] Identities that can be added, reordered and given up on a running node, with a ticket opened as an identity that isn't yet primary
+- [x] New `ticket.rs`: the text form, DNS names beside addresses, white space ignored, unknown fields by their sign, and `Debug` output that shows no secret
+- [x] Invites held as state with their token, secret, type, expiry from 1 to 30 days and who holds them, each secret accepted only while its invite lasts. A used, cancelled or expired one goes unanswered
+- [x] New `node/admission.rs`: the admission stream (kind 5), refusing every other stream on a connection under an invite's secret, and giving up after 30 seconds of silence
+- [x] The joining table of MJN, one test a row, with each of MWIR's six refusals
+- [x] The grant: approval first, then the line of roots, the rest of the lists and the current secret. The joiner saves all of it at once before leaving its mesh
+- [x] The invite is used up by the first connection under the mesh's own secret, so an admission cut off at each step finishes when tried again. Test by severing at every message
+- [x] Changing mesh on a running node: a new `Node` over the kept socket, with a mesh of one begun the same way on leaving
+- [x] Identities that can be added, reordered and given up on a running node, with a ticket opened as an identity that isn't yet primary
 
 ### Grove: finding peers
 

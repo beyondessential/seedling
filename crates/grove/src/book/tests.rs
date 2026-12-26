@@ -137,7 +137,7 @@ impl Book {
 
     /// What is passed on besides approvals.
     fn passing(&self, to: ConnectionNumber) -> Vec<Signed> {
-        let mut passing = self.passing_between(0, u64::MAX, to);
+        let mut passing = self.passing_between(0, u64::MAX, Some(to));
         passing.retain(|signed| !signed.statement.unlimited().is_about_trust());
         passing
     }
@@ -308,7 +308,7 @@ fn what_came_by_a_connection_is_not_sent_back_on_it() {
     book.hold_secret(held, Some(7), None).unwrap();
     assert_eq!(book.passing(7), []);
     assert_eq!(book.passing(8).len(), 1);
-    assert_eq!(book.passing_between(book.revision(), u64::MAX, 8), []);
+    assert_eq!(book.passing_between(book.revision(), u64::MAX, Some(8)), []);
 }
 
 #[test]
@@ -444,13 +444,13 @@ fn only_so_much_is_kept_of_what_nothing_vouches_for() {
             })
             .collect()
     };
-    let before = book.passing_between(0, u64::MAX, 0).len();
+    let before = book.passing_between(0, u64::MAX, None).len();
     let all = strangers(0..MAX_UNVOUCHED as u32 + 10);
     let (first, rest) = all.split_at(600);
     assert!(book.hear(first.to_vec(), None).unwrap());
     assert!(book.hear(rest.to_vec(), None).unwrap());
     for book in [&book, &Book::open(state.clone()).unwrap()] {
-        let passing = book.passing_between(0, u64::MAX, 0);
+        let passing = book.passing_between(0, u64::MAX, None);
         assert_eq!(passing.len(), before + MAX_UNVOUCHED);
         assert!(!book.holds(all[9].id()));
         assert!(book.holds(all[10].id()));

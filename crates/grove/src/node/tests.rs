@@ -14,6 +14,7 @@ use crate::{
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
+mod joining;
 mod lists;
 
 const MESH: MeshId = MeshId::from_bytes([5; 16]);
@@ -191,6 +192,7 @@ impl Mesh {
                     ..Announces::default()
                 },
                 state: setup.state.clone(),
+                resolver: Arc::new(SystemResolver),
             },
             setup.accepted,
         )
@@ -1208,6 +1210,7 @@ async fn two_nodes_connect_over_udp() {
                 identities: vec![identity(seed)],
                 announces: Announces::default(),
                 state: Arc::new(MemoryState::new(admitted(&[seed], MESH, &nodes))),
+                resolver: Arc::new(SystemResolver),
             },
         )
         .unwrap()

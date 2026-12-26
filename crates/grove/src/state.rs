@@ -173,7 +173,7 @@ pub enum Change {
     /// place of any kept before.
     LimitedSecrets(Vec<Signed>),
     /// The announcement to keep for a node, in place of any kept before.
-    Announcement(HeldAnnouncement),
+    Announcement(Box<HeldAnnouncement>),
     /// Any other statement, to be kept until it is dropped.
     Statement(Signed),
     Dropped(StatementId),
@@ -260,6 +260,20 @@ pub struct Contact {
     /// node has not been out of reach since.
     // spec: MCON#open-connections
     pub idle: bool,
+}
+
+/// How many addresses to remember having reached a node at.
+const MAX_REACHED: usize = 8;
+
+impl Contact {
+    /// This, with the node having been reached at one more address.
+    pub(crate) fn and_at(mut self, reached: ReachedAddress) -> Self {
+        self.addresses
+            .retain(|other| other.address != reached.address);
+        self.addresses.insert(0, reached);
+        self.addresses.truncate(MAX_REACHED);
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -468,7 +482,7 @@ impl Saved {
             Change::LimitedSecrets(signed) => self.limited_secrets = signed,
             Change::Announcement(held) => {
                 self.announcements
-                    .insert(held.newest.statement.signer(), held);
+                    .insert(held.newest.statement.signer(), *held);
             }
             Change::Statement(signed) => {
                 self.held_so_far += 1;

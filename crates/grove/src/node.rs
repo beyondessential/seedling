@@ -39,20 +39,28 @@ use crate::{
     trust::{NodeType, Standing},
 };
 
-pub use self::{
-    connection::{Connection, End},
-    dial::ConnectError,
-    trusting::{ChangeError, Left},
-};
+use self::admission::Holding;
 #[cfg(fuzzing)]
 pub(crate) use self::{
+    admission::{AdmissionAnswer, AdmissionRequest, Head},
     held::{Summary, decode_buckets, decode_named},
     streams::{Signers, decode_retired},
 };
+pub use self::{
+    admission::{JoinError, Outcome, Redeemed, Refusal},
+    connection::{Connection, End},
+    dial::ConnectError,
+    invites::{InviteError, Offer},
+    lookup::{Looking, Resolver, SystemResolver},
+    trusting::{ChangeError, Left},
+};
 
+mod admission;
 mod connection;
 mod dial;
 mod held;
+mod invites;
+mod lookup;
 mod streams;
 mod trusting;
 
@@ -76,6 +84,7 @@ pub struct Config {
     pub announces: Announces,
     /// What it has saved, in which a mesh has to have been [begun](begin).
     pub state: Arc<dyn State>,
+    pub resolver: Arc<dyn Resolver>,
 }
 
 /// What a node says of itself to the others.
@@ -124,6 +133,11 @@ pub enum Event {
     /// time the other machine shows itself.
     // spec: MIDN#shared-identities
     IdentityShared(NodeId),
+    /// The node has been admitted to another mesh, whether it redeemed a ticket
+    /// or the other end did. It's of no more use as it is, and is to be started
+    /// again from the same state.
+    // spec: MJN#joining-two-hosts
+    Moved(MeshId),
 }
 
 /// The things a node has to tell, in the order they happen. A node waits for
@@ -155,12 +169,14 @@ struct Changing {
     announces: Announces,
     announced_at: Instant,
     connections: HashMap<ConnectionNumber, Connection>,
+    moving: Option<Holding>,
 }
 
 struct Inner {
     mesh: MeshId,
     accepted: Accepted,
     transport: Transport,
+    resolver: Arc<dyn Resolver>,
     changing: Mutex<Changing>,
     connections_so_far: AtomicU64,
     /// The revision of the book, for those that pass on what is in it.
@@ -187,7 +203,7 @@ impl Drop for Running {
 #[derive(Clone)]
 pub struct Node {
     inner: Arc<Inner>,
-    running: Arc<Running>,
+    _running: Arc<Running>,
 }
 
 impl Node {
@@ -237,7 +253,9 @@ impl Node {
                 announces: config.announces.kept(),
                 announced_at: Instant::now(),
                 connections: HashMap::new(),
+                moving: None,
             }),
+            resolver: config.resolver,
             events,
         });
         // spec: MIDN#mesh-keys
@@ -252,7 +270,13 @@ impl Node {
             inner: inner.clone(),
             tasks,
         });
-        Ok((Self { inner, running }, Events(receiver)))
+        Ok((
+            Self {
+                inner,
+                _running: running,
+            },
+            Events(receiver),
+        ))
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -472,6 +496,8 @@ impl Inner {
                 .iter()
                 .map(|held| held.secret.clone())
                 .chain(changing.former.iter().map(|former| former.secret.clone()))
+                // spec: MJN#invites
+                .chain(changing.live_invites().map(|invite| invite.secret.clone()))
                 .collect(),
         );
         self.revision.send_replace(changing.book.revision());
@@ -640,6 +666,7 @@ impl Inner {
             if let Err(error) = looked {
                 error!("could not save how long the node has been running: {error}");
             }
+            self.drop_expired();
             self.announce_if_old();
             // Whatever could not be saved before is tried again here.
             self.judged();

@@ -56,9 +56,6 @@ const DORMANT_AFTER: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 // spec: MCON#learned-addresses
 const LEARNED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// How many addresses to remember having reached a node at.
-const MAX_REACHED: usize = 8;
-
 #[derive(Debug, Snafu)]
 pub enum BookError {
     #[snafu(display("{source}"), context(false))]
@@ -249,11 +246,22 @@ impl Book {
     /// Save the changes by which the node goes into another mesh. Nothing can
     /// be saved through this book any longer.
     // spec: MWIR#admission-grants
-    pub(crate) fn leave(&mut self, changes: &[Change]) -> Result<(), StateError> {
+    // spec: MSHM#listing-invites
+    pub(crate) fn leave(
+        &mut self,
+        mut changes: Vec<Change>,
+        used: Option<InviteId>,
+        asked_by: &Asker,
+    ) -> Result<(), StateError> {
         if self.left {
             return Err(StateError::save("the node has left this mesh"));
         }
-        self.state.save(changes)?;
+        let cancelled = self.invites().filter(|invite| Some(invite.id) != used);
+        changes.extend(cancelled.map(|invite| Change::Happened {
+            what: Happening::InviteCancelled { invite: invite.id },
+            asked_by: asked_by.clone(),
+        }));
+        self.state.save(&changes)?;
         self.left = true;
         Ok(())
     }
@@ -366,12 +374,12 @@ impl Book {
         &self,
         after: u64,
         to: u64,
-        connection: ConnectionNumber,
+        connection: Option<ConnectionNumber>,
     ) -> Vec<Signed> {
         let mut passing: Vec<_> = self
             .passing
             .range((Bound::Excluded(after), Bound::Included(to)))
-            .filter(|(_, passing)| passing.from != Some(connection))
+            .filter(|(_, passing)| connection.is_none() || passing.from != connection)
             .map(|(_, passing)| passing.signed.clone())
             .collect();
         passing.sort_by_key(|signed| !goes_first(signed));
@@ -682,7 +690,12 @@ impl Book {
         };
         let changes: Vec<_> = held
             .into_iter()
-            .flat_map(|(node, held)| [Change::Announcement(held), Change::Heard { node, heard }])
+            .flat_map(|(node, held)| {
+                [
+                    Change::Announcement(Box::new(held)),
+                    Change::Heard { node, heard },
+                ]
+            })
             .collect();
         if lapses {
             self.judge(changes, from, &Asker::NOBODY)?;
@@ -734,12 +747,8 @@ impl Book {
         node: NodeId,
         reached: ReachedAddress,
     ) -> Result<(), StateError> {
-        let mut contact = self.contact(node).cloned().unwrap_or_default();
-        contact
-            .addresses
-            .retain(|other| other.address != reached.address);
-        contact.addresses.insert(0, reached);
-        contact.addresses.truncate(MAX_REACHED);
+        let contact = self.contact(node).cloned().unwrap_or_default();
+        let mut contact = contact.and_at(reached);
         contact.last_connected = Some(SystemTime::now());
         contact.idle = false;
         self.commit(&[Change::Contact { node, contact }], None)
