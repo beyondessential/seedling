@@ -2244,6 +2244,7 @@ impl Reconciler {
                     unresolved_site_attachments,
                     dtls_ingresses,
                     http_services,
+                    service_ports: _,
                     unserved_services,
                 } = proxy_build;
                 // spec: SITE#unreadable-site-ingresses
@@ -9712,6 +9713,85 @@ mod tests {
         assert_eq!(service("shop/old").2, ["/v1"]);
         assert_eq!(build.http_services.len(), 2);
         assert_eq!(build.unserved_services, Some(Vec::new()));
+    }
+
+    // spec: PRX#http-service-serving
+    // spec: INFRA#service-translation
+    // Between the proxy's apply and the rules', the ingress's server would own
+    // the port the rules still send the service's traffic to. The ingress is
+    // left out of the configuration, port and all, until the rules have moved
+    // to the service's new port.
+    #[test]
+    fn an_ingress_is_left_out_while_the_rules_send_a_service_to_the_port_it_claims() {
+        let app = |script: &str| {
+            [snapshot_with_priorities(
+                "shop",
+                AppPriority::default(),
+                script,
+            )]
+        };
+        let mut ledger = listeners::Ledger::default();
+        let first = proxy_config_for(&app(r#"app.service("web", 80).http();"#), &ledger);
+        let port = first.config.service_listeners[0].port;
+        ledger.proxy_took(&first.config);
+        ledger.rules_took(
+            first
+                .service_ports
+                .iter()
+                .map(|(service, port)| (service.clone(), *port))
+                .collect(),
+        );
+
+        // Whatever the ingress is served as, the port is the proxy's to bind.
+        let serves_port = |build: &phases::ProxyBuildResult| {
+            build.config.listeners.iter().any(|l| l.port == port)
+                || build.config.l4_routes.iter().any(|r| r.port == port)
+                || build.config.dtls_routes.iter().any(|r| r.port == port)
+        };
+        let claiming = format!(
+            r#"let web = app.service("web", 80).http();
+               web.ingress("shop.example.com", {port});"#
+        );
+        let held = proxy_config_for(&app(&claiming), &ledger);
+        assert!(
+            !serves_port(&held),
+            "the proxy is not given the ingress's port: {:?} {:?}",
+            held.config.listeners,
+            held.config.l4_routes,
+        );
+        assert!(
+            !held.config.virtual_hosts.iter().any(|v| v.port == port),
+            "nor its virtual host"
+        );
+        assert_ne!(
+            held.service_ports.values().copied().collect::<Vec<_>>(),
+            [port],
+            "the service has moved off the port"
+        );
+        assert!(
+            held.config.service_listeners.iter().any(|l| l.port == port),
+            "and the proxy still serves it where the rules in force send it"
+        );
+
+        ledger.proxy_took(&held.config);
+        ledger.rules_took(
+            held.service_ports
+                .iter()
+                .map(|(service, port)| (service.clone(), *port))
+                .collect(),
+        );
+        let served = proxy_config_for(&app(&claiming), &ledger);
+        assert!(
+            serves_port(&served),
+            "once the rules have moved, the ingress has the port"
+        );
+        assert!(
+            !served
+                .config
+                .service_listeners
+                .iter()
+                .any(|l| l.port == port)
+        );
     }
 
     // spec: INFRA#service-translation

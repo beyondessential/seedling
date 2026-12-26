@@ -271,6 +271,64 @@ mod tests {
 
     // spec: PRX#http-service-serving
     // spec: INFRA#service-translation
+    // The rules in force send the service's traffic to the port the ingress
+    // has come to claim. Dropping the listener would hand that traffic to the
+    // ingress's own server, which for one forwarding elsewhere is another
+    // app's, so the listener stays and the ingress waits. The service takes a
+    // second port at once, so that this tick's rules move to it and the next
+    // tick has the claimed port to give.
+    #[test]
+    fn an_ingress_waits_for_the_rules_to_leave_the_listener_s_port() {
+        let mut ledger = Ledger::default();
+        let first = ledger.assign(wanted(&["web"]), &BTreeSet::new());
+        assert_eq!(ports(&first), BTreeMap::from([("web".to_owned(), 61000)]));
+        let rules = named(&first);
+        took(&mut ledger, first);
+        ledger.rules_took(rules);
+
+        let claimed = BTreeSet::from([61000]);
+        let moved = ledger.assign(wanted(&["web"]), &claimed);
+        assert_eq!(moved.held_back, claimed, "the ingress does not get the port");
+        assert_eq!(
+            moved.ports,
+            BTreeMap::from([(service("web"), 61001)]),
+            "this tick's rules send the service's traffic to its new port"
+        );
+        assert_eq!(
+            moved.listeners.iter().map(|l| l.port).collect::<Vec<_>>(),
+            [61000, 61001],
+            "and the proxy serves it at both until the rules have moved"
+        );
+        took(&mut ledger, moved);
+        ledger.rules_took(BTreeSet::from([(service("web"), 61001)]));
+
+        let after = ledger.assign(wanted(&["web"]), &claimed);
+        assert!(after.held_back.is_empty(), "the ingress has the port now");
+        assert_eq!(ports(&after), BTreeMap::from([("web".to_owned(), 61001)]));
+    }
+
+    // spec: INFRA#service-translation
+    // A service that is gone keeps its listener while the rules name it, port
+    // claimed or not: the claim is what makes dropping it dangerous.
+    #[test]
+    fn a_removed_service_s_listener_is_kept_even_where_an_ingress_claims_it() {
+        let mut ledger = Ledger::default();
+        let both = ledger.assign(wanted(&["api", "web"]), &BTreeSet::new());
+        let rules = named(&both);
+        took(&mut ledger, both);
+        ledger.rules_took(rules);
+
+        let without = ledger.assign(wanted(&["web"]), &BTreeSet::from([61000]));
+        assert_eq!(
+            without.listeners.iter().map(|l| l.port).collect::<Vec<_>>(),
+            [61000, 61001],
+            "the gone service keeps the port the rules still name"
+        );
+        assert_eq!(without.held_back, BTreeSet::from([61000]));
+    }
+
+    // spec: PRX#http-service-serving
+    // spec: INFRA#service-translation
     #[test]
     fn a_restarted_daemon_keeps_every_listener_until_it_has_applied_rules() {
         let mut before = Ledger::default();

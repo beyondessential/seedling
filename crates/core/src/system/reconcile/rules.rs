@@ -47,15 +47,17 @@ pub(crate) struct ProxyTargets {
 }
 
 impl ProxyTargets {
-    /// The listeners of `config`, on the proxy at `proxy`.
-    pub fn of(proxy: Ipv6Addr, config: &ProxyConfig) -> Self {
+    /// Each HTTP service's own port on the proxy at `proxy`, as the build that
+    /// gave the proxy its configuration assigned them.
+    ///
+    /// Taken from the assignment rather than from the configuration's
+    /// listeners, which hold a service that has just moved at the port it is
+    /// leaving as well as the one it is taking.
+    // spec: INFRA#service-translation
+    pub fn of(proxy: Ipv6Addr, ports: &HashMap<HttpServiceRef, u16>) -> Self {
         Self {
             proxy,
-            ports: config
-                .service_listeners
-                .iter()
-                .map(|l| (l.service.clone(), l.port))
-                .collect(),
+            ports: ports.clone(),
         }
     }
 
@@ -543,7 +545,7 @@ mod tests {
     use super::*;
     use crate::{
         runtime::site_services::{SiteServiceEndpoint, resolve::StaticHostnameLookup},
-        system::types::{DtlsRoute, L4Route, ProxyListener, ServiceListener},
+        system::types::{DtlsRoute, L4Route, ProxyListener},
     };
 
     fn ipv6(s: &str) -> Ipv6Addr {
@@ -997,21 +999,18 @@ mod tests {
     fn targets(served: &[(&str, ServiceId, u16)]) -> ProxyTargets {
         ProxyTargets::of(
             ipv6(PROXY),
-            &ProxyConfig {
-                service_listeners: served
-                    .iter()
-                    .map(|(app, service, port)| ServiceListener {
-                        service: HttpServiceRef {
+            &served
+                .iter()
+                .map(|(app, service, port)| {
+                    (
+                        HttpServiceRef {
                             app: AppName::new_unchecked(*app),
                             service: service.clone(),
                         },
-                        port: *port,
-                        service_port: 80,
-                        routes: Vec::new(),
-                    })
-                    .collect(),
-                ..Default::default()
-            },
+                        *port,
+                    )
+                })
+                .collect(),
         )
     }
 

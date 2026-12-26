@@ -274,7 +274,7 @@ pub(super) fn compute_nftables_rules(
     proxy_build: &ProxyBuildResult,
 ) -> NftablesBuild {
     let services_by_app = AppServices::of_apps(apps, running_pods_by_app);
-    let targets = rules::ProxyTargets::of(caddy_ip, &proxy_build.config);
+    let targets = rules::ProxyTargets::of(caddy_ip, &proxy_build.service_ports);
     let backends =
         rules::BackendView::collect(&services_by_app, &targets, ext_snapshot, resolve_ctx);
 
@@ -648,7 +648,7 @@ pub(super) fn compute_proxy_config(
         ready_observations,
         conflicts: decided.then_some(conflicts),
         unresolved_site_attachments: decided.then_some(surviving_site_data.unresolved),
-        dtls_ingresses: decided.then_some(dtls_owners),
+        dtls_ingresses: decided.then_some(served.dtls_owners),
         http_services: http.services,
         service_ports: http.ports,
         unserved_services: decided.then_some(http.unserved),

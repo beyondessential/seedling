@@ -160,8 +160,15 @@ An HTTP service MUST NOT be reachable from a pod or from the network in any othe
 > [!NOTE]
 > A pod that does not mount the service is therefore refused, though the proxy serves other traffic at the same address.
 
-Serving an HTTP service MUST NOT take a port that an ingress claims, nor keep an ingress from being served on any port.
+Serving an HTTP service MUST NOT take a port that an ingress claims, nor keep an ingress from being served on any port, save as the next paragraph provides.
 While the runtime cannot have the proxy serve an HTTP service for want of a means to tell its traffic apart, it MUST file an [`http_service_unserved`](faults.md#ingress-and-service-faults) fault.
+
+Where an ingress comes to claim the port at which the proxy serves an HTTP service, the runtime MUST serve that service at a port the ingress does not claim as well.
+It MUST leave the ingress out of the proxy's configuration while the rules it last applied still [send the service's traffic](infrastructure.md#service-translation) to the claimed port, as it leaves out an ingress whose claim is lost.
+It MUST serve the ingress once those rules no longer send traffic there.
+
+> [!NOTE]
+> The proxy's server for the ingress would otherwise answer traffic the rules in force still send to the service, which for an ingress forwarding to another app is that app's.
 
 ## Route emission
 
