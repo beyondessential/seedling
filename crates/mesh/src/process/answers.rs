@@ -18,7 +18,7 @@ use seedling_protocol::{
         Choices, DescribeParams, DismissParams, EndFormerResult, Identity, IdentityRef, Invite,
         IssueInviteParams, IssuedInvite, JoinOutcome, JoinParams, JoinResult, LeaveResult,
         MeshState, NamesParams, NodeSummary, RemovalParams, RemoveParams, Removed, Review, Route,
-        StatusResult,
+        StatusResult, TicketText,
     },
 };
 use serde::de::DeserializeOwned;
@@ -396,7 +396,7 @@ impl Process {
         let (invite, ticket) = live.node.issue_ticket(offer, asked_by).map_err(of_invite)?;
         Ok(IssuedInvite {
             invite: entry_of(&live.node, &invite),
-            ticket: ticket.to_text().to_string(),
+            ticket: TicketText(ticket.to_text().to_string()),
         })
     }
 
@@ -426,7 +426,7 @@ impl Process {
 
     // spec: MSHM#joining
     async fn join(&self, params: JoinParams, asked_by: &Asker) -> Answer<JoinResult> {
-        let ticket: Ticket = params.ticket.parse().map_err(unreadable_ticket)?;
+        let ticket: Ticket = params.ticket.0.parse().map_err(unreadable_ticket)?;
         let mut confirmed = BTreeSet::new();
         let mut names = Vec::new();
         for text in &params.confirmed {
@@ -628,7 +628,7 @@ impl Process {
         let is_signer = own == Some(trust::NodeType::HOST_SIGNER);
         let ticket = match (&params.ticket, is_signer) {
             (None, true) => None,
-            (Some(text), false) => Some(text.parse::<Ticket>().map_err(unreadable_ticket)?),
+            (Some(text), false) => Some(text.0.parse::<Ticket>().map_err(unreadable_ticket)?),
             (Some(_), true) => {
                 return Err(OiError::invalid(
                     "this server is a host signer, which lets in its own identities and needs no ticket",

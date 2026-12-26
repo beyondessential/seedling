@@ -213,23 +213,24 @@ pub struct Invite {
     pub held_for: Option<NodeSummary>,
 }
 
+/// A ticket, which debug output leaves out.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TicketText(pub String);
+
+// spec: MSHM#events
+impl fmt::Debug for TicketText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt("<redacted>", f)
+    }
+}
+
 /// Result of `/mesh/invites/issue`, the one place a ticket is given out.
 // spec: MSHM#issuing-an-invite
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssuedInvite {
     #[serde(flatten)]
     pub invite: Invite,
-    pub ticket: String,
-}
-
-// spec: MSHM#events
-impl fmt::Debug for IssuedInvite {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IssuedInvite")
-            .field("invite", &self.invite)
-            .field("ticket", &"<redacted>")
-            .finish()
-    }
+    pub ticket: TicketText,
 }
 
 // spec: MSHM#cancelling-an-invite
@@ -239,22 +240,12 @@ pub struct CancelInviteParams {
 }
 
 // spec: MSHM#joining
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinParams {
-    pub ticket: String,
+    pub ticket: TicketText,
     /// The hosts that an operator has agreed to join, from an earlier result.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub confirmed: Vec<String>,
-}
-
-// spec: MSHM#events
-impl fmt::Debug for JoinParams {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("JoinParams")
-            .field("ticket", &"<redacted>")
-            .field("confirmed", &self.confirmed)
-            .finish()
-    }
 }
 
 // spec: MSHM#joining
@@ -408,19 +399,10 @@ pub struct EndFormerResult {
 }
 
 // spec: MSHM#identities
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddIdentityParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ticket: Option<String>,
-}
-
-// spec: MSHM#events
-impl fmt::Debug for AddIdentityParams {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AddIdentityParams")
-            .field("ticket", &self.ticket.as_ref().map(|_| "<redacted>"))
-            .finish()
-    }
+    pub ticket: Option<TicketText>,
 }
 
 /// An identity of the host, as `/mesh/identities/add` names the one it made
@@ -464,14 +446,14 @@ mod tests {
                 expires_at: Timestamp::UNIX_EPOCH,
                 held_for: None,
             },
-            ticket: "sesame".into(),
+            ticket: TicketText("sesame".into()),
         };
         let join = JoinParams {
-            ticket: "sesame".into(),
+            ticket: TicketText("sesame".into()),
             confirmed: vec![],
         };
         let add = AddIdentityParams {
-            ticket: Some("sesame".into()),
+            ticket: Some(TicketText("sesame".into())),
         };
         for shown in [
             format!("{issued:?}"),

@@ -19,7 +19,7 @@ use seedling_protocol::{
         Choices, DescribeParams, DismissParams, EndFormerResult, Identity, IdentityRef, Invite,
         IssueInviteParams, IssuedInvite, JoinOutcome, JoinParams, JoinResult, LeaveResult,
         MeshState, NamesParams, Node, NodeSummary, NodeType, Reason, Removal, RemovalParams,
-        RemovalState, RemoveParams, Removed, Review, Route, StatusResult,
+        RemovalState, RemoveParams, Removed, Review, Route, StatusResult, TicketText,
     },
 };
 use serde_json::{Value, json};
@@ -398,7 +398,7 @@ impl StubMesh {
                 so.report(actor, issued);
                 to_answer(IssuedInvite {
                     invite,
-                    ticket: format!("{TICKET}-{n}"),
+                    ticket: TicketText(format!("{TICKET}-{n}")),
                 })
             }
             "/mesh/invites/cancel" => {
@@ -413,7 +413,7 @@ impl StubMesh {
             }
             "/mesh/join" => {
                 let JoinParams { ticket, confirmed } = read_params(params)?;
-                if !ticket.trim().starts_with(TICKET) {
+                if !ticket.0.trim().starts_with(TICKET) {
                     return Err(OiError::invalid("that is not a ticket"));
                 }
                 if let Some(node) = so.nodes.first() {

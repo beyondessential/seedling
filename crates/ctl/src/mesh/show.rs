@@ -155,7 +155,7 @@ pub(super) fn ticket(
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> io::Result<()> {
-    writeln!(out, "{}", one_line(&issued.ticket))?;
+    writeln!(out, "{}", one_line(&issued.ticket.0))?;
     writeln!(
         err,
         "Lets in one server as a {}, until {}. Paste it into that server's Mesh page, or give it \

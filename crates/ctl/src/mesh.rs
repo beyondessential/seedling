@@ -9,7 +9,7 @@ use seedling_protocol::{
         AddIdentityParams, AddressesParams, CancelInviteParams, Choices, DescribeParams,
         DismissParams, EndFormerResult, IdentityRef, Invite, IssueInviteParams, IssuedInvite,
         JoinOutcome, JoinParams, JoinResult, LeaveResult, NamesParams, Node, NodeType, Reason,
-        Removal, RemovalParams, RemoveParams, Review, StatusResult,
+        Removal, RemovalParams, RemoveParams, Review, StatusResult, TicketText,
     },
 };
 use serde::Serialize;
@@ -255,7 +255,7 @@ pub(super) async fn dispatch(client: &OiClient, command: MeshCommand) -> Result<
         }
         MeshCommand::Invites { command } => invites(client, command).await,
         MeshCommand::Join { ticket, confirmed } => {
-            let ticket = given_or_stdin(ticket, "ticket").await?;
+            let ticket = TicketText(given_or_stdin(ticket, "ticket").await?);
             let join = params(JoinParams { ticket, confirmed })?;
             let joined: JoinResult = request(client, "/mesh/join", join).await?;
             shown(show::joined(&joined, out))?;
@@ -351,7 +351,9 @@ async fn invites(client: &OiClient, command: InvitesCommand) -> Result<(), Strin
 async fn identities(client: &OiClient, command: IdentitiesCommand) -> Result<(), String> {
     match command {
         IdentitiesCommand::Add { ticket } => {
-            let added = params(AddIdentityParams { ticket })?;
+            let added = params(AddIdentityParams {
+                ticket: ticket.map(TicketText),
+            })?;
             let added: IdentityRef = request(client, "/mesh/identities/add", added).await?;
             println!("{}", one_line(&added.node_id));
             Ok(())

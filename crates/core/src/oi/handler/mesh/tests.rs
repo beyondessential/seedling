@@ -210,7 +210,7 @@ fn a_ticket_is_given_once_and_told_to_nobody_else() {
     let mut events = oi.state.event_tx.subscribe();
     let issued = oi.call("/mesh/invites/issue", json!({})).unwrap();
     let issued: IssuedInvite = serde_json::from_value(issued).unwrap();
-    assert!(issued.ticket.starts_with(TICKET));
+    assert!(issued.ticket.0.starts_with(TICKET));
     assert!(!format!("{issued:?}").contains(TICKET));
     let mut told = vec![next(&oi, &mut events, "MeshInviteIssued")];
     let ticket = json!({ "ticket": issued.ticket });
