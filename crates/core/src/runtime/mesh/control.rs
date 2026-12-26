@@ -31,6 +31,12 @@ pub fn can_direct(revision: u32) -> bool {
     revision == REVISION
 }
 
+/// The directory of the mesh process, within the runtime's data directory.
+// spec: MPRC#mesh-directory-contents
+pub const DIRECTORY: &str = "mesh";
+/// The socket it answers on, within that directory.
+pub const SOCKET: &str = "mesh.sock";
+
 /// Ask the mesh process what it is. Every version answers this one.
 pub const HELLO: &str = "/process/hello";
 /// Tell it what the runtime has to say, all of it each time.

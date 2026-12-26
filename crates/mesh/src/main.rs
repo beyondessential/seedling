@@ -2,6 +2,7 @@ use std::{path::PathBuf, process::ExitCode};
 
 use clap::Parser;
 use lloggs::LoggingArgs;
+use seedling_core::runtime::mesh::control::DIRECTORY;
 use seedling_linux::{mesh_control, tpm::Tpm};
 use seedling_mesh::{files::Directory, networks, port::Port, process::Process};
 use tokio::{
@@ -86,7 +87,7 @@ async fn run(args: Args) -> std::io::Result<()> {
     let mut interrupted = signal(SignalKind::interrupt())?;
 
     // spec: MPRC#mesh-directory-contents
-    let directory = Directory::new(args.data_dir.join("mesh"), Box::new(Tpm))?;
+    let directory = Directory::new(args.data_dir.join(DIRECTORY), Box::new(Tpm))?;
     let listener = mesh_control::listen(&directory.socket()).await?;
     let (own, own_follows) = watch::channel(Vec::new());
     let (held, held_follows) = watch::channel(None);

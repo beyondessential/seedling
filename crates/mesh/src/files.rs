@@ -13,6 +13,7 @@ use grove::{
     state::{Asker, Saved, State, StateError},
 };
 use seedling_core::runtime::{
+    mesh::control::SOCKET,
     private_files,
     secrets::{
         self,
@@ -27,7 +28,6 @@ use crate::store::{Store, StoreError, Unlocked};
 // spec: MPRC#mesh-directory-contents
 const STATE: &str = "mesh.db";
 const STATE_KEY: &str = "mesh.db.key";
-const SOCKET: &str = "mesh.sock";
 
 /// What SQLite puts beside a database.
 const BESIDE_STATE: [&str; 3] = ["-journal", "-wal", "-shm"];

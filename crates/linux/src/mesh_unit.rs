@@ -12,7 +12,7 @@ use futures_util::FutureExt;
 use seedling_core::{
     runtime::mesh::{
         MeshProcess,
-        control::{AskError, Request},
+        control::{AskError, DIRECTORY, Request, SOCKET},
     },
     system::{BoxError, BoxFuture, ProcessManager, types::ActiveState},
 };
@@ -51,7 +51,7 @@ impl MeshUnit {
         Ok(Self {
             units,
             program,
-            directory: data_dir.join("mesh"),
+            directory: data_dir.join(DIRECTORY),
             data_dir,
             starting: tokio::sync::Mutex::default(),
         })
@@ -189,7 +189,7 @@ impl MeshProcess for MeshUnit {
     }
 
     fn ask<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<Value, AskError>> {
-        async { mesh_control::ask(&self.directory.join("mesh.sock"), request).await }.boxed()
+        async { mesh_control::ask(&self.directory.join(SOCKET), request).await }.boxed()
     }
 }
 
