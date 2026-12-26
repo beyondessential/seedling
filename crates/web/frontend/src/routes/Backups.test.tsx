@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SafetyModeProvider } from "../components/SafetyModeProvider";
 import { SessionContext } from "../components/SessionProvider";
 import type {
+  AppBackupStatus,
   BackupLastRun,
   BackupsStatus,
   BackupTypeStatus,
@@ -47,6 +48,20 @@ const idle = (type: string, extra: Partial<BackupTypeStatus> = {}): BackupTypeSt
   ...extra,
 });
 
+const idleApp = (
+  app: string,
+  type: string,
+  extra: Partial<AppBackupStatus> = {},
+): AppBackupStatus => ({
+  app,
+  type,
+  running: null,
+  last_run: null,
+  last_success: null,
+  retry_after: null,
+  ...extra,
+});
+
 const success: BackupLastRun = {
   run_id: RUN,
   started_at: "2026-11-30T10:00:00Z",
@@ -59,6 +74,7 @@ const success: BackupLastRun = {
 
 const quiet: BackupsStatus = {
   types: [idle("seedling-config"), idle("seedling-logs")],
+  apps: [],
 };
 
 const section = (type: string) => screen.getByText(type).closest("div")!.parentElement!;
@@ -90,6 +106,7 @@ describe("Backups", () => {
         idle("seedling-config"),
         idle("seedling-logs", { staging: { oldest_entry: oldest, bytes: 10, error: null } }),
       ],
+      apps: [],
     };
     renderWithSession(<Backups />, {
       fixtures: { "/backups/status": status, "/canopy/status": enrolled },
@@ -120,6 +137,7 @@ describe("Backups", () => {
           retry_after: "2026-11-30T10:03:00Z",
         }),
       ],
+      apps: [],
     };
     renderWithSession(<Backups />, {
       fixtures: { "/backups/status": status, "/canopy/status": enrolled },
@@ -156,6 +174,7 @@ describe("Backups", () => {
         }),
         idle("seedling-logs"),
       ],
+      apps: [],
     };
     renderWithSession(<Backups />, {
       fixtures: { "/backups/status": status, "/canopy/status": enrolled },
@@ -183,6 +202,7 @@ describe("Backups", () => {
           },
         }),
       ],
+      apps: [],
     };
     renderWithSession(<Backups />, {
       fixtures: { "/backups/status": status, "/canopy/status": enrolled },
@@ -209,6 +229,7 @@ describe("Backups", () => {
         }),
         idle("seedling-logs"),
       ],
+      apps: [],
     };
     renderWithSession(<Backups />, {
       fixtures: { "/backups/status": status, "/canopy/status": enrolled },
@@ -261,6 +282,7 @@ describe("Backups", () => {
           },
         }),
       ],
+      apps: [],
     };
     view.rerender(ui([ev("BackupStarted", "e1")]));
     expect(await screen.findByText("running")).toBeTruthy();
@@ -270,6 +292,7 @@ describe("Backups", () => {
         idle("seedling-config"),
         idle("seedling-logs", { last_run: success, last_success: success.ended_at }),
       ],
+      apps: [],
     };
     view.rerender(ui([ev("BackupEnded", "e2"), ev("BackupStarted", "e1")]));
     await waitFor(() => expect(screen.queryByText("running")).toBeNull());
@@ -293,6 +316,7 @@ describe("Backups", () => {
           },
         }),
       ],
+      apps: [],
     });
     renderWithSession(<Backups />, {
       fixtures: { "/backups/status": () => running(), "/canopy/status": enrolled },
@@ -341,6 +365,67 @@ describe("Backups", () => {
     );
     expect(callsTo(request, "/backups/run")).toBe(1);
     await waitFor(() => expect(callsTo(request, "/backups/status")).toBeGreaterThan(before));
+  });
+
+  // spec: UI#backups
+  it("shows each app backup by its app and type, and runs the one picked", async () => {
+    const { request } = renderWithSession(<Backups />, {
+      safetyMode: "write",
+      fixtures: {
+        "/backups/status": {
+          types: quiet.types,
+          apps: [
+            idleApp("clinic", "media", { last_run: success, last_success: success.ended_at }),
+            idleApp("lab", "media"),
+          ],
+        },
+        "/canopy/status": enrolled,
+        "/backups/run": { run_id: RUN },
+      },
+    });
+    await screen.findByText("clinic / media");
+    const clinic = within(section("clinic / media"));
+    expect(clinic.getByText("succeeded")).toBeTruthy();
+    expect(clinic.queryByText("Configuration")).toBeNull();
+    expect(within(section("lab / media")).getByText("None yet")).toBeTruthy();
+
+    fireEvent.click(await backUpNow("lab / media"));
+    await waitFor(() =>
+      expect(request.mock.calls).toContainEqual(["/backups/run", { type: "media", app: "lab" }]),
+    );
+    expect(callsTo(request, "/backups/run")).toBe(1);
+  });
+
+  // spec: UI#backups
+  it("follows the upload of an app backup's run", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let uploaded = 1_000_000;
+    renderWithSession(<Backups />, {
+      safetyMode: "write",
+      fixtures: {
+        "/backups/status": () => ({
+          types: quiet.types,
+          apps: [
+            idleApp("clinic", "media", {
+              running: {
+                run_id: RUN,
+                started_at: "2026-11-30T10:00:00Z",
+                trigger: "canopy",
+                progress: { bytes_uploaded: uploaded, bytes_estimated: 10_000_000 },
+              },
+            }),
+          ],
+        }),
+        "/canopy/status": enrolled,
+      },
+    });
+    expect(await screen.findByText("1.0 MB of 10.0 MB")).toBeTruthy();
+    expect(within(section("clinic / media")).queryByRole("button")).toBeNull();
+    uploaded = 4_000_000;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5200);
+    });
+    expect(await screen.findByText("4.0 MB of 10.0 MB")).toBeTruthy();
   });
 
   // spec: UI#backups

@@ -21,10 +21,12 @@ import { useEventRefresh } from "../hooks/useEventRefresh";
 import { useOiQuery } from "../hooks/useOi";
 import { useOiAction } from "../hooks/useOiAction";
 import type {
+  AppBackupStatus,
   BackupLastRun,
   BackupOutcome,
   BackupProgress,
   BackupsStatus,
+  BackupStaging,
   BackupTypeStatus,
   CanopyStatus,
   SeedlingEvent,
@@ -117,31 +119,33 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 // spec: UI#backups
 /** How many whole days old the oldest staged journal entry is, from a day on. */
-function daysOutOfDate(status: BackupTypeStatus, now: number): number | null {
-  const oldest = status.staging?.oldest_entry;
+function daysOutOfDate(staging: BackupStaging | null, now: number): number | null {
+  const oldest = staging?.oldest_entry;
   if (!oldest) return null;
   const days = Math.floor((now - new Date(oldest).getTime()) / DAY_MS);
   return days >= 1 ? days : null;
 }
 
-function BackupType({
+function BackupPanel({
   status,
   enrolled,
   starting,
   onRun,
 }: {
-  status: BackupTypeStatus;
+  status: BackupTypeStatus | AppBackupStatus;
   enrolled: boolean;
   starting: boolean;
-  onRun: (type: string) => void;
+  onRun: () => void;
 }) {
   const running = status.running;
-  const behind = daysOutOfDate(status, Date.now());
+  const own = "app" in status ? null : status;
+  const behind = daysOutOfDate(own?.staging ?? null, Date.now());
+  const changePending = own?.change_pending ?? null;
   return (
     <Box>
       <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 1 }}>
         <Typography variant="subtitle1" sx={{ fontWeight: 600, ...monoSx }}>
-          {status.type}
+          {"app" in status ? `${status.app} / ${status.type}` : status.type}
         </Typography>
         {running && <Chip size="small" color="primary" label="running" />}
         {behind !== null && (
@@ -158,7 +162,7 @@ function BackupType({
             safety="write"
             size="small"
             disabled={starting}
-            onClick={() => onRun(status.type)}
+            onClick={onRun}
           >
             Back up now
           </SolidActionButton>
@@ -194,9 +198,9 @@ function BackupType({
             {status.retry_after && (
               <Row label="Next attempt">{`Not before ${formatTime(status.retry_after)}`}</Row>
             )}
-            {status.change_pending !== null && (
+            {changePending !== null && (
               <Row label="Configuration">
-                {status.change_pending ? "A change is waiting for a run" : "Backed up"}
+                {changePending ? "A change is waiting for a run" : "Backed up"}
               </Row>
             )}
           </TableBody>
@@ -224,17 +228,17 @@ export default function Backups() {
   const [starting, setStarting] = useState(false);
 
   // Progress has no event of its own, so a run in flight is polled for.
-  const inFlight = !!data?.types.some((t) => t.running);
+  const inFlight = !!data && [...data.types, ...data.apps].some((b) => b.running);
   useEffect(() => {
     if (!inFlight) return;
     const timer = setInterval(refetch, POLL_MS);
     return () => clearInterval(timer);
   }, [inFlight, refetch]);
 
-  const startRun = async (type: string) => {
+  const startRun = async (target: { type: string; app?: string }) => {
     setStarting(true);
     try {
-      if ((await run.execute("/backups/run", { type })) !== null) refetch();
+      if ((await run.execute("/backups/run", target)) !== null) refetch();
     } finally {
       setStarting(false);
     }
@@ -283,12 +287,21 @@ export default function Backups() {
       {data && (
         <Stack spacing={4}>
           {data.types.map((t) => (
-            <BackupType
+            <BackupPanel
               key={t.type}
               status={t}
               enrolled={enrolled}
               starting={starting}
-              onRun={startRun}
+              onRun={() => startRun({ type: t.type })}
+            />
+          ))}
+          {data.apps.map((b) => (
+            <BackupPanel
+              key={`${b.app}/${b.type}`}
+              status={b}
+              enrolled={enrolled}
+              starting={starting}
+              onRun={() => startRun({ type: b.type, app: b.app })}
             />
           ))}
         </Stack>

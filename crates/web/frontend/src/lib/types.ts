@@ -1353,7 +1353,7 @@ export interface CanopyDnsSuggestions {
 }
 
 // ---------------------------------------------------------------------------
-// Backups of the runtime's own state
+// Backups
 // ---------------------------------------------------------------------------
 
 /** What started a backup run. */
@@ -1388,17 +1388,27 @@ export interface BackupLastRun {
   error?: string;
 }
 
-export interface BackupTypeStatus {
+/** What is reported of any backup. */
+export interface BackupStatus {
   type: string;
   running: BackupRunning | null;
   last_run: BackupLastRun | null;
   last_success: string | null;
   retry_after: string | null;
+}
+
+/** A backup of the runtime's own state. */
+export interface BackupTypeStatus extends BackupStatus {
   /** For `seedling-config`, whether a configuration change is waiting for a
    *  run; null for any other type. */
   change_pending: boolean | null;
   /** For `seedling-logs`, the journal log staging; null for any other type. */
   staging: BackupStaging | null;
+}
+
+/** A backup an app declares of its volumes. */
+export interface AppBackupStatus extends BackupStatus {
+  app: string;
 }
 
 /** The journal logs staged on the host for `seedling-logs`. */
@@ -1412,6 +1422,7 @@ export interface BackupStaging {
 /** `/backups/status`. */
 export interface BackupsStatus {
   types: BackupTypeStatus[];
+  apps: AppBackupStatus[];
 }
 
 // ---------------------------------------------------------------------------
