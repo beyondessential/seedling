@@ -95,7 +95,8 @@ impl Process {
         }
         conditions.blocked = self
             .blocked
-            .borrow()
+            .lock()
+            .unwrap()
             .iter()
             .map(|(peer, address)| Blocked {
                 node: forms::summary(node, *peer),

@@ -132,7 +132,7 @@ impl Directory {
         }
 
         let store = Store::open(&self.state()).map_err(Fault::of_state)?;
-        self.sweep_with(&store);
+        self.sweep(&store);
         if !store.has_identity().map_err(Fault::of_state)? {
             // The process stopped as it was beginning, before anything was
             // known of the mesh that it had in mind.
@@ -245,11 +245,7 @@ impl Directory {
     /// Discard the keys of identities that the node has given up, or never came
     /// to use.
     // spec: MJN#leaving
-    pub fn sweep(&self, store: &Unlocked) {
-        self.sweep_with(&store.store);
-    }
-
-    fn sweep_with(&self, store: &Store) {
+    pub fn sweep(&self, store: &Store) {
         let swept = store.keys_to_discard().map_err(FilesError::from);
         let swept = swept.and_then(|nodes| {
             nodes.into_iter().try_for_each(|node| {

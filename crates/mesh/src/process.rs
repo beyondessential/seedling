@@ -80,7 +80,7 @@ pub struct Process {
     held: watch::Receiver<Option<Held>>,
     own_networks: watch::Sender<Vec<IpNet>>,
     /// The peers whose hosts answer at an address where their mesh ports don't.
-    blocked: watch::Sender<BTreeMap<NodeId, SocketAddr>>,
+    blocked: Mutex<BTreeMap<NodeId, SocketAddr>>,
     /// Goes off when anything the runtime is told of may have changed.
     stirred: watch::Sender<()>,
     /// Held alone by whatever takes the host out of its mesh. Anything else that
@@ -122,7 +122,7 @@ impl Process {
             told: Mutex::default(),
             held,
             own_networks,
-            blocked: watch::Sender::default(),
+            blocked: Mutex::default(),
             stirred: watch::Sender::new(()),
             changing: RwLock::new(()),
             starting: tokio::sync::Mutex::new(()),
@@ -145,10 +145,7 @@ impl Process {
     /// Close every connection, telling the other ends that it's for a while.
     pub async fn stop(&self) {
         if let State::Running(live) = self.state() {
-            let closed = tokio::time::timeout(TO_CLOSE, live.node.close()).await;
-            if closed.is_err() {
-                debug!("some peers did not hear that this node was stopping");
-            }
+            close(&live.node).await;
         }
     }
 
@@ -270,7 +267,7 @@ impl Process {
             finds_hosts: true,
         };
         let (node, events) = Node::start(self.port.socket(), config).map_err(Fault::of_state)?;
-        self.directory.sweep(&store);
+        self.directory.sweep(&store.store);
         node.try_also(self.given());
         info!(node = %node.identities()[0], alone = node.is_alone(), "in a mesh");
         let live = Arc::new(Live { store, node });
@@ -287,12 +284,7 @@ impl Process {
         if !self.is_current(former) {
             return;
         }
-        if tokio::time::timeout(TO_CLOSE, former.node.close())
-            .await
-            .is_err()
-        {
-            debug!("some peers did not hear that this node was stopping");
-        }
+        close(&former.node).await;
         let (store, sealed) = (former.store.clone(), self.is_sealed());
         let keys = {
             let store = store.clone();
@@ -577,6 +569,12 @@ impl Process {
                 }
             }
         }
+    }
+}
+
+async fn close(node: &Node) {
+    if tokio::time::timeout(TO_CLOSE, node.close()).await.is_err() {
+        debug!("some peers did not hear that this node was stopping");
     }
 }
 

@@ -191,6 +191,6 @@ fn the_key_of_an_identity_no_longer_used_is_discarded() {
 
     // One that was never put to use goes the same way.
     directory.new_identity(&kept.store.store, true).unwrap();
-    directory.sweep(&kept.store);
+    directory.sweep(&kept.store.store);
     assert_eq!(names(&directory).len(), 3);
 }

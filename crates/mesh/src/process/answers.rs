@@ -5,8 +5,9 @@ use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use grove::{
     address::Place,
     id::{InviteId, NodeId},
+    key::IdentityKey,
     node::{ChangeError, InviteError, JoinError, Left, Node, NodeError, Offer, Outcome, Refusal},
-    state::{Asker, StateError},
+    state::Asker,
     ticket::Ticket,
     trust::{self, ReviewError},
 };
@@ -29,7 +30,6 @@ use tracing::warn;
 
 use super::{Live, Process, State};
 use crate::{
-    files::FilesError,
     forms::{self, Named, summary},
     libraries,
     store::StoreError,
@@ -98,12 +98,12 @@ impl Process {
             "/mesh/status" => to_answer(self.status()?),
             "/mesh/nodes/list" => to_answer(self.nodes()?),
             "/mesh/describe" => to_answer(self.check_description(read_params(params)?)?),
-            "/mesh/names" => to_answer(self.check_names(read_params(params)?).await?),
-            "/mesh/nodes/addresses" => to_answer(self.check_addresses(read_params(params)?).await?),
-            "/mesh/invites/issue" => to_answer(self.issue(read_params(params)?, asked_by).await?),
+            "/mesh/names" => to_answer(self.check_names(read_params(params)?)?),
+            "/mesh/nodes/addresses" => to_answer(self.check_addresses(read_params(params)?)?),
+            "/mesh/invites/issue" => to_answer(self.issue(read_params(params)?, asked_by)?),
             "/mesh/invites/list" => to_answer(self.invites()?),
             "/mesh/invites/cancel" => {
-                self.cancel(read_params(params)?, asked_by).await?;
+                self.cancel(read_params(params)?, asked_by)?;
                 Ok(json!({}))
             }
             "/mesh/join" => {
@@ -329,7 +329,7 @@ impl Process {
     /// See whether these names can be announced, and give them as they would
     /// be. The runtime keeps them, and then tells them.
     // spec: MSHM#setting-the-names-the-host-announces
-    async fn check_names(&self, params: NamesParams) -> Answer<NamesParams> {
+    fn check_names(&self, params: NamesParams) -> Answer<NamesParams> {
         let _changing = self.change()?;
         let mut names = Vec::new();
         for text in &params.names {
@@ -356,7 +356,7 @@ impl Process {
     /// See whether a node can be tried at these places, and give both as they
     /// are written in full. The runtime keeps them, and then tells them.
     // spec: MSHM#setting-a-peers-addresses
-    async fn check_addresses(&self, params: AddressesParams) -> Answer<AddressesParams> {
+    fn check_addresses(&self, params: AddressesParams) -> Answer<AddressesParams> {
         let (_changing, live) = self.change()?;
         let node = known(&live.node, &params.node)?;
         if live.node.identities().contains(&node) {
@@ -376,7 +376,7 @@ impl Process {
     }
 
     // spec: MSHM#issuing-an-invite
-    async fn issue(&self, params: IssueInviteParams, asked_by: &Asker) -> Answer<IssuedInvite> {
+    fn issue(&self, params: IssueInviteParams, asked_by: &Asker) -> Answer<IssuedInvite> {
         let offer = Offer {
             node_type: forms::host_type(params.node_type)?,
             lasts: Offer::SHORTEST * params.days,
@@ -400,7 +400,7 @@ impl Process {
     }
 
     // spec: MSHM#cancelling-an-invite
-    async fn cancel(&self, params: CancelInviteParams, asked_by: &Asker) -> Answer<()> {
+    fn cancel(&self, params: CancelInviteParams, asked_by: &Asker) -> Answer<()> {
         let (_changing, live) = self.change()?;
         let missing =
             || OiError::not_found("there is no such invite, or it is used or expired by now");
@@ -510,6 +510,12 @@ impl Process {
         removed.map_err(|error| of_change(&live.node, error))
     }
 
+    async fn new_identity(self: &Arc<Self>, live: &Live) -> Answer<IdentityKey> {
+        let (store, sealed) = (live.store.clone(), self.is_sealed());
+        let made = self.blocking(move |own| own.directory.new_identity(&store.store, sealed));
+        made.await.map_err(OiError::internal)
+    }
+
     /// Leave the mesh for one of this host's own. Nothing else may be changing
     /// meanwhile.
     // spec: MSHM#leaving
@@ -533,12 +539,7 @@ impl Process {
             .note_departing(primary, asked_by)
             .map_err(of_store)?;
         let left = async {
-            let sealed = self.is_sealed();
-            let key = {
-                let store = store.clone();
-                self.blocking(move |own| own.directory.new_identity(&store.store, sealed))
-            };
-            let key = key.await.map_err(of_files)?;
+            let key = self.new_identity(live).await?;
             node.leave(key.node_id(), announce, asked_by)
                 .await
                 .map_err(|error| of_change(node, error))
@@ -579,7 +580,7 @@ impl Process {
                 return Err(of_change(&live.node, error));
             }
         };
-        self.directory.sweep(&live.store);
+        self.directory.sweep(&live.store.store);
         self.stir();
         let told = told.map(|told| told.iter().map(|of| summary(&live.node, *of)).collect());
         Ok(LeaveResult { told })
@@ -593,7 +594,7 @@ impl Process {
         {
             tracing::error!(%node, "an identity may yet be given up: {error}");
         }
-        self.directory.sweep(&live.store);
+        self.directory.sweep(&live.store.store);
     }
 
     // spec: MSHM#rotating-the-stealth-secret
@@ -632,12 +633,7 @@ impl Process {
                 ));
             }
         };
-        let sealed = self.is_sealed();
-        let key = {
-            let store = live.store.clone();
-            self.blocking(move |own| own.directory.new_identity(&store.store, sealed))
-        };
-        let key = key.await.map_err(of_files)?;
+        let key = self.new_identity(&live).await?;
         let added = key.node_id();
         let admitted = match &ticket {
             None => {
@@ -650,7 +646,7 @@ impl Process {
             }
         };
         if let Err(error) = admitted {
-            self.directory.sweep(&live.store);
+            self.directory.sweep(&live.store.store);
             return Err(error);
         }
         self.stir();
@@ -669,7 +665,7 @@ impl Process {
         let told = self.told();
         let (sealed, asked_by) = (self.is_sealed(), asked_by.clone());
         let begun = self.blocking(move |own| own.directory.begin_again(sealed, &asked_by));
-        let kept = begun.await.map_err(of_files)?;
+        let kept = begun.await.map_err(OiError::internal)?;
         match self.start(kept, told).await {
             Ok(true) => Ok(()),
             Ok(false) => Err(OiError::new(
@@ -790,14 +786,6 @@ fn of_store(error: StoreError) -> OiError {
     OiError::internal(format!("the state of the mesh could not be saved: {error}"))
 }
 
-fn of_files(error: FilesError) -> OiError {
-    OiError::internal(error)
-}
-
-fn of_state(error: &StateError) -> OiError {
-    OiError::internal(error)
-}
-
 fn of_node(error: NodeError) -> OiError {
     match error {
         NodeError::NotHostSigner => refused(
@@ -813,7 +801,7 @@ fn of_invite(error: InviteError) -> OiError {
             refused("this server is a host member, which cannot let others in")
         }
         InviteError::Lasts | InviteError::NowhereToGo => OiError::invalid(error.to_string()),
-        InviteError::State { source } => of_state(&source),
+        InviteError::State { source } => OiError::internal(source),
     }
 }
 
@@ -867,7 +855,7 @@ fn of_change(on: &Node, error: ChangeError) -> OiError {
             "{} is not an identity that this server can do without",
             called(node)
         )),
-        ChangeError::State { source } => of_state(&source),
+        ChangeError::State { source } => OiError::internal(source),
     }
 }
 
@@ -892,7 +880,7 @@ pub(super) fn of_join(error: JoinError, ticket: &Ticket) -> OiError {
         JoinError::Unacceptable { reason } => refused(format!(
             "this server refused the one that answered: {reason}"
         )),
-        JoinError::State { source } => of_state(&source),
+        JoinError::State { source } => OiError::internal(source),
         JoinError::Node { source } => of_node(source),
         other => OiError::internal(other),
     }

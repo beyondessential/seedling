@@ -36,16 +36,12 @@ impl Process {
                 }
                 State::Waiting | State::Unreadable(_) => BTreeMap::new(),
             };
-            self.blocked.send_if_modified(|blocked| {
-                for (node, address) in &found {
-                    if !blocked.contains_key(node) {
-                        warn!(%node, %address, "a peer's host answers, and its mesh port does not");
-                    }
+            let before = std::mem::replace(&mut *self.blocked.lock().unwrap(), found.clone());
+            for (node, address) in &found {
+                if !before.contains_key(node) {
+                    warn!(%node, %address, "a peer's host answers, and its mesh port does not");
                 }
-                let changed = *blocked != found;
-                *blocked = found;
-                changed
-            });
+            }
             // The time that a shared identity was last seen passes as well.
             self.stir();
         }
