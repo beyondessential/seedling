@@ -309,8 +309,22 @@ Only the tests for what changed are run locally. CI covers the rest.
 - [x] `docs/networking.md`: the path to an HTTP service for each way in, forwarding fields, and the `.http()` and `.http2()` on ingresses that do not exist
 - [x] `docs/threat-model.md`: what a mounting pod can now say about its client
 - [x] `docs/skill/debugging-runtime.md` and `docs/networking.md`: finding a listener, and what a 404 and a 503 mean. `docs/runtime-overview.md` describes no routing, so it needs nothing
-- [ ] A breaking change note in the pull request, for the release notes, covering the new service declaration, `pod.tcp(8080, svc)` changing meaning, `Output.Http2`, the definitions that now fail, and raw protocols and cleartext HTTP/2 on HTTP services
+- [x] A breaking change note in the pull request, for the release notes, covering the new service declaration, `pod.tcp(8080, svc)` changing meaning, `Output.Http2`, the definitions that now fail, and raw protocols and cleartext HTTP/2 on HTTP services
 - [x] `cargo fmt`, `cargo clippy`, `check-spec-style.sh`, `check-spec-citations.sh`, `check-definitions.sh`, and the greps in `etc/ci`
+
+## Breaking change note
+
+For the pull request and the release notes.
+
+- A service has one port, given where it is declared, as in `app.service("web", 80)`. Without a port, Seedling assigns one and keeps it. `.http()` no longer takes a port. An app that needs two ports declares two services.
+- `app.external_service(name, port)` needs a port.
+- The number in `pod.tcp(8080, svc)` and `pod.udp(8080, svc)` is the pod's port. The service's port comes from the service.
+- An ingress delivers to its service whatever port number either has.
+- HTTP services are always served through the proxy, whether reached by an ingress, a mount or from the host. They carry HTTP/1.0 and HTTP/1.1 only. Raw protocols and cleartext HTTP/2 need a service that is not HTTP. A path that no route covers gets a 404.
+- These now fail a definition: `pod.tcp`, `pod.udp` or a `Terminate.Dtls` ingress on an HTTP service, and a `Terminate.Https` ingress on a service that is not HTTP.
+- `Output.Http2` and the `http2` protocol for site ingress attachments are removed.
+- `/forwards/start` and `seedling-ctl apps forward` take no port.
+- Update app definitions to the new syntax straight after upgrading. An installed app whose definition no longer evaluates is kept as it runs, and changes to routes and packet filter rules are withheld for the whole host until it is updated or uninstalled.
 
 ## Order of work
 
