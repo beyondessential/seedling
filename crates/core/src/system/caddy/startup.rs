@@ -163,6 +163,59 @@ pub(crate) fn read_cached_proxy_config(
     Ok(json_str.and_then(|s| parse_cached_proxy_config(&s)))
 }
 
+/// Why the listeners of the configuration last given to the proxy could not be
+/// read.
+// spec: PRX#http-service-serving
+#[derive(Debug, Snafu)]
+pub(crate) enum CachedListenersError {
+    #[snafu(display("the cached proxy configuration could not be read: {source}"))]
+    Read {
+        source: rusqlite::Error,
+        backtrace: snafu::Backtrace,
+    },
+    #[snafu(display("the cached proxy configuration does not parse: {source}"))]
+    Parse {
+        source: serde_json::Error,
+        backtrace: snafu::Backtrace,
+    },
+}
+
+/// The listeners of the configuration last given to the proxy, whichever run
+/// of the daemon gave it.
+///
+/// No cached configuration is nothing applied, and so no listener. A cached
+/// configuration is read for its listeners alone, and one written before
+/// listeners existed has none: the rest of the document may be in any shape a
+/// daemon before this one wrote, and the replay path, which does need the
+/// whole of it, has its own reader.
+///
+/// A configuration that cannot be read is an error rather than no listener:
+/// read as none, it would say the proxy serves none of what the rules in force
+/// send to it, and the listeners they name would be given away.
+// spec: PRX#http-service-serving
+// spec: INFRA#service-translation
+pub(crate) fn read_cached_service_listeners(
+    data_dir: &std::path::Path,
+) -> Result<Vec<crate::system::types::ServiceListener>, CachedListenersError> {
+    let conn = caddy_db_open(data_dir).context(ReadSnafu)?;
+    let json_str: Option<String> = conn
+        .query_row(
+            "SELECT config_json FROM caddy_proxy_config WHERE singleton = 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .context(ReadSnafu)?;
+    let Some(json_str) = json_str else {
+        return Ok(Vec::new());
+    };
+    let doc: serde_json::Value = serde_json::from_str(&json_str).context(ParseSnafu)?;
+    match doc.get("service_listeners") {
+        None | Some(serde_json::Value::Null) => Ok(Vec::new()),
+        Some(listeners) => serde_json::from_value(listeners.clone()).context(ParseSnafu),
+    }
+}
+
 // spec: PRX#proxy-upgrades
 pub(crate) fn parse_cached_proxy_config(json: &str) -> Option<ProxyConfig> {
     let mut doc: serde_json::Value = serde_json::from_str(json).ok()?;
@@ -881,6 +934,65 @@ mod addr_tests {
 
 #[cfg(test)]
 mod db_tests {
+    // spec: PRX#http-service-serving
+    // spec: INFRA#service-translation
+    // The listeners the proxy was last given are what a restarted daemon
+    // knows it serves. A document it cannot read is not "none of them": read
+    // as none, the rules in force would be left sending traffic to listeners
+    // the ledger has given away.
+    #[test]
+    fn the_listeners_last_given_to_the_proxy_are_read_back_or_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path();
+        let write = |json: &str| {
+            let conn = super::caddy_db_open(data_dir).unwrap();
+            conn.execute(
+                "INSERT INTO caddy_proxy_config (singleton, config_json)
+                 VALUES (1, ?1)
+                 ON CONFLICT(singleton) DO UPDATE SET config_json = excluded.config_json",
+                rusqlite::params![json],
+            )
+            .unwrap();
+        };
+        crate::runtime::db::Db::open(&data_dir.join("seedling.db")).unwrap();
+
+        let listeners = super::read_cached_service_listeners(data_dir)
+            .expect("nothing cached is nothing applied");
+        assert!(listeners.is_empty());
+
+        // A document from a daemon before listeners existed.
+        write(r#"{"listeners":[],"virtual_hosts":[],"l4_routes":[]}"#);
+        assert!(
+            super::read_cached_service_listeners(data_dir)
+                .expect("a document without the field is a daemon that served no listener")
+                .is_empty()
+        );
+
+        write(
+            &serde_json::json!({
+                "service_listeners": [{
+                    "service": { "app": "shop", "service": { "Named": "web" } },
+                    "port": 61000,
+                    "service_port": 80,
+                    "routes": [],
+                }]
+            })
+            .to_string(),
+        );
+        let listeners = super::read_cached_service_listeners(data_dir).expect("it reads back");
+        assert_eq!(listeners.len(), 1);
+        assert_eq!(listeners[0].port, 61000);
+
+        write("{not json");
+        assert!(super::read_cached_service_listeners(data_dir).is_err());
+
+        write(r#"{"service_listeners":"all of them"}"#);
+        assert!(
+            super::read_cached_service_listeners(data_dir).is_err(),
+            "a malformed field is not an empty one"
+        );
+    }
+
     // spec: INFRA#database
     #[test]
     fn the_proxys_database_connection_waits_for_a_lock() {

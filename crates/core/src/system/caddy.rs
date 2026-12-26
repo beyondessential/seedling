@@ -12,7 +12,8 @@ pub(crate) use proxy::{CaddyAddrs, CaddyError};
 pub(crate) use proxy::{CaddyProxy, build_client};
 pub(crate) use startup::{
     CADDY_BLUE, CADDY_GREEN, CADDY_IMAGE, ProxyImageOutcome, ensure_caddy_running,
-    read_active_container, read_cached_proxy_config, teardown_caddy, write_cached_proxy_config,
+    read_active_container, read_cached_service_listeners, teardown_caddy,
+    write_cached_proxy_config,
 };
 #[expect(unused_imports, reason = "public API surface")]
 pub(crate) use startup::{

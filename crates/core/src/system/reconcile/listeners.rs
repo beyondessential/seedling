@@ -36,11 +36,11 @@ pub(super) struct Assignment {
 }
 
 impl Ledger {
-    /// The ledger of a daemon that has applied nothing yet, over the
-    /// configuration the one before it last gave the proxy.
-    pub fn resumed(last: Option<ProxyConfig>) -> Self {
+    /// The ledger of a daemon that has applied nothing yet, over the listeners
+    /// the one before it last gave the proxy.
+    pub fn resumed(applied: Vec<ServiceListener>) -> Self {
         Self {
-            applied: last.map(|c| c.service_listeners).unwrap_or_default(),
+            applied,
             ruled: None,
         }
     }
@@ -253,7 +253,7 @@ mod tests {
         };
         before.proxy_took(&config);
 
-        let mut ledger = Ledger::resumed(Some(config));
+        let mut ledger = Ledger::resumed(config.service_listeners.clone());
         assert!(ledger.proxy_serves(&named(&both)));
         let resumed = ledger.assign(wanted(&["web"]), &BTreeSet::new());
         assert_eq!(ports(&resumed), ports(&both));

@@ -2462,8 +2462,8 @@ impl Reconciler {
         if self.listener_ledger.is_some() {
             return;
         }
-        match caddy::read_cached_proxy_config(&self.data_dir) {
-            Ok(last) => self.listener_ledger = Some(listeners::Ledger::resumed(last)),
+        match caddy::read_cached_service_listeners(&self.data_dir) {
+            Ok(applied) => self.listener_ledger = Some(listeners::Ledger::resumed(applied)),
             Err(e) => {
                 error!(
                     error = %e,
