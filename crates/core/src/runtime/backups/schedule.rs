@@ -1,6 +1,7 @@
 //! The task that registers the backup sources with Canopy, settles what is held
-//! of app backups that have gone, and starts a run of the configuration once a
-//! change to it has settled.
+//! of app backups that have gone, starts a run of the configuration once a
+//! change to it has settled, and tries again to take away the [views](super::views)
+//! runs left.
 //!
 //! Runs that Canopy or an operator asks for do not wait on it: they are
 //! started where the request is made.
@@ -50,10 +51,12 @@ impl Backups {
         })
     }
 
-    /// One pass: let go of what is held of app backups that have gone,
-    /// register the sources if they are not, and start a run of the
-    /// configuration if a change has settled.
+    /// One pass: try again to take away the views runs left, let go of what is
+    /// held of app backups that have gone, register the sources if they are
+    /// not, and start a run of the configuration if a change has settled.
     pub(super) async fn tick(self: &Arc<Self>) {
+        // Whether or not the host is still enrolled.
+        self.retry_views_left().await;
         let sources = self.current_sources();
         let active = match self.link.standing() {
             Standing::Enrolled(active) => active,

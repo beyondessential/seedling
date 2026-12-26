@@ -7,13 +7,13 @@ use std::{
 
 use jiff::Timestamp;
 
-use super::{BackupSource, Backups, OwnType, config, freeze, journal::Seal, logs};
+use super::{BackupSource, Backups, OwnType, config, journal::Seal, logs};
 use crate::{defs::backup::BackupDef, runtime::private_files};
 
 /// The folder of the staging folder that app backups are staged beneath, each
 /// at `<app>/<type>`.
 // spec: BKP#snapshot-identity
-const APPS: &str = "apps";
+pub(super) const APPS: &str = "apps";
 
 /// Where a run stages what it backs up.
 pub(super) struct Stage {
@@ -24,23 +24,24 @@ pub(super) struct Stage {
     /// Held while apps' volumes are being put into the folder, which goes on
     /// when the run is cut short, so that clearing it waits for that to stop.
     pub filling: Arc<tokio::sync::Mutex<()>>,
-    /// Whether the folder holds views of apps' volumes, which are taken away
-    /// one by one and never deleted as files.
-    holds_volumes: bool,
+    /// The app backup whose views of volumes the folder holds, which are taken
+    /// away one by one and never deleted as files.
+    views_of: Option<BackupSource>,
 }
 
 impl Stage {
     pub fn new(root: &Path, source: &BackupSource) -> Self {
-        let (dir, holds_volumes) = match source {
-            BackupSource::Own(ty) => (root.join(ty.as_str()), false),
-            BackupSource::App { app, backup_type } => {
-                (root.join(APPS).join(app.as_str()).join(backup_type), true)
-            }
+        let (dir, views_of) = match source {
+            BackupSource::Own(ty) => (root.join(ty.as_str()), None),
+            BackupSource::App { app, backup_type } => (
+                root.join(APPS).join(app.as_str()).join(backup_type),
+                Some(source.clone()),
+            ),
         };
         Self {
             dir,
             filling: Arc::default(),
-            holds_volumes,
+            views_of,
         }
     }
 }
@@ -84,7 +85,7 @@ fn remove(path: &Path) -> std::io::Result<()> {
     }
 }
 
-fn entries(dir: &Path) -> Option<std::fs::ReadDir> {
+pub(super) fn entries(dir: &Path) -> Option<std::fs::ReadDir> {
     match std::fs::read_dir(dir) {
         Ok(entries) => Some(entries),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -108,13 +109,10 @@ impl Backups {
     /// another version may have put views of volumes in it, and deleting what
     /// is in a view deletes the volume's own data.
     pub async fn sweep_staging(&self) {
-        let Some(entries) = entries(&self.paths.staging) else {
-            return;
-        };
-        for entry in entries.flatten() {
+        self.sweep_views().await;
+        for entry in entries(&self.paths.staging).into_iter().flatten().flatten() {
             let path = entry.path();
             if entry.file_name() == APPS {
-                self.sweep_apps(&path).await;
                 continue;
             }
             let removed = match entry.file_type() {
@@ -144,30 +142,15 @@ impl Backups {
         }
     }
 
-    /// Take away the views of volumes left in the folders of app backups.
-    async fn sweep_apps(&self, apps: &Path) {
-        for app in entries(apps).into_iter().flatten().flatten() {
-            for backup in entries(&app.path()).into_iter().flatten().flatten() {
-                if let Err(e) = freeze::clear(&self.volumes, &backup.path()).await {
-                    tracing::error!("a backup's view of an app's volumes was left behind: {e}");
-                }
-            }
-            let _ = std::fs::remove_dir(app.path());
-        }
-        let _ = std::fs::remove_dir(apps);
-    }
-
     // spec: BKP#freezing-app-volumes
     /// Take away the views of apps' volumes a run staged, once nothing more is
     /// being put there.
     pub(super) async fn clear_stage(&self, stage: &Stage) {
-        if !stage.holds_volumes {
+        let Some(source) = &stage.views_of else {
             return;
-        }
+        };
         let _filled = stage.filling.lock().await;
-        if let Err(e) = freeze::clear(&self.volumes, &stage.dir).await {
-            tracing::error!("a backup's view of an app's volumes was not removed: {e}");
-        }
+        self.clear_views(source, &stage.dir).await;
     }
 
     // spec: BKP#running-a-backup
@@ -184,6 +167,8 @@ impl Backups {
             BackupSource::App { app, .. } => {
                 let covers = covers.ok_or("the volumes the backup covers are not known")?;
                 let taken_at = self.freeze(app, covers, stage).await?;
+                // Freezing them began by taking away whatever was there.
+                self.note_views(source, Ok(()));
                 Ok(Staged {
                     source: stage.dir.clone(),
                     taken_at,

@@ -124,11 +124,39 @@ impl Harness {
         self.paths.staging.join("apps").join(name).join(backup_type)
     }
 
+    /// Something in the staged folder of `name`'s backup `media` that cannot be
+    /// taken away until what is in it is, as a mount in use would be.
+    fn stuck(&self, name: &str) -> Stuck {
+        let view = self.staged(name, "media").join("volumes").join("stuck");
+        std::fs::create_dir_all(&view).unwrap();
+        std::fs::write(view.join("photo"), "live").unwrap();
+        Stuck(view)
+    }
+
+    /// The subject and description of each `backup_view_left` fault.
+    fn views_left(&self) -> Vec<(String, String)> {
+        let scope = faults::FaultScope::AppKind(seedling_app(), faults::BACKUP_VIEW_LEFT.into());
+        self.db.call(move |db| {
+            let held = faults::list_active_faults_in_scope(db, &scope).unwrap();
+            let held = held.into_iter().map(|f| (f.subject, f.description));
+            held.collect()
+        })
+    }
+
     fn registered(&self) -> Vec<Value> {
         self.requests("/backup-capabilities")
             .into_iter()
             .map(|r| r["sources"].clone())
             .collect()
+    }
+}
+
+struct Stuck(PathBuf);
+
+impl Stuck {
+    /// Nothing holds it any more.
+    fn let_go(&self) {
+        std::fs::remove_file(self.0.join("photo")).unwrap();
     }
 }
 
@@ -714,6 +742,131 @@ async fn views_left_by_a_killed_daemon_are_removed_without_touching_the_volumes(
         assert_eq!(std::fs::read_to_string(data.join("photo")).unwrap(), "live");
         assert!(stuck.join("photo").exists(), "nothing in it is deleted");
     }
+}
+
+// spec: BKP#freezing-app-volumes
+// spec: FLT#reporting-faults
+#[tokio::test(start_paused = true)]
+async fn a_view_that_cannot_be_taken_away_is_a_fault_and_is_tried_again_until_it_is() {
+    let h = Harness::enrolled().await;
+    h.clinic().await;
+    h.runner.holding();
+    h.backups
+        .run_now("media", Some(&app("clinic")), None)
+        .unwrap();
+    h.runner.held().await;
+    let stuck = h.stuck("clinic");
+    assert!(h.views_left().is_empty());
+    h.runner.release();
+    h.idle().await;
+    let held = h.views_left();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].0, "clinic/media");
+    assert!(held[0].1.contains(&stuck.0.display().to_string()));
+    assert_eq!(
+        h.app_status("clinic", "media").last_run.unwrap().outcome,
+        Outcome::Success
+    );
+
+    // No longer one of the host's, and the host not enrolled: it is there
+    // all the same.
+    h.phase("clinic", false);
+    h.link.unenrol().await.unwrap();
+    let retry_at = || h.backups.live.lock().left[&source("clinic", "media")].retry_at;
+    let mut waits = Vec::new();
+    for _ in 0..8 {
+        let due = retry_at();
+        let wait = due - Instant::now();
+        waits.push(wait.as_secs());
+        h.advance(wait - Duration::from_secs(1)).await;
+        h.backups.tick().await;
+        assert_eq!(retry_at(), due, "not before the wait is over");
+        h.advance(Duration::from_secs(1)).await;
+        h.backups.tick().await;
+        assert_ne!(retry_at(), due);
+    }
+    assert_eq!(waits, [60, 120, 240, 480, 960, 1920, 3600, 3600]);
+    assert_eq!(h.views_left(), held, "one fault, however often it is tried");
+    assert!(stuck.0.join("photo").exists(), "nothing in it is deleted");
+
+    stuck.let_go();
+    h.advance(60 * MINUTE).await;
+    h.backups.tick().await;
+    assert!(h.views_left().is_empty());
+    assert!(h.backups.live.lock().left.is_empty());
+    assert!(!h.staged("clinic", "media").exists());
+}
+
+// spec: BKP#freezing-app-volumes
+#[tokio::test(start_paused = true)]
+async fn views_left_are_not_tried_again_during_a_run_of_theirs_nor_does_one_start_during_a_try() {
+    let h = Harness::enrolled().await;
+    h.clinic().await;
+    let stuck = h.stuck("clinic");
+    h.backups.sweep_staging().await;
+    assert_eq!(h.views_left().len(), 1);
+
+    h.runner.holding();
+    h.backups.run_now("seedling-logs", None, None).unwrap();
+    h.runner.held().await;
+    h.backups
+        .run_now("media", Some(&app("clinic")), None)
+        .unwrap();
+    stuck.let_go();
+    h.advance(MINUTE).await;
+    h.backups.tick().await;
+    assert_eq!(h.views_left().len(), 1, "its run is waiting its turn");
+
+    let trying = {
+        let live = h.backups.live.lock();
+        Arc::clone(&live.left[&source("clinic", "media")].trying)
+    };
+    let trying = trying.lock_owned().await;
+    h.runner.release();
+    h.until("the first run did not end", || {
+        h.status(OwnType::Logs).running.is_none()
+    })
+    .await;
+    settled().await;
+    assert_eq!(h.runner.started().len(), 1, "a try is under way");
+    drop(trying);
+    h.runner.held().await;
+    assert!(h.views_left().is_empty(), "the run took them away first");
+    h.runner.release();
+    h.idle().await;
+    assert!(h.views_left().is_empty());
+}
+
+// spec: BKP#freezing-app-volumes
+// spec: FLT#reporting-faults
+#[tokio::test(start_paused = true)]
+async fn a_restart_tries_views_left_again_and_clears_the_faults_of_those_that_are_gone() {
+    let h = Harness::enrolled().await;
+    let clinic = h.stuck("clinic");
+    let lab = h.stuck("lab");
+    let subjects = || h.views_left().into_iter().map(|f| f.0).collect::<Vec<_>>();
+    h.backups.sweep_staging().await;
+    assert_eq!(subjects(), ["clinic/media", "lab/media"]);
+
+    clinic.let_go();
+    let restarted = h.restarted();
+    restarted.sweep_staging().await;
+    assert_eq!(subjects(), ["lab/media"], "and no other's");
+
+    // Something is there and it cannot be told what.
+    lab.let_go();
+    let folder = lab.0.parent().unwrap();
+    std::fs::remove_dir_all(folder).unwrap();
+    std::fs::write(folder, "").unwrap();
+    h.restarted().sweep_staging().await;
+    assert_eq!(subjects(), ["lab/media"]);
+    h.advance(MINUTE).await;
+    restarted.tick().await;
+    assert_eq!(subjects(), ["lab/media"]);
+
+    std::fs::remove_dir_all(&h.paths.staging).unwrap();
+    h.restarted().sweep_staging().await;
+    assert!(subjects().is_empty(), "with the whole staging folder");
 }
 
 // spec: BKPM#status

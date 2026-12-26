@@ -412,6 +412,7 @@ impl Backups {
         if let Some(run) = self.live.lock().runs.get_mut(source) {
             run.waiting = false;
         }
+        self.views_settled(source).await;
         let stage = Stage::new(&self.paths.staging, source);
         let token = session.active().token().clone();
         // spec: BKP#outcome
@@ -434,7 +435,9 @@ impl Backups {
         };
         // spec: BKP#freezing-app-volumes
         // However the run ended, and before its source is given back, so the
-        // next run finds nothing of this one's.
+        // next run finds nothing of this one's. A run cut short leaves kopia
+        // going, since the driver does not stop it, so its view can be one
+        // that is still in use and has to be tried again later.
         self.clear_stage(&stage).await;
         finished
     }

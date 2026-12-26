@@ -37,6 +37,9 @@ Scenarios an automated test covers. What needs a real Canopy, a btrfs host or a 
 
 - [x] The views of a run go however it ends, before its source is given back (verifies spec: BKP)
 - [x] Views left by a killed daemon are removed at the next start without touching the volumes (verifies spec: BKP)
+- [x] A view that cannot be taken away files `backup_view_left` for its app backup, and is tried again at a doubling wait up to an hour until it is gone, enrolled or not (verifies spec: BKP, FLT)
+- [x] It is not tried again during a run of the same app backup, and a run started during a try waits for it (verifies spec: BKP)
+- [x] A restart tries again, and clears the fault of views that are gone, with the whole staging folder or not, and of no others (verifies spec: BKP, FLT)
 - [x] A live view on Linux can be read and not written, and removing it leaves the volume's files
 - [x] Removing a view that still has something in it fails and deletes nothing
 

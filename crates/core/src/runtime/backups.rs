@@ -14,7 +14,8 @@
 //!   and where the configuration stands, durably.
 //! - [`declared`] keeps the backups apps declare, durably.
 //! - [`config`] and [`logs`] put what each own type holds where kopia can read
-//!   it, and [`freeze`] does so for apps' volumes.
+//!   it, and [`freeze`] does so for apps' volumes, which [`views`] sees taken
+//!   away again.
 //! - [`runner`] is the run driver bestool shares with its own agent, behind a
 //!   trait so the rest is tested without kopia or an S3 bucket.
 //! - [`Backups`] starts runs, one of each source at a time and the rest waiting
@@ -47,6 +48,7 @@ use self::{
     journal::JournalStaging,
     runner::{Runner, Upload},
     store::SourceRecord,
+    views::Left,
 };
 use crate::{
     runtime::{
@@ -69,6 +71,7 @@ mod schedule;
 mod source;
 mod staging;
 pub mod store;
+mod views;
 
 /// The fault held while the latest run of a backup source has failed: against
 /// the app for an app backup, and against `seedling` for an own type.
@@ -82,10 +85,12 @@ pub const BACKUP_FAILED: &str = "backup_failed";
 pub const SETTLE: Duration = Duration::from_secs(5 * 60);
 
 // spec: BKP#starting-a-run
+// spec: BKP#freezing-app-volumes
 /// The back-off after a first failure, which doubles with each further one.
 const BACKOFF_BASE: Duration = Duration::from_secs(60);
 
 // spec: BKP#starting-a-run
+// spec: BKP#freezing-app-volumes
 /// The longest a back-off grows to.
 const BACKOFF_CAP: Duration = Duration::from_secs(60 * 60);
 
@@ -144,6 +149,8 @@ struct Settle {
 /// What the runtime holds in memory about its backups.
 struct Live {
     runs: BTreeMap<BackupSource, LiveRun>,
+    /// The app backups whose views of volumes could not be taken away.
+    left: BTreeMap<BackupSource, Left>,
     /// How many runs of each source have ended, so a start that read the
     /// back-off without the lock can tell whether a run ended meanwhile.
     ended: BTreeMap<BackupSource, u64>,
@@ -290,6 +297,7 @@ impl Backups {
             clock,
             live: Mutex::new(Live {
                 runs: BTreeMap::new(),
+                left: BTreeMap::new(),
                 ended: BTreeMap::new(),
                 outcomes: BTreeMap::new(),
                 uploaded: BTreeMap::new(),

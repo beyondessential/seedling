@@ -605,6 +605,41 @@ pub fn clear_metrics_unrecorded(db: &crate::runtime::db::Db) {
 // spec: FLT#reporting-faults
 pub const LOG_STAGING_FAILED: &str = "log_staging_failed";
 
+/// The fault held against `seedling` while a snapshot or view of an app's
+/// volumes that a backup run left cannot be taken away. Its subject is the app
+/// backup, as `<app>/<type>`.
+// spec: FLT#reporting-faults
+pub const BACKUP_VIEW_LEFT: &str = "backup_view_left";
+
+fn backup_view_left_key(subject: &str) -> FaultKey {
+    let app = crate::runtime::canopy::seedling_app();
+    FaultKey::new(&app, BACKUP_VIEW_LEFT, subject)
+}
+
+/// Hold [`BACKUP_VIEW_LEFT`] for the app backup `subject` with the latest
+/// failure, which names what is left, logging it alongside.
+// spec: BKP#freezing-app-volumes
+// spec: FLT#reporting-faults
+pub fn hold_backup_view_left(db: &crate::runtime::db::Db, subject: &str, why: &str) {
+    tracing::error!("a view of volumes left by the backup {subject} was not taken away: {why}");
+    let description = format!(
+        "a snapshot or view of volumes left by the backup {subject} cannot be taken away: {why}"
+    );
+    let key = backup_view_left_key(subject);
+    if let Err(e) = file_once(db, &key, &FaultMeta::default(), &description) {
+        tracing::warn!("could not file {BACKUP_VIEW_LEFT}: {e}");
+    }
+}
+
+/// Clear [`BACKUP_VIEW_LEFT`] for the app backup `subject` once nothing its
+/// runs left remains. Whether it is known not to be held any more.
+// spec: FLT#reporting-faults
+pub fn clear_backup_view_left(db: &crate::runtime::db::Db, subject: &str) -> bool {
+    clear_fault_by_key(db, &backup_view_left_key(subject))
+        .inspect_err(|e| tracing::warn!("could not clear {BACKUP_VIEW_LEFT}: {e}"))
+        .is_ok()
+}
+
 /// The fault filed against `seedling` when journal log entries are lost before
 /// a backup holds them.
 // spec: FLT#reporting-faults
