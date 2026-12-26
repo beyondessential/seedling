@@ -24,7 +24,7 @@ use grove::{
     trust::NodeType,
 };
 use rusqlite::{
-    Connection, OptionalExtension, Transaction, TransactionBehavior, named_params, params,
+    Connection, OptionalExtension, Params, Transaction, TransactionBehavior, named_params, params,
 };
 use seedling_core::runtime::{
     mesh::control::{Report, Taken, Told, read_change},
@@ -103,6 +103,13 @@ impl Store {
         Ok(changed)
     }
 
+    fn execute(&self, change: &str, params: impl Params) -> Result<()> {
+        self.write(|transaction| {
+            transaction.execute(change, params)?;
+            Ok(())
+        })
+    }
+
     /// Whether a mesh has been begun in it.
     pub fn has_identity(&self) -> Result<bool> {
         let connection = self.connection.lock().unwrap();
@@ -117,29 +124,26 @@ impl Store {
         let told: Option<String> = connection
             .query_row("SELECT told FROM told", [], |row| row.get(0))
             .optional()?;
-        told.map(|told| {
-            serde_json::from_str(&told).map_err(|_| StoreError::Garbled { what: "settings" })
-        })
-        .transpose()
+        told.map(|told| serde_json::from_str(&told).map_err(garbled("settings")))
+            .transpose()
     }
 
     pub fn hold_told(&self, told: &Told) -> Result<()> {
-        let told =
-            serde_json::to_string(told).map_err(|_| StoreError::Garbled { what: "settings" })?;
-        self.write(|transaction| {
-            transaction.execute(
-                "INSERT INTO told (only, told) VALUES (1, ?1)
-                 ON CONFLICT (only) DO UPDATE SET told = excluded.told",
-                [told],
-            )?;
-            Ok(())
-        })
+        let told = serde_json::to_string(told).map_err(garbled("settings"))?;
+        self.execute(
+            "INSERT INTO told (only, told) VALUES (1, ?1)
+             ON CONFLICT (only) DO UPDATE SET told = excluded.told",
+            [told],
+        )
     }
 
     /// Note an identity whose key file is about to be made, so that the file
     /// goes again unless the identity comes to be used.
     pub fn expect_key(&self, node: NodeId) -> Result<()> {
-        self.write(|transaction| discard_key(transaction, node))
+        self.execute(
+            "INSERT INTO key_to_discard (node) VALUES (?1) ON CONFLICT DO NOTHING",
+            [&node.as_bytes()[..]],
+        )
     }
 
     /// The identities whose key files are of no more use.
@@ -151,13 +155,10 @@ impl Store {
     }
 
     pub fn key_discarded(&self, node: NodeId) -> Result<()> {
-        self.write(|transaction| {
-            transaction.execute(
-                "DELETE FROM key_to_discard WHERE node = ?1",
-                [&node.as_bytes()[..]],
-            )?;
-            Ok(())
-        })
+        self.execute(
+            "DELETE FROM key_to_discard WHERE node = ?1",
+            [&node.as_bytes()[..]],
+        )
     }
 
     /// Goes off when there is another report to take.
@@ -186,7 +187,7 @@ impl Store {
                 at: forms::timestamp(time(at)?),
                 what: serde_json::from_str::<Value>(&what)
                     .and_then(read_change)
-                    .map_err(|_| StoreError::Garbled { what: "reports" })?,
+                    .map_err(garbled("reports"))?,
                 // Something is better told of without its actor than not at all.
                 actor: actor.and_then(|actor| {
                     serde_json::from_str(&actor)
@@ -212,13 +213,10 @@ impl Store {
         if self.report_series()? != up_to.series {
             return Ok(());
         }
-        self.write(|transaction| {
-            transaction.execute(
-                "DELETE FROM report WHERE number <= ?1",
-                [number(up_to.number)?],
-            )?;
-            Ok(())
-        })
+        self.execute(
+            "DELETE FROM report WHERE number <= ?1",
+            [number(up_to.number)?],
+        )
     }
 
     /// Note that somebody asked for an identity to be given up, or for the host
@@ -226,24 +224,18 @@ impl Store {
     /// process stops part way.
     // spec: MJN#leaving
     pub fn note_departing(&self, node: NodeId, asked_by: &Asker) -> Result<()> {
-        self.write(|transaction| {
-            transaction.execute(
-                "INSERT INTO departing (node, actor) VALUES (?1, ?2)
-                 ON CONFLICT (node) DO UPDATE SET actor = excluded.actor",
-                params![&node.as_bytes()[..], asked_by.0.as_deref()],
-            )?;
-            Ok(())
-        })
+        self.execute(
+            "INSERT INTO departing (node, actor) VALUES (?1, ?2)
+             ON CONFLICT (node) DO UPDATE SET actor = excluded.actor",
+            params![&node.as_bytes()[..], asked_by.0.as_deref()],
+        )
     }
 
     pub fn stay(&self, node: NodeId) -> Result<()> {
-        self.write(|transaction| {
-            transaction.execute(
-                "DELETE FROM departing WHERE node = ?1",
-                [&node.as_bytes()[..]],
-            )?;
-            Ok(())
-        })
+        self.execute(
+            "DELETE FROM departing WHERE node = ?1",
+            [&node.as_bytes()[..]],
+        )
     }
 
     pub fn departing(&self) -> Result<Vec<(NodeId, Asker)>> {
@@ -276,14 +268,11 @@ impl Store {
     /// Note that another machine showed itself under an identity of this one.
     // spec: MIDN#shared-identities
     pub fn note_shared(&self, node: NodeId, at: SystemTime) -> Result<()> {
-        self.write(|transaction| {
-            transaction.execute(
-                "INSERT INTO shared_identity (node, last_ms) VALUES (?1, ?2)
-                 ON CONFLICT (node) DO UPDATE SET last_ms = excluded.last_ms",
-                params![&node.as_bytes()[..], millis(at)?],
-            )?;
-            Ok(())
-        })
+        self.execute(
+            "INSERT INTO shared_identity (node, last_ms) VALUES (?1, ?2)
+             ON CONFLICT (node) DO UPDATE SET last_ms = excluded.last_ms",
+            params![&node.as_bytes()[..], millis(at)?],
+        )
     }
 
     /// When another machine last showed itself under each identity.
@@ -313,14 +302,6 @@ fn migrate(connection: &mut Connection) -> Result<()> {
     }
     transaction.pragma_update(None, "user_version", number(MIGRATIONS.len() as u64)?)?;
     transaction.commit()?;
-    Ok(())
-}
-
-fn discard_key(transaction: &Transaction, node: NodeId) -> Result<()> {
-    transaction.execute(
-        "INSERT INTO key_to_discard (node) VALUES (?1) ON CONFLICT DO NOTHING",
-        [&node.as_bytes()[..]],
-    )?;
     Ok(())
 }
 
@@ -499,8 +480,7 @@ impl Unlocked {
                          idle = excluded.idle",
                     params![
                         key(node),
-                        serde_json::to_string(&addresses)
-                            .map_err(|_| StoreError::Garbled { what: "addresses" })?,
+                        serde_json::to_string(&addresses).map_err(garbled("addresses"))?,
                         contact.last_connected.map(millis).transpose()?,
                         contact.idle,
                     ],
@@ -556,8 +536,7 @@ impl Unlocked {
                     "INSERT INTO report (at_ms, what, actor) VALUES (?1, ?2, ?3)",
                     params![
                         millis(SystemTime::now())?,
-                        serde_json::to_string(&what)
-                            .map_err(|_| StoreError::Garbled { what: "reports" })?,
+                        serde_json::to_string(&what).map_err(garbled("reports"))?,
                         asked_by.0.as_deref(),
                     ],
                 )?;
@@ -659,7 +638,7 @@ impl Unlocked {
             &mut |row| {
                 let addresses: Vec<(SocketAddr, bool)> =
                     serde_json::from_str(&row.get::<_, String>(1)?)
-                        .map_err(|_| StoreError::Garbled { what: "addresses" })?;
+                        .map_err(garbled("addresses"))?;
                 Ok(vec![Change::Contact {
                     node: node_id(&row.get::<_, Vec<u8>>(0)?)?,
                     contact: Contact {
@@ -681,7 +660,7 @@ impl Unlocked {
                     address: row
                         .get::<_, String>(0)?
                         .parse()
-                        .map_err(|_| StoreError::Garbled { what: "addresses" })?,
+                        .map_err(garbled("addresses"))?,
                     at: duration(row.get(1)?)?,
                     clock: time(row.get(2)?)?,
                 });
@@ -752,8 +731,12 @@ impl State for Unlocked {
     }
 }
 
+fn garbled<E>(what: &'static str) -> impl FnOnce(E) -> StoreError {
+    move |_| StoreError::Garbled { what }
+}
+
 fn bytes<const N: usize>(held: &[u8], what: &'static str) -> Result<[u8; N]> {
-    held.try_into().map_err(|_| StoreError::Garbled { what })
+    held.try_into().map_err(garbled(what))
 }
 
 fn node_id(held: &[u8]) -> Result<NodeId> {
@@ -761,7 +744,7 @@ fn node_id(held: &[u8]) -> Result<NodeId> {
 }
 
 fn read_signed(encoded: &[u8]) -> Result<Signed> {
-    Signed::decode(encoded).map_err(|_| StoreError::Garbled { what: "statements" })
+    Signed::decode(encoded).map_err(garbled("statements"))
 }
 
 fn number(value: u64) -> Result<i64> {
