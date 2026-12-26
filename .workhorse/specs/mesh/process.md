@@ -68,7 +68,6 @@ Each time the runtime connects to the mesh process, and whenever any of it chang
 - the host's [description](addresses.md#descriptions);
 - the [DNS names](connections.md#finding-peers) the host announces;
 - the further addresses an operator has given for each [peer](overview.md#peer);
-- the addresses at which Canopy has seen the host, with when it last saw each, as [learned addresses](connections.md#learned-addresses) sets out;
 - whether keys are to be kept sealed;
 - whether it has a record of a mesh of one having been [begun](#unreadable-state);
 - which of the host's network interfaces are the runtime's own, made for containers.

@@ -220,7 +220,7 @@ A node MUST disregard an address that a name resolves to and that the node could
 
 > [!NOTE]
 > A name that resolves to a loopback or mesh address would otherwise have a node try to reach a peer on itself.
-> A node that [takes no connections](connections.md#finding-peers) has no address to give.
+> A host that has only link-local addresses has none to give.
 
 A node that has a [description](addresses.md#descriptions) MUST give it in its announcement, as a text string with the key 8.
 A description MUST be from 1 to 128 characters long, and MUST NOT hold a control character.

@@ -127,7 +127,7 @@ The server MUST NOT return the ticket's text again.
 The server MUST refuse the request with `requirements_invalid` where the ticket would have no address or name in it, and where `days` is outside 1 to 30.
 
 > [!NOTE]
-> A host behind address translation that has no peers and is not enrolled in Canopy has not [learned](../mesh/connections.md#learned-addresses) the address others reach it at, so the operator gives it.
+> A host behind address translation that has no peers has not [learned](../mesh/connections.md#learned-addresses) the address others reach it at, so the operator gives it.
 
 ## Listing invites
 

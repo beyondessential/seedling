@@ -6,6 +6,7 @@ R10's mesh specs hold the behaviour. This card adds what they left open: the for
 
 - **Dormancy came back as the answer to departures nobody heard.** R10 settled it for quiet nodes in general, which brought with it the weekly announcement, ages measured in the node's own running time, ending former secrets by hand, and keeping a distrusted signer's approvals. This card builds all of those; signing the year-long entry against a forgotten device is the phones and laptops card's, and this card only has to read one.
 - **A server that replaced another is found at the old one's addresses.** R10's Steer of 26 December has a node with no host in reach also try every address and name it holds for host nodes, distrusted and departed ones included, with no given node in mind, so those nodes' addresses are kept rather than dropped. The same Steer leaves dormant roots out of the confirmations a device waits for.
+- **Canopy's node is an ordinary one.** R10's next Steer made it a full node that takes connections and admits hosts by ticket, so nothing here is special to it: no exchange over Canopy's API, no node that takes no connections, and no asking Canopy for the host's address. What it asks of this card is that a ticket can be redeemed without an operator's request.
 - **Ages are the node's own running time,** never its clock, so they are kept on disk and added to across restarts. A host whose clock jumped a year ahead would otherwise distrust every device at once.
 - **An approval is kept by its statement ID,** as entries that stay in force already are, so whoever holds a removed signer's key cannot sign a new approval that counts as one kept.
 - **Approvals are large.** An ML-DSA-65 signature is 3,309 bytes, and every signer approves every node it meets. Twenty servers and a thousand devices would hold up to about 20,000 approvals, or some 68 MB. Grove sends everything it holds on each connection today, so MWIR has each end say first what it already holds, as 16 bytes of each statement's ID.
@@ -45,7 +46,7 @@ Each is a question on R10, and cheap to change here if the answer differs.
 - [x] `mesh_identity_unreadable` also covers the state key and state file, with the file's name as the subject. R10 agreed, and its faults and identity specs now say so
 - [x] The mesh process is installed as `/usr/bin/seedling-mesh`, and a package upgrade leaves its unit running. R10 agreed, and its Debian spec now says so
 - [x] The runtime replaces a mesh process it cannot direct without asking, and DEB's reason for leaving the unit alone on upgrade is qualified to match. R10 agreed and changed DEB; MESH already leaves room, and MPRC holds the detail
-- [x] A host's address behind address translation goes only in its tickets, and is not announced. R10 answered otherwise: a host learns its addresses from peers by QUIC address discovery and from Canopy, announces them marked as learned (at most 8, dropped after 24 hours unseen), and a ticket carries every announced address with any the operator adds first. MWIR, MPRC and MSHM follow MCON's learned addresses. Asking Canopy belongs to R10's Canopy joining card, so MPRC only leaves room for the runtime to pass those addresses on. `noq` has address discovery off by default, so the mesh process turns it on for host nodes
+- [x] A host's address behind address translation goes only in its tickets, and is not announced. R10 answered otherwise: a host learns its addresses from peers by QUIC address discovery, announces them marked as learned (at most 8, dropped after 24 hours unseen), and a ticket carries every announced address with any the operator adds first. MWIR, MPRC and MSHM follow MCON's learned addresses. R10 later dropped asking Canopy, since its node tells a host the address as any peer does. `noq` has address discovery off by default, so the mesh process turns it on for host nodes
 - [x] Beacons are sent only for trusted host nodes last reached on one of the node's local networks, or for every trusted host node while connected to none, and never for devices. R10 narrowed the assumption to this, in MCON
 - [x] "Join with a ticket" sits beside "New invite" once the mesh has several nodes. R10 agreed and added the button to its Mesh mockup; its dialog, and the warning on a ticket from a host that is alone, follow this card's two mockups
 - [x] The primary identity signs approvals, distrust entries, confirmations and new stealth secrets, and its node type decides what the operator may ask for. R10 agreed, and its identity spec now says so; MWIR and MSHM already match. A host member with a further identity admitted as a host signer signs as one only once that identity is primary
@@ -66,7 +67,8 @@ Each is a question on R10, and cheap to change here if the answer differs.
 - **The year-long entry is read but never signed here.** Its announcement number has a negative key, so a node that doesn't know the field disregards the entry rather than applying it for good. Reading it correctly, disregarded while a later announcement is held, is what this card owes.
 - **A statement of a kind this version doesn't know is kept and passed on,** up to 64 at a time, rather than dropped. R10 expects more kinds (taking a rebuilt server over from the old one may bring one), and an older node sits between two newer ones often enough that dropping what it can't read would strand them.
 - **A DNS name is a hint like any other,** looked up afresh at each try, so nothing caches it and a name that resolves to a loopback or mesh address is ignored. This is what lets a central server change its public address without every facility being told.
-- **Taking in and giving out statements doesn't depend on a mesh connection.** The held statements list, the order statements go in and the judging of what arrives work over any pair of byte streams, so that the automatic joining card can carry them in requests to Canopy. An announcement with no addresses is valid for the same reason, since a Canopy node has none.
+- **Redeeming a ticket doesn't need an operator's request.** Joining is a runtime function that the operator interface calls, with the actor optional, so the automatic joining card can redeem Canopy's tickets with the runtime as the one asking.
+- **An announcement with no addresses is valid,** since a host with only link-local addresses has none to give.
 - **Two dependencies need no choosing:** `rusqlite` and `rtnetlink` are already in the tree, and grove already has `aws-lc-rs` for AES-GCM and HKDF.
 
 These parts of the specs on this branch are left to other cards:
@@ -74,7 +76,7 @@ These parts of the specs on this branch are left to other cards:
 | part | card |
 | --- | --- |
 | dropping forged packets for mesh addresses in nftables | Services linked between Seedlings |
-| asking Canopy for the host's address, Canopy nodes and the exchange with them, the mark for a node that takes no connections, and the `mesh` member of the status push | Automatic mesh joining |
+| Canopy's node, the tickets it gives and redeeming them with no operator, and the `mesh` member of the status push | Automatic mesh joining |
 | links, PINs, QR codes and device types in the console | Phones and laptops |
 | trust after a move, and stragglers | Splitting and merging |
 | draining | Mesh process drained onto a newer version |
@@ -124,7 +126,6 @@ Grove comes first, since everything else stands on it and its simulated network 
 - [ ] An acceptor that doesn't trust the opener sends no approvals of its own. Test with a stranger who holds the stealth secret
 - [ ] `node/streams.rs`: the held statements stream (kind 4), sent on connecting, with the 16 MiB limit and an undecodable list taken as empty
 - [ ] `passing_since` holds everything back until the other end's list arrives or 30 seconds pass, leaves out what it lists, and sends trust statements ahead of every other kind
-- [ ] The held statements exchange, the order of sending and the judging of arrivals written over a pair of byte streams, with the `noq` connection as one user of it, so that requests to Canopy could carry it later
 - [ ] A signer approves each node it trusts and connects with, where it may admit that type and hasn't yet, naming who admitted it. A host confirms each entry against a host node that it applies
 - [ ] Judge the kept statements again on each arrival, and close connections to nodes that stop being trusted. `trust_changed` does the closing today
 - [ ] A departing node announces itself, waits up to 30 seconds, and reports which peers received it
@@ -189,6 +190,7 @@ Grove comes first, since everything else stands on it and its simulated network 
 - [ ] New `crates/protocol/src/mesh.rs` with the types of MSHM, tickets kept out of `Debug`
 - [ ] New `oi/handler/mesh.rs`: status, the lists, describe, the announced names, peers' addresses, and the invites with their 1 to 30 days
 - [ ] Join, review, distrust, confirm, dismiss, leave, rotate, ending the former secrets, the identity methods, discard and replace. These wait on the mesh process, so they go with the async methods in `oi/server.rs`
+- [ ] Joining as a runtime function that the handler calls, with the actor optional, so that a ticket can be redeemed with no operator's request, its `MeshJoined` then carrying no actor as an event the runtime causes on its own
 - [ ] Every refusal in MSHM, with a test for each, and one that no ticket reaches the audit log, an event, a log line or an error
 - [ ] `/infra/status` with the mesh component, its running and installed versions, and `infra: "mesh"` in the logs methods
 
