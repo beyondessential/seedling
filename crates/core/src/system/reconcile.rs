@@ -4562,19 +4562,7 @@ mod tests {
         .unwrap();
         let mut reconciler = test_reconciler(&oi);
         let apps = keep_volumes(&oi, &mut reconciler);
-        let pods = oi.block_on(phases::run_pods_phase(
-            &reconciler.observer,
-            &reconciler.actuator,
-            &reconciler.driver,
-            &reconciler.db,
-            &apps,
-            &reconciler.written_obs,
-            &reconciler.started_jobs,
-            &reconciler.completed_jobs,
-            &reconciler.crash_looped,
-            true,
-        ));
-        reconciler.ingest_pod_results(&apps, pods);
+        start_pods(&oi, &mut reconciler, &apps);
         let units = oi
             .block_on(oi.state.driver.process.list_units("seedling-demo"))
             .unwrap();
@@ -4600,6 +4588,101 @@ mod tests {
         apps
     }
 
+    /// Start what the pods phase finds to start.
+    fn start_pods(
+        oi: &crate::oi::test_support::TestOi,
+        reconciler: &mut Reconciler,
+        apps: &[AppSnapshot],
+    ) {
+        let pods = oi.block_on(phases::run_pods_phase(
+            &reconciler.observer,
+            &reconciler.actuator,
+            &reconciler.driver,
+            &reconciler.db,
+            apps,
+            &reconciler.written_obs,
+            &reconciler.started_jobs,
+            &reconciler.completed_jobs,
+            &reconciler.crash_looped,
+            true,
+        ));
+        reconciler.ingest_pod_results(apps, pods);
+    }
+
+    // spec: PGCL#shared-memory
+    // spec: PGCL#applying-settings
+    #[test]
+    fn a_cluster_starts_with_its_shared_memory_limit_and_runs_on_when_it_changes() {
+        const IMAGE: &str = "ghcr.io/cloudnative-pg/postgresql:18.1-minimal-trixie";
+        let oi = crate::oi::test_support::TestOi::new();
+        let create = |name: &str| {
+            oi.call(
+                "/postgres/clusters/create",
+                serde_json::json!({ "name": name, "base_image": IMAGE }),
+            )
+            .unwrap();
+        };
+        let main = seedling_protocol::names::PostgresClusterName::new("main").unwrap();
+        let limit = || {
+            let inputs = oi
+                .state
+                .db
+                .call(crate::runtime::postgres::tuner::Inputs::read)
+                .unwrap();
+            let host = crate::runtime::postgres::tuner::host_resources().unwrap();
+            crate::runtime::postgres::tuner::tune(host, &inputs)[&main]
+                .shared_memory
+                .get()
+        };
+        create("main");
+        oi.block_on(oi.state.driver.container.pull_image(IMAGE))
+            .unwrap();
+        let mut reconciler = test_reconciler(&oi);
+        let mut pass = || {
+            let apps = keep_volumes(&oi, &mut reconciler);
+            start_pods(&oi, &mut reconciler, &apps);
+            let app = apps.iter().find(|a| a.name == main.key()).unwrap();
+            let postgres = app
+                .desired
+                .resources
+                .iter()
+                .find(|r| matches!(r.definition, Resource::Deployment(_)))
+                .unwrap();
+            let wanted = reconciler
+                .actuator
+                .desired_spec_hash(
+                    &postgres.instance,
+                    &postgres.definition,
+                    app.gate_keys.current(),
+                )
+                .unwrap();
+            let container = oi
+                .block_on(
+                    oi.state
+                        .driver
+                        .container
+                        .inspect(&postgres.instance.display_name),
+                )
+                .unwrap()
+                .expect("the cluster's container is started");
+            assert!(wanted.is_some());
+            assert_eq!(container.spec_hash, wanted, "the container is not stale");
+            container
+        };
+
+        let first = pass();
+        let started_with = limit();
+        assert_eq!(first.shm_size, Some(started_with));
+
+        // The new cluster takes from the first one's part, and so changes its
+        // limit, which waits for an operator's restart.
+        create("other");
+        assert!(limit() < started_with);
+        let second = pass();
+        assert_eq!(second.pid, first.pid);
+        assert_eq!(second.shm_size, Some(started_with));
+    }
+
     /// The web deployment's instance and the spec hash it is to run with,
     /// which a restart for drift would be called for by.
     fn web_spec(reconciler: &Reconciler) -> (String, Option<String>) {
@@ -4616,6 +4699,17 @@ mod tests {
             .desired_spec_hash(&web.instance, &web.definition, app.gate_keys.current())
             .unwrap();
         (web.instance.display_name.clone(), hash)
+    }
+
+    #[test]
+    fn an_apps_container_starts_with_the_container_runtimes_shared_memory_size() {
+        let (oi, reconciler) = started_with_tmpfs_writes();
+        let (web, _) = web_spec(&reconciler);
+        let container = oi
+            .block_on(oi.state.driver.container.inspect(&web))
+            .unwrap()
+            .unwrap();
+        assert_eq!(container.shm_size, Some(64 * 1024 * 1024));
     }
 
     fn keys_file(oi: &crate::oi::test_support::TestOi, path: &str) -> Option<String> {

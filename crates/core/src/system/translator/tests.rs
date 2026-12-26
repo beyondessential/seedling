@@ -260,6 +260,7 @@ fn running(image: &str, hash: &str) -> ContainerState {
         spec_hash: Some(hash.to_owned()),
         version: None,
         id_range: None,
+        shm_size: None,
     }
 }
 

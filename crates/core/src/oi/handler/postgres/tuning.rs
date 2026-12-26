@@ -20,6 +20,7 @@ use crate::{
         tuner::{self, Inputs, Tuned},
         tuning::{self, HostResources, OperatorBudget},
     },
+    system::types::ContainerStatus,
 };
 
 /// How long checking overrides against the cluster's PostgreSQL may take.
@@ -136,31 +137,53 @@ pub(crate) fn check_new(state: &OiState, record: &ClusterRecord) -> Result<(), O
 }
 
 /// What waits for the cluster to restart, as the listing gives it, and
-/// whether that is known.
+/// whether that is known. `tuned` is the cluster's tuning, `None` where it
+/// cannot be worked out.
+///
+/// The shared memory limit carries its own unknown, since it cannot be read
+/// while two containers run the cluster or its tuning is unreadable, and what
+/// the settings and the extensions say is known all the same.
 // spec: PGM#listing-clusters
 pub(crate) fn awaiting_restart(
     state: &OiState,
     name: &PostgresClusterName,
     cluster_state: ClusterState,
+    tuned: Option<&Tuned>,
 ) -> (Value, bool) {
     match cluster_state {
         ClusterState::Running => {
             let socket = state.driver.volume_store.postgres_socket_dir(name);
             let settings = block_on(probe::pending_restart(&socket));
             let extensions = block_on(missing_extensions(state, name, &socket));
-            match (settings, extensions) {
-                (Ok(settings), Ok(extensions)) if settings.is_empty() && extensions.is_empty() => {
-                    (Value::Null, true)
-                }
-                (Ok(settings), Ok(extensions)) => (
-                    json!({ "settings": settings, "extensions": extensions }),
-                    true,
-                ),
+            let (settings, extensions) = match (settings, extensions) {
+                (Ok(settings), Ok(extensions)) => (settings, extensions),
                 (Err(e), _) | (_, Err(e)) => {
                     tracing::debug!(cluster = %name, "reading what waits for a restart: {e}");
-                    (Value::Null, false)
+                    return (Value::Null, false);
                 }
+            };
+            // Read last, and only here: nothing of it is told where what
+            // waits is not known at all.
+            let shared_memory = match shared_memory_waits(state, name, tuned) {
+                Ok(waits) => Value::Bool(waits),
+                Err(e) => {
+                    tracing::debug!(cluster = %name, "reading whether its shared memory limit waits for a restart: {e}");
+                    Value::Null
+                }
+            };
+            // An unread limit is not a limit that matches, so it does not
+            // join the settings and the extensions in saying nothing waits.
+            if settings.is_empty() && extensions.is_empty() && shared_memory == Value::Bool(false) {
+                return (Value::Null, true);
             }
+            (
+                json!({
+                    "settings": settings,
+                    "extensions": extensions,
+                    "shared_memory": shared_memory,
+                }),
+                true,
+            )
         }
         ClusterState::Unknown => (Value::Null, false),
         // A cluster that is not running reads its settings when it starts.
@@ -168,6 +191,45 @@ pub(crate) fn awaiting_restart(
             (Value::Null, true)
         }
     }
+}
+
+/// Whether the running cluster `name` waits for a restart to take the shared
+/// memory limit its tuning gives it.
+///
+/// The limit in force is read from the container itself: one the process
+/// supervisor started again after a crash has the limit it was first started
+/// with, whatever the tuning was by then.
+// spec: PGCL#applying-settings
+fn shared_memory_waits(
+    state: &OiState,
+    name: &PostgresClusterName,
+    tuned: Option<&Tuned>,
+) -> Result<bool, String> {
+    let wanted = tuned
+        .ok_or("the cluster's tuning cannot be worked out")?
+        .shared_memory;
+    // A container being replaced drains beside its replacement, and says
+    // nothing of what the cluster runs with from here on.
+    let running: Vec<_> = super::containers_of(state, &name.key())?
+        .into_iter()
+        .filter(|container| container.status == ContainerStatus::Running)
+        .collect();
+    let [container] = running.as_slice() else {
+        return Err(format!(
+            "{} containers run the cluster, where one was expected",
+            running.len()
+        ));
+    };
+    let size = block_on(state.container_runtime.inspect(&container.name))
+        .map_err(|e| format!("inspecting container {}: {e}", container.name))?
+        .and_then(|inspected| inspected.shm_size)
+        .ok_or_else(|| {
+            format!(
+                "the shared memory limit of container {} is not known",
+                container.name
+            )
+        })?;
+    Ok(size != wanted.get())
 }
 
 /// The extensions the databases mapped to the running cluster `name` declare
@@ -358,7 +420,19 @@ pub(crate) fn change_settings(
 
     let crash_loops = super::crash_looping_apps(state);
     let observed = super::observe(state, &record, &crash_loops);
-    let (awaiting, known) = awaiting_restart(state, &name, observed.state);
+    // Every override is recorded by now, so a failure to read the tuning
+    // leaves what waits unknown rather than failing the request.
+    let tuned = inputs(state)
+        .inspect_err(|e| tracing::error!(cluster = %name, error = %e.message, "the cluster's tuning cannot be read back after its overrides changed"))
+        .ok()
+        .as_ref()
+        .and_then(tuned);
+    let (awaiting, known) = awaiting_restart(
+        state,
+        &name,
+        observed.state,
+        tuned.as_ref().and_then(|t| t.get(&name)),
+    );
     Ok(json!({
         "updated": true,
         "awaiting_restart": awaiting,

@@ -34,7 +34,7 @@ const analytics = cluster({
   version: "18.4",
   budget_weight: 0.5,
   connections: { capacity: 150, count: 40, minimum: 2 },
-  awaiting_restart: { settings: ["shared_buffers"], extensions: ["vector"] },
+  awaiting_restart: { settings: ["shared_buffers"], extensions: ["vector"], shared_memory: true },
   overrides: { work_mem: "64MB" },
   extensions: ["vector"],
   databases: 1,
@@ -150,6 +150,37 @@ describe("Postgres view", () => {
     expect(second.queryByText(/behind/)).toBeNull();
     // A cluster with no successful backup shows none.
     expect(second.getByText("—")).toBeTruthy();
+  });
+
+  // spec: UI#postgres
+  it("names what a cluster awaits a restart for, its shared memory included", async () => {
+    const waiting = cluster({
+      name: "main",
+      awaiting_restart: { settings: [], extensions: [], shared_memory: true },
+    });
+    renderWithSession(<Postgres />, {
+      fixtures: fixtures({ "/postgres/clusters/list": [analytics, waiting] }),
+    });
+    await loaded();
+    expect(row("main").getByLabelText("shared memory").textContent).toBe("awaiting restart");
+    expect(
+      row("analytics").getByLabelText("setting shared_buffers, extension vector, shared memory"),
+    ).toBeTruthy();
+  });
+
+  // spec: UI#postgres
+  it("shows a cluster whose shared memory limit could not be read as unknown", async () => {
+    const unread = cluster({
+      name: "unread",
+      awaiting_restart: { settings: [], extensions: [], shared_memory: null },
+    });
+    renderWithSession(<Postgres />, {
+      fixtures: fixtures({ "/postgres/clusters/list": [unread] }),
+    });
+    await screen.findByText("unread", { selector: "td" });
+    const r = row("unread");
+    expect(r.getByText("restart: unknown")).toBeTruthy();
+    expect(r.queryByText("awaiting restart")).toBeNull();
   });
 
   // spec: UI#postgres

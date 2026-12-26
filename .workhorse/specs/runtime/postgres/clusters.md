@@ -12,6 +12,7 @@ Applies to the PostgreSQL servers the [runtime](../../overview.md#runtime) runs 
 | --- | --- |
 | major version, minor version | the first and second components of a PostgreSQL version number, as [PostgreSQL's versioning policy](https://www.postgresql.org/support/versioning/) defines |
 | superuser | a PostgreSQL role that bypasses every permission check, as [PostgreSQL](https://www.postgresql.org/docs/18/role-attributes.html) defines |
+| dynamic shared memory | memory PostgreSQL's processes allocate while running to share with each other, mostly for parallel queries, as [PostgreSQL](https://www.postgresql.org/docs/18/runtime-config-resource.html#GUC-DYNAMIC-SHARED-MEMORY-TYPE) defines |
 | extension image | a container image holding one PostgreSQL extension's files, laid out as CloudNativePG's [image volume extensions](https://cloudnative-pg.io/docs/current/imagevolume_extensions) define |
 | image catalog | a list of PostgreSQL base images by major version, each with its extension images, in CloudNativePG's [`ClusterImageCatalog`](https://cloudnative-pg.io/docs/current/image_catalog) form |
 | backup source, instance | a backup type with an optional instance that a machine agent registers, as Canopy's [device backups](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/backup.md#capabilities) (BAK) define |
@@ -37,6 +38,10 @@ The memory and processors of a host that its clusters share.
 ### Budget weight
 
 A positive number setting a cluster's part of the Postgres budget, against the other clusters' weights.
+
+### Shared memory limit
+
+The most memory a cluster's container can hold in shared memory segments, which is where PostgreSQL keeps its dynamic shared memory.
 
 ## Clusters
 
@@ -193,6 +198,16 @@ The runtime MUST run each cluster with its connection count as `max_connections`
 > [!NOTE]
 > The default headroom, and the computation, start from the values [bestool's tuning](https://github.com/beyondessential/bestool/tree/main/crates/postgres) gives a PostgreSQL server, with its headroom for co-located workloads taken once from the host rather than from each cluster's part.
 
+### Shared memory
+
+The runtime MUST run each cluster with a [shared memory limit](#shared-memory-limit) of its memory part less the `shared_buffers` it computes for that part, whether or not an override of `shared_buffers` is in force.
+The limit reserves nothing: the shared memory a cluster holds counts towards its use of its memory part.
+
+> [!NOTE]
+> A query that needs more shared memory than the limit leaves fails, and only that query.
+> Shared memory in use is hard to reclaim, so with the computed shared buffers it is kept within the part, where a larger limit would let one query slow every app on the cluster.
+> How much parallel queries need cannot be worked out from a cluster's settings: each join in each session takes its own, and a session can raise its own `work_mem`.
+
 ### Overrides
 
 An operator MAY override a cluster's computed value for a setting, and MAY remove an override.
@@ -212,10 +227,13 @@ The runtime MUST run every cluster with `ALTER SYSTEM` turned off, so that the r
 
 When a cluster's part or settings change, the runtime MUST apply them to the running cluster without restarting it.
 A setting PostgreSQL applies only on a restart takes effect when the cluster next restarts, and until then the runtime MUST report the cluster as awaiting a restart, naming the setting.
+A change to a cluster's [shared memory limit](#shared-memory) MUST take effect no later than when an operator next restarts the cluster, and until it does the runtime MUST report the cluster as awaiting a restart, naming its shared memory.
+Where the runtime cannot tell whether the limit the cluster runs with is the one its part gives it, it MUST report that, and MUST NOT report the limit as waiting or as not waiting; what the settings and the extensions await MUST be reported all the same.
 An operator MAY restart a cluster.
 
 > [!NOTE]
 > A host's resources change rarely, but the number of clusters changes each cluster's part, and mapping a database changes a cluster's connection count, so either can leave a cluster awaiting a restart.
+> The shared memory limit changes only with a cluster's part, as its computed `shared_buffers` does, so one restart brings both.
 
 ## Major upgrades
 

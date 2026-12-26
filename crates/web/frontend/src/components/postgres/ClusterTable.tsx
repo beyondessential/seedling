@@ -75,6 +75,8 @@ function ClusterStateCell({ cluster }: { cluster: PostgresCluster }) {
           title={[
             ...waiting.what.settings.map((s) => `setting ${s}`),
             ...waiting.what.extensions.map((e) => `extension ${e}`),
+            ...(waiting.what.shared_memory === true ? ["shared memory"] : []),
+            ...(waiting.what.shared_memory === null ? ["shared memory: unknown"] : []),
           ].join(", ")}
         >
           <Chip size="small" color="warning" variant="outlined" label="awaiting restart" />

@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4},
+    num::NonZeroU64,
     path::PathBuf,
     time::{Duration, SystemTime},
 };
@@ -110,6 +111,9 @@ pub struct ContainerState {
     /// number: the first host ID of the range it was started on.
     // spec: ACTU#user-namespaces
     pub id_range: Option<u32>,
+    /// The most the container can hold in shared memory segments, in bytes,
+    /// if known.
+    pub shm_size: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -284,6 +288,12 @@ pub struct ContainerSpec {
     pub dns_servers: Vec<Ipv6Addr>,
     /// The memory limit, in bytes.
     pub memory: Option<i64>,
+    /// The most the container can hold in shared memory segments, in bytes,
+    /// or none for the container runtime's default. Never zero, which the
+    /// container runtime takes as no limit.
+    ///
+    /// Translation leaves it unset for the actuator to fill in.
+    pub shm_size: Option<NonZeroU64>,
     pub cpus: Option<f64>,
     pub extra_caps: Vec<String>,
     pub writable_rootfs: bool,

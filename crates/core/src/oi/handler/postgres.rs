@@ -41,7 +41,8 @@ use crate::{
         seeds::{AppSeed, Seed},
     },
     system::types::{
-        ContainerFilter, ContainerSpec, ExecOutput, INSTANCE_LABEL, RESTART_GEN_LABEL,
+        ContainerFilter, ContainerSpec, ContainerSummary, ExecOutput, INSTANCE_LABEL,
+        RESTART_GEN_LABEL,
     },
 };
 
@@ -334,8 +335,9 @@ pub(crate) fn list_clusters(state: &OiState) -> HandlerResult {
             })
         });
         // spec: PGM#listing-clusters
+        let tuned = tuned.as_ref().and_then(|t| t.get(&record.name));
         let (awaiting, awaiting_known) =
-            tuning::awaiting_restart(state, &record.name, observed.state);
+            tuning::awaiting_restart(state, &record.name, observed.state, tuned);
         out.push(json!({
             "name": record.name,
             "key": key,
@@ -348,7 +350,7 @@ pub(crate) fn list_clusters(state: &OiState) -> HandlerResult {
             "budget_weight": record.budget_weight,
             "priority": priority.as_str(),
             "overrides": tuning_inputs.overrides.get(&record.name).cloned().unwrap_or_default(),
-            "connections": tuning::connections(tuned.as_ref().and_then(|t| t.get(&record.name))),
+            "connections": tuning::connections(tuned),
             "awaiting_restart": awaiting,
             "awaiting_restart_known": awaiting_known,
             "extensions": record
@@ -1163,44 +1165,44 @@ enum StartedWith {
     Unknown(String),
 }
 
-/// The restart generation the container running the cluster's deployment was
-/// started with.
+/// The containers of the cluster's deployment, none where the reconciler has
+/// not created one yet.
 ///
-/// The containers it reads are those carrying the identity recorded for the
-/// deployment's instance, rather than any container whose name is shaped like
-/// the cluster's. Where a replaced container still stands beside its
-/// replacement, the generation is the latest of theirs.
-// spec: CTL#deployment-restart
-fn started_with(state: &OiState, key: &AppName) -> StartedWith {
+/// They are those carrying the identity recorded for the deployment's
+/// instance, rather than any container whose name is shaped like the
+/// cluster's. A replaced container can still stand beside its replacement.
+fn containers_of(state: &OiState, key: &AppName) -> Result<Vec<ContainerSummary>, String> {
     let lookup = key.clone();
-    let recorded = state
+    let instance = state
         .db
-        .call(move |db| history::instances_for_app(db, &lookup));
-    let instance = match recorded {
-        Ok(instances) => instances.into_iter().find(|instance| {
+        .call(move |db| history::instances_for_app(db, &lookup))
+        .map_err(|e| format!("reading the cluster's instances: {e}"))?
+        .into_iter()
+        .find(|instance| {
             instance.kind == ResourceKind::Deployment
                 && instance.name.as_deref() == Some(definition::DEPLOYMENT)
-        }),
-        Err(e) => {
-            return StartedWith::Unknown(format!("reading the cluster's instances: {e}"));
-        }
-    };
+        });
     // The reconciler records the instance before it creates the container, so
     // an instance it has not recorded has no container either.
     let Some(instance) = instance else {
-        return StartedWith::NoContainer;
+        return Ok(Vec::new());
     };
-
     let id = instance.id.to_hex();
-    let listed = block_on(state.container_runtime.list(ContainerFilter {
+    block_on(state.container_runtime.list(ContainerFilter {
         label: Some((INSTANCE_LABEL, &id)),
         ..ContainerFilter::default()
-    }));
-    let containers = match listed {
+    }))
+    .map_err(|e| format!("listing the cluster's containers: {e}"))
+}
+
+/// The restart generation the container running the cluster's deployment was
+/// started with. Where a replaced container still stands beside its
+/// replacement, the generation is the latest of theirs.
+// spec: CTL#deployment-restart
+fn started_with(state: &OiState, key: &AppName) -> StartedWith {
+    let containers = match containers_of(state, key) {
         Ok(containers) => containers,
-        Err(e) => {
-            return StartedWith::Unknown(format!("listing the cluster's containers: {e}"));
-        }
+        Err(e) => return StartedWith::Unknown(e),
     };
     let mut latest: Option<u64> = None;
     for container in containers {
