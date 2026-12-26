@@ -57,7 +57,7 @@ fn a_running_proxy_is_given_with_what_it_runs() {
     };
     assert_eq!(instance.name.as_deref(), Some(CADDY_GREEN));
     assert_eq!(instance.serving, Some(true));
-    assert_eq!(instance.version, Some(proxy.version));
+    assert_eq!(instance.version, proxy.version);
     assert_eq!(instance.image, proxy.image);
     assert!(instance.started_at.is_some());
 }
@@ -81,7 +81,7 @@ fn an_upgrading_proxy_has_both_instances_and_one_serving() {
     assert_eq!(of(CADDY_BLUE).version.as_deref(), Some("2.10.0"));
     assert_eq!(of(CADDY_BLUE).image.as_deref(), Some(old));
     assert_eq!(of(CADDY_GREEN).serving, Some(false));
-    assert_eq!(of(CADDY_GREEN).version, Some(proxy.version));
+    assert_eq!(of(CADDY_GREEN).version, proxy.version);
 }
 
 // spec: STS#infrastructure-status
@@ -164,7 +164,7 @@ fn the_daemon_is_given_as_this_build() {
     let oi = TestOi::new();
     let daemon = read(&oi).daemon;
     assert_eq!(daemon.state, Some(ComponentState::Running));
-    assert_eq!(daemon.version, SEEDLING_VERSION);
+    assert_eq!(daemon.version.as_deref(), Some(SEEDLING_VERSION));
     assert_eq!(daemon.image, None);
     let instances = daemon.instances.unwrap();
     assert_eq!(instances.len(), 1);

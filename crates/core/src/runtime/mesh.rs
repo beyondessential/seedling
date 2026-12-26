@@ -81,6 +81,9 @@ pub trait MeshProcess: Send + Sync + 'static {
     /// The version that is installed.
     // spec: STS#infrastructure-status
     fn installed(&self) -> BoxFuture<'_, Result<String, BoxError>>;
+    /// Whether one is running, whether or not it answers.
+    // spec: STS#infrastructure-status
+    fn runs(&self) -> BoxFuture<'_, Result<bool, BoxError>>;
     // spec: MPRC#direction
     fn ask<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<Value, AskError>>;
 }
@@ -421,6 +424,11 @@ impl Mesh {
     // spec: STS#infrastructure-status
     pub async fn installed(&self) -> Result<String, BoxError> {
         self.process.installed().await
+    }
+
+    // spec: STS#infrastructure-status
+    pub async fn runs(&self) -> Result<bool, BoxError> {
+        self.process.runs().await
     }
 
     // spec: MSHM#status

@@ -14,7 +14,7 @@ use seedling_core::{
         MeshProcess,
         control::{AskError, Request},
     },
-    system::{BoxError, BoxFuture, ProcessManager},
+    system::{BoxError, BoxFuture, ProcessManager, types::ActiveState},
 };
 use serde_json::Value;
 
@@ -177,6 +177,17 @@ impl MeshProcess for MeshUnit {
         .boxed()
     }
 
+    fn runs(&self) -> BoxFuture<'_, Result<bool, BoxError>> {
+        async {
+            let unit = self.units.unit_state(UNIT).await?;
+            // One that ended and is about to be started again isn't running.
+            Ok(unit.is_some_and(|unit| {
+                matches!(unit.active, ActiveState::Active | ActiveState::Deactivating)
+            }))
+        }
+        .boxed()
+    }
+
     fn ask<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<Value, AskError>> {
         async { mesh_control::ask(&self.directory.join("mesh.sock"), request).await }.boxed()
     }
@@ -206,14 +217,14 @@ mod tests {
         let (units, unit) = unit(dir.path());
         let missing = unit.start().await.unwrap_err();
         assert!(missing.to_string().contains("is not installed"));
-        assert!(units.unit_state(UNIT).await.unwrap().is_none());
+        assert!(!unit.runs().await.unwrap());
 
         let says = "#!/bin/sh\necho seedling-mesh 1.2.3\n";
         std::fs::write(&unit.program, says).unwrap();
         let mode = std::fs::Permissions::from_mode(0o755);
         std::fs::set_permissions(&unit.program, mode).unwrap();
         unit.start().await.unwrap();
-        assert!(units.unit_state(UNIT).await.unwrap().is_some());
+        assert!(unit.runs().await.unwrap());
         // What is there already is left as it is.
         let content = unit.content().unwrap();
         assert!(!units.write_unit(UNIT, &content).await.unwrap());

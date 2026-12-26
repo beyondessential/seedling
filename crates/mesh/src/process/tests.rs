@@ -258,6 +258,9 @@ async fn what_makes_no_sense_is_refused() {
             "/mesh/join",
             json!({"ticket": "seedling-ticket-1.nonsense"}),
         ),
+        ("/mesh/join", json!({"ticket": "", "admit_as": "nonsense"})),
+        ("/mesh/join", json!("nonsense")),
+        ("/mesh/identities/add", json!("nonsense")),
         ("/mesh/distrust/review", json!({})),
         ("/mesh/distrust/review", json!({"node": own})),
         (
@@ -280,7 +283,8 @@ async fn what_makes_no_sense_is_refused() {
             ErrorCode::RequirementsInvalid,
             "{method} {params}: {refused:?}"
         );
-        assert!(!refused.message.contains("nonsense") || !method.contains("join"));
+        let takes_ticket = ["/mesh/join", "/mesh/identities/add"].contains(&method);
+        assert!(!takes_ticket || !refused.message.contains("nonsense"));
     }
     let unknown = "ab".repeat(32);
     for (method, params) in [

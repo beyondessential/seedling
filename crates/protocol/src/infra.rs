@@ -12,6 +12,7 @@ pub struct InfraStatus {
     pub nat64: Component,
     pub daemon: Component,
     pub web: Component,
+    pub mesh: Component,
 }
 
 /// One component of a host's infrastructure. A member that cannot be
@@ -21,7 +22,7 @@ pub struct InfraStatus {
 pub struct Component {
     pub state: Option<ComponentState>,
     pub software: String,
-    pub version: String,
+    pub version: Option<String>,
     pub image: Option<String>,
     pub instances: Option<Vec<Instance>>,
 }

@@ -681,6 +681,10 @@ impl MeshProcess for StubMesh {
         async { Ok(self.now().installed.0) }.boxed()
     }
 
+    fn runs(&self) -> BoxFuture<'_, Result<bool, BoxError>> {
+        async { Ok(self.now().running.is_some()) }.boxed()
+    }
+
     fn ask<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<Value, AskError>> {
         async {
             let Request {

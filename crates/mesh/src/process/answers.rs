@@ -68,6 +68,13 @@ fn read<P: DeserializeOwned>(params: Value) -> Answer<P> {
     serde_json::from_value(params).map_err(|error| invalid(error.to_string()))
 }
 
+/// Read parameters that hold a ticket. What's wrong with them isn't quoted, as
+/// it may be the ticket.
+// spec: MSHM#events
+fn read_with_ticket<P: DeserializeOwned>(params: Value, takes: &str) -> Answer<P> {
+    read(params).map_err(|_| invalid(format!("this takes {takes}")))
+}
+
 impl Process {
     /// Answer a request of the runtime.
     // spec: MPRC#direction
@@ -104,7 +111,13 @@ impl Process {
                 self.cancel(read(params)?, asked_by).await?;
                 Ok(json!({}))
             }
-            "/mesh/join" => answer(self.join(read(params)?, asked_by).await?),
+            "/mesh/join" => {
+                let takes = "ticket, a string, and admit_as, either host_signer or host_member";
+                answer(
+                    self.join(read_with_ticket(params, takes)?, asked_by)
+                        .await?,
+                )
+            }
             "/mesh/distrust/review" => answer(self.review(read(params)?)?),
             "/mesh/distrust/add" => answer(self.distrust(read(params)?, asked_by).await?),
             "/mesh/statements/list" => {
@@ -138,7 +151,10 @@ impl Process {
                 Ok(json!({}))
             }
             "/mesh/secret/end-former" => answer(self.end_former(asked_by)?),
-            "/mesh/identities/add" => answer(self.add_identity(read(params)?, asked_by).await?),
+            "/mesh/identities/add" => {
+                let asked = read_with_ticket(params, "ticket, a string or nothing")?;
+                answer(self.add_identity(asked, asked_by).await?)
+            }
             "/mesh/identities/make-primary" => {
                 let (_changing, live) = self.change()?;
                 let node = own_identity(&live.node, &read::<IdentityRef>(params)?.node_id)?;
