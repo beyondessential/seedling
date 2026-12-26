@@ -132,6 +132,12 @@ The runtime MUST discard an order open with a strategy that leaves the hostname'
 When the responsible strategy stops being in the hostname's chain during a cycle, the first strategy still in the chain that comes after it MUST become responsible at once, or, where none does, the first strategy in the chain.
 For a hostname that has a certificate to replace, a strategy that joins the chain ahead of the responsible one MUST NOT become responsible until the next cycle.
 
+When the certificate being replaced expires during a cycle, the cycle MUST continue, with the strategy then responsible still responsible.
+
+> [!NOTE]
+> Every fall-through point lies before the expiry, so the strategy responsible at that moment is normally the last in the chain.
+> Going back to the first strategy would leave the hostname with one that had already failed to replace the certificate in time.
+
 ## Refusal handling
 
 When a strategy refuses a hostname that has a certificate to replace, the next strategy MUST become responsible at once, without waiting for the fall-through point.
@@ -147,11 +153,11 @@ The runtime MUST treat every other strategy's unsuccessful attempt as a failure,
 
 ## Hostnames with no certificate
 
-A hostname has no certificate to replace when it has never had one, or when its last one has expired.
+A hostname has no certificate to replace when it has none, or when its last one expired without the runtime having started a cycle to replace it.
 The runtime MUST NOT make such a hostname wait for a fall-through point.
 The strategy responsible for it is the first in its chain that is available for it, so a strategy that joins the chain ahead of that one becomes responsible at once.
 
-A certificate revoked by its issuer, while its `notAfter` lies ahead, MUST still count as the certificate being replaced, and [Canopy revocation](canopy.md#revocation) applies.
+A certificate revoked by its issuer MUST still count as the certificate being replaced, and [Canopy revocation](canopy.md#revocation) applies.
 
 For a hostname with no certificate to replace:
 
@@ -165,6 +171,7 @@ A strategy whose [admission](#strategy-admission) is undetermined is not one tha
 > [!NOTE]
 > A hostname with no certificate therefore stays with the first strategy that admits it until that strategy delivers, whether it is waiting for an administrator to authorise a name in Canopy or for an operator to correct a DNS provider's credentials.
 > An operator who wants another strategy pins the hostname to it.
+> The same holds where a certificate ran out while the host was switched off or while nothing declared the hostname, since no strategy had been given the chance to replace it.
 
 Canopy is not available for a hostname while the host is not [enrolled](../canopy.md#enrolled), except as the only strategy in its chain.
 A host whose [registration cannot be read](../canopy.md#unreadable-registration) is not one that is not enrolled, so Canopy stays responsible for such a hostname, and it waits without a request being made until the registration is read, replaced or discarded.
@@ -176,6 +183,7 @@ A host whose [registration cannot be read](../canopy.md#unreadable-registration)
 
 A hostname that passed to a later strategy MUST stay with it until the next cycle starts, and the first strategy MUST be responsible again then.
 An operator retry of the hostname, per [retries](certificates.md#retry-blocks-and-retries), MUST start a cycle at once, from the first strategy.
+When the hostname's last certificate has expired, the runtime MUST treat a hostname retried this way as one with [no certificate to replace](#hostnames-with-no-certificate).
 
 ## Proxy strategies
 
