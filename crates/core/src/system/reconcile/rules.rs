@@ -11,7 +11,7 @@ use seedling_protocol::names::{
 use super::{
     RunningPod,
     listeners::ListenerPort,
-    services::{AppServices, PoolKey, ServicesByApp},
+    services::{AppServices, PoolKey, ServicesByApp, pod_service_mounts},
 };
 use crate::{
     defs::{
@@ -237,15 +237,6 @@ pub(super) fn build_service_dnat_rules(
     }
 
     Ok(rules)
-}
-
-/// The services a running pod mounts.
-pub(super) fn pod_service_mounts(pod: &RunningPod) -> Vec<BoundService> {
-    match &pod.resource {
-        Resource::Deployment(dep) => dep.def.lock().pod.lock().service_mounts.clone(),
-        Resource::Job(job) => job.def.lock().pod.lock().service_mounts.clone(),
-        _ => Vec::new(),
-    }
 }
 
 /// The Postgres databases a running pod mounts.

@@ -13,7 +13,7 @@ use std::{
 
 use seedling_protocol::names::AppName;
 
-use super::{AppSnapshot, RunningPod, rules};
+use super::{AppSnapshot, RunningPod};
 use crate::{
     defs::{
         app::AppDef,
@@ -166,7 +166,7 @@ impl AppServices {
                 candidates(&binding, backend);
             }
         }
-        for mount in running_pods.iter().flat_map(rules::pod_service_mounts) {
+        for mount in running_pods.iter().flat_map(pod_service_mounts) {
             if let BoundService::App(service) = mount {
                 found
                     .entry(service.id())
@@ -214,6 +214,15 @@ impl AppServices {
 
     pub fn iter(&self) -> impl Iterator<Item = (&ServiceId, &AppService)> {
         self.0.iter()
+    }
+}
+
+/// The services a running pod mounts.
+pub(super) fn pod_service_mounts(pod: &RunningPod) -> Vec<BoundService> {
+    match &pod.resource {
+        Resource::Deployment(dep) => dep.def.lock().pod.lock().service_mounts.clone(),
+        Resource::Job(job) => job.def.lock().pod.lock().service_mounts.clone(),
+        _ => Vec::new(),
     }
 }
 
