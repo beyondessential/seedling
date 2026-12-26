@@ -20,6 +20,10 @@ Everything the mesh process has to remember between runs other than its [identit
 
 The key under which the secret parts of the mesh state are encrypted.
 
+### Mesh state migration
+
+A named change to the database that holds the mesh state, which each such database receives once.
+
 ### Control interface
 
 The interface through which the runtime directs the mesh process.
@@ -57,6 +61,14 @@ A mesh process that cannot read its mesh state, its state key or an identity key
 It MUST go on answering the runtime, and MUST tell it which file is missing or cannot be read.
 The runtime MUST then hold a [`mesh_identity_unreadable`](../runtime/faults.md#mesh-faults) fault with that file as its subject, a missing file counting as one that cannot be read, as [identity keys](identity.md#identity-keys) requires.
 The mesh process MUST begin a new mesh of one there, with a new identity key, only when an operator [asks for it](../interface/mesh.md#discarding-an-unreadable-node).
+
+### Mesh state migrations
+
+The mesh process MUST carry [mesh state migrations](#mesh-state-migration) of its own, and MUST apply and record them in `mesh.db` under the rules for the runtime's [database migrations](../runtime/infrastructure.md#database-migrations), with the mesh process in place of the runtime.
+Where those rules have the runtime not start, the mesh process MUST instead count the mesh state as one it [cannot read](#unreadable-state), and MUST tell the runtime the error that they call for.
+
+> [!NOTE]
+> A mesh process that did not start could only be reported as out of reach, without the reason.
 
 ## Direction
 
