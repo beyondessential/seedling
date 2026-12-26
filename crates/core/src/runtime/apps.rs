@@ -796,20 +796,28 @@ impl AppRegistry {
                     continue;
                 }
             };
-            let ports = match service_ports::recorded(db, &name) {
-                Ok(ports) => ports,
-                Err(e) => {
-                    tracing::warn!(app = %name, "failed to load the ports assigned to its services: {e}");
-                    continue;
-                }
-            };
+            // spec: RCN#applying-absolute-state
+            // Ports that cannot be read fail the evaluation: left out of the
+            // registry, the app would read as deleted.
+            let ports = service_ports::recorded(db, &name)
+                .map_err(|e| format!("the ports assigned to its services could not be read: {e}"));
             // spec: APPS#persistence — reload runs no validators: the stored
             // combination was validated when it was written.
             let load = |bundle: &Arc<Bundle>, generation| {
+                let ports = match &ports {
+                    Ok(ports) => ports,
+                    Err(why) => {
+                        tracing::error!(app = %name, "{why}");
+                        return (
+                            App::with_bundle(Arc::clone(bundle)),
+                            Some(ScriptError::failed(why.clone())),
+                        );
+                    }
+                };
                 // spec: LIM#breakers
                 let tracked = DefinitionRun::new(
                     &name,
-                    breakers::Run::new(bundle.hash(), &stored, Some(&seed), &ports, limits),
+                    breakers::Run::new(bundle.hash(), &stored, Some(&seed), ports, limits),
                     generation,
                     limits,
                 );
@@ -829,6 +837,7 @@ impl AppRegistry {
             // The runtime wrote this definition, so one an earlier release
             // wrote that this one does not accept is the runtime's to replace.
             if let Some(e) = &raw_error
+                && ports.is_ok()
                 && let Some(record) = clusters.get(&name)
             {
                 let rebuilt = crate::runtime::postgres::definition::bundle(record);

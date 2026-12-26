@@ -1335,6 +1335,32 @@ fn a_restart_keeps_the_ports_assigned_and_records_those_that_were_not() {
     assert_eq!(service_ports_of(&restarted(&db), &name), first);
 }
 
+// spec: RCN#applying-absolute-state, APPS#persistence
+#[test]
+fn an_app_whose_assigned_ports_cannot_be_read_is_loaded_as_not_evaluated() {
+    let db = Db::open_in_memory().expect("open");
+    let name = app("myapp");
+    stored(&db, &name, &bundle_of(r#"app.service("web");"#));
+    db.conn
+        .execute(
+            "INSERT INTO service_ports (app, service, port) VALUES (?1, 'web', 'garbled')",
+            [&name],
+        )
+        .expect("insert unreadable port");
+
+    let registry = restarted(&db);
+
+    let entry = registry.get("myapp").expect("registered");
+    let (error, _) = entry.script_error.as_ref().expect("evaluation failed");
+    assert!(error.to_string().contains("ports"), "{error}");
+    assert!(
+        entry.provisional,
+        "what it declares is unknown, not nothing"
+    );
+    assert_eq!(*entry.phase.lock(), AppPhase::Installed);
+    assert_eq!(entry.current_generation, 1);
+}
+
 // spec: PGCL#clusters
 #[test]
 fn a_cluster_whose_stored_definition_no_longer_evaluates_is_given_a_new_one() {
