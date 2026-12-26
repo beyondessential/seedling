@@ -444,6 +444,23 @@ describe("Leaving", () => {
     expect(await screen.findByText(said)).toBeTruthy();
     expect(screen.queryByText(/remove it/i)).toBeNull();
   });
+
+  it("stays open with what was wrong when refused, and opens the next time without it", async () => {
+    const { request, confirms } = show(
+      {},
+      { "/mesh/leave": { ok: false, error: { code: "internal", message: "disk full" } } },
+    );
+    await rowOf("Backup central");
+    const before = request.mock.calls.length;
+    await confirms(["Leave", /cut off from the whole mesh/, "Leave"], "/mesh/leave", {});
+    expect(await dialog().findByText(/disk full/)).toBeTruthy();
+    expect(request).toHaveBeenCalledTimes(before + 1);
+    press("Cancel");
+    await closed();
+    fireEvent.click(button("Leave"));
+    expect(dialog().getByText(/cut off from the whole mesh/)).toBeTruthy();
+    expect(dialog().queryByText(/disk full/)).toBeNull();
+  });
 });
 
 // spec: UI#mesh
