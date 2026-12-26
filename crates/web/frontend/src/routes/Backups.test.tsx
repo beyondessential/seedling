@@ -216,6 +216,40 @@ describe("Backups", () => {
   });
 
   // spec: UI#backups
+  it("says a run is waiting its turn, with no progress of it", async () => {
+    const waiting = {
+      run_id: RUN,
+      started_at: "2026-11-30T10:00:00Z",
+      trigger: "canopy" as const,
+      waiting: true,
+      progress: { bytes_uploaded: null, bytes_estimated: null },
+    };
+    renderWithSession(<Backups />, {
+      fixtures: {
+        "/backups/status": {
+          types: [
+            idle("seedling-config", { running: { ...waiting, waiting: false } }),
+            idle("seedling-logs", { running: waiting }),
+          ],
+          apps: [],
+        },
+        "/canopy/status": enrolled,
+      },
+    });
+    await screen.findByText("waiting");
+    const logs = within(section("seedling-logs"));
+    expect(logs.getByText("Waiting for another backup")).toBeTruthy();
+    expect(logs.queryByText("running")).toBeNull();
+    expect(logs.queryByText("Starting")).toBeNull();
+    expect(logs.queryByRole("progressbar")).toBeNull();
+    expect(logs.queryByRole("button", { name: /Back up/ })).toBeNull();
+
+    const config = within(section("seedling-config"));
+    expect(config.getByText("running")).toBeTruthy();
+    expect(config.getByRole("progressbar")).toBeTruthy();
+  });
+
+  // spec: UI#backups
   it("says so when a run has measured nothing yet", async () => {
     const status: BackupsStatus = {
       types: [

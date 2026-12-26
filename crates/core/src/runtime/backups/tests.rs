@@ -1,5 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
+use futures_util::FutureExt as _;
 use jiff::{SignedDuration, Timestamp};
 use parking_lot::Mutex;
 use seedling_protocol::{
@@ -290,6 +291,13 @@ fn named(backup_type: &str) -> BackupSourceRef {
         .build()
 }
 
+/// Let every task that can get on do so, without the paused clock moving.
+async fn settled() {
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+}
+
 fn failing(why: &str) -> Result<runner::Snapshot, String> {
     Err(why.to_owned())
 }
@@ -414,7 +422,7 @@ async fn each_run_has_an_identifier_of_its_own() {
 
 // spec: BKP#starting-a-run
 #[tokio::test(start_paused = true)]
-async fn a_type_runs_one_run_at_a_time_and_the_other_type_can_run_alongside() {
+async fn a_type_has_one_run_at_a_time_and_another_types_waits_its_turn() {
     let h = Harness::enrolled().await;
     h.runner.holding().with_progress(Progress {
         bytes_uploaded: Some(10),
@@ -433,8 +441,15 @@ async fn a_type_runs_one_run_at_a_time_and_the_other_type_can_run_alongside() {
 
     h.backups
         .host_reported(&session, &[named("seedling-config")]);
-    h.runner.held().await;
-    assert_eq!(h.runner.started().len(), 2);
+    settled().await;
+    let waiting = |ty| h.status(ty).running.map(|run| run.waiting);
+    assert_eq!(waiting(OwnType::Config), Some(true));
+    assert_eq!(waiting(OwnType::Logs), Some(false));
+    assert_eq!(
+        h.runner.started().len(),
+        1,
+        "nothing is fetched for a run before its turn"
+    );
 
     let running = h
         .status(OwnType::Logs)
@@ -450,9 +465,90 @@ async fn a_type_runs_one_run_at_a_time_and_the_other_type_can_run_alongside() {
     );
 
     h.runner.release();
+    h.runner.held().await;
+    assert_eq!(h.runner.started().len(), 2);
+    assert_eq!(waiting(OwnType::Config), Some(false));
     h.runner.release();
     h.idle().await;
     assert!(h.status(OwnType::Logs).running.is_none());
+}
+
+// spec: BKP#starting-a-run
+#[tokio::test]
+async fn turns_come_in_the_order_they_were_asked_for_whichever_run_gets_going_first() {
+    let turn = Arc::new(Semaphore::new(1));
+    let (first, waits) = run::queue_for(&turn);
+    assert!(!waits);
+    let (mut second, waits) = run::queue_for(&turn);
+    assert!(waits);
+    let (mut third, _) = run::queue_for(&turn);
+    let (given_up, _) = run::queue_for(&turn);
+    let (mut last, _) = run::queue_for(&turn);
+    drop(given_up);
+
+    assert!((&mut last).now_or_never().is_none());
+    assert!((&mut third).now_or_never().is_none());
+    drop(first.await);
+    assert!((&mut last).now_or_never().is_none());
+    assert!((&mut third).now_or_never().is_none());
+    drop((&mut second).now_or_never().expect("the second's turn"));
+    assert!((&mut last).now_or_never().is_none());
+    drop((&mut third).now_or_never().expect("the third's turn"));
+    assert!((&mut last).now_or_never().is_some());
+}
+
+// spec: BKP#starting-a-run
+#[tokio::test(start_paused = true)]
+async fn a_run_whose_report_is_slow_to_send_does_not_hold_up_the_next() {
+    let h = Harness::enrolled().await;
+    let delivering = h.backups.delivering.lock().await;
+    h.backups.run_now("seedling-logs", None, None).unwrap();
+    h.backups.run_now("seedling-config", None, None).unwrap();
+    h.until("the second run did not end", || {
+        h.status(OwnType::Config).last_run.is_some()
+    })
+    .await;
+    assert!(
+        h.status(OwnType::Logs).running.is_some(),
+        "its report is still to be sent"
+    );
+    drop(delivering);
+    h.idle().await;
+    assert_eq!(h.requests("/backup-report").len(), 2);
+}
+
+// spec: BKP#starting-a-run
+// spec: BKP#outcome
+#[tokio::test(start_paused = true)]
+async fn a_run_waiting_its_turn_is_cancelled_with_the_registration_and_gives_its_place_up() {
+    let h = Harness::enrolled().await;
+    h.runner.holding();
+    h.backups.run_now("seedling-logs", None, None).unwrap();
+    h.runner.held().await;
+    h.backups.run_now("seedling-config", None, None).unwrap();
+    let mut events = h.events.subscribe();
+    h.link.unenrol().await.unwrap();
+    h.idle().await;
+    let ended: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|e| match e {
+            OiEvent::BackupEnded { outcome, .. } => Some(outcome),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ended, [Ending::Cancelled, Ending::Cancelled]);
+    assert_eq!(h.runner.started().len(), 1, "it never had its turn");
+    assert!(h.requests("/backup-report").is_empty());
+    assert!(h.status(OwnType::Config).last_run.is_none());
+
+    h.enrol(OTHER).await;
+    h.backups.run_now("seedling-config", None, None).unwrap();
+    h.runner.held().await;
+    h.runner.release();
+    h.idle().await;
+    assert_eq!(
+        h.status(OwnType::Config).last_run.unwrap().outcome,
+        Outcome::Success
+    );
 }
 
 // spec: BKP#starting-a-run

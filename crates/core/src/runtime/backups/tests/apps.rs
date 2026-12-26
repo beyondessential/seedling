@@ -294,7 +294,7 @@ async fn an_operators_run_is_refused_for_what_is_not_an_app_backup() {
 
 // spec: BKP#starting-a-run
 #[tokio::test(start_paused = true)]
-async fn one_apps_backup_neither_blocks_nor_holds_back_anothers_of_the_same_type() {
+async fn two_apps_backups_of_one_type_are_in_progress_at_once_and_ones_back_off_is_its_own() {
     let h = Harness::enrolled().await;
     h.clinic().await;
     h.phase("lab", true);
@@ -309,9 +309,15 @@ async fn one_apps_backup_neither_blocks_nor_holds_back_anothers_of_the_same_type
     h.backups.host_reported(&h.session(), &both[..1]);
     h.runner.held().await;
     h.backups.host_reported(&h.session(), &both);
-    h.runner.held().await;
-    assert_eq!(h.runner.started().len(), 2, "each source has a run");
+    let waiting = |app| {
+        let running = h.app_status(app, "media").running;
+        running.map(|run| run.waiting)
+    };
+    assert_eq!(waiting("clinic"), Some(false));
+    assert_eq!(waiting("lab"), Some(true), "each source has a run");
     h.runner.release();
+    h.runner.held().await;
+    assert_eq!(h.runner.started().len(), 2);
     h.runner.release();
     h.idle().await;
 
@@ -328,6 +334,53 @@ async fn one_apps_backup_neither_blocks_nor_holds_back_anothers_of_the_same_type
     let last = h.runner.started().pop().unwrap().source;
     assert_eq!(h.runner.started().len(), 4);
     assert_eq!(last, source("lab", "media"));
+}
+
+// spec: BKP#starting-a-run
+#[tokio::test(start_paused = true)]
+async fn waiting_runs_take_their_turns_in_the_order_they_were_started() {
+    let h = Harness::enrolled().await;
+    h.clinic().await;
+    h.phase("lab", true);
+    h.declare("lab", &[("media", covering(&["data"], &[]))]);
+    h.volume("lab", "data", "slide").await;
+    h.runner.holding();
+    let start = |backup_type: &str, name: Option<&str>| {
+        h.backups
+            .run_now(backup_type, name.map(app).as_ref(), None)
+            .unwrap()
+    };
+    start("seedling-logs", None);
+    h.runner.held().await;
+    // Not the order of their names.
+    start("media", Some("lab"));
+    start("media", Some("clinic"));
+    h.runner.release();
+    h.runner.held().await;
+    // Behind the one still waiting, whose source has had no turn yet.
+    h.until("the first run did not end", || {
+        h.status(OwnType::Logs).running.is_none()
+    })
+    .await;
+    start("seedling-logs", None);
+    for turn in 2..=3 {
+        settled().await;
+        assert_eq!(h.runner.started().len(), turn, "one run at a time");
+        h.runner.release();
+        h.runner.held().await;
+    }
+    h.runner.release();
+    h.idle().await;
+    let started: Vec<_> = h.runner.started().into_iter().map(|i| i.source).collect();
+    assert_eq!(
+        started,
+        [
+            OwnType::Logs.into(),
+            source("lab", "media"),
+            source("clinic", "media"),
+            OwnType::Logs.into(),
+        ]
+    );
 }
 
 // spec: BKP#starting-a-run

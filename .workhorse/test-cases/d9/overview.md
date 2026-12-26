@@ -22,7 +22,10 @@ Scenarios an automated test covers. What needs a real Canopy, a btrfs host or a 
 
 - [x] Canopy starts the app backup it names and no other, and a source named only in `backup_now` is not run (verifies spec: BKP)
 - [x] An operator's run is refused for an app that is not registered and for a type that is not one of its app backups (verifies spec: BKPM)
-- [x] Two apps' backups of one type run at once, and one's back-off does not hold the other (verifies spec: BKP)
+- [x] Two apps' backups of one type are in progress at once, the second waiting its turn, and one's back-off does not hold the other (verifies spec: BKP)
+- [x] The host carries out one run at a time, in the order they were started, and fetches nothing for a run before its turn (verifies spec: BKP)
+- [x] A run whose report is slow to send does not hold up the next (verifies spec: BKP)
+- [x] A run waiting its turn is cancelled when the registration is discarded, and gives its place up (verifies spec: BKP)
 - [x] An app backup's back-off survives a restart (verifies spec: BKP)
 - [x] Snapshottable volumes are read from snapshots taken when the run froze them (verifies spec: BKP)
 - [x] Volumes that cannot be snapshotted are read live, with no snapshot moment (verifies spec: BKP)
@@ -47,6 +50,7 @@ Scenarios an automated test covers. What needs a real Canopy, a btrfs host or a 
 ## What an operator sees
 
 - [x] The status lists app backups by app and then type (verifies spec: BKPM)
+- [x] The status says whether a run in progress is waiting its turn, and the Backups page shows it as waiting for another backup (verifies spec: BKPM, UI)
 - [x] Run events and metrics carry the app as their instance, and figures go with the app backup (verifies spec: EVT, MTR)
 - [x] `backups run --app` takes an app name (verifies spec: CLI)
 - [x] The Backups page shows a panel for each app backup, runs the one picked, and follows the upload of one in progress (verifies spec: UI)

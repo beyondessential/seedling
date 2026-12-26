@@ -17,8 +17,9 @@
 //!   it, and [`freeze`] does so for apps' volumes.
 //! - [`runner`] is the run driver bestool shares with its own agent, behind a
 //!   trait so the rest is tested without kopia or an S3 bucket.
-//! - [`Backups`] starts runs, one of each source at a time, and keeps the
-//!   registrations, the settling of changes and the back-offs.
+//! - [`Backups`] starts runs, one of each source at a time and the rest waiting
+//!   their turn while one is carried out, and keeps the registrations, the
+//!   settling of changes and the back-offs.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -36,7 +37,10 @@ use seedling_protocol::{
     events::EventSender,
     names::AppName,
 };
-use tokio::{sync::Notify, time::Instant};
+use tokio::{
+    sync::{Notify, Semaphore},
+    time::Instant,
+};
 
 pub use self::source::{BackupSource, OwnType, POSTGRES_TYPE};
 use self::{journal::JournalStaging, runner::Runner, store::SourceRecord};
@@ -116,6 +120,8 @@ struct LiveRun {
     run_id: String,
     started_at: Timestamp,
     trigger: Trigger,
+    /// Whether the run has yet to have its turn.
+    waiting: bool,
     progress: Arc<Mutex<Progress>>,
 }
 
@@ -212,6 +218,10 @@ pub struct Backups {
     volumes: Arc<VolumeStore>,
     clock: Clock,
     live: Mutex<Live>,
+    // spec: BKP#starting-a-run
+    /// The host's one turn at carrying out a run, which is given to those
+    /// waiting for it in the order they asked.
+    turn: Arc<Semaphore>,
     wake: Notify,
     /// Held while the reports kept for later are being sent.
     resending: tokio::sync::Mutex<()>,
@@ -278,6 +288,7 @@ impl Backups {
                 registration_gate: RetryGate::new(Duration::from_secs(5), Duration::from_secs(300)),
                 settle: None,
             }),
+            turn: Arc::new(Semaphore::new(1)),
             wake: Notify::new(),
             resending: tokio::sync::Mutex::new(()),
             delivering: tokio::sync::Mutex::new(()),
@@ -319,6 +330,7 @@ impl Backups {
                 run_id: run.run_id.clone(),
                 started_at: run.started_at,
                 trigger: run.trigger,
+                waiting: run.waiting,
                 progress: *run.progress.lock(),
             });
             let SourceRecord {

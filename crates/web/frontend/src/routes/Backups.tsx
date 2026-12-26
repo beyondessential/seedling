@@ -152,6 +152,7 @@ function BackupPanel({
   const title = panelTitle(status);
   const heading = useRef<HTMLHeadingElement>(null);
   const running = status.running;
+  const waiting = running?.waiting ?? false;
   const own = "app" in status ? null : status;
   const behind = daysOutOfDate(own?.staging ?? null, Date.now());
   const changePending = own?.change_pending ?? null;
@@ -166,7 +167,7 @@ function BackupPanel({
         >
           {title}
         </Typography>
-        {running && <Chip size="small" color="primary" label="running" />}
+        {running && <Chip size="small" color="primary" label={waiting ? "waiting" : "running"} />}
         {behind !== null && (
           <Chip
             size="small"
@@ -202,17 +203,23 @@ function BackupPanel({
                   <span>
                     Since {formatTime(running.started_at)}, started by {running.trigger}
                   </span>
-                  <span>{describeProgress(running.progress)}</span>
-                  <LinearProgress
-                    aria-label={`Upload progress: ${title}`}
-                    aria-valuetext={describeProgress(running.progress)}
-                    {...(progressFraction(running.progress) === null
-                      ? { variant: "indeterminate" as const }
-                      : {
-                          variant: "determinate" as const,
-                          value: progressFraction(running.progress)!,
-                        })}
-                  />
+                  {waiting ? (
+                    <span>Waiting for another backup</span>
+                  ) : (
+                    <>
+                      <span>{describeProgress(running.progress)}</span>
+                      <LinearProgress
+                        aria-label={`Upload progress: ${title}`}
+                        aria-valuetext={describeProgress(running.progress)}
+                        {...(progressFraction(running.progress) === null
+                          ? { variant: "indeterminate" as const }
+                          : {
+                              variant: "determinate" as const,
+                              value: progressFraction(running.progress)!,
+                            })}
+                      />
+                    </>
+                  )}
                 </Stack>
               </Row>
             )}

@@ -1372,6 +1372,9 @@ export interface BackupRunning {
   run_id: string;
   started_at: string;
   trigger: BackupTrigger;
+  /** Whether the run is waiting its turn while the host carries out another.
+   *  A daemon older than this console leaves it out. */
+  waiting?: boolean;
   progress: BackupProgress;
 }
 

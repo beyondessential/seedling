@@ -164,6 +164,10 @@ pub struct Running {
     pub run_id: String,
     pub started_at: Timestamp,
     pub trigger: Trigger,
+    /// Whether the run is waiting its turn, as the host carries out one at a
+    /// time.
+    #[serde(default)]
+    pub waiting: bool,
     pub progress: Progress,
 }
 
@@ -297,6 +301,33 @@ mod tests {
         assert_eq!(value["outcome"], "skipped");
         assert_eq!(value["error"], "canopy answered 409");
         assert!(value.get("snapshot_id").is_none());
+    }
+
+    // spec: BKPM#status
+    #[test]
+    fn a_run_in_progress_says_whether_it_is_waiting_its_turn() {
+        let running = Running {
+            run_id: "r".into(),
+            started_at: "2026-01-02T03:04:05Z".parse().unwrap(),
+            trigger: Trigger::Canopy,
+            waiting: true,
+            progress: Progress::default(),
+        };
+        let mut value = serde_json::to_value(&running).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "run_id": "r",
+                "started_at": "2026-01-02T03:04:05Z",
+                "trigger": "canopy",
+                "waiting": true,
+                "progress": { "bytes_uploaded": null, "bytes_estimated": null },
+            })
+        );
+
+        // As a daemon from before runs waited answers.
+        value.as_object_mut().unwrap().remove("waiting");
+        assert!(!serde_json::from_value::<Running>(value).unwrap().waiting);
     }
 
     // spec: BKPM#status

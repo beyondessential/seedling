@@ -1,16 +1,17 @@
 //! One run: starting it, carrying it out, telling Canopy and recording what
 //! came of it.
 
-use std::{panic::AssertUnwindSafe, sync::Arc};
+use std::{future::ready, panic::AssertUnwindSafe, sync::Arc};
 
 use bestool_canopy::{CanopyClient, schema::ReportArgs};
-use futures_util::FutureExt as _;
+use futures_util::{FutureExt as _, future::BoxFuture};
 use jiff::Timestamp;
 use parking_lot::{Mutex, MutexGuard};
 use seedling_protocol::{
     actor::Actor,
     backups::{Ending, Outcome, Progress, Trigger},
 };
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 use super::{
@@ -89,6 +90,27 @@ impl Drop for Slot {
     }
 }
 
+/// The host's turn at carrying out a run, given back when dropped.
+type Turn = OwnedSemaphorePermit;
+
+// spec: BKP#starting-a-run
+/// Join the queue for the host's turn, and say whether there is a wait for it.
+///
+/// The place in the queue is taken here and not when the future is awaited, so
+/// turns come in the order this is called in, whichever run's task gets going
+/// first. Dropping the future gives the place up.
+pub(super) fn queue_for(turn: &Arc<Semaphore>) -> (BoxFuture<'static, Turn>, bool) {
+    // Unconstrained, as a task that has used up its share of the executor
+    // would otherwise be told to wait without having joined the queue.
+    let mut place = tokio::task::unconstrained(Arc::clone(turn).acquire_owned())
+        .map(|turn| turn.expect("the host's turn is never closed"))
+        .boxed();
+    match (&mut place).now_or_never() {
+        Some(turn) => (ready(turn).boxed(), false),
+        None => (place, true),
+    }
+}
+
 /// A run that has been started.
 struct Run {
     source: BackupSource,
@@ -139,7 +161,7 @@ impl Backups {
         let run_id = Uuid::new_v4();
         let started_at = self.now();
         let progress = Arc::new(Mutex::new(Progress::default()));
-        let claim = {
+        let (claim, place) = {
             let mut live = self.live.lock();
             let claim = loop {
                 if let Some(run) = live.runs.get(&source) {
@@ -176,16 +198,21 @@ impl Backups {
                 }
                 break claim;
             };
+            // spec: BKP#starting-a-run
+            // With the source claimed and before the lock is let go, so that
+            // runs take their turns in the order they were started.
+            let (place, waiting) = queue_for(&self.turn);
             live.runs.insert(
                 source.clone(),
                 LiveRun {
                     run_id: run_id.to_string(),
                     started_at,
                     trigger,
+                    waiting,
                     progress: Arc::clone(&progress),
                 },
             );
-            claim
+            (claim, place)
         };
         self.events.backup_started(
             source.backup_type(),
@@ -202,11 +229,17 @@ impl Backups {
             started_at,
             trigger,
         };
-        tokio::spawn(async move { this.execute(run, session, progress).await });
+        tokio::spawn(async move { this.execute(run, place, session, progress).await });
         Ok(run_id.to_string())
     }
 
-    async fn execute(self: Arc<Self>, run: Run, session: Session, progress: Arc<Mutex<Progress>>) {
+    async fn execute(
+        self: Arc<Self>,
+        run: Run,
+        place: BoxFuture<'static, Turn>,
+        session: Session,
+        progress: Arc<Mutex<Progress>>,
+    ) {
         let Run {
             source,
             claim,
@@ -218,30 +251,22 @@ impl Backups {
             backups: Arc::clone(&self),
             source: source.clone(),
         };
-        let stage = Stage::new(&self.paths.staging, &source);
         let token = session.active().token().clone();
-        // spec: BKP#outcome
-        // A run that panics has still been started, so it fails like any
-        // other rather than vanishing with nothing recorded or held back.
-        let performed =
-            AssertUnwindSafe(self.perform(&source, &claim, &stage, &session, run_id, progress))
-                .catch_unwind()
-                .map(|performed| {
-                    performed.unwrap_or_else(|panic| {
-                        let error = format!("the backup run panicked: {}", panic_message(&*panic));
-                        let report = runner::failure_report(run_id, &source, &error);
-                        Finished::failed(error, report)
-                    })
-                });
-        let finished = tokio::select! {
+        // spec: BKP#starting-a-run
+        // A run cancelled while it waits gives its place up, having fetched
+        // and frozen nothing.
+        let turn = tokio::select! {
             biased;
             () = token.cancelled() => None,
-            finished = performed => Some(finished),
+            turn = place => Some(turn),
         };
-        // spec: BKP#freezing-app-volumes
-        // However the run ended, and before its source is given back, so the
-        // next run finds nothing of this one's.
-        self.clear_stage(&stage).await;
+        let finished = match turn {
+            Some(turn) => {
+                self.carry_out(turn, &source, &claim, &session, run_id, progress)
+                    .await
+            }
+            None => None,
+        };
         let run = run_id.to_string();
 
         // spec: BKP#outcome
@@ -369,6 +394,49 @@ impl Backups {
         self.events
             .backup_ended(source.backup_type(), source.instance(), &run, ending);
         self.wake.notify_one();
+    }
+
+    // spec: BKP#starting-a-run
+    /// Have the run whose turn it is, and give the turn back once nothing of
+    /// the run's is left staged: before its report is sent, so that a send that
+    /// is slow holds up no other run. `None` for a run that was cancelled.
+    async fn carry_out(
+        &self,
+        _turn: Turn,
+        source: &BackupSource,
+        claim: &Claim,
+        session: &Session,
+        run_id: Uuid,
+        progress: Arc<Mutex<Progress>>,
+    ) -> Option<Finished> {
+        if let Some(run) = self.live.lock().runs.get_mut(source) {
+            run.waiting = false;
+        }
+        let stage = Stage::new(&self.paths.staging, source);
+        let token = session.active().token().clone();
+        // spec: BKP#outcome
+        // A run that panics has still been started, so it fails like any
+        // other rather than vanishing with nothing recorded or held back.
+        let performed =
+            AssertUnwindSafe(self.perform(source, claim, &stage, session, run_id, progress))
+                .catch_unwind()
+                .map(|performed| {
+                    performed.unwrap_or_else(|panic| {
+                        let error = format!("the backup run panicked: {}", panic_message(&*panic));
+                        let report = runner::failure_report(run_id, source, &error);
+                        Finished::failed(error, report)
+                    })
+                });
+        let finished = tokio::select! {
+            biased;
+            () = token.cancelled() => None,
+            finished = performed => Some(finished),
+        };
+        // spec: BKP#freezing-app-volumes
+        // However the run ended, and before its source is given back, so the
+        // next run finds nothing of this one's.
+        self.clear_stage(&stage).await;
+        finished
     }
 
     /// Carry out the run, from fetching its target to building its report.
