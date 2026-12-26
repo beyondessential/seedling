@@ -40,6 +40,7 @@
 - [x] A database whose numbered migration has different content still fails the old hash check
 - [x] An empty `schema_version` with no other tables is treated as a new database
 - [x] A timestamped migration failing during the transition leaves the database still on `schema_version`, and the next open tries again
+- [x] A converted database that an earlier release tried to start on, leaving an empty `schema_version`, opens as before
 - [x] A database built from the baseline matches one the old runner built, in schema and in rows
 
 ## Removal release

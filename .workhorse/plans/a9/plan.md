@@ -59,7 +59,7 @@ The transition release stays installable: the APT repository serves every releas
 ## Notes
 
 - Branches still carrying a numbered migration when this lands rename it to a timestamp. A development database that ran it under its number is reset.
-- A release from before the transition, started on a converted database, fails replaying `v07` and rolls back. Nothing is damaged, but its error does not say why.
+- A release from before the transition, started on a converted database, fails replaying `v07` and rolls back. Nothing is damaged, but its error does not say why. It leaves an empty `schema_version` beside `migrations`, so whether a database has been converted is told by `migrations` alone.
 
 ## Trade-offs
 

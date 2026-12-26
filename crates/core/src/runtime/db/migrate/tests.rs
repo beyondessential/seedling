@@ -365,6 +365,20 @@ mod conversion {
         assert!(names(&conn).iter().eq(MIGRATIONS.iter().map(|m| m.name)));
     }
 
+    /// Such a release creates its own empty record before it fails, so rolling
+    /// back past the conversion leaves both.
+    #[test]
+    fn a_converted_database_opens_after_an_earlier_release_tried_to() {
+        let conn = numbered(NUMBERED_LAST);
+        apply(&conn, &[EXISTING], OnUnknown::Refuse).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_version (version INTEGER NOT NULL, migrated_at TEXT, hash TEXT);",
+        )
+        .unwrap();
+        apply(&conn, &[EXISTING, FIRST], OnUnknown::Refuse).unwrap();
+        assert_eq!(names(&conn), [BASELINE, FIRST.name]);
+    }
+
     #[test]
     fn a_failure_while_converting_leaves_the_numbered_record_for_the_next_try() {
         let conn = numbered(90);
