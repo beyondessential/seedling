@@ -639,7 +639,7 @@ seedling-ctl backups run media --app clinic
 
 `backups status` lists app backups under `apps`, and the web interface's Backups page shows a panel for each, with its own button to run it.
 
-The app keeps running during a backup. The volumes are frozen in read-only snapshots, which are removed when the run ends. Where the volume store cannot take snapshots, which is only so where the daemon was started with `--without-btrfs`, the volumes are read as they stand while they upload, and files that change meanwhile can be inconsistent with each other.
+The app keeps running during a backup. The volumes are frozen in read-only snapshots, which are removed when the run ends. Where one of the volumes is a plain directory, as one made while the daemon ran with `--without-btrfs` is and stays, they are all read as they stand while they upload, and files that change meanwhile can be inconsistent with each other.
 
 Site volumes an app mounts are backed up with it when its definition says so, if they are managed or snapshot site volumes. A bind site volume is never backed up: it is a path on the host that you supply, so back it up with whatever looks after that path. A backup covering an external volume that is mapped to one, or not mapped, fails.
 

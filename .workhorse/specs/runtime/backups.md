@@ -200,7 +200,7 @@ The runtime's app backups are the [backups](../language/backup.md#app-backup) de
 
 ### App backup contents
 
-An app backup's snapshot is a directory tree holding the contents of each volume the backup covers, as they stood when the run froze it.
+An app backup's snapshot is a directory tree holding the contents of each volume the backup covers, as they stood when the run froze them, or as they stand during the upload where the run [reads them live](#freezing-app-volumes).
 
 | path | holds |
 | --- | --- |
@@ -301,6 +301,7 @@ A run started while another is being carried out MUST wait its turn.
 Waiting runs MUST take their turns in the order they were started.
 A waiting run is in progress.
 A run MUST NOT fetch anything from Canopy or freeze anything before its turn.
+A run of an app backup MUST fail where its app was deregistered before the run's turn, whether or not another app has been registered under the name since.
 
 > [!NOTE]
 > Canopy can list every source of a host at once, as after an outage, and uploading them together would take the disk and the network from the apps.
@@ -315,7 +316,7 @@ A restart MUST NOT reset a back-off.
 ### Configuration changes
 
 The runtime MUST start a run of `seedling-config` once the configuration has changed and then gone 5 minutes without changing again.
-A change while a run of `seedling-config` is in progress MUST start one further run once that run ends and the change has settled.
+A change made after a run of `seedling-config` has read the configuration MUST start one further run once that run ends and the change has settled.
 The runtime MUST record durably that the configuration has changed since the last successful run of `seedling-config`, and MUST start a run for a change recorded before a restart.
 Until a run of `seedling-config` has succeeded under the registration the runtime holds, the configuration counts as changed.
 

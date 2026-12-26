@@ -380,7 +380,7 @@ The console MUST keep the DNS status current from `CanopyDnsChanged` events, and
 
 ## Backups
 
-The Backups page MUST show each [own backup type](../runtime/backups.md#own-backup-type), and each [app backup](../runtime/backups.md#app-backups) named by its app and type, with what the [backup status](../interface/backups.md#status) reports of it: the latest run with when it ended, its outcome, and its snapshot identifier or its error; the run in progress, with what it has uploaded against what it expects or that it is waiting its turn; when a back-off in force ends; and for `seedling-config`, whether a configuration change is waiting for a run.
+The Backups page MUST show each [own backup type](../runtime/backups.md#own-backup-type), and each [app backup](../runtime/backups.md#app-backups) named by its app and type, with what the [backup status](../interface/backups.md#status) reports of it: the latest run with when it ended, its outcome, and its snapshot identifier or its error; the run in progress, with what it has uploaded against what it expects or that it is waiting its turn and for which backup; when a back-off in force ends; and for `seedling-config`, whether a configuration change is waiting for a run.
 It MUST follow runs starting and ending without the operator reloading the view.
 When the oldest staged journal entry of `seedling-logs` is a day old or more, the view MUST mark the type with how many whole days old it is, as "1 day out of date" or "N days out of date", and MUST show nothing of staging otherwise.
 
