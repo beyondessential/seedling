@@ -116,14 +116,14 @@ impl Directory {
     }
 
     /// See what is here, keeping keys sealed or not as `sealed` has it, or as
-    /// the runtime last said where that is nothing. Gives nothing where there is
-    /// neither an identity key nor any state.
+    /// the runtime last said where that is nothing. Gives nothing where no node
+    /// has begun here.
     // spec: MPRC#unreadable-state
     pub fn open(&self, sealed: Option<bool>) -> Result<Option<Kept>, Fault> {
         let identities = self.identities().map_err(|error| {
             Fault::of_state(format!("the mesh directory cannot be read: {error}"))
         })?;
-        // There may be some without its being possible to tell what's in it.
+        // There may be state without its being possible to tell what's in it.
         if !private_files::exists(&self.state()).map_err(Fault::of_state)? {
             return match identities.is_empty() {
                 true => Ok(None),
