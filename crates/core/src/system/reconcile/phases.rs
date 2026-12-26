@@ -10,7 +10,7 @@ use super::{
     AppSnapshot, Coverage, RunningPod,
     listeners::{Ledger, ListenerPort, WantedListener},
     pods, proxy, routes, rules,
-    services::{AppServices, ServicesByApp},
+    services::ServicesByApp,
     site_proxy, volumes,
 };
 use crate::{
@@ -111,14 +111,13 @@ pub(super) struct RoutesBuild {
 
 pub(super) fn compute_routes(
     apps: &[AppSnapshot],
-    running_pods_by_app: &HashMap<AppName, Vec<RunningPod>>,
+    services_by_app: &ServicesByApp,
     node_prefix: &Ipv6Net,
     registry: &dyn InstanceRegistry,
     ext_snapshot: Option<&ExternalServiceSnapshot>,
     resolve_ctx: &ResolveCtx<'_>,
     proxy: Option<Ipv6Addr>,
 ) -> RoutesBuild {
-    let services_by_app = AppServices::of_apps(apps, running_pods_by_app);
     let mut all_routes = Vec::new();
     let mut all_obs = Vec::new();
     let mut dropped = 0usize;
@@ -132,7 +131,7 @@ pub(super) fn compute_routes(
             node_prefix,
             registry,
             &app.name,
-            &services_by_app,
+            services_by_app,
             ext_snapshot,
             resolve_ctx,
             proxy,
@@ -158,7 +157,7 @@ pub(super) fn compute_routes(
         coverage: Coverage::of(dropped)
             .and(Coverage::of_read(ext_snapshot))
             .and(
-                match proxy.is_none() && declares_http_service(apps, &services_by_app) {
+                match proxy.is_none() && declares_http_service(apps, services_by_app) {
                     true => Coverage::Partial,
                     false => Coverage::Complete,
                 },
@@ -265,6 +264,7 @@ pub(super) struct NftablesBuild {
 pub(super) fn compute_nftables_rules(
     apps: &[AppSnapshot],
     running_pods_by_app: &HashMap<AppName, Vec<RunningPod>>,
+    services_by_app: &ServicesByApp,
     caddy_ip: std::net::Ipv6Addr,
     caddy_v4_addr: Ipv4Addr,
     node_prefix: &Ipv6Net,
@@ -273,10 +273,9 @@ pub(super) fn compute_nftables_rules(
     resolve_ctx: &ResolveCtx<'_>,
     proxy_build: &ProxyBuildResult,
 ) -> NftablesBuild {
-    let services_by_app = AppServices::of_apps(apps, running_pods_by_app);
     let targets = rules::ProxyTargets::of(caddy_ip, &proxy_build.service_ports);
     let backends =
-        rules::BackendView::collect(&services_by_app, &targets, ext_snapshot, resolve_ctx);
+        rules::BackendView::collect(services_by_app, &targets, ext_snapshot, resolve_ctx);
 
     let mut all_ingress = Vec::new();
     let mut all_mounts = Vec::new();
@@ -341,7 +340,7 @@ pub(super) fn compute_nftables_rules(
         },
         degraded_services_by_app: degraded_by_app,
         backends,
-        listeners: rules::listeners_named(&services_by_app, &targets),
+        listeners: rules::listeners_named(services_by_app, &targets),
         // spec: SITE#unreadable-site-ingresses
         // spec: SITE#unreadable-site-services
         // The ingress rules are the proxy build's, which is partial when an
@@ -480,14 +479,13 @@ pub(super) fn compute_proxy_config(
     apps: &[AppSnapshot],
     app_coverage: Coverage,
     site_snapshot: Option<&site_proxy::SiteIngressSnapshot>,
-    running_pods_by_app: &HashMap<AppName, Vec<RunningPod>>,
+    services_by_app: &ServicesByApp,
     node_prefix: &Ipv6Net,
     registry: &dyn InstanceRegistry,
     cert_endpoint_url: Option<&str>,
     renewal_ratios: &std::collections::BTreeMap<String, f64>,
     ledger: &Ledger,
 ) -> ProxyBuildResult {
-    let services_by_app = AppServices::of_apps(apps, running_pods_by_app);
     let mut all_ingresses: Vec<site_proxy::AppIngress> = Vec::new();
     let mut wanted_listeners = Vec::new();
     let mut observations = Vec::new();
@@ -587,7 +585,7 @@ pub(super) fn compute_proxy_config(
 
     // spec: SITE#site-ingresses, SITE#attachments
     let site_data =
-        site_proxy::collect(site_snapshot, apps, &services_by_app, node_prefix, registry);
+        site_proxy::collect(site_snapshot, apps, services_by_app, node_prefix, registry);
 
     // spec: SITE#ingress-conflicts
     let (site_data, lost_site_claims) = site_proxy::resolve_site_claims(site_data);

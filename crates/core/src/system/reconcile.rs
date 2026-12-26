@@ -2146,6 +2146,11 @@ impl Reconciler {
             }
         };
 
+        // The services of every app as this tick finds them, built once: the
+        // routes, the proxy's configuration and the translation rules all read
+        // the same pools, so they cannot disagree about who answers.
+        let services_by_app = services::AppServices::of_apps(&apps, &running_pods_by_app);
+
         // --- Compute routes (sync) ---
         let phases::RoutesBuild {
             routes: all_routes,
@@ -2153,7 +2158,7 @@ impl Reconciler {
             coverage: routes_coverage,
         } = phases::compute_routes(
             &apps,
-            &running_pods_by_app,
+            &services_by_app,
             &self.node_prefix,
             &*self.registry,
             ext_snapshot.as_ref(),
@@ -2197,7 +2202,7 @@ impl Reconciler {
                 &apps,
                 app_coverage.and(ledger_coverage),
                 site_ingress_snapshot.as_ref(),
-                &running_pods_by_app,
+                &services_by_app,
                 &self.node_prefix,
                 &*self.registry,
                 self.cert_endpoint_url.as_deref(),
@@ -2210,6 +2215,7 @@ impl Reconciler {
             let nft_build = phases::compute_nftables_rules(
                 &apps,
                 &running_pods_by_app,
+                &services_by_app,
                 caddy_ip,
                 caddy_v4,
                 &self.node_prefix,
@@ -9257,7 +9263,7 @@ mod tests {
                 ingresses: Vec::new(),
                 attachments: Vec::new(),
             }),
-            &HashMap::new(),
+            &services::AppServices::of_apps(&apps, &HashMap::new()),
             &reconciler.node_prefix,
             &*reconciler.registry,
             None,
@@ -9267,6 +9273,7 @@ mod tests {
         let nft = phases::compute_nftables_rules(
             &apps,
             &HashMap::new(),
+            &services::AppServices::of_apps(&apps, &HashMap::new()),
             std::net::Ipv6Addr::LOCALHOST,
             std::net::Ipv4Addr::LOCALHOST,
             &reconciler.node_prefix,
@@ -9420,7 +9427,7 @@ mod tests {
         let empty_lookup = crate::runtime::site_services::resolve::EmptyLookup;
         let routes = phases::compute_routes(
             &apps,
-            &HashMap::new(),
+            &services::AppServices::of_apps(&apps, &HashMap::new()),
             &reconciler.node_prefix,
             &*reconciler.registry,
             Some(&Default::default()),
@@ -9442,7 +9449,7 @@ mod tests {
             &apps,
             Coverage::Complete,
             Some(&site),
-            &HashMap::new(),
+            &services::AppServices::of_apps(&apps, &HashMap::new()),
             &reconciler.node_prefix,
             &*reconciler.registry,
             None,
@@ -9534,7 +9541,7 @@ mod tests {
             let running = HashMap::from([(app.name.clone(), pods)]);
             let routes = phases::compute_routes(
                 &apps,
-                &running,
+                &services::AppServices::of_apps(&apps, &running),
                 &reconciler.node_prefix,
                 &*reconciler.registry,
                 Some(&external),
@@ -9545,7 +9552,7 @@ mod tests {
                 &apps,
                 Coverage::Complete,
                 None,
-                &running,
+                &services::AppServices::of_apps(&apps, &running),
                 &reconciler.node_prefix,
                 &*reconciler.registry,
                 None,
@@ -9555,6 +9562,7 @@ mod tests {
             let nft = phases::compute_nftables_rules(
                 &apps,
                 &running,
+                &services::AppServices::of_apps(&apps, &running),
                 std::net::Ipv6Addr::LOCALHOST,
                 std::net::Ipv4Addr::LOCALHOST,
                 &reconciler.node_prefix,
@@ -9676,7 +9684,7 @@ mod tests {
             apps,
             Coverage::Complete,
             Some(&site_proxy::SiteIngressSnapshot::default()),
-            &HashMap::new(),
+            &services::AppServices::of_apps(apps, &HashMap::new()),
             &"fd5e:ed11:9000::/48".parse().unwrap(),
             &crate::runtime::registry::EphemeralInstanceRegistry::new(),
             None,
@@ -9822,6 +9830,7 @@ mod tests {
             let nft = phases::compute_nftables_rules(
                 &apps,
                 &HashMap::new(),
+                &services::AppServices::of_apps(&apps, &HashMap::new()),
                 std::net::Ipv6Addr::LOCALHOST,
                 std::net::Ipv4Addr::LOCALHOST,
                 &"fd5e:ed11:9000::/48".parse().unwrap(),
@@ -9969,7 +9978,7 @@ mod tests {
                 &apps,
                 Coverage::Complete,
                 site,
-                &HashMap::new(),
+                &services::AppServices::of_apps(&apps, &HashMap::new()),
                 &node_prefix,
                 &registry,
                 None,
@@ -9979,6 +9988,7 @@ mod tests {
             let nft = phases::compute_nftables_rules(
                 &apps,
                 &HashMap::new(),
+                &services::AppServices::of_apps(&apps, &HashMap::new()),
                 std::net::Ipv6Addr::LOCALHOST,
                 std::net::Ipv4Addr::LOCALHOST,
                 &node_prefix,
@@ -10072,7 +10082,7 @@ mod tests {
                 &apps,
                 Coverage::of(dropped),
                 Some(&site),
-                &HashMap::new(),
+                &services::AppServices::of_apps(&apps, &HashMap::new()),
                 &node_prefix,
                 &*reconciler.registry,
                 None,
@@ -10248,7 +10258,7 @@ mod tests {
         >| {
             let routes = phases::compute_routes(
                 &apps,
-                &HashMap::new(),
+                &services::AppServices::of_apps(&apps, &HashMap::new()),
                 &node_prefix,
                 &registry,
                 external,
@@ -10262,7 +10272,7 @@ mod tests {
                     ingresses: Vec::new(),
                     attachments: Vec::new(),
                 }),
-                &HashMap::new(),
+                &services::AppServices::of_apps(&apps, &HashMap::new()),
                 &node_prefix,
                 &registry,
                 None,
@@ -10272,6 +10282,7 @@ mod tests {
             let nft = phases::compute_nftables_rules(
                 &apps,
                 &HashMap::new(),
+                &services::AppServices::of_apps(&apps, &HashMap::new()),
                 std::net::Ipv6Addr::LOCALHOST,
                 std::net::Ipv4Addr::LOCALHOST,
                 &node_prefix,
@@ -11178,7 +11189,7 @@ mod tests {
 
         let build = phases::compute_routes(
             &apps,
-            &HashMap::new(),
+            &services::AppServices::of_apps(&apps, &HashMap::new()),
             &"fd5e:ed11:9000::/48".parse().unwrap(),
             &registry,
             Some(&crate::runtime::external_service_mappings::ExternalServiceSnapshot::default()),
@@ -11257,7 +11268,7 @@ mod tests {
 
         let build = phases::compute_routes(
             &apps,
-            &HashMap::new(),
+            &services::AppServices::of_apps(&apps, &HashMap::new()),
             &"fd5e:ed11:9000::/48".parse().unwrap(),
             &registry,
             Some(&crate::runtime::external_service_mappings::ExternalServiceSnapshot::default()),
@@ -11288,7 +11299,7 @@ mod tests {
         let build = |apps: &[AppSnapshot], proxy: Option<Ipv6Addr>| {
             phases::compute_routes(
                 apps,
-                &HashMap::new(),
+                &services::AppServices::of_apps(apps, &HashMap::new()),
                 &"fd5e:ed11:9000::/48".parse().unwrap(),
                 &registry,
                 Some(
