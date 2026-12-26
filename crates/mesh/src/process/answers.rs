@@ -12,7 +12,7 @@ use grove::{
 };
 use seedling_core::runtime::mesh::control::{HELLO, Hello, REVISION, Request, TELL, WATCH};
 use seedling_protocol::{
-    error::{ErrorCode, OiError},
+    error::{ErrorCode, OiError, read_params, to_answer},
     mesh::{
         AddIdentityParams, AddressesParams, Admitted, AnnouncedAddress, CancelInviteParams,
         Choices, DescribeParams, DismissParams, EndFormerResult, Identity, IdentityRef, Invite,
@@ -21,7 +21,7 @@ use seedling_protocol::{
         StatusResult,
     },
 };
-use serde::{Serialize, de::DeserializeOwned};
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::{RwLockReadGuard, RwLockWriteGuard};
@@ -31,7 +31,7 @@ use super::{Live, Process, State};
 use crate::{
     files::FilesError,
     forms::{self, Named, summary},
-    invalid, libraries,
+    libraries,
     store::StoreError,
 };
 
@@ -45,35 +45,15 @@ fn refused(message: impl Into<String>) -> OiError {
     OiError::new(ErrorCode::MeshRefused, message)
 }
 
-fn not_found(message: impl Into<String>) -> OiError {
-    OiError::new(ErrorCode::NotFound, message)
-}
-
-fn internal(error: impl std::fmt::Display) -> OiError {
-    OiError::new(ErrorCode::Internal, error.to_string())
-}
-
 fn busy() -> OiError {
     refused("this server is leaving its mesh, or an operator is changing something else about it")
-}
-
-fn answer(result: impl Serialize) -> Answer {
-    serde_json::to_value(result).map_err(internal)
-}
-
-fn read<P: DeserializeOwned>(params: Value) -> Answer<P> {
-    let params = match params {
-        Value::Null => json!({}),
-        given => given,
-    };
-    serde_json::from_value(params).map_err(|error| invalid(error.to_string()))
 }
 
 /// Read parameters that hold a ticket. What's wrong with them isn't quoted, as
 /// it may be the ticket.
 // spec: MSHM#events
 fn read_with_ticket<P: DeserializeOwned>(params: Value, takes: &str) -> Answer<P> {
-    read(params).map_err(|_| invalid(format!("this takes {takes}")))
+    read_params(params).map_err(|_| OiError::invalid(format!("this takes {takes}")))
 }
 
 impl Process {
@@ -86,12 +66,16 @@ impl Process {
             params,
         } = request;
         let asked_by = match &actor {
-            Some(actor) => Asker(Some(serde_json::to_string(actor).map_err(internal)?.into())),
+            Some(actor) => Asker(Some(
+                serde_json::to_string(actor)
+                    .map_err(OiError::internal)?
+                    .into(),
+            )),
             None => Asker::NOBODY,
         };
         let asked_by = &asked_by;
         match method.as_str() {
-            HELLO => answer(Hello {
+            HELLO => to_answer(Hello {
                 version: env!("CARGO_PKG_VERSION").into(),
                 revision: REVISION,
                 started_at: self.started_at,
@@ -101,42 +85,48 @@ impl Process {
                     .map(Vec::from_iter),
             }),
             TELL => {
-                self.tell(read(params)?).await.map_err(internal)?;
+                self.tell(read_params(params)?)
+                    .await
+                    .map_err(OiError::internal)?;
                 Ok(json!({}))
             }
-            WATCH => answer(self.watch(read(params)?).await.map_err(internal)?),
-            "/mesh/status" => answer(self.status()?),
-            "/mesh/nodes/list" => answer(self.nodes()?),
-            "/mesh/describe" => answer(self.check_description(read(params)?)?),
-            "/mesh/names" => answer(self.check_names(read(params)?).await?),
-            "/mesh/nodes/addresses" => answer(self.check_addresses(read(params)?).await?),
-            "/mesh/invites/issue" => answer(self.issue(read(params)?, asked_by).await?),
-            "/mesh/invites/list" => answer(self.invites()?),
+            WATCH => to_answer(
+                self.watch(read_params(params)?)
+                    .await
+                    .map_err(OiError::internal)?,
+            ),
+            "/mesh/status" => to_answer(self.status()?),
+            "/mesh/nodes/list" => to_answer(self.nodes()?),
+            "/mesh/describe" => to_answer(self.check_description(read_params(params)?)?),
+            "/mesh/names" => to_answer(self.check_names(read_params(params)?).await?),
+            "/mesh/nodes/addresses" => to_answer(self.check_addresses(read_params(params)?).await?),
+            "/mesh/invites/issue" => to_answer(self.issue(read_params(params)?, asked_by).await?),
+            "/mesh/invites/list" => to_answer(self.invites()?),
             "/mesh/invites/cancel" => {
-                self.cancel(read(params)?, asked_by).await?;
+                self.cancel(read_params(params)?, asked_by).await?;
                 Ok(json!({}))
             }
             "/mesh/join" => {
                 let takes = "ticket, a string, and confirmed, an array of node IDs";
-                answer(
+                to_answer(
                     self.join(read_with_ticket(params, takes)?, asked_by)
                         .await?,
                 )
             }
-            "/mesh/removals/review" => answer(self.review(read(params)?)?),
+            "/mesh/removals/review" => to_answer(self.review(read_params(params)?)?),
             "/mesh/removals/add" => {
-                self.remove(read(params)?, asked_by)?;
+                self.remove(read_params(params)?, asked_by)?;
                 Ok(json!({}))
             }
             "/mesh/removals/list" => {
                 let live = self.live()?;
                 let held = live.node.removals();
                 let held = held.iter().map(|held| forms::removal(&live.node, held));
-                answer(held.collect::<Vec<_>>())
+                to_answer(held.collect::<Vec<_>>())
             }
             "/mesh/removals/dismiss" => {
                 let (_changing, live) = self.change()?;
-                let node = known(&live.node, &read::<DismissParams>(params)?.node)?;
+                let node = known(&live.node, &read_params::<DismissParams>(params)?.node)?;
                 let kept = live.node.dismiss(node, asked_by);
                 kept.map_err(|error| of_change(&live.node, error))?;
                 Ok(json!({}))
@@ -145,42 +135,46 @@ impl Process {
                 let _changing = self.alone().await?;
                 let live = self.live()?;
                 if live.node.is_alone() {
-                    return Err(invalid("this server is in a mesh of its own already"));
+                    return Err(OiError::invalid(
+                        "this server is in a mesh of its own already",
+                    ));
                 }
-                answer(self.leave(&live, asked_by).await?)
+                to_answer(self.leave(&live, asked_by).await?)
             }
             "/mesh/secret/rotate" => {
                 let (_changing, live) = self.change()?;
                 live.node.rotate_secret(asked_by).map_err(of_node)?;
                 Ok(json!({}))
             }
-            "/mesh/secret/end-former" => answer(self.end_former(asked_by)?),
+            "/mesh/secret/end-former" => to_answer(self.end_former(asked_by)?),
             "/mesh/identities/add" => {
                 let asked = read_with_ticket(params, "ticket, a string or nothing")?;
-                answer(self.add_identity(asked, asked_by).await?)
+                to_answer(self.add_identity(asked, asked_by).await?)
             }
             "/mesh/identities/make-primary" => {
                 let (_changing, live) = self.change()?;
-                let node = own_identity(&live.node, &read::<IdentityRef>(params)?.node_id)?;
+                let node = own_identity(&live.node, &read_params::<IdentityRef>(params)?.node_id)?;
                 let made = live.node.make_primary(node, asked_by);
                 made.map_err(|error| of_change(&live.node, error))?;
                 Ok(json!({}))
             }
             "/mesh/identities/give-up" => {
                 let (_changing, live) = self.change()?;
-                let node = own_identity(&live.node, &read::<IdentityRef>(params)?.node_id)?;
+                let node = own_identity(&live.node, &read_params::<IdentityRef>(params)?.node_id)?;
                 if live.node.identities().first() == Some(&node) {
-                    return Err(invalid(
+                    return Err(OiError::invalid(
                         "that is the primary identity, which this server gives up by leaving the mesh",
                     ));
                 }
-                answer(self.give_up(&live, node, asked_by).await?)
+                to_answer(self.give_up(&live, node, asked_by).await?)
             }
             "/mesh/discard" => {
                 self.discard(asked_by).await?;
                 Ok(json!({}))
             }
-            other => Err(not_found(format!("the mesh process has no method {other}"))),
+            other => Err(OiError::not_found(format!(
+                "the mesh process has no method {other}"
+            ))),
         }
     }
 
@@ -247,7 +241,7 @@ impl Process {
             None => Ok(None),
         };
         let changed_at = changed_at.map_err(|error| {
-            internal(format!("the state of the mesh could not be read: {error}"))
+            OiError::internal(format!("the state of the mesh could not be read: {error}"))
         })?;
         let behind = match former {
             0 => Vec::new(),
@@ -336,7 +330,7 @@ impl Process {
         self.live()?;
         if let Some(text) = &params.description {
             text.parse::<grove::address::Description>()
-                .map_err(|error| invalid(error.to_string()))?;
+                .map_err(|error| OiError::invalid(error.to_string()))?;
         }
         Ok(params)
     }
@@ -350,7 +344,7 @@ impl Process {
         for text in &params.names {
             let place = forms::place(text)?;
             if let Place::Address(_) = place {
-                return Err(invalid(format!(
+                return Err(OiError::invalid(format!(
                     "{text:?} is an address and not a DNS name"
                 )));
             }
@@ -361,7 +355,7 @@ impl Process {
         }
         let most = grove::address::MAX_NAMES;
         match names.len() > most {
-            true => Err(invalid(format!(
+            true => Err(OiError::invalid(format!(
                 "a server announces no more than {most} names"
             ))),
             false => Ok(NamesParams { names }),
@@ -375,7 +369,7 @@ impl Process {
         let (_changing, live) = self.change()?;
         let node = known(&live.node, &params.node)?;
         if live.node.identities().contains(&node) {
-            return Err(invalid("that is this server itself"));
+            return Err(OiError::invalid("that is this server itself"));
         }
         let mut addresses = Vec::new();
         for place in forms::places(&params.addresses)? {
@@ -417,12 +411,13 @@ impl Process {
     // spec: MSHM#cancelling-an-invite
     async fn cancel(&self, params: CancelInviteParams, asked_by: &Asker) -> Answer<()> {
         let (_changing, live) = self.change()?;
-        let missing = || not_found("there is no such invite, or it is used or expired by now");
+        let missing =
+            || OiError::not_found("there is no such invite, or it is used or expired by now");
         let invite: InviteId = params.invite_id.trim().parse().map_err(|_| missing())?;
         match live
             .node
             .cancel_invite(invite, asked_by)
-            .map_err(internal)?
+            .map_err(OiError::internal)?
         {
             true => Ok(()),
             false => Err(missing()),
@@ -614,7 +609,9 @@ impl Process {
     fn end_former(&self, asked_by: &Asker) -> Answer<EndFormerResult> {
         let (_changing, live) = self.change()?;
         match live.node.end_former_secrets(asked_by).map_err(of_node)? {
-            0 => Err(invalid("this server accepts no old stealth secret")),
+            0 => Err(OiError::invalid(
+                "this server accepts no old stealth secret",
+            )),
             ended => Ok(EndFormerResult { ended }),
         }
     }
@@ -633,12 +630,12 @@ impl Process {
             (None, true) => None,
             (Some(text), false) => Some(text.parse::<Ticket>().map_err(unreadable_ticket)?),
             (Some(_), true) => {
-                return Err(invalid(
+                return Err(OiError::invalid(
                     "this server is a host signer, which lets in its own identities and needs no ticket",
                 ));
             }
             (None, false) => {
-                return Err(invalid(
+                return Err(OiError::invalid(
                     "this server is a host member, which cannot let others in, so adding an identity takes \
                      a ticket from a host signer of its mesh",
                 ));
@@ -676,7 +673,7 @@ impl Process {
         let _changing = self.alone().await?;
         let _starting = self.starting.lock().await;
         let State::Unreadable(_) = self.state() else {
-            return Err(invalid("this server can read its keys and state"));
+            return Err(OiError::invalid("this server can read its keys and state"));
         };
         let told = self.told();
         let (sealed, asked_by) = (self.is_sealed(), asked_by.clone());
@@ -691,7 +688,7 @@ impl Process {
             Err(fault) => {
                 let problem = format!("{}: {}", fault.file, fault.problem);
                 self.fail(fault);
-                Err(internal(problem))
+                Err(OiError::internal(problem))
             }
         }
     }
@@ -709,8 +706,10 @@ fn known(node: &Node, text: &str) -> Answer<NodeId> {
     };
     match found[..] {
         [found] => Ok(found),
-        [] => Err(not_found(format!("this server knows of no node {text}"))),
-        _ => Err(invalid(format!(
+        [] => Err(OiError::not_found(format!(
+            "this server knows of no node {text}"
+        ))),
+        _ => Err(OiError::invalid(format!(
             "{text} is the name of several nodes, so give a node ID"
         ))),
     }
@@ -720,7 +719,7 @@ fn own_identity(node: &Node, text: &str) -> Answer<NodeId> {
     let found = known(node, text)?;
     match node.identities().contains(&found) {
         true => Ok(found),
-        false => Err(not_found(format!(
+        false => Err(OiError::not_found(format!(
             "{text} is not an identity of this server"
         ))),
     }
@@ -733,7 +732,7 @@ fn chosen(node: &Node, choices: &Choices) -> Answer<trust::Choices> {
     let nodes = |texts: &[String]| -> Answer<BTreeSet<NodeId>> {
         let found = texts
             .iter()
-            .map(|text| known(node, text).map_err(|error| invalid(error.message)));
+            .map(|text| known(node, text).map_err(|error| OiError::invalid(error.message)));
         found.collect()
     };
     Ok(trust::Choices {
@@ -787,25 +786,25 @@ fn entry_of(node: &Node, invite: &grove::state::Invite) -> Invite {
 }
 
 fn unreadable_ticket(error: grove::ticket::ParseTicketError) -> OiError {
-    invalid(format!("the ticket cannot be read: {error}"))
+    OiError::invalid(format!("the ticket cannot be read: {error}"))
 }
 
 fn cannot_listen(error: std::io::Error) -> OiError {
-    internal(format!(
+    OiError::internal(format!(
         "this server cannot listen on the mesh port: {error}"
     ))
 }
 
 fn of_store(error: StoreError) -> OiError {
-    internal(format!("the state of the mesh could not be saved: {error}"))
+    OiError::internal(format!("the state of the mesh could not be saved: {error}"))
 }
 
 fn of_files(error: FilesError) -> OiError {
-    internal(error)
+    OiError::internal(error)
 }
 
 fn of_state(error: &StateError) -> OiError {
-    internal(error)
+    OiError::internal(error)
 }
 
 fn of_node(error: NodeError) -> OiError {
@@ -813,7 +812,7 @@ fn of_node(error: NodeError) -> OiError {
         NodeError::NotHostSigner => refused(
             "this server is a host member, and only a host signer changes the stealth secret",
         ),
-        other => internal(other),
+        other => OiError::internal(other),
     }
 }
 
@@ -822,7 +821,7 @@ fn of_invite(error: InviteError) -> OiError {
         InviteError::NotAllowed => {
             refused("this server is a host member, which cannot let others in")
         }
-        InviteError::Lasts | InviteError::NowhereToGo => invalid(error.to_string()),
+        InviteError::Lasts | InviteError::NowhereToGo => OiError::invalid(error.to_string()),
         InviteError::State { source } => of_state(&source),
     }
 }
@@ -831,26 +830,28 @@ fn of_review(on: &Node, error: ReviewError) -> OiError {
     let called = |node| forms::called(on, node);
     match error {
         ReviewError::UnknownNode { node } => {
-            not_found(format!("this server knows of no node {}", called(node)))
+            OiError::not_found(format!("this server knows of no node {}", called(node)))
         }
-        ReviewError::Itself { node } => invalid(format!("{} is this server itself", called(node))),
-        ReviewError::Gone { node } => invalid(format!(
+        ReviewError::Itself { node } => {
+            OiError::invalid(format!("{} is this server itself", called(node)))
+        }
+        ReviewError::Gone { node } => OiError::invalid(format!(
             "{} has been removed already, or has left",
             called(node)
         )),
         ReviewError::NotAllowed { node } => {
             refused(format!("this server may not remove {}", called(node)))
         }
-        ReviewError::NoReason { node } => invalid(format!(
+        ReviewError::NoReason { node } => OiError::invalid(format!(
             "{} can let others in, so say whether it was replaced or returned (retired), or lost \
              or stolen (revoked)",
             called(node)
         )),
-        ReviewError::NeedlessReason { node } => invalid(format!(
+        ReviewError::NeedlessReason { node } => OiError::invalid(format!(
             "{} cannot let others in, so it is removed as neither retired nor revoked",
             called(node)
         )),
-        ReviewError::NoSuchChoice { node } => invalid(format!(
+        ReviewError::NoSuchChoice { node } => OiError::invalid(format!(
             "this removal leaves nothing to choose about {}",
             called(node)
         )),
@@ -861,17 +862,17 @@ fn of_change(on: &Node, error: ChangeError) -> OiError {
     let called = |node| forms::called(on, node);
     match error {
         ChangeError::Review { source } => of_review(on, source),
-        ChangeError::Outdated => {
-            invalid("what this comes to has changed since it was reviewed, so review it again")
-        }
+        ChangeError::Outdated => OiError::invalid(
+            "what this comes to has changed since it was reviewed, so review it again",
+        ),
         ChangeError::NotHostSigner => {
             refused("this server is a host member, which cannot let in an identity, even its own")
         }
-        ChangeError::NotPending { node } => invalid(format!(
+        ChangeError::NotPending { node } => OiError::invalid(format!(
             "no other server's removal of {} awaits a decision here",
             called(node)
         )),
-        ChangeError::NotSpare { node } => invalid(format!(
+        ChangeError::NotSpare { node } => OiError::invalid(format!(
             "{} is not an identity that this server can do without",
             called(node)
         )),
@@ -884,7 +885,7 @@ fn of_change(on: &Node, error: ChangeError) -> OiError {
 // spec: MSHM#joining
 pub(super) fn of_join(error: JoinError, ticket: &Ticket) -> OiError {
     match error {
-        JoinError::Own => invalid("this server issued that ticket itself"),
+        JoinError::Own => OiError::invalid("this server issued that ticket itself"),
         JoinError::NoAnswer => unreachable(ticket, "nothing answered at"),
         JoinError::CutOff => unreachable(ticket, "the exchange was cut off with the server at"),
         JoinError::RefusedByPeer { refusal } => {
@@ -902,7 +903,7 @@ pub(super) fn of_join(error: JoinError, ticket: &Ticket) -> OiError {
         )),
         JoinError::State { source } => of_state(&source),
         JoinError::Node { source } => of_node(source),
-        other => internal(other),
+        other => OiError::internal(other),
     }
 }
 

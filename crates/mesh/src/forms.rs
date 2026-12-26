@@ -13,8 +13,6 @@ use grove::{
 use jiff::Timestamp;
 use seedling_protocol::{error::OiError, events::mesh::MeshChange, mesh};
 
-use crate::invalid;
-
 const _: () = assert!(MESH_PORT == mesh::MESH_PORT);
 
 pub fn timestamp(time: SystemTime) -> Timestamp {
@@ -37,7 +35,7 @@ pub fn host_type(of: mesh::NodeType) -> Result<NodeType, OiError> {
     match of {
         mesh::NodeType::HostSigner => Ok(NodeType::HOST_SIGNER),
         mesh::NodeType::HostMember => Ok(NodeType::HOST_MEMBER),
-        mesh::NodeType::DeviceSigner | mesh::NodeType::DeviceMember => Err(invalid(
+        mesh::NodeType::DeviceSigner | mesh::NodeType::DeviceMember => Err(OiError::invalid(
             "a ticket admits a host, as host_signer or host_member",
         )),
     }
@@ -110,7 +108,7 @@ pub fn named(text: &str) -> Result<Named, OiError> {
     text.parse()
         .map(Named::Id)
         .or_else(|_| text.parse().map(Named::Name))
-        .map_err(|_| invalid(format!("{text:?} is neither a node ID nor a mesh name")))
+        .map_err(|_| OiError::invalid(format!("{text:?} is neither a node ID nor a mesh name")))
 }
 
 /// Where to reach a node, as somebody gave it.
@@ -118,7 +116,7 @@ pub fn named(text: &str) -> Result<Named, OiError> {
 pub fn place(text: &str) -> Result<Place, OiError> {
     text.trim()
         .parse()
-        .map_err(|error: ParsePlaceError| invalid(error.to_string()))
+        .map_err(|error: ParsePlaceError| OiError::invalid(error.to_string()))
 }
 
 pub fn places(texts: &[String]) -> Result<Vec<Place>, OiError> {

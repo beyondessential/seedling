@@ -12,7 +12,7 @@ use jiff::{SignedDuration, Timestamp};
 use parking_lot::Mutex;
 use seedling_protocol::{
     actor::Actor,
-    error::{ErrorCode, OiError},
+    error::{ErrorCode, HandlerResult, OiError, read_params, to_answer},
     events::mesh::MeshChange,
     mesh::{
         AddIdentityParams, AddressesParams, Admitted, AnnouncedAddress, CancelInviteParams,
@@ -22,7 +22,6 @@ use seedling_protocol::{
         RemovalState, RemoveParams, Removed, Review, Route, StatusResult,
     },
 };
-use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::{sync::watch, time::timeout};
 
@@ -37,8 +36,6 @@ use crate::system::{BoxError, BoxFuture};
 
 /// What this stub's tickets begin with.
 pub(crate) const TICKET: &str = "seedling-stub-ticket";
-
-type Answer = Result<Value, OiError>;
 
 /// What there is to say of a mesh process.
 #[derive(Debug, Clone)]
@@ -116,22 +113,6 @@ fn summary(n: usize, description: Option<&str>, node_type: NodeType) -> NodeSumm
     }
 }
 
-fn invalid(message: impl Into<String>) -> OiError {
-    OiError::new(ErrorCode::RequirementsInvalid, message)
-}
-
-fn read<T: DeserializeOwned>(params: Value) -> Result<T, OiError> {
-    let params = match params {
-        Value::Null => json!({}),
-        given => given,
-    };
-    serde_json::from_value(params).map_err(|e| invalid(e.to_string()))
-}
-
-fn answer(result: impl Serialize) -> Answer {
-    serde_json::to_value(result).map_err(|e| OiError::new(ErrorCode::Internal, e.to_string()))
-}
-
 impl Pretence {
     /// Be in a mesh of one, as a node that has never been.
     fn begin(&mut self, n: usize) {
@@ -192,11 +173,13 @@ impl Pretence {
         let subject = self.node(&params.node)?.node.clone();
         let Choices { reason, keep, undo } = &params.choices;
         if reason.is_none() {
-            return Err(invalid("say whether the signer is retired or revoked"));
+            return Err(OiError::invalid(
+                "say whether the signer is retired or revoked",
+            ));
         }
         let revoked = *reason == Some(Reason::Revoked);
         if !revoked && !(keep.is_empty() && undo.is_empty()) {
-            return Err(invalid("there is nothing to keep or undo"));
+            return Err(OiError::invalid("there is nothing to keep or undo"));
         }
         let by_it = |by: &NodeSummary| revoked && by.node_id == subject.node_id;
         let admitted = self.nodes.iter().filter(|n| by_it(&n.admitted_by));
@@ -319,7 +302,7 @@ impl StubMesh {
         so.settle();
     }
 
-    fn answer(&self, method: &str, params: Value, actor: Option<Actor>) -> Answer {
+    fn answer(&self, method: &str, params: Value, actor: Option<Actor>) -> HandlerResult {
         let mut held = self.so.lock();
         let so = &mut *held;
         let nothing = || Ok(json!({}));
@@ -336,10 +319,10 @@ impl StubMesh {
                     let description = so.told.as_ref().and_then(|told| told.description.clone());
                     let status =
                         StatusResult::without_a_node(MeshState::Unreadable, problem, description);
-                    return answer(status);
+                    return to_answer(status);
                 }
                 let own = so.itself();
-                answer(StatusResult {
+                to_answer(StatusResult {
                     state: MeshState::Running,
                     problem: None,
                     alone: Some(so.nodes.is_empty()),
@@ -380,22 +363,22 @@ impl StubMesh {
                     let given = told.addresses.get(&node.node.node_id);
                     node.addresses = given.cloned().unwrap_or_default();
                 }
-                answer(nodes)
+                to_answer(nodes)
             }
-            "/mesh/describe" => answer(read::<DescribeParams>(params)?),
-            "/mesh/names" => answer(read::<NamesParams>(params)?),
+            "/mesh/describe" => to_answer(read_params::<DescribeParams>(params)?),
+            "/mesh/names" => to_answer(read_params::<NamesParams>(params)?),
             "/mesh/nodes/addresses" => {
-                let AddressesParams { node, addresses } = read(params)?;
-                answer(AddressesParams {
+                let AddressesParams { node, addresses } = read_params(params)?;
+                to_answer(AddressesParams {
                     node: so.node(&node)?.node.node_id.clone(),
                     addresses,
                 })
             }
-            "/mesh/invites/list" => answer(&so.invites),
+            "/mesh/invites/list" => to_answer(&so.invites),
             "/mesh/invites/issue" => {
-                let params: IssueInviteParams = read(params)?;
+                let params: IssueInviteParams = read_params(params)?;
                 if !(1..=30).contains(&params.days) {
-                    return Err(invalid("a ticket lasts from 1 to 30 days"));
+                    return Err(OiError::invalid("a ticket lasts from 1 to 30 days"));
                 }
                 let n = self.next();
                 let now = Timestamp::now();
@@ -413,13 +396,13 @@ impl StubMesh {
                     expires_at: invite.expires_at,
                 };
                 so.report(actor, issued);
-                answer(IssuedInvite {
+                to_answer(IssuedInvite {
                     invite,
                     ticket: format!("{TICKET}-{n}"),
                 })
             }
             "/mesh/invites/cancel" => {
-                let CancelInviteParams { invite_id } = read(params)?;
+                let CancelInviteParams { invite_id } = read_params(params)?;
                 let before = so.invites.len();
                 so.invites.retain(|invite| invite.invite_id != invite_id);
                 if so.invites.len() == before {
@@ -429,12 +412,12 @@ impl StubMesh {
                 nothing()
             }
             "/mesh/join" => {
-                let JoinParams { ticket, confirmed } = read(params)?;
+                let JoinParams { ticket, confirmed } = read_params(params)?;
                 if !ticket.trim().starts_with(TICKET) {
-                    return Err(invalid("that is not a ticket"));
+                    return Err(OiError::invalid("that is not a ticket"));
                 }
                 if let Some(node) = so.nodes.first() {
-                    return answer(JoinResult {
+                    return to_answer(JoinResult {
                         outcome: match confirmed.contains(&node.node.node_id) {
                             true => JoinOutcome::Renewed,
                             false => JoinOutcome::Unconfirmed,
@@ -460,7 +443,7 @@ impl StubMesh {
                 };
                 so.report(None, pending);
                 let hosts = so.nodes[1..].iter().map(|n| n.node.clone()).collect();
-                answer(JoinResult {
+                to_answer(JoinResult {
                     outcome: JoinOutcome::Joined,
                     node,
                     hosts,
@@ -468,12 +451,12 @@ impl StubMesh {
                     removed: Vec::new(),
                 })
             }
-            "/mesh/removals/review" => answer(so.review(&read(params)?)?),
+            "/mesh/removals/review" => to_answer(so.review(&read_params(params)?)?),
             "/mesh/removals/add" => {
-                let RemoveParams { removal, review } = read(params)?;
+                let RemoveParams { removal, review } = read_params(params)?;
                 let now = so.review(&removal)?;
                 if now.review != review {
-                    return Err(invalid(
+                    return Err(OiError::invalid(
                         "what follows from this has changed: review it again",
                     ));
                 }
@@ -501,15 +484,15 @@ impl StubMesh {
                 so.settle();
                 nothing()
             }
-            "/mesh/removals/list" => answer(&so.removals),
+            "/mesh/removals/list" => to_answer(&so.removals),
             "/mesh/removals/dismiss" => {
-                let DismissParams { node } = read(params)?;
+                let DismissParams { node } = read_params(params)?;
                 let mut held = so.removals.iter_mut();
                 let removal = held
                     .find(|r| r.node.node_id == node || r.node.mesh_name == node)
                     .ok_or_else(|| OiError::not_found("this server holds no such removal"))?;
                 if removal.state != RemovalState::Pending {
-                    return Err(invalid("that removal does not await an operator"));
+                    return Err(OiError::invalid("that removal does not await an operator"));
                 }
                 removal.state = RemovalState::Dismissed;
                 let node_id = removal.node.node_id.clone();
@@ -520,10 +503,10 @@ impl StubMesh {
             "/mesh/leave" | "/mesh/discard" => {
                 let left = method == "/mesh/leave";
                 if left && so.nodes.is_empty() {
-                    return Err(invalid("this server is alone in its mesh"));
+                    return Err(OiError::invalid("this server is alone in its mesh"));
                 }
                 if !left && so.standing == Standing::Running {
-                    return Err(invalid("this server can read its keys and state"));
+                    return Err(OiError::invalid("this server can read its keys and state"));
                 }
                 let told = so.nodes.iter().filter(|n| n.route == Route::Direct);
                 let told = told.map(|n| n.node.clone()).collect();
@@ -536,7 +519,7 @@ impl StubMesh {
                 };
                 so.report(actor, gone);
                 match left {
-                    true => answer(LeaveResult { told: Some(told) }),
+                    true => to_answer(LeaveResult { told: Some(told) }),
                     false => nothing(),
                 }
             }
@@ -549,15 +532,17 @@ impl StubMesh {
             "/mesh/secret/end-former" => {
                 let ended = std::mem::take(&mut so.former_secrets);
                 if ended == 0 {
-                    return Err(invalid("this server accepts no old secret"));
+                    return Err(OiError::invalid("this server accepts no old secret"));
                 }
                 so.report(actor, MeshChange::FormerSecretsEnded { count: ended });
-                answer(EndFormerResult { ended })
+                to_answer(EndFormerResult { ended })
             }
             "/mesh/identities/add" => {
-                let AddIdentityParams { ticket } = read(params)?;
+                let AddIdentityParams { ticket } = read_params(params)?;
                 if ticket.is_some() {
-                    return Err(invalid("a host signer adds an identity without a ticket"));
+                    return Err(OiError::invalid(
+                        "a host signer adds an identity without a ticket",
+                    ));
                 }
                 let n = self.next();
                 so.identities.push(Identity {
@@ -573,12 +558,12 @@ impl StubMesh {
                     invite_id: None,
                 };
                 so.report(actor, admitted);
-                answer(IdentityRef {
+                to_answer(IdentityRef {
                     node_id: node_id(n),
                 })
             }
             "/mesh/identities/make-primary" | "/mesh/identities/give-up" => {
-                let IdentityRef { node_id } = read(params)?;
+                let IdentityRef { node_id } = read_params(params)?;
                 let at = so
                     .identities
                     .iter()
@@ -587,11 +572,11 @@ impl StubMesh {
                     at.ok_or_else(|| OiError::not_found("this server has no such identity"))?;
                 if method == "/mesh/identities/give-up" {
                     if at == 0 {
-                        return Err(invalid("the primary identity cannot be given up"));
+                        return Err(OiError::invalid("the primary identity cannot be given up"));
                     }
                     let node_id = so.identities.remove(at).node_id;
                     so.report(actor, MeshChange::IdentityGivenUp { node_id });
-                    return answer(LeaveResult {
+                    return to_answer(LeaveResult {
                         told: Some(Vec::new()),
                     });
                 }
@@ -645,13 +630,13 @@ impl MeshProcess for StubMesh {
             let gone = || std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
             let running = self.now().running.ok_or_else(gone)?;
             let answered = match method.as_str() {
-                HELLO => answer(&running),
-                TELL => read(params).map(|told| {
+                HELLO => to_answer(&running),
+                TELL => read_params(params).map(|told| {
                     self.change(|so| so.told = Some(told));
                     json!({})
                 }),
-                WATCH => match read(params) {
-                    Ok(params) => answer(self.watch(params).await),
+                WATCH => match read_params(params) {
+                    Ok(params) => to_answer(self.watch(params).await),
                     Err(error) => Err(error),
                 },
                 _ => {

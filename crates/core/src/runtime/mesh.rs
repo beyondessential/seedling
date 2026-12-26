@@ -16,7 +16,7 @@ use ipnet::IpNet;
 use parking_lot::RwLock;
 use seedling_protocol::{
     actor::Actor,
-    error::{ErrorCode, OiError},
+    error::{ErrorCode, OiError, to_answer},
     events::{EventSender, mesh::MeshChange},
     mesh::{AddressesParams, DescribeParams, MeshState, NamesParams, ReplaceResult, StatusResult},
 };
@@ -411,7 +411,7 @@ impl Mesh {
         self.process.ask(&request).await.map_err(|e| match e {
             AskError::Refused { error } => error,
             AskError::Unreachable { .. } => unavailable(e.to_string()),
-            AskError::Unreadable { .. } => OiError::new(ErrorCode::Internal, e.to_string()),
+            AskError::Unreadable { .. } => OiError::internal(e),
         })
     }
 
@@ -448,8 +448,8 @@ impl Mesh {
             Err(e) if e.code == ErrorCode::MeshUnavailable => e.message,
             answered => return answered,
         };
-        let settings = self.read(store::settings).map_err(internal)?;
-        result(StatusResult::without_a_node(
+        let settings = self.read(store::settings).map_err(OiError::internal)?;
+        to_answer(StatusResult::without_a_node(
             MeshState::Unavailable,
             problem,
             settings.description,
@@ -497,7 +497,7 @@ impl Mesh {
         actor: &Actor,
     ) -> Result<T, OiError> {
         let checked = self.ask(method, params, Some(actor)).await?;
-        serde_json::from_value(checked).map_err(internal)
+        serde_json::from_value(checked).map_err(OiError::internal)
     }
 
     /// Keep something an operator set, and tell the mesh process.
@@ -507,13 +507,13 @@ impl Mesh {
         change: MeshChange,
         actor: &Arc<Actor>,
     ) -> Result<Value, OiError> {
-        self.db.call(set).map_err(internal)?;
+        self.db.call(set).map_err(OiError::internal)?;
         self.events.mesh(change, Some(actor.clone()));
         // It's told before its next report as well, so this is only sooner.
         if let Err(why) = self.tell().await {
             warn!("the mesh process has yet to hear of a change: {why}");
         }
-        result(serde_json::json!({}))
+        to_answer(serde_json::json!({}))
     }
 
     // spec: MSHM#replacing-the-mesh-process
@@ -542,7 +542,7 @@ impl Mesh {
         match timeout(TO_REPLACE, replaced).await {
             Ok(Ok((new, former))) => {
                 self.tell_of_replacement(&new, former.as_ref(), Some(actor.clone()));
-                result(ReplaceResult {
+                to_answer(ReplaceResult {
                     version: new.version,
                 })
             }
@@ -583,14 +583,6 @@ fn unavailable(why: impl Into<String>) -> OiError {
     OiError::new(ErrorCode::MeshUnavailable, why)
 }
 
-fn internal(error: impl std::fmt::Display) -> OiError {
-    OiError::new(ErrorCode::Internal, error.to_string())
-}
-
-fn result(of: impl Serialize) -> Result<Value, OiError> {
-    serde_json::to_value(of).map_err(internal)
-}
-
 fn request(
     method: &str,
     params: &impl Serialize,
@@ -599,6 +591,6 @@ fn request(
     Ok(Request {
         method: method.into(),
         actor: actor.cloned(),
-        params: result(params)?,
+        params: to_answer(params)?,
     })
 }

@@ -1,4 +1,7 @@
-use serde::{Deserialize, Serialize};
+use std::fmt;
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
 
 // spec: WIRE#error-codes
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +97,10 @@ impl OiError {
         Self::new(ErrorCode::NotFound, message)
     }
 
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::RequirementsInvalid, message)
+    }
+
     pub fn script_error(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::ScriptError, message)
     }
@@ -101,17 +108,29 @@ impl OiError {
     /// A failure inside the server, such as a failed database read: never
     /// an answer about what was asked for.
     // spec: WIRE#error-codes
-    pub fn internal(message: impl Into<String>) -> Self {
-        Self::new(ErrorCode::Internal, message)
+    pub fn internal(message: impl fmt::Display) -> Self {
+        Self::new(ErrorCode::Internal, message.to_string())
     }
 }
 
-pub type HandlerResult = Result<serde_json::Value, OiError>;
+pub type HandlerResult = Result<Value, OiError>;
+
+/// Read the params of a request, where none at all are an empty object.
+pub fn read_params<T: DeserializeOwned>(params: Value) -> Result<T, OiError> {
+    let params = match params {
+        Value::Null => json!({}),
+        given => given,
+    };
+    serde_json::from_value(params).map_err(|error| OiError::invalid(error.to_string()))
+}
+
+/// Write what a method answers.
+pub fn to_answer(result: impl Serialize) -> HandlerResult {
+    serde_json::to_value(result).map_err(OiError::internal)
+}
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     // spec: WIRE#error-codes

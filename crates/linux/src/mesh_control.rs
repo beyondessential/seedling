@@ -7,10 +7,7 @@
 use std::{io, path::Path, sync::Arc, time::Duration};
 
 use seedling_core::runtime::mesh::control::{AskError, Request};
-use seedling_protocol::{
-    REQUEST_LIMIT,
-    error::{ErrorCode, OiError},
-};
+use seedling_protocol::{REQUEST_LIMIT, error::OiError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::{
@@ -143,10 +140,7 @@ where
             Ok(result) => Response::Result(result),
             Err(error) => Response::Error(error),
         },
-        Err(error) => Response::Error(OiError::new(
-            ErrorCode::RequirementsInvalid,
-            format!("not a request: {error}"),
-        )),
+        Err(error) => Response::Error(OiError::invalid(format!("not a request: {error}"))),
     };
     let response = serde_json::to_vec(&response).map_err(io::Error::other)?;
     stream.write_all(&response).await?;
@@ -155,6 +149,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use seedling_protocol::error::ErrorCode;
     use serde_json::json;
 
     use super::*;
