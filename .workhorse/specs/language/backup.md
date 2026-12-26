@@ -20,7 +20,8 @@ A backup of some of an app's volumes, declared under a backup type, which the ru
 
 ## Declaration
 
-`app.backup(type: string)` MUST declare the app's backup of the backup type `type`, and return a `Backup` [builder](overview.md#builder).
+`app.backup(type: string)` MUST declare the app's backup of the backup type `type`.
+`app.backup` MUST return the backup as a `Backup` [builder](overview.md#builder).
 Calls that give the same `type` MUST return the same backup.
 How the runtime registers and runs an app backup is specified in [app backups](../runtime/backups.md#app-backups).
 
@@ -28,7 +29,8 @@ An app backup is declared only in the [static context](app.md#static-context).
 `app.backup` MUST throw when called in the action context.
 `app.backup` MUST throw when called in the [validator context](app.md#validator-context).
 
-A backup type MUST begin with a lowercase ASCII letter, and MUST consist of one or more segments of lowercase ASCII letters and digits joined by single hyphens, as the regular expression `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` gives.
+A backup type MUST begin with a lowercase ASCII letter.
+A backup type MUST consist of one or more segments of lowercase ASCII letters and digits joined by single hyphens, as the regular expression `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` gives.
 `app.backup` MUST throw when given any other value.
 `app.backup` MUST throw when given one of the runtime's [own backup types](../runtime/backups.md#own-backup-type), or `postgres`, the type of [Postgres cluster backups](../runtime/postgres/clusters.md#backups).
 
@@ -37,7 +39,8 @@ A backup type MUST begin with a lowercase ASCII letter, and MUST consist of one 
 
 ## Builder methods
 
-`backup.volume(volume: Volume)` and `backup.volume(volume: ExternalVolume)` MUST add `volume` to the volumes the backup covers, and MUST return `backup`.
+`backup.volume(volume: Volume)` and `backup.volume(volume: ExternalVolume)` MUST add `volume` to the volumes the backup covers.
+`backup.volume(volume: Volume)` and `backup.volume(volume: ExternalVolume)` MUST return `backup`.
 Adding a volume the backup already covers MUST leave the backup as it was.
 `backup.volume` MUST throw when given a [tmpfs](volume.md#storage-options) volume.
 `backup.volume` MUST throw when called in the [action context](app.md#action-context).
