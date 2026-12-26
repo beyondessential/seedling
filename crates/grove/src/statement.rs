@@ -276,14 +276,8 @@ impl fmt::Debug for Statement {
 impl Statement {
     pub fn sign(identity: &IdentityKey, content: Content) -> Self {
         let body = encode_body(identity.node_id(), &content);
-        let signature = identity.sign(&[CONTEXT, &body].concat());
-        // spec: MWIR#signed-statements
-        let encoded = cbor::encode(|out| {
-            out.array(2)?.bytes(&body)?.bytes(&signature)?;
-            Ok(())
-        });
         Self {
-            encoded: encoded.into(),
+            encoded: sign_body(identity, &body).into(),
             id: statement_id(&body),
             signer: identity.node_id(),
             content,
@@ -683,7 +677,7 @@ fn encode_body(signer: NodeId, content: &Content) -> Vec<u8> {
 }
 
 /// Sign a body as it is, whatever is in it.
-#[cfg(any(test, fuzzing))]
+// spec: MWIR#signed-statements
 pub(crate) fn sign_body(identity: &IdentityKey, body: &[u8]) -> Vec<u8> {
     let signature = identity.sign(&[CONTEXT, body].concat());
     cbor::encode(|out| {
