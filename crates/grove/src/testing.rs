@@ -1,4 +1,5 @@
-//! A network in memory, for tests to watch and interfere with.
+//! What the tests of several modules make use of, and a network in memory for
+//! them to watch and interfere with.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -15,6 +16,33 @@ use noq::{
     AsyncUdpSocket, UdpSender,
     udp::{RecvMeta, Transmit},
 };
+
+use crate::{
+    id::NodeId,
+    key::IdentityKey,
+    statement::{Admission, Content, Membership, Signed},
+    trust::NodeType,
+};
+
+pub(crate) fn identity(seed: u8) -> IdentityKey {
+    IdentityKey::from_seed(&[seed; 32])
+}
+
+pub(crate) fn id(seed: u8) -> NodeId {
+    identity(seed).node_id()
+}
+
+pub(crate) fn admits(node: NodeId, node_type: NodeType) -> Membership {
+    Membership {
+        admits: vec![Admission::new(node, node_type)],
+        ..Membership::default()
+    }
+}
+
+pub(crate) fn admission(by: u8, of: u8, node_type: NodeType) -> Signed {
+    let said = admits(id(of), node_type);
+    Signed::by(&identity(by), Content::Membership(said))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Datagram {

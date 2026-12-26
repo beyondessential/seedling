@@ -34,15 +34,6 @@ fn heard(seed: u8, at: Duration) -> Change {
     }
 }
 
-fn knows(setup: Setup, changes: impl IntoIterator<Item = Change>) -> Setup {
-    let mut saved = setup.state.snapshot();
-    for change in changes {
-        saved.apply(&change);
-    }
-    let state = Arc::new(MemoryState::new(saved));
-    Setup { state, ..setup }
-}
-
 impl Mesh {
     /// A host that goes looking for the others.
     fn finder(&self, seed: u8) -> Setup {
@@ -93,7 +84,7 @@ async fn hosts_come_to_have_one_connection_each_and_devices_are_left_alone() {
     let known: Vec<_> = (1..=4)
         .map(|seed| reached(seed, address(seed), false))
         .collect();
-    let start = |seed| mesh.start(knows(mesh.finder(seed), known.clone()));
+    let start = |seed| mesh.start(mesh.finder(seed).knowing(known.clone()));
     let (one, two, three) = (start(1), start(2), start(3));
     let device = mesh.start(mesh.setup(4));
     minutes(2).await;
@@ -123,7 +114,7 @@ async fn hosts_come_to_have_one_connection_each_and_devices_are_left_alone() {
 async fn a_host_that_is_away_for_hours_is_found_when_it_comes_back() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
     let known = || [1, 2].map(|seed| reached(seed, address(seed), false));
-    let one = mesh.start(knows(mesh.finder(1), known()));
+    let one = mesh.start(mesh.finder(1).knowing(known()));
     tokio::time::sleep(HOUR * 5).await;
     // The other end only answers.
     let _two = mesh.start(mesh.setup(2));
@@ -138,7 +129,7 @@ async fn a_server_whose_address_changes_is_found_by_its_name() {
     let names = Arc::new(Names::default());
     let one = mesh.start(Setup {
         resolver: names.clone(),
-        ..knows(mesh.finder(1), [reached(2, address(2), false)])
+        ..mesh.finder(1).knowing([reached(2, address(2), false)])
     });
     // The others look for it, and it for nobody.
     let central = |host, state| Setup {
@@ -178,7 +169,7 @@ async fn a_dormant_host_is_still_tried_every_hour() {
         heard(2, Duration::ZERO),
         Change::Ran(DAY * 40),
     ];
-    let one = mesh.start(knows(mesh.finder(1), changes));
+    let one = mesh.start(mesh.finder(1).knowing(changes));
     minutes(2).await;
     mesh.network.forget();
     tokio::time::sleep(HOUR * 3).await;
@@ -202,7 +193,7 @@ async fn a_server_that_replaced_another_is_found_where_that_one_was() {
         ..mesh.setup_with(4, &with_new)
     };
     let _new = mesh.start(new);
-    let two = mesh.start(knows(mesh.finder(2), [reached(3, address(3), false)]));
+    let two = mesh.start(mesh.finder(2).knowing([reached(3, address(3), false)]));
     minutes(3).await;
     assert_eq!(two.reaches(4), 1);
 }
@@ -213,7 +204,7 @@ async fn a_server_that_replaced_another_is_found_where_that_one_was() {
 async fn a_removed_server_found_where_it_always_was_is_still_removed() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);
     let old = mesh.node(3);
-    let two = mesh.start(knows(mesh.finder(2), [reached(3, address(3), false)]));
+    let two = mesh.start(mesh.finder(2).knowing([reached(3, address(3), false)]));
     two.remove(3);
     minutes(3).await;
     assert_eq!(two.reaches(3), 0);
@@ -397,7 +388,7 @@ async fn nothing_is_learned_from_a_device_nor_by_one() {
 #[tokio::test(start_paused = true)]
 async fn a_host_says_which_announced_addresses_have_not_answered() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
-    let one = mesh.start(knows(mesh.finder(1), [reached(2, address(2), false)]));
+    let one = mesh.start(mesh.finder(1).knowing([reached(2, address(2), false)]));
     let _two = mesh.start(mesh.setup(2));
     minutes(1).await;
     assert_eq!(one.reaches(2), 1);
@@ -450,7 +441,7 @@ async fn a_change_of_network_keeps_what_still_works() {
 #[tokio::test(start_paused = true)]
 async fn a_node_that_has_no_use_for_a_connection_is_left_alone() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
-    let one = mesh.start(knows(mesh.finder(1), [reached(2, address(2), false)]));
+    let one = mesh.start(mesh.finder(1).knowing([reached(2, address(2), false)]));
     let mut two = mesh.start(mesh.setup(2));
     two.connected().await.close();
     minutes(30).await;

@@ -6,22 +6,24 @@ use crate::{
     key::IdentityKey,
     state::MemoryState,
     statement::{AnnouncementNumber, SecretEnding, SecretStatement, Statement, sign_body},
+    testing::{admission, admits, id, identity},
 };
-
-fn identity(byte: u8) -> IdentityKey {
-    IdentityKey::from_seed(&[byte; 32])
-}
 
 fn secret(byte: u8) -> StealthSecret {
     StealthSecret::from_bytes([byte; 32])
 }
 
-fn signed(signer: &IdentityKey, content: Content) -> Signed {
-    Signed::by(signer, content)
+/// A statement with this body, whatever is in it.
+fn signed_body(signer: &IdentityKey, body: &[u8]) -> Signed {
+    let encoded = sign_body(signer, body);
+    Signed {
+        key: signer.public().clone(),
+        statement: Statement::verify(&encoded, signer.public()).unwrap(),
+    }
 }
 
 fn announcement(signer: &IdentityKey, sequence: u64, latest: LatestSecret) -> Signed {
-    signed(
+    Signed::by(
         signer,
         Content::Announcement(Announcement {
             number: AnnouncementNumber {
@@ -51,10 +53,7 @@ fn limited_announcement(signer: &IdentityKey, sequence: u64) -> Signed {
         out.i8(-1)?.bool(true)?;
         Ok(())
     });
-    Signed {
-        key: signer.public().clone(),
-        statement: Statement::verify(&sign_body(signer, &body), signer.public()).unwrap(),
-    }
+    signed_body(signer, &body)
 }
 
 fn limited_secret(signer: &IdentityKey, number: u64) -> Signed {
@@ -67,29 +66,14 @@ fn limited_secret(signer: &IdentityKey, number: u64) -> Signed {
         out.i8(-1)?.bool(true)?;
         Ok(())
     });
-    Signed {
-        key: signer.public().clone(),
-        statement: Statement::verify(&sign_body(signer, &body), signer.public()).unwrap(),
-    }
-}
-
-fn admission(by: u8, of: u8, node_type: NodeType) -> Signed {
-    let said = Membership {
-        admits: vec![Admission {
-            node: identity(of).node_id(),
-            node_type,
-            invited_by: None,
-        }],
-        ..Membership::default()
-    };
-    signed(&identity(by), Content::Membership(said))
+    signed_body(signer, &body)
 }
 
 /// What a host signer made from seed 100 has once it has admitted others, made
 /// from seeds 1, 2 and on, and it holds no stealth secret yet.
 fn saved(others: u8) -> Saved {
     let mut saved = Saved::default();
-    saved.apply(&Change::Identities(vec![identity(100).node_id()]));
+    saved.apply(&Change::Identities(vec![id(100)]));
     for of in 1..=others {
         saved.apply(&Change::Statement(admission(
             100,
@@ -97,7 +81,7 @@ fn saved(others: u8) -> Saved {
             NodeType::HOST_SIGNER,
         )));
         saved.apply(&Change::Heard {
-            node: identity(of).node_id(),
+            node: id(of),
             heard: Heard {
                 at: Duration::ZERO,
                 clock: None,
@@ -277,7 +261,7 @@ fn a_limited_announcement_is_passed_on_and_not_acted_on() {
 #[test]
 fn a_counter_is_raised_at_random_and_leaps_when_overtaken() {
     let (state, mut book) = book();
-    let own = identity(1).node_id();
+    let own = id(1);
     let mut last = 0;
     for _ in 0..100 {
         let counter = book.raise_counter(own, None).unwrap();
@@ -306,7 +290,7 @@ fn what_came_by_a_connection_is_not_sent_back_on_it() {
     let held = HeldSecret {
         number: 1,
         secret: secret(1),
-        signed: Some(signed(&one, content)),
+        signed: Some(Signed::by(&one, content)),
     };
     book.hold_secret(held, Some(7), None).unwrap();
     assert_eq!(book.passing(7), []);
@@ -317,7 +301,7 @@ fn what_came_by_a_connection_is_not_sent_back_on_it() {
 #[test]
 fn state_that_makes_no_sense_is_an_error() {
     let misplaced = || admission(100, 1, NodeType::HOST_SIGNER);
-    let node = identity(1).node_id();
+    let node = id(1);
     let mut announced = saved(1);
     let held = HeldAnnouncement::after(None, misplaced());
     announced.announcements.insert(node, held);
@@ -366,7 +350,7 @@ fn a_change_that_cannot_be_saved_changes_nothing() {
     );
     assert!(book.announced(own.node_id()).is_none());
     let departure = Membership::departure(own.node_id(), NodeType::HOST_SIGNER);
-    let departure = signed(&own, Content::Membership(departure));
+    let departure = Signed::by(&own, Content::Membership(departure));
     assert!(book.hear_of(vec![departure]).is_err());
     assert_eq!(book.standing(own.node_id()), standing);
     assert_eq!(book.view(), &book.statements().seen_by(book.primary()));
@@ -395,7 +379,7 @@ fn only_so_many_statements_of_a_secret_are_kept_to_pass_on() {
 
 fn ending(signer: &IdentityKey, bytes: &[u8]) -> Signed {
     let secrets = bytes.iter().map(|byte| secret(*byte).id()).collect();
-    signed(signer, Content::SecretEnding(SecretEnding { secrets }))
+    Signed::by(signer, Content::SecretEnding(SecretEnding { secrets }))
 }
 
 // spec: MWIR#secret-endings
@@ -437,15 +421,8 @@ fn only_so_much_is_kept_of_what_nothing_vouches_for() {
             .map(|node| {
                 let mut of = [9; 32];
                 of[..4].copy_from_slice(&node.to_be_bytes());
-                let said = Membership {
-                    admits: vec![Admission {
-                        node: NodeId::from_bytes(of),
-                        node_type: NodeType::DEVICE_MEMBER,
-                        invited_by: None,
-                    }],
-                    ..Membership::default()
-                };
-                signed(&identity(50), Content::Membership(said))
+                let said = admits(NodeId::from_bytes(of), NodeType::DEVICE_MEMBER);
+                Signed::by(&identity(50), Content::Membership(said))
             })
             .collect()
     };
@@ -471,14 +448,10 @@ fn only_so_much_is_kept_of_what_nothing_vouches_for() {
     let unknown = |number: u8| {
         let body = cbor::encode(|out| {
             out.map(3)?.u8(1)?.u8(200)?;
-            out.u8(3)?.bytes(identity(1).node_id().as_bytes())?;
+            out.u8(3)?.bytes(id(1).as_bytes())?;
             out.u8(4)?.u8(number).map(drop)
         });
-        let identity = identity(1);
-        Signed {
-            key: identity.public().clone(),
-            statement: Statement::verify(&sign_body(&identity, &body), identity.public()).unwrap(),
-        }
+        signed_body(&identity(1), &body)
     };
     for number in 0..MAX_UNKNOWN as u8 + 3 {
         assert!(book.hear_of(vec![unknown(number)]).unwrap());

@@ -27,18 +27,6 @@ impl Running {
         let happened = self.state.snapshot().happened;
         happened.into_iter().map(|(what, _)| what).collect()
     }
-
-    /// Have the state hold what this does, for a node that is to know it.
-    fn knowing(setup: Setup, changes: impl IntoIterator<Item = Change>) -> Setup {
-        let mut saved = setup.state.snapshot();
-        for change in changes {
-            saved.apply(&change);
-        }
-        Setup {
-            state: Arc::new(MemoryState::new(saved)),
-            ..setup
-        }
-    }
 }
 
 // spec: MWIR#untrusted-nodes
@@ -144,18 +132,11 @@ async fn nodes_that_hold_the_same_send_each_other_only_summaries() {
         .map(|nth| {
             let mut node = [0xee; 32];
             node[..8].copy_from_slice(&nth.to_be_bytes());
-            let said = Membership {
-                admits: vec![Admission {
-                    node: NodeId::from_bytes(node),
-                    node_type: DEVICE_MEMBER,
-                    invited_by: None,
-                }],
-                ..Membership::default()
-            };
+            let said = admits(NodeId::from_bytes(node), DEVICE_MEMBER);
             Change::Statement(Signed::by(&key, Content::Membership(said)))
         })
         .collect();
-    let one = mesh.start(Running::knowing(mesh.setup(1), members));
+    let one = mesh.start(mesh.setup(1).knowing(members));
     let (two, three) = (mesh.node(2), mesh.node(3));
     // A device is not sent the admissions of other members, and a host is.
     one.reach(&two).await.unwrap();
@@ -280,7 +261,7 @@ async fn the_removal_of_a_host_waits_for_each_operator() {
 async fn a_node_that_leaves_says_so_and_begins_again() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER, HOST_MEMBER]);
     let let_in = Change::Statement(admission(2, 30, DEVICE_MEMBER));
-    let two = mesh.start(Running::knowing(mesh.setup(2), [let_in]));
+    let two = mesh.start(mesh.setup(2).knowing([let_in]));
     let (one, three) = (mesh.node(1), mesh.node(3));
     two.reach(&one).await.unwrap();
     one.reach(&three).await.unwrap();
@@ -333,7 +314,7 @@ async fn an_identity_is_made_primary_or_given_up_with_no_connection_dropped() {
         setup.seeds = vec![2, 3];
         setup.state = Arc::new(MemoryState::new(admitted(&[2, 3], &mesh.nodes)));
         let let_in = Change::Statement(admission(2, 30, DEVICE_MEMBER));
-        mesh.start(Running::knowing(setup, [let_in]))
+        mesh.start(setup.knowing([let_in]))
     };
     several.remove(4);
     let one = mesh.node(1);

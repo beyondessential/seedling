@@ -7,8 +7,8 @@ use crate::{
     handshake::Handshake,
     key::Algorithm,
     state::{Change, Heard, MemoryState, Saved},
-    statement::{Admission, Membership, Reason, encode_passed, sign_body},
-    testing::{Fate, Network},
+    statement::{Membership, Reason, encode_passed, sign_body},
+    testing::{Fate, Network, admission, admits, id, identity},
     trust::Choices,
 };
 
@@ -24,32 +24,12 @@ const HOST_MEMBER: NodeType = NodeType::HOST_MEMBER;
 const DEVICE_SIGNER: NodeType = NodeType::DEVICE_SIGNER;
 const DEVICE_MEMBER: NodeType = NodeType::DEVICE_MEMBER;
 
-fn identity(seed: u8) -> IdentityKey {
-    IdentityKey::from_seed(&[seed; 32])
-}
-
-fn id(seed: u8) -> NodeId {
-    identity(seed).node_id()
-}
-
 fn address(host: u8) -> SocketAddr {
     SocketAddr::from(([10, 0, 0, host], 6374))
 }
 
 fn first_secret() -> StealthSecret {
     StealthSecret::from_bytes([3; 32])
-}
-
-fn admission(by: u8, of: u8, node_type: NodeType) -> Signed {
-    let said = Membership {
-        admits: vec![Admission {
-            node: id(of),
-            node_type,
-            invited_by: None,
-        }],
-        ..Membership::default()
-    };
-    Signed::by(&identity(by), Content::Membership(said))
 }
 
 /// The state of a node that the one made from seed 1 has admitted along with
@@ -94,6 +74,18 @@ struct Setup {
     finds_hosts: bool,
     names: Vec<NamedPort>,
     resolver: Arc<dyn Resolver>,
+}
+
+impl Setup {
+    /// Have the state hold what this does, for a node that is to know it.
+    fn knowing(self, changes: impl IntoIterator<Item = Change>) -> Self {
+        let mut saved = self.state.snapshot();
+        for change in changes {
+            saved.apply(&change);
+        }
+        let state = Arc::new(MemoryState::new(saved));
+        Self { state, ..self }
+    }
 }
 
 /// A stand-in for DNS, which finds only what it is given.

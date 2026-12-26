@@ -1,7 +1,10 @@
 use rand::{RngExt, seq::SliceRandom};
 
 use super::*;
-use crate::trust::{Choices, Dropped, LetIn, Position, Review, ReviewError};
+use crate::{
+    testing::admits,
+    trust::{Choices, Dropped, LetIn, Position, Review, ReviewError},
+};
 
 const CENTRAL: NodeId = node(1);
 const FACILITY: NodeId = node(2);
@@ -18,21 +21,6 @@ fn statement(number: u64) -> StatementId {
     let mut id = [0; StatementId::LEN];
     id[..8].copy_from_slice(&number.to_be_bytes());
     StatementId::from_bytes(id)
-}
-
-fn admission(node: NodeId, node_type: NodeType) -> Admission {
-    Admission {
-        node,
-        node_type,
-        invited_by: None,
-    }
-}
-
-fn admits(node: NodeId, node_type: NodeType) -> Membership {
-    Membership {
-        admits: vec![admission(node, node_type)],
-        ..Membership::default()
-    }
 }
 
 fn removes(node: NodeId, node_type: NodeType, reason: Option<Reason>) -> Membership {
@@ -270,7 +258,7 @@ fn the_same_nodes_are_trusted_as_in_the_model_in_whatever_order_statements_come(
                     node(said.by.trailing_zeros() as u8),
                     Membership {
                         admits: bits(said.admits)
-                            .map(|bit| admission(node(bit), node_type(bit)))
+                            .map(|bit| Admission::new(node(bit), node_type(bit)))
                             .collect(),
                         removes: bits(said.removes)
                             .map(|bit| Removal {
@@ -471,7 +459,10 @@ fn a_retired_phones_holder_cuts_nobody_off_and_what_is_signed_later_counts_for_n
 
     let (removal, _) = mesh.remove(&mut servers[0], PHONE, &retired()).unwrap();
     let said = servers[0].statements.get(removal).unwrap();
-    assert_eq!(said.admits, [admission(LAPTOP, NodeType::DEVICE_MEMBER)]);
+    assert_eq!(
+        said.admits,
+        [Admission::new(LAPTOP, NodeType::DEVICE_MEMBER)]
+    );
     assert_eq!(said.removes.len(), 2);
 
     mesh.tell(&mut servers[1]);
