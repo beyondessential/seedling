@@ -81,7 +81,7 @@ const section = (type: string) => screen.getByText(type).closest("div")!.parentE
 
 const backUpNow = async (type: string) =>
   (await within(await screen.findByText(type).then(() => section(type))).findByRole("button", {
-    name: "Back up now",
+    name: `Back up now: ${type}`,
   })) as HTMLButtonElement;
 
 function callsTo(request: { mock: { calls: unknown[][] } }, method: string) {
@@ -394,6 +394,37 @@ describe("Backups", () => {
       expect(request.mock.calls).toContainEqual(["/backups/run", { type: "media", app: "lab" }]),
     );
     expect(callsTo(request, "/backups/run")).toBe(1);
+  });
+
+  // spec: UI#backups
+  it("names each panel's button and progress bar after its backup", async () => {
+    renderWithSession(<Backups />, {
+      safetyMode: "write",
+      fixtures: {
+        "/backups/status": {
+          types: quiet.types,
+          apps: [
+            idleApp("clinic", "media"),
+            idleApp("lab", "media"),
+            idleApp("ward", "media", {
+              running: {
+                run_id: RUN,
+                started_at: "2026-11-30T10:00:00Z",
+                trigger: "canopy",
+                progress: { bytes_uploaded: 1_000_000, bytes_estimated: 10_000_000 },
+              },
+            }),
+          ],
+        },
+        "/canopy/status": enrolled,
+      },
+    });
+    for (const title of ["clinic / media", "lab / media"]) {
+      const button = await screen.findByRole("button", { name: `Back up now: ${title}` });
+      expect(button.textContent).toBe("Back up now");
+    }
+    const bar = screen.getByRole("progressbar", { name: "Upload progress: ward / media" });
+    expect(bar.getAttribute("aria-valuetext")).toBe("1.0 MB of 10.0 MB");
   });
 
   // spec: UI#backups

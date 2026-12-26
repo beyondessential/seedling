@@ -137,6 +137,7 @@ function BackupPanel({
   starting: boolean;
   onRun: () => void;
 }) {
+  const title = "app" in status ? `${status.app} / ${status.type}` : status.type;
   const running = status.running;
   const own = "app" in status ? null : status;
   const behind = daysOutOfDate(own?.staging ?? null, Date.now());
@@ -145,7 +146,7 @@ function BackupPanel({
     <Box>
       <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 1 }}>
         <Typography variant="subtitle1" sx={{ fontWeight: 600, ...monoSx }}>
-          {"app" in status ? `${status.app} / ${status.type}` : status.type}
+          {title}
         </Typography>
         {running && <Chip size="small" color="primary" label="running" />}
         {behind !== null && (
@@ -163,6 +164,7 @@ function BackupPanel({
             size="small"
             disabled={starting}
             onClick={onRun}
+            aria-label={`Back up now: ${title}`}
           >
             Back up now
           </SolidActionButton>
@@ -179,6 +181,8 @@ function BackupPanel({
                   </span>
                   <span>{describeProgress(running.progress)}</span>
                   <LinearProgress
+                    aria-label={`Upload progress: ${title}`}
+                    aria-valuetext={describeProgress(running.progress)}
                     {...(progressFraction(running.progress) === null
                       ? { variant: "indeterminate" as const }
                       : {
