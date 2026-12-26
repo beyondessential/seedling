@@ -75,11 +75,11 @@ type Writer<'a> = minicbor::Encoder<&'a mut Vec<u8>>;
 impl Side {
     pub(super) fn of(changing: &Changing) -> Self {
         let book = &changing.book;
-        let hosts = book.others().filter(|(_, node_type)| node_type.host);
         let description = |node| book.announced(node)?.description.clone();
         Self {
-            hosts: hosts
-                .map(|(node, _)| Host {
+            hosts: book
+                .other_hosts()
+                .map(|node| Host {
                     node,
                     description: description(node),
                 })

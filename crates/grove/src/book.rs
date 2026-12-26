@@ -814,6 +814,11 @@ impl Book {
             .map(|(node, node_type)| (*node, *node_type))
     }
 
+    pub(crate) fn other_hosts(&self) -> impl Iterator<Item = NodeId> {
+        let hosts = self.others().filter(|(_, node_type)| node_type.host);
+        hosts.map(|(node, _)| node)
+    }
+
     pub(crate) fn view(&self) -> &View {
         &self.view
     }

@@ -15,6 +15,7 @@ use super::{Changing, Event, Inner};
 use crate::{
     address::Place,
     beacon::{Beacon, Value},
+    id::NodeId,
     secret::StealthSecret,
     transport::Arrived,
 };
@@ -58,28 +59,16 @@ impl Changing {
     // spec: MCON#beacons
     fn misses_a_neighbour(&self) -> bool {
         let connected = self.connected();
-        let mut hosts = self
+        let (reached, missed): (Vec<_>, Vec<_>) = self
             .book
-            .others()
-            .filter(|(_, node_type)| node_type.host)
-            .map(|(node, _)| node)
-            .peekable();
-        let any = hosts.peek().is_some();
-        let mut reaches_none = any;
-        let mut misses_one = false;
-        for node in hosts {
-            if connected.contains(&node) {
-                reaches_none = false;
-                continue;
-            }
-            let contact = self.book.contact(node);
-            misses_one |= !self.book.is_dormant(node)
-                && contact.is_some_and(|contact| {
-                    let last = contact.addresses.first();
-                    !contact.idle && last.is_some_and(|last| last.local)
-                });
-        }
-        reaches_none || misses_one
+            .other_hosts()
+            .partition(|node| connected.contains(node));
+        let is_neighbour = |node: &NodeId| {
+            let contact = self.book.contact(*node).filter(|contact| !contact.idle);
+            let last = contact.and_then(|contact| contact.addresses.first());
+            last.is_some_and(|last| last.local) && !self.book.is_dormant(*node)
+        };
+        reached.is_empty() && !missed.is_empty() || missed.iter().any(is_neighbour)
     }
 }
 

@@ -137,11 +137,10 @@ impl Node {
         let changing = self.inner.changing.lock().unwrap();
         let connected = changing.connected();
         let silences = self.inner.silences.lock().unwrap();
-        let hosts = changing.book.others().filter(|(node, node_type)| {
-            node_type.host && !connected.contains(node) && !changing.book.is_dormant(*node)
-        });
-        hosts
-            .filter_map(|(node, _)| Some((node, changing.book.announced(node)?)))
+        let book = &changing.book;
+        book.other_hosts()
+            .filter(|node| !connected.contains(node) && !book.is_dormant(*node))
+            .filter_map(|node| Some((node, book.announced(node)?)))
             .flat_map(|(node, said)| said.addresses.iter().map(move |address| (node, *address)))
             .filter_map(|(node, address)| {
                 let (since, last) = silences.0.get(&address)?;
@@ -282,12 +281,7 @@ impl Inner {
         }
 
         let connected = changing.connected();
-        let hosts: Vec<_> = changing
-            .book
-            .others()
-            .filter(|(_, node_type)| node_type.host)
-            .map(|(node, _)| node)
-            .collect();
+        let hosts: Vec<_> = changing.book.other_hosts().collect();
         let reaches_none = !hosts.iter().any(|node| connected.contains(node));
         let sought: BTreeSet<_> = hosts
             .into_iter()
