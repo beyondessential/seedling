@@ -86,3 +86,4 @@ Specs: PGDB (language/postgres.md), PGCL (runtime/postgres/clusters.md), PGDA (r
   - Rotation by reissuing the certificate: the server checks a client certificate only at the handshake, so open connections outlive the swap, and workloads pick up the new files on a reload (or restart, for workloads with no reload). How the runtime tells a workload to reload is open.
 - Seedling rotating role passwords itself.
 - WAL archiving, point-in-time restore and cluster metrics, as R9's breakdown entries.
+  - A host runs one backup at a time across every backup source (BKP, from D9), and a cluster's base backup waits its turn like any other. WAL archiving is continuous rather than a backup run, so it stays out of that queue and keeps uploading segments while a backup runs; otherwise PostgreSQL would hold its WAL for the length of a large app backup.
