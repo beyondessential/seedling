@@ -80,6 +80,12 @@ Each is a question on R10, and cheap to change here if the answer differs.
 - **Only one admission can change a host's mesh at a time.** A host that has redeemed a ticket answers its own tickets with "changing mesh" until that's done, or two hosts redeeming each other's at once would swap meshes. The node that a host is waiting on may start over, since its first try can still look alive.
 - **A host's further identities count as nodes in the table of joining,** as MWIR's wording has it, so a host with two of its own in a mesh of one has to give one up before it can join another mesh. Nothing is lost without being asked for.
 
+- **One set of types serves both interfaces.** The runtime hands each request for the mesh on to the mesh process as it came, with the operator who made it, and hands back the answer or refusal unchanged. A description, the names a host announces and a peer's addresses are kept by the runtime, so for those the mesh process only checks what was given and writes it out in full, and the runtime then keeps it and tells it.
+- **Conditions are told as they stand, and happenings once each.** The runtime asks for both by one long request, which waits up to 20 seconds for something it hasn't seen, so nothing has to poll. Reports are numbered within a series that is made with the database, or a runtime that had recorded number 57 would drop the first 57 of a node begun afresh.
+- **A key file is written down as one to discard before it's made,** and taken off that list in the transaction that puts the identity in use. Giving an identity up puts it back on. Whatever is on the list goes at the next start, so no crash leaves a key behind.
+- **An operator's request to leave is written down first too,** with who made it. A process killed part way through leaving finishes once it has met a peer to tell, or after 30 seconds.
+- **The port can be opened late and closed again** under a running node, since a host in a mesh of one must not listen. Closing takes the socket away from everything that has sent through it, or it would stay bound.
+
 These parts of the specs on this branch are left to other cards:
 
 | part | card |
@@ -173,17 +179,17 @@ Grove comes first, since everything else stands on it and its simulated network 
 
 ### The mesh process
 
-- [ ] New `crates/mesh`, with the binary `seedling-mesh`, `--data-dir`, `--port` for tests and `--version`. Journal entries carry `SEEDLING_INFRA=mesh`
-- [ ] The mesh directory, closed to other users, and its keys through `KeyFiles` and the `Tpm` provider, with their form changed when the runtime says the secret key's has
-- [ ] `mesh.db` with its own table of migrations, one transaction for each change, and stealth secrets, the statements that hold them and tokens encrypted under the state key
-- [ ] Missing or unreadable files: listen nowhere, name the file over the control socket, and begin a mesh of one only when the runtime has said that none was begun
-- [ ] The control interface in `seedling-core`: types, a revision number, and the framing of control requests over a Unix socket whose peer has to be the same user
-- [ ] What the runtime last told it, kept and gone by while the daemon is away
-- [ ] Reports kept in `mesh.db` until taken, in order, with taking one twice harmless
-- [ ] The UDP socket on port 6374, and a watch on addresses and interfaces through `rtnetlink`, leaving out loopback, link-local and mesh addresses and the runtime's own interfaces
-- [ ] The blocked port check: an announced address that is neither learned nor found from a name, belonging to a node that isn't dormant, that answers a ping or a TCP connection, and whose mesh port hasn't answered the host's own attempts for 15 minutes. A peer with no connection open because none is in use doesn't count as failing
-- [ ] Dormant hosts still tried at least hourly, since two servers cut off from each other are each dormant to the other
-- [ ] Tests with two processes on loopback: join, restart each, leave, and kill one between saving and answering
+- [x] New `crates/mesh`, with the binary `seedling-mesh`, `--data-dir`, `--port` for tests and `--version`. Its unit file has the journal mark its entries with `SEEDLING_INFRA=mesh`
+- [x] The mesh directory, closed to other users, and its keys through `KeyFiles` and the `Tpm` provider, with their form changed when the runtime says the secret key's has
+- [x] `mesh.db` with its own table of migrations, one transaction for each change, and stealth secrets, the statements that hold them and tokens encrypted under the state key
+- [x] Missing or unreadable files: listen nowhere, name the file over the control socket, and begin a mesh of one only when the runtime has said that none was begun
+- [x] The control interface in `seedling-core`: types, a revision number, and the framing of control requests over a Unix socket whose peer has to be the same user
+- [x] What the runtime last told it, kept and gone by while the daemon is away
+- [x] Reports kept in `mesh.db` until taken, in order, with taking one twice harmless
+- [x] The UDP socket on port 6374, and a watch on addresses and interfaces through `rtnetlink`, leaving out loopback, link-local and mesh addresses and the runtime's own interfaces
+- [x] The blocked port check: an announced address that is neither learned nor found from a name, belonging to a node that isn't dormant, that answers a ping or a TCP connection, and whose mesh port hasn't answered the host's own attempts for 15 minutes. A peer with no connection open because none is in use doesn't count as failing
+- [x] Dormant hosts still tried at least hourly, since two servers cut off from each other are each dormant to the other
+- [x] Tests with two processes, each in a network namespace of its own since a loopback address can't go in a ticket: join, restart each, change networks, and kill one at eight moments of leaving
 
 ### The runtime's side
 

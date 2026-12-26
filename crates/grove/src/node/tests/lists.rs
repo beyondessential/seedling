@@ -384,8 +384,18 @@ async fn an_identity_is_made_primary_or_given_up_with_no_connection_dropped() {
     let connection = several.reach_as_primary(&one).await;
     assert_eq!(connection.local(), id(3));
 
-    assert!(several.node.give_up(id(3), &Asker::NOBODY).await.is_err());
-    let left = several.node.give_up(id(2), &Asker::NOBODY).await.unwrap();
+    assert!(
+        several
+            .node
+            .give_up(id(3), true, &Asker::NOBODY)
+            .await
+            .is_err()
+    );
+    let left = several
+        .node
+        .give_up(id(2), true, &Asker::NOBODY)
+        .await
+        .unwrap();
     assert_eq!(left.told, Some(vec![id(1)]));
     settle().await;
     assert_eq!(one.standing(2), Standing::Departed);

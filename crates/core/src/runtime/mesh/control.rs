@@ -81,14 +81,22 @@ pub struct Told {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchParams {
-    /// The number of the last report that the runtime has recorded.
+    /// The last report that the runtime has recorded.
     // spec: MPRC#reports
     #[serde(default)]
-    pub taken: Option<u64>,
+    pub taken: Option<Taken>,
     /// The `seen` of the last answer, for the next to wait until something is
     /// different.
     #[serde(default)]
     pub seen: Option<u64>,
+}
+
+/// How far the runtime has recorded reports. The numbers of one series only go
+/// up, and mean nothing in another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Taken {
+    pub series: u64,
+    pub number: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +104,10 @@ pub struct Watched {
     pub seen: u64,
     pub standing: Standing,
     pub conditions: Conditions,
+    /// Which series the reports are of. A node that is discarded takes its
+    /// series with it.
+    #[serde(default)]
+    pub series: u64,
     /// The earliest first.
     pub reports: Vec<Report>,
 }
@@ -116,7 +128,7 @@ pub enum Standing {
 }
 
 /// What is so at the moment, of what the runtime holds a fault for.
-// spec: FLTS#mesh-faults
+// spec: FLT#mesh-faults
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conditions {
     /// The host's identities that another machine has as well.

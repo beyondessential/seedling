@@ -12,6 +12,7 @@ pub mod host_report;
 pub mod idmap_probe;
 pub mod journal;
 pub mod mesh_control;
+pub mod mesh_networks;
 pub mod metrics;
 pub mod netinfo;
 mod overlay_mount;

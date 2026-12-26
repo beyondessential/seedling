@@ -5829,6 +5829,7 @@ version = "0.26.1"
 dependencies = [
  "clap",
  "grove",
+ "ipnet",
  "jiff 1.1.1",
  "lloggs",
  "noq",

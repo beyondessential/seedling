@@ -16,7 +16,7 @@ use grove::{
     id::{InviteId, MeshId, NodeId, StatementId},
     secret::{SecretId, StealthSecret},
     state::{
-        Change, Contact, Heard, HeldAnnouncement, HeldSecret, Invite, LearnedAddress,
+        Asker, Change, Contact, Heard, HeldAnnouncement, HeldSecret, Invite, LearnedAddress,
         ReachedAddress, Saved, State, StateError,
     },
     statement::Signed,
@@ -27,7 +27,7 @@ use rusqlite::{
     Connection, OptionalExtension, Transaction, TransactionBehavior, named_params, params,
 };
 use seedling_core::runtime::{
-    mesh::control::{Happened, Report, Told},
+    mesh::control::{Happened, Report, Taken, Told},
     private_files,
     secrets::{Cipher, key_file::Key},
 };
@@ -197,13 +197,65 @@ impl Store {
         .collect()
     }
 
-    /// Forget every report up to a number, which the runtime has recorded.
+    pub fn report_series(&self) -> Result<u64> {
+        let connection = self.connection.lock().unwrap();
+        let series = connection.query_row("SELECT series FROM report_series", [], |row| {
+            row.get::<_, i64>(0)
+        })?;
+        unsigned(series)
+    }
+
+    /// Forget every report up to one, which the runtime has recorded.
     // spec: MPRC#reports
-    pub fn take_reports(&self, up_to: u64) -> Result<()> {
+    pub fn take_reports(&self, up_to: Taken) -> Result<()> {
+        if self.report_series()? != up_to.series {
+            return Ok(());
+        }
         self.write(|transaction| {
-            transaction.execute("DELETE FROM report WHERE number <= ?1", [number(up_to)?])?;
+            transaction.execute(
+                "DELETE FROM report WHERE number <= ?1",
+                [number(up_to.number)?],
+            )?;
             Ok(())
         })
+    }
+
+    /// Note that somebody asked for an identity to be given up, or for the host
+    /// to leave where it is the primary one, so that it's seen through if this
+    /// process stops part way.
+    // spec: MJN#leaving
+    pub fn note_departing(&self, node: NodeId, asked_by: &Asker) -> Result<()> {
+        self.write(|transaction| {
+            transaction.execute(
+                "INSERT INTO departing (node, actor) VALUES (?1, ?2)
+                 ON CONFLICT (node) DO UPDATE SET actor = excluded.actor",
+                params![&node.as_bytes()[..], asked_by.0.as_deref()],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn stay(&self, node: NodeId) -> Result<()> {
+        self.write(|transaction| {
+            transaction.execute(
+                "DELETE FROM departing WHERE node = ?1",
+                [&node.as_bytes()[..]],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn departing(&self) -> Result<Vec<(NodeId, Asker)>> {
+        let connection = self.connection.lock().unwrap();
+        let mut statement = connection.prepare("SELECT node, actor FROM departing")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Option<String>>(1)?))
+        })?;
+        rows.map(|row| {
+            let (node, actor) = row?;
+            Ok((node_id(&node)?, Asker(actor.map(Into::into))))
+        })
+        .collect()
     }
 
     /// Note that another machine showed itself under an identity of this one.
@@ -301,8 +353,7 @@ impl Unlocked {
                  DELETE FROM heard;
                  DELETE FROM contact;
                  DELETE FROM learned_address;
-                 DELETE FROM invite;
-                 DELETE FROM shared_identity;",
+                 DELETE FROM invite;",
             )?,
             Change::Mesh(mesh) => {
                 transaction.execute("UPDATE node SET mesh = ?1", [&mesh.as_bytes()[..]])?;
@@ -322,7 +373,12 @@ impl Unlocked {
                     transaction
                         .execute("DELETE FROM key_to_discard WHERE node = ?1", [key(node)])?;
                 }
-                transaction.execute("DELETE FROM identity WHERE position < 0", [])?;
+                transaction.execute_batch(
+                    "DELETE FROM identity WHERE position < 0;
+                     DELETE FROM shared_identity
+                         WHERE node NOT IN (SELECT node FROM identity);
+                     DELETE FROM departing WHERE node NOT IN (SELECT node FROM identity);",
+                )?;
             }
             Change::Counter { identity, counter } => {
                 transaction.execute(

@@ -5,6 +5,7 @@ use std::time::SystemTime;
 use grove::{
     address::{MESH_PORT, MeshName, ParsePlaceError, Place},
     id::NodeId,
+    node::{HeldEntry, Node},
     state::Happening,
     trust::{EntryState, NodeType},
 };
@@ -49,6 +50,33 @@ pub fn entry_state(state: EntryState) -> mesh::StatementState {
         EntryState::Dismissed => mesh::StatementState::Dismissed,
         EntryState::AgainstSelf => mesh::StatementState::AgainstSelf,
         EntryState::Disregarded => mesh::StatementState::Disregarded,
+    }
+}
+
+// spec: MSHM#shared-forms
+pub fn summary(of: &Node, node: NodeId) -> mesh::NodeSummary {
+    let about = of.about(node);
+    mesh::NodeSummary {
+        node_id: node.to_string(),
+        mesh_name: MeshName::of(node).to_string(),
+        description: about.description.map(|text| text.to_string()),
+        node_type: about.node_type.map(node_type),
+        dormant: about.dormant,
+    }
+}
+
+// spec: MSHM#statements
+pub fn statement(of: &Node, held: &HeldEntry) -> mesh::Statement {
+    mesh::Statement {
+        statement_id: held.entry.to_string(),
+        node: summary(of, held.node),
+        signer: summary(of, held.signer),
+        state: entry_state(held.state),
+        applied_by: held
+            .applied_by
+            .iter()
+            .map(|node| summary(of, *node))
+            .collect(),
     }
 }
 

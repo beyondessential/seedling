@@ -78,6 +78,11 @@ CREATE TABLE invite (
     held_for          BLOB
 );
 
+-- Tells the reports here apart from those of a node discarded before this one,
+-- which had the same numbers.
+CREATE TABLE report_series (series INTEGER NOT NULL);
+INSERT INTO report_series (series) VALUES (abs(random() % 9007199254740991));
+
 CREATE TABLE report (
     number INTEGER PRIMARY KEY AUTOINCREMENT,
     at_ms  INTEGER NOT NULL,
@@ -87,6 +92,9 @@ CREATE TABLE report (
 
 -- When another machine last showed itself under one of this node's identities.
 CREATE TABLE shared_identity (node BLOB PRIMARY KEY, last_ms INTEGER NOT NULL);
+
+-- The identities that an operator asked this host to give up, until it's done.
+CREATE TABLE departing (node BLOB PRIMARY KEY, actor TEXT);
 
 CREATE TABLE told (
     only INTEGER PRIMARY KEY CHECK (only = 1),

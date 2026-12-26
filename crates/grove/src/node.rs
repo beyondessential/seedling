@@ -605,7 +605,14 @@ impl Inner {
     }
 
     fn retire(&self, secrets: &[SecretId]) {
-        let retired = self.changing.lock().unwrap().book.retire(secrets);
+        let retired = {
+            let book = &mut self.changing.lock().unwrap().book;
+            // Its secrets went with the mesh it was in.
+            if book.has_left() {
+                return;
+            }
+            book.retire(secrets)
+        };
         match retired {
             Ok(0) => {}
             Ok(_) => self.changed(),

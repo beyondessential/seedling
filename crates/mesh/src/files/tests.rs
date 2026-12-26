@@ -49,7 +49,7 @@ fn names(directory: &Directory) -> Vec<String> {
 
 fn node(found: Found) -> Kept {
     match found {
-        Found::Node(kept) => kept,
+        Found::Node(kept) => *kept,
         Found::Nothing => panic!("found nothing"),
         Found::Unreadable(fault) => panic!("{fault:?}"),
     }

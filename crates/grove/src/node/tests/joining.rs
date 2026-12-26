@@ -556,7 +556,7 @@ async fn a_host_signer_admits_a_further_identity_of_its_own() {
     assert!(!kept.is_closed());
 
     one.node.make_primary(id(12), &OPERATOR).unwrap();
-    one.node.give_up(id(1), &OPERATOR).await.unwrap();
+    one.node.give_up(id(1), true, &OPERATOR).await.unwrap();
     settle().await;
     assert_eq!(two.node.standing(id(1)), Standing::Departed);
     assert_eq!(two.node.standing(id(12)), Standing::Trusted(HOST_SIGNER));

@@ -41,7 +41,7 @@ pub struct Directory {
 pub enum Found {
     /// Neither an identity key nor any state.
     Nothing,
-    Node(Kept),
+    Node(Box<Kept>),
     Unreadable(Fault),
 }
 
@@ -146,10 +146,7 @@ impl Directory {
     }
 
     fn look(&self, sealed: Option<bool>) -> Result<Found, Fault> {
-        let of_state = |problem: String| Fault {
-            file: STATE.into(),
-            problem,
-        };
+        let of_state = |problem: String| Fault::of_state(problem);
         let identities = self
             .identities()
             .map_err(|error| of_state(format!("the mesh directory cannot be read: {error}")))?;
@@ -184,7 +181,15 @@ impl Directory {
         };
         let key = self.load(&self.state_key(), sealed)?;
         let store = Unlocked::new(store, &key).map_err(read)?;
-        let saved: Saved = store.load().map_err(|error| of_state(error.to_string()))?;
+        let keys = self.keys(&store, sealed)?;
+        Ok(Found::Node(Box::new(Kept { store, keys })))
+    }
+
+    /// The key of every identity in use.
+    pub fn keys(&self, store: &Unlocked, sealed: bool) -> Result<Vec<IdentityKey>, Fault> {
+        let saved: Saved = store
+            .load()
+            .map_err(|error| Fault::of_state(error.to_string()))?;
         let keys = saved.identities.iter().map(|node| {
             let files = self.identity_key(*node);
             let key = identity(&self.load(&files, sealed)?);
@@ -196,8 +201,7 @@ impl Directory {
                 }),
             }
         });
-        let keys = keys.collect::<Result<_, _>>()?;
-        Ok(Found::Node(Kept { store, keys }))
+        keys.collect()
     }
 
     fn load(&self, files: &KeyFiles, sealed: bool) -> Result<Key, Fault> {
@@ -323,12 +327,16 @@ fn remove(path: &Path) -> io::Result<()> {
 }
 
 impl Fault {
-    /// What is said of the state where the runtime knows that there was some.
-    pub fn missing_state() -> Self {
+    pub fn of_state(problem: impl Into<String>) -> Self {
         Self {
             file: STATE.into(),
-            problem: "it is missing".into(),
+            problem: problem.into(),
         }
+    }
+
+    /// What is said of the state where the runtime knows that there was some.
+    pub fn missing_state() -> Self {
+        Self::of_state("it is missing")
     }
 }
 

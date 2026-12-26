@@ -314,11 +314,20 @@ fn a_report_is_kept_with_its_change_until_it_is_taken() {
     assert_eq!(reports[0].actor, Some(actor));
     assert_eq!(reports[1].actor, None);
 
+    let series = store.report_series().unwrap();
+    let up_to = |number| Taken { series, number };
+    store
+        .take_reports(Taken {
+            series: series ^ 1,
+            number: reports[1].number,
+        })
+        .unwrap();
+    assert_eq!(store.reports(10).unwrap(), reports);
     for _ in 0..2 {
-        store.take_reports(reports[0].number).unwrap();
+        store.take_reports(up_to(reports[0].number)).unwrap();
         assert_eq!(store.reports(10).unwrap(), reports[1..]);
     }
-    store.take_reports(reports[1].number).unwrap();
+    store.take_reports(up_to(reports[1].number)).unwrap();
     drop(store);
     let store = files.open();
     store
@@ -326,6 +335,7 @@ fn a_report_is_kept_with_its_change_until_it_is_taken() {
         .unwrap();
     let next = store.store.reports(10).unwrap();
     assert!(next[0].number > reports[1].number, "a number is used once");
+    assert_eq!(store.store.report_series().unwrap(), series);
 }
 
 // spec: MPRC#direction
@@ -368,5 +378,5 @@ fn migrations_are_as_they_were() {
         .iter()
         .map(|step| u64::from_be_bytes(*Sha256::digest(step).first_chunk().unwrap()))
         .collect();
-    assert_eq!(hashes, [0x7a581fcbc60c0676]);
+    assert_eq!(hashes, [0xba6fe4e4d368620a]);
 }

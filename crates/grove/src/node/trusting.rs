@@ -186,7 +186,12 @@ impl Node {
     /// Give up an identity other than the primary one, for good. Its key is to
     /// be discarded once this returns.
     // spec: MIDN#several-identities
-    pub async fn give_up(&self, node: NodeId, asked_by: &Asker) -> Result<Left, ChangeError> {
+    pub async fn give_up(
+        &self,
+        node: NodeId,
+        announce: bool,
+        asked_by: &Asker,
+    ) -> Result<Left, ChangeError> {
         let spare = |changing: &Changing| {
             changing.identity(node).is_some() && changing.primary().node_id() != node
         };
@@ -194,7 +199,11 @@ impl Node {
             spare(&self.inner.changing.lock().unwrap()),
             NotSpareSnafu { node }
         );
-        let told = self.inner.depart(&[node]).await?;
+        let told = match announce {
+            true => Some(self.inner.depart(&[node]).await?),
+            // spec: MIDN#shared-identities
+            false => None,
+        };
         {
             let mut changing = self.inner.changing.lock().unwrap();
             ensure!(spare(&changing), NotSpareSnafu { node });
@@ -216,7 +225,7 @@ impl Node {
             changing.credentials.retain(|(held, _), _| *held != node);
         }
         self.inner.judged();
-        Ok(Left { told: Some(told) })
+        Ok(Left { told })
     }
 
     /// Make another identity the one that this node signs and connects as.

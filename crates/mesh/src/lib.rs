@@ -7,6 +7,10 @@ use seedling_protocol::error::{ErrorCode, OiError};
 
 pub mod files;
 pub mod forms;
+pub mod networks;
+pub mod port;
+pub mod probe;
+pub mod process;
 pub mod store;
 
 pub(crate) fn invalid(message: impl Into<String>) -> OiError {

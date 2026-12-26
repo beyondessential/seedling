@@ -651,7 +651,9 @@ impl Inner {
                 changing.ended.insert(peer, end);
                 // spec: MCON#open-connections
                 let idle = connection.was_out_of_use();
-                if let Err(error) = changing.book.note_apart(peer, idle, true) {
+                if !changing.book.has_left()
+                    && let Err(error) = changing.book.note_apart(peer, idle, true)
+                {
                     error!("could not remember when a node was last connected: {error}");
                 }
             }
