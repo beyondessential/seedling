@@ -118,8 +118,8 @@ impl Connection {
     }
 
     pub fn peer_type(&self) -> NodeType {
-        // Nothing hands out a connection whose other end has not been trusted.
-        self.0.peer_type.borrow().unwrap_or(NodeType::DEVICE_MEMBER)
+        let peer_type = *self.0.peer_type.borrow();
+        peer_type.expect("nothing asks this of a connection before its other end is trusted")
     }
 
     /// Which of this node's identities the connection is with.
