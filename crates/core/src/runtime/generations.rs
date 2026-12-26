@@ -149,10 +149,14 @@ impl From<apps::ScriptError> for Error {
 }
 
 // spec: GEN#bundle-storage
+/// Store `bundle` under its content hash, writing its contents whether or
+/// not the hash is already stored: supplying a definition again is how
+/// contents that cannot be read are replaced, so a row left as it was would
+/// keep the app from loading.
 pub fn store_bundle(db: &Db, bundle: &Bundle) -> rusqlite::Result<()> {
     db.conn.execute(
         "INSERT INTO definition_bundles (hash, contents) VALUES (?1, ?2)
-         ON CONFLICT(hash) DO NOTHING",
+         ON CONFLICT(hash) DO UPDATE SET contents = excluded.contents",
         rusqlite::params![bundle.hash(), bundle.canonical_bytes()],
     )?;
     Ok(())
