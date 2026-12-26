@@ -52,6 +52,8 @@ The default relay costs are:
 | host node | 1 |
 | device node | 100 |
 
+A [Canopy node](joining.md#canopy-nodes) MUST give itself a relay cost of 10.
+
 A node MUST count a relay's cost as no lower than the default for its kind of node, whatever that relay says.
 A direct path has no relays, so its cost before measurement is 0.
 A node MUST prefer the path of lowest cost.
@@ -59,6 +61,7 @@ The two ends of a connection MUST agree on which paths it uses.
 
 > [!NOTE]
 > A device is chosen only where no path of servers exists, short of a hundred of them.
+> Canopy is reached over the internet, so a server closer by is chosen before it.
 
 ### Measured quality
 

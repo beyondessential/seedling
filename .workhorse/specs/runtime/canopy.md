@@ -180,18 +180,16 @@ Other than the enrolment exchange, the runtime MUST NOT contact Canopy while the
 
 ## Canopy through the mesh
 
-While the runtime cannot reach Canopy itself, it MUST send its Canopy requests through a [host node](../mesh/overview.md#host-node-and-device-node) of its [mesh](../overview.md#mesh) that can, where there is one.
+While the runtime cannot reach Canopy itself, it MUST send its Canopy requests to the [Canopy node](../mesh/joining.md#canopy-nodes) of its [mesh](../overview.md#mesh), where there is one, over any [path](../mesh/relaying.md#path) there is to it.
 This is a [built-in service](../mesh/services.md#built-in-services) of the mesh.
 The runtime MUST NOT do so for the enrolment exchange, and MUST return to reaching Canopy itself once it can.
 
-The [connection](#connection) MUST run from the runtime to Canopy as it would without the mesh, so that the host passing it on can neither read nor change it and Canopy authenticates the host that made the request.
+The [connection](#connection) MUST run from the runtime to Canopy as it would without the mesh, so that Canopy authenticates the host that made the request as it does any other.
 A request answered this way is [contact](#contact).
 
-A host MUST pass on its peers' connections only to the address of Canopy's API that it is itself enrolled with, and MUST refuse any other destination.
-A host that is not enrolled MUST NOT pass any on.
-
 > [!NOTE]
-> A host whose own route is down therefore stays current in Canopy through an outage, and passing calls on gives no peer a way to the internet.
+> A host whose own route is down therefore stays current in Canopy through an outage, as long as one of its peers can reach the Canopy node.
+> The peers only [relay](../mesh/relaying.md), so they cannot read the requests, and need not be enrolled.
 
 ## Not-enrolled fault
 

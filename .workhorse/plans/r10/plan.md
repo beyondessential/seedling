@@ -18,14 +18,15 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [ ] BES's own private enterprise number, as soon as Félix has registered it, out of order if need be
 - [ ] Membership, and joining by ticket (#L11)
 - [ ] Services linked between hosts, with the connection log
-- [ ] In Canopy: each machine's node ID, with a second one refused until an administrator allows it, then Canopy admitting the hosts of an environment to their mesh, and telling a host the address its request came from
+- [ ] In Canopy: each machine's node ID, with a second one refused until an administrator allows it, then Canopy's own node in each environment's mesh
 - [ ] Joining through Canopy
 - [ ] Relaying and several paths
-- [ ] In Canopy: marking the calls that come through a peer
-- [ ] Canopy calls through a peer, and journal copies
+- [ ] In Canopy: relaying, and serving its API over the mesh
+- [ ] Canopy calls over the mesh, and journal copies
 - [ ] Draining the mesh process onto a newer version on upgrade
 - [ ] Service discovery
 - [ ] Splitting and merging, before phones and laptops make a lone server's mesh one of several nodes
+- [ ] In Canopy: the join page, with the mesh app to install
 - [ ] Phones and laptops
 - [ ] Follow-ups: taking over hostnames and IP addresses, and research into replacing the mesh process with no connection dropped
 - [ ] Optional: try the finished mesh through a FortiGate, if we get one
@@ -34,16 +35,21 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 
 ### Canopy's side
 
-- **Four cards, created in the Canopy workspace:** node IDs, Canopy nodes, the address a caller came from, and marking relayed calls. Taking in journal records that a peer uploads is already in #canopy/A9, so it has no card here.
-- **Canopy takes part in the mesh, as a host signer.** Félix asked for this early on, and an earlier version of this plan had lost it: Canopy only named the hosts that belonged together and passed invites between them. With every host signer gone, nobody was left who could make an invite. Canopy now holds an identity in each environment's mesh and admits hosts itself, so a mesh survives losing all its servers, and no host has to be up for another to join.
-- **It speaks through Canopy's API, and not over the mesh.** Hosts exchange signed statements with it in ordinary requests, so Canopy opens no UDP port and works for hosts that can only reach out. It announces itself with no addresses, marked as taking no connections. It could take connections later by dropping the mark.
-- **It only admits.** It never distrusts, rotates or restructures, and its administrators confirm statements about hosts as any host's operator does.
+Canopy is a full node of each environment's mesh. Félix's intent is that a mesh is functional locally with no Canopy, and that with Canopy it is a first-class experience: joining with no steps, a relay that every site can reach, invite links that work from anywhere, and a page that installs the app.
+
+- **Cards, created in the Canopy workspace:** node IDs, the Canopy node, relaying and serving its API over the mesh, and the join page. Taking in journal records that a peer uploads is already in #canopy/A9, so it has no card here.
+- **Joining reuses tickets.** Canopy gives each enrolled host a ticket for its node over its API, and the host redeems it as it would any other. The table for two hosts already settles which mesh results, including the Canopy node moving into a mesh that a site had before. The host always connects outwards, so nothing has to reach into a site.
+- **Tickets get an endpoint of their own.** Canopy keeps every status push in full as history, so a ticket sent in one would leave a secret there.
+- **Canopy relays,** at a relay cost of 10, so servers nearby come first and phones last. It can't read what it carries. How much it carries is Canopy's to limit, since it pays for the traffic.
+- **Calls to Canopy go to its node over the mesh** when a host has no route of its own. The peers in between only relay, and Canopy sees which node called and by which path, so nothing has to mark a relayed call.
+- **Its node tells hosts their public addresses,** as any peer does, so Canopy needs no endpoint for that.
+- **Its administrators can't start a distrust, rotation, split or merge from Canopy** in this version. They confirm statements about hosts as any host's operator does.
+- **It keeps a mesh recoverable.** With every other host signer gone, Canopy can still admit a replacement server to the same mesh.
 - **What it costs.** Canopy holds an identity key and the current stealth secret for each mesh. It could already have a host admitted with no operator asking, but a stolen key goes on working after a breach is closed, until the hosts distrust that Canopy node. To the other nodes the key is a host signer's, so the limits above hold only while Canopy itself holds it.
-- **The exchange gets an endpoint of its own.** Canopy keeps every status push in full as history, so a stealth secret sent in one would stay there.
+- **Sites have to allow UDP 6374 out to Canopy** for all this. `mesh_port_blocked` already reports where they don't, and enrolment, monitoring and backups go on over HTTPS regardless.
+- **Many meshes behind one port.** A packet that opens a connection has to be tried against the stealth secret of each environment, and a load balancer has to keep a connection on the instance that holds it. The Canopy node card settles both.
 - **One mesh for each environment.** Canopy has no record called a deployment. Its groups hold environments, such as production and test, and the note in its Groups spec says that others call an environment a deployment. One mesh for a whole group would let test servers reach production's services.
 - **Hosts join as host signers.** If they joined as members, nothing could join while Canopy was out of reach, and a type can't be changed later.
-- **Canopy tells a host the address it came from,** so that a host behind address translation can learn its public address with no peer to tell it.
-- **The calling host marks a relayed call.** The host passing it on can't add to it, since the session is end to end.
 
 ## Structure
 
@@ -264,18 +270,17 @@ A phone that was away while a server was replaced knows only the old one's addre
 ### Learning a public address
 
 - Peers tell each other the address they see, which `noq` has as QUIC's address discovery extension (`send_observed_address_reports` and `receive_observed_address_reports`, both off by default). Turning it on for host nodes is the membership card's.
-- Asking Canopy goes with joining through Canopy, since it needs Canopy's endpoint first.
+- A Canopy node is a peer that every enrolled host reaches, so it tells them their addresses the same way.
 - An operator can also add addresses to a ticket, which is the only way for the first host of a mesh that isn't enrolled.
 - Learned addresses are marked in the announcement, so that they don't raise `mesh_port_blocked`. A facility's router answers at its public address while forwarding nothing, and two such facilities would otherwise hold a fault about each other for good.
 
 ### Public STUN servers and relays
 
-Félix asked on 26 December 2026 whether we can use public ones, or have to host our own beside Canopy. Neither is needed to start with.
+Félix asked on 26 December 2026 whether we can use public ones, or have to host our own beside Canopy. The Canopy node is both.
 
-- **Finding a public address:** public STUN servers would work, but they come with no promise of service, and a third party would learn which hosts ask. Peers and one small Canopy endpoint do the same job. STUN could be added later for hosts that aren't enrolled.
-- **Relaying:** a relay here is a node of the mesh, so a public relay can't be one. One host that the others can reach, such as a central server with a public address or a forwarded port, relays for all of them.
-- **Deployments entirely on LANs:** Félix says there are several. They have no public address and need none, since their hosts reach each other at private ones, and a relay on the internet would be no use to them. Everything has to work there with no internet: joining by ticket, finding peers and relaying.
-- **When we would need one of our own:** only where sites have separate internet connections and none can be reached from outside. Facilities already sync with central directly, so central is reachable by some address, and the mesh needs its port allowed at the same one. If it does come up, a small public server running Seedling as a host member of that mesh would do, with nothing new to build.
+- **Finding a public address:** peers tell each other the address they see, the Canopy node included. A public STUN server would come with no promise of service, and a third party would learn which hosts ask.
+- **Relaying:** a relay here is a node of the mesh, so a public relay can't be one. The Canopy node relays for every mesh it takes part in, and without Canopy, any host the others can reach does.
+- **Deployments entirely on LANs:** Félix says there are several. They have no public address and need none, since their hosts reach each other at private ones. Everything has to work there with no internet: joining by ticket, finding peers and relaying.
 
 ### The beacon's format
 
@@ -290,7 +295,8 @@ Beacons belong to the membership card, not to connections: they find a peer whos
 
 - [ ] Where are the hard-coded IPs? The Tamanu server config holds none. Takeover can't help devices on a LAN, whose traffic never reaches Seedling
 - [ ] What fallback do users' devices need on networks we don't control?
-- [ ] Which web address do invite links use, and who runs the page? It has to be settled before the mesh app is first released, since the app has the address built in and old links go on using it
+- [x] Which web address do invite links use, and who runs the page? `https://canopy.bes.au/mesh/join`, run by Canopy, which also hosts the app. The app has the address built in, so it can't change after the first release
+- [ ] How does a phone get the app on a LAN with no internet, where it can't load the page?
 - [ ] Should the mesh use BBR3 everywhere, or only on links that lose packets?
 - [ ] Why did one nested transfer stall completely in testing?
 - [ ] What happens on a link too small for nested QUIC, such as Tailscale over IPv6?

@@ -73,7 +73,7 @@ A node MUST accept these stealth secrets, and no others:
 
 A stealth secret MUST NOT be taken as proof that a node is trusted, nor be used to protect traffic.
 A node MUST keep a stealth secret as securely as it keeps its [identity key](identity.md#identity-keys).
-A node that has lost its mesh's stealth secret, or holds only one that is no longer accepted, is given the current one when it redeems an [invite](joining.md#invites), or by the mesh's [Canopy node](joining.md#canopy-nodes) where it is an enrolled host, and stays the node it was.
+A node that has lost its mesh's stealth secret, or holds only one that is no longer accepted, is given the current one when it redeems an [invite](joining.md#invites), and stays the node it was.
 
 > [!NOTE]
 > Every device in a mesh holds the secret, so it can be expected to leak in time.
@@ -105,7 +105,7 @@ A node MUST stop accepting each secret named as soon as it holds a later one.
 > It does not remove a node, which is what a [distrust entry](trust.md#distrust-entries) does, and on a schedule it would only add to the secrets that nodes have to accept.
 > A connection that is already open no longer depends on the secret, so a rotation interrupts nothing.
 > A phone that is switched off keeps a former secret in use for at most 30 days, unless someone distrusts it sooner.
-> A server cut off for longer than that while the secret was rotated needs a new invite to return unless it is enrolled in Canopy, which is one reason to rotate only a secret that has leaked.
+> A server cut off for longer than that while the secret was rotated needs a new invite to return, which [Canopy](joining.md#bringing-hosts-together) gives it where it is enrolled and an operator otherwise, and that is one reason to rotate only a secret that has leaked.
 
 ## Finding peers
 
@@ -125,7 +125,6 @@ A node MUST look a DNS name up afresh each time it tries the peer, and MUST trea
 To reach a peer, a node MUST try, at the same time, every address it holds for that peer from any of these, together with any [beacon](#beacons) answered on its local network.
 An address is only a hint: a node MUST NOT take having reached an address as evidence of which node is there.
 A node that is connected to no host node MUST also try the addresses and DNS names it holds for host nodes, those it distrusts and those that have departed included, with [no given node in mind](wire.md#first-packets), and MUST then judge the node that answers as it would any other.
-A node MAY announce that it takes no connections, and other nodes MUST NOT try to connect to it.
 
 > [!NOTE]
 > A server that replaces another is a new node, and often has the old one's address or name.
@@ -138,18 +137,16 @@ Finding peers MUST go on working without DNS and without DHCP, over link-local a
 A host behind address translation does not know the address that others reach it at, and learns it from those who see it.
 
 A host MUST tell each trusted host node it has a direct connection with the address it sees that node at.
-While a host is [enrolled](../runtime/canopy.md#enrolled) in Canopy, it MUST ask Canopy, over IPv4 and over IPv6, which address its request came from: when the mesh process starts, when the host's network changes, and every hour.
-It MUST ask at Canopy's API address, and neither over Canopy's tailnet nor [through a peer](../runtime/canopy.md#canopy-through-the-mesh).
 
 A host MUST announce each address it learns in these ways that is not already its own, with the [mesh port](#mesh-port), and MUST mark it in the announcement as learned.
-It MUST stop announcing a learned address once 24 hours have passed in which neither Canopy nor a node it was connected to saw it there.
+It MUST stop announcing a learned address once 24 hours have passed in which no node it was connected to saw it there.
 It MUST hold at most 8 learned addresses, and MUST discard first those it was told of longest ago.
 
 > [!NOTE]
 > A learned address is of use only where the site forwards the mesh port to the host, as it might for a central server, and is otherwise one more hint that leads nowhere.
 > The port a peer sees is not announced, because address translation can give each connection a different one.
-> A host that is not enrolled and has no peers yet cannot learn its address, so its operator adds it to the first [ticket](joining.md#invites).
-> Canopy is asked, and not a public service, because the host already talks to it and no one else then learns that the host is there.
+> A [Canopy node](joining.md#canopy-nodes) tells a host its public address as any other peer does.
+> A host that has no peers yet cannot learn its address, so its operator adds it to the first [ticket](joining.md#invites).
 
 ### Beacons
 
