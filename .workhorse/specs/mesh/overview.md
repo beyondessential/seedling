@@ -107,12 +107,13 @@ The mesh process MUST go on applying what it was last told until it is told othe
 
 A daemon MUST be able to direct a mesh process left running by the version it was upgraded from.
 Upgrading the daemon MUST NOT restart a mesh process that the new version can direct.
-The runtime MUST show the operator when the running mesh process is older than the one installed, and MUST replace it when the operator asks.
+The runtime MUST show the operator when the running mesh process is older than the one installed, or uses a library that has been replaced since it started, and MUST replace it when the operator asks.
 
 While the runtime cannot start or reach the mesh process, it MUST hold a [`mesh_unavailable`](../runtime/faults.md#mesh-faults) fault.
 
 > [!NOTE]
 > Replacing the mesh process can drop the connections passing through it, so the operator chooses when.
+> A security fix to a library reaches the mesh process only once it is replaced, so it is shown in the same way as a newer Seedling.
 
 ## Confidentiality
 
