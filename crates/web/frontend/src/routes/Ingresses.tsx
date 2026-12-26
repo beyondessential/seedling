@@ -695,7 +695,7 @@ export default function Ingresses() {
         }}
       >
         <Typography variant="h5" sx={{ flexGrow: 1 }}>
-          Site ingresses
+          Ingresses
         </Typography>
         <IconActionButton
           safety="read"

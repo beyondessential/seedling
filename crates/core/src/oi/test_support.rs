@@ -23,7 +23,7 @@ use crate::runtime::operations::Engine;
 use crate::runtime::scheduler::Scheduler;
 use crate::runtime::secrets::Cipher;
 use crate::runtime::tls::issuance::Coordinator;
-use crate::system::System;
+use crate::system::{System, stub::StubContainerRuntime};
 
 /// Minimal BSL script: one app with one deployment and a scalable container.
 pub(crate) const MINIMAL_SCRIPT: &str = r#"
@@ -123,6 +123,21 @@ impl TestOi {
             None,
             None,
         )
+    }
+
+    /// A harness with the stub container runtime it runs over, for a test to
+    /// put containers in.
+    pub fn with_containers() -> (Self, Arc<StubContainerRuntime>) {
+        let runtime = Arc::new(StubContainerRuntime::new("/nonexistent".into()));
+        let oi = Self::build(
+            None,
+            Some(Arc::clone(&runtime) as _),
+            None,
+            ScriptLimits::default(),
+            None,
+            None,
+        );
+        (oi, runtime)
     }
 
     /// A harness whose container runtime fails every call, as when podman

@@ -30,7 +30,7 @@ use seedling_core::system::{
     types::{
         Confinement, ContainerFilter, ContainerHealth, ContainerSpec, ContainerState,
         ContainerStatus, ContainerSummary, ExecHandle, ExecOutput, ID_RANGE_LABEL, ImageSummary,
-        ImageUserFiles, NetworkSummary, SPEC_HASH_LABEL,
+        ImageUserFiles, NetworkSummary, SPEC_HASH_LABEL, VERSION_LABEL,
     },
     volume_store::VolumeOwner,
 };
@@ -225,8 +225,11 @@ impl PodmanRuntime {
             finished_at,
             pod_addr,
             pod_addr_v4,
+            image: data.image_name.clone().filter(|name| !name.is_empty()),
             image_id: data.image.clone(),
             spec_hash: labels.and_then(|l| l.get(SPEC_HASH_LABEL)).cloned(),
+            // spec: STS#infrastructure-status
+            version: labels.and_then(|l| l.get(VERSION_LABEL)).cloned(),
             // spec: ACTU#user-namespaces
             id_range: labels
                 .and_then(|l| l.get(ID_RANGE_LABEL))
@@ -1298,6 +1301,9 @@ fn build_filters(filter: &ContainerFilter<'_>) -> Option<String> {
     if let Some(network) = filter.network {
         map.insert("network", vec![network.to_string()]);
     }
+    if filter.running {
+        map.insert("status", vec!["running".to_owned()]);
+    }
     if map.is_empty() {
         None
     } else {
@@ -1649,7 +1655,36 @@ mod status_tests {
 mod tests {
     use std::collections::HashMap;
 
-    use super::{exec_argv, is_not_found, is_not_running, is_untagged_sentinel, runtime_isolates};
+    use seedling_core::system::types::ContainerFilter;
+
+    use super::{
+        build_filters, exec_argv, is_not_found, is_not_running, is_untagged_sentinel,
+        runtime_isolates,
+    };
+
+    // The runtime applies the filter, so a listing it narrows never carries the
+    // containers the caller would drop itself.
+    #[test]
+    fn the_running_filter_is_asked_of_podman() {
+        let filtered = |filter| build_filters(&filter).unwrap_or_default();
+
+        assert_eq!(
+            filtered(ContainerFilter {
+                running: true,
+                ..Default::default()
+            }),
+            r#"{"status":["running"]}"#
+        );
+        assert!(!filtered(ContainerFilter::default()).contains("status"));
+        assert!(
+            filtered(ContainerFilter {
+                label_key: Some("seedling.instance"),
+                running: true,
+                ..Default::default()
+            })
+            .contains(r#""status":["running"]"#)
+        );
+    }
 
     // spec: INFRA#forwarding-policy
     // Netavark isolates a network created without the option, and any value

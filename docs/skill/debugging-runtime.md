@@ -28,6 +28,9 @@ Key commands:
 | `seedling-ctl faults` | List all active faults |
 | `seedling-ctl faults --app <app>` | Faults scoped to one app |
 | `seedling-ctl events` | Stream the live event feed (JSON) |
+| `seedling-ctl events list` | Past events, most recent first; narrow with `--since 2h`, `--app`, `--type`, `--actor` or `--text` |
+| `seedling-ctl events filters` | The apps and actors that past events can be narrowed by |
+| `seedling-ctl infra status` | The state, version, image and instances of the proxy, resolver, NAT64, daemon and web interface |
 | `seedling-ctl infra logs <proxy\|resolver\|daemon\|web>` | Stream infrastructure logs, the daemon's and the web interface's included |
 
 Run any command with `--help` for full usage.
@@ -131,6 +134,14 @@ state they are stuck in.
 
 Run `seedling-ctl faults --app <app>`. If empty, also query the DB
 directly — the CLI and DB should agree but it rules out display bugs.
+
+Where apps do not answer over HTTPS, or containers cannot resolve outside
+names, look for `runtime_endpoint_unreachable` in `seedling-ctl faults --app
+_system`. It means a container cannot reach the daemon on the host. If the
+fault says the daemon is listening, look for `[UFW BLOCK]` lines naming
+`sdl-proxy`, `sdl-resolver` or `sdp-*` in `journalctl -k`, and see "Host
+firewall" in `docs/deploying.md`. If it says the daemon is not listening, look
+for "cannot bind cert serve endpoint" in the daemon's log.
 
 ### 3. Inspect instance observations
 

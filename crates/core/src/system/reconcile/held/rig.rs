@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use seedling_protocol::{
-    events::OiEvent,
+    events::EventReceiver,
     names::{AppName, PostgresClusterName},
 };
 use serde_json::{Value, json};
@@ -27,7 +27,7 @@ pub struct Rig {
     pub oi: TestOi,
     pub reconciler: Reconciler,
     servers: BTreeMap<&'static str, Server>,
-    events: tokio::sync::broadcast::Receiver<OiEvent>,
+    events: EventReceiver,
 }
 
 pub type Answer = Result<Value, (String, String)>;

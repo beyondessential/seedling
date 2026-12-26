@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { renderWithSession } from "../test/harness";
-import type { AuthorizedKey } from "../lib/types";
+import type { AuthorizedKey, ConnectedClients } from "../lib/types";
 import Keys from "./Keys";
 
 const key: AuthorizedKey = {
@@ -12,7 +12,41 @@ const key: AuthorizedKey = {
   added_at: 1783520875,
 };
 
-describe("Keys", () => {
+const clients: ConnectedClients = {
+  web: [
+    {
+      id: "ws-1",
+      connected_at: "2026-07-09T08:00:00Z",
+      last_seen: "2026-07-09T09:00:00Z",
+      actor_kind: "user",
+      actor_id: "felix",
+      actor_display: "Felix",
+      safety_mode: "write",
+    },
+  ],
+  shells: [
+    {
+      session_id: "sh-1",
+      app: "shop",
+      name: "web",
+      opened_at: "2026-07-09T08:30:00Z",
+      actor: { kind: "user", id: "felix", display: "Felix" },
+    },
+  ],
+  forwards: [
+    {
+      forward_id: "fw-1",
+      app: "blog",
+      service: "db",
+      port: 5432,
+      proto: "tcp",
+      opened_at: "2026-07-09T08:45:00Z",
+    },
+  ],
+  actors: [],
+};
+
+describe("Auth", () => {
   // spec: UI#operator-capabilities
   it("warns when no keys are authorised", async () => {
     renderWithSession(<Keys />, { fixtures: { "/keys/list": [] } });
@@ -95,5 +129,41 @@ describe("Keys", () => {
       "disabled",
       true,
     );
+  });
+
+  // spec: UI#connected-clients
+  it("renders active sessions with links back to the app", async () => {
+    renderWithSession(<Keys />, {
+      fixtures: { "/keys/list": [key], "/connected-clients/list": clients },
+    });
+    expect(await screen.findByText("Web sessions (1)")).toBeTruthy();
+    const shellLink = screen.getByRole("link", { name: "shop" });
+    expect(shellLink.getAttribute("href")).toBe("/apps/shop");
+    const forwardLink = screen.getByRole("link", { name: "blog" });
+    expect(forwardLink.getAttribute("href")).toBe("/apps/blog");
+    expect(screen.getAllByText("Felix").length).toBeGreaterThan(0);
+    expect(screen.getByText("5432")).toBeTruthy();
+  });
+
+  it("stops a shell via /shells/stop in dangerous mode", async () => {
+    const { request } = renderWithSession(<Keys />, {
+      fixtures: { "/keys/list": [key], "/connected-clients/list": clients },
+      safetyMode: "dangerous",
+    });
+    const shellCell = await screen.findByText("web", { selector: "td" });
+    const row = shellCell.closest("tr")!;
+    fireEvent.click(within(row).getByRole("button"));
+    await waitFor(() =>
+      expect(request.mock.calls).toContainEqual(["/shells/stop", { session_id: "sh-1" }]),
+    );
+  });
+
+  it("keeps the stop-shell button disabled in read mode", async () => {
+    renderWithSession(<Keys />, {
+      fixtures: { "/keys/list": [key], "/connected-clients/list": clients },
+    });
+    const shellCell = await screen.findByText("web", { selector: "td" });
+    const row = shellCell.closest("tr")!;
+    expect(within(row).getByRole("button")).toHaveProperty("disabled", true);
   });
 });

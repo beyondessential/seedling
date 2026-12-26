@@ -77,9 +77,9 @@ beyond the package:
 
 - It enables `podman.socket`, which neither the image nor the package does, and
   which the daemon drives Podman through.
-- It opens the image's firewall to Seedling's own proxy and resolver
-  containers, and sets `net.ipv6.ip_nonlocal_bind`. Without these, apps do not
-  answer over HTTPS and containers do not resolve outside names.
+- It sets `net.ipv6.ip_nonlocal_bind`. Without it, the daemon cannot listen
+  for its proxy's certificate lookups until the proxy's network exists, and does
+  not try again, so apps do not answer over HTTPS.
 - It overrides the two units to listen without Tailscale, in
   `/etc/systemd/system/seedling*.service.d/rig.conf`. The packaged units name
   `tailscale0`, and the daemon does not start while that interface has no

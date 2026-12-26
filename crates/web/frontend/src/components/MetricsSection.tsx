@@ -48,9 +48,13 @@ function now(): number {
 
 function MetricsRangeProvider({
   refreshKey,
+  showing,
   children,
 }: {
   refreshKey: number;
+  /** Whether the graphs are on show: they stay mounted when the section is
+   *  closed, and moving the range would have each of them query again. */
+  showing: boolean;
   children: ReactNode;
 }) {
   const [label, setLabelState] = useState<string>(METRIC_RANGES[0].label);
@@ -63,8 +67,8 @@ function MetricsRangeProvider({
   }, []);
 
   useEffect(() => {
-    if (refreshKey > 0) setToMs(now());
-  }, [refreshKey]);
+    if (refreshKey > 0 && showing) setToMs(now());
+  }, [refreshKey, showing]);
 
   const value = useMemo<MetricsRange>(() => {
     const seconds = METRIC_RANGES.find((r) => r.label === label)?.seconds ?? 86400;
@@ -95,7 +99,8 @@ function RangeButtons() {
 
 /** The Metrics section of a page: one range for all its graphs, chosen with
  *  the buttons in its heading. `refreshKey` moves the range's end to the
- *  present whenever it changes. */
+ *  present whenever it changes, and while the section is closed waits until
+ *  it is opened again. */
 export function MetricsSection({
   refreshKey = 0,
   sx,
@@ -107,14 +112,16 @@ export function MetricsSection({
   variant?: "h6" | "subtitle1";
   children: ReactNode;
 }) {
+  const [showing, setShowing] = useState(true);
   return (
-    <MetricsRangeProvider refreshKey={refreshKey}>
+    <MetricsRangeProvider refreshKey={refreshKey} showing={showing}>
       <CollapsibleSection
         title="Metrics"
         variant={variant}
         sx={sx}
         action={<RangeButtons />}
         hideActionWhenCollapsed
+        onExpandedChange={setShowing}
       >
         {children}
       </CollapsibleSection>

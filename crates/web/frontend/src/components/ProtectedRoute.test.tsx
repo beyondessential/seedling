@@ -8,11 +8,8 @@ import { SessionContext } from "./SessionProvider";
 
 // The chrome components pull in data fetching, xterm, etc. — stub them so
 // this test exercises only ProtectedRoute's gating logic.
-vi.mock("./Navbar", () => ({
-  Navbar: () => <div data-testid="navbar" />,
-}));
-vi.mock("./EventsSidebar", () => ({
-  EventsSidebar: () => <div data-testid="events-sidebar" />,
+vi.mock("./Sidebar", () => ({
+  Sidebar: () => <div data-testid="sidebar" />,
 }));
 vi.mock("./ShellsSidebar", () => ({
   ShellsSidebar: () => <div data-testid="shells-sidebar" />,
@@ -63,36 +60,23 @@ describe("ProtectedRoute", () => {
     expect(screen.queryByText("secret content")).toBeNull();
   });
 
-  it("renders the outlet and navbar when a session exists", () => {
+  it("renders the outlet and sidebar when a session exists", () => {
     renderProtected({ session });
     expect(screen.getByText("secret content")).toBeTruthy();
-    expect(screen.getByTestId("navbar")).toBeTruthy();
-    expect(screen.queryByTestId("events-sidebar")).toBeNull();
+    expect(screen.getByTestId("sidebar")).toBeTruthy();
     expect(screen.queryByTestId("shells-sidebar")).toBeNull();
   });
 
-  it("shows the events sidebar when open, and the shells sidebar when tabs exist", () => {
-    renderProtected({
-      session,
-      sidebarOpen: true,
-      shellTabs: [{ id: "s1" }] as unknown as Ctx["shellTabs"],
-    });
-    expect(screen.getByTestId("events-sidebar")).toBeTruthy();
-    expect(screen.getByTestId("shells-sidebar")).toBeTruthy();
-  });
-
   // spec: UI#shells
-  it("places the shells sidebar to the left of the content and the events sidebar to its right", () => {
+  it("places the shells sidebar to the left of the content when tabs exist", () => {
     renderProtected({
       session,
-      sidebarOpen: true,
       shellTabs: [{ id: "s1" }] as unknown as Ctx["shellTabs"],
     });
     const shells = screen.getByTestId("shells-sidebar");
     const content = screen.getByText("secret content");
-    const events = screen.getByTestId("events-sidebar");
-    const before = Node.DOCUMENT_POSITION_FOLLOWING;
-    expect(shells.compareDocumentPosition(content) & before).toBeTruthy();
-    expect(content.compareDocumentPosition(events) & before).toBeTruthy();
+    expect(
+      shells.compareDocumentPosition(content) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 });

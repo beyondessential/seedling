@@ -23,7 +23,7 @@ Light or dark follows the operating system's `prefers-color-scheme`; there is no
 
 | Slot | Light | Dark | Used for |
 |---|---|---|---|
-| `primary.main` | `#2e7d32` | `#4caf50` | The app bar (light), contained buttons, links in buttons, focus, read-tier actions |
+| `primary.main` | `#2e7d32` | `#4caf50` | The wordmark and the current page in the sidebar, contained buttons, links in buttons, focus, read-tier actions |
 | `secondary.main` | `#6d4c41` | `#a1887f` | Unused. Leave it unused |
 | `success.main` | `#2e7d32` | `#66bb6a` | Healthy, running, satisfied, raised priority |
 | `info.main` | `#0288d1` | `#29b6f6` | In progress: installing, operating, a running gate, discovered |
@@ -47,9 +47,8 @@ Keep primary for actions and success for state, and the context separates them.
 
 ### Fixed colours outside the theme
 
-Two surfaces keep their own colours whatever the mode:
+These keep their own colours whatever the mode:
 
-- **The app bar's controls** sit on the green bar in light mode and the dark surface in dark mode, so its icons are `rgba(255,255,255,0.6)` at rest and white when active, and the read-only chip is outlined in `rgba(255,255,255,0.5)`.
 - **Terminals** (the shells sidebar and the full-page shell) are a dark, editor-like panel in both modes: background `#1e1e1e`, tab strip `#252526` with `#3c3c3c` rules, tab text `#999` and `#ccc` when selected, indicator `#007acc`, exit overlay `rgba(0,0,0,0.75)` with `#cccccc` text.
 - **Log stderr lines** are tinted `rgba(255,100,0,0.06)`, with the stream label in `warning.main`.
 
@@ -57,7 +56,7 @@ Two surfaces keep their own colours whatever the mode:
 
 - **Colour means state.** Every semantic colour carries the meaning in the table above and nothing else; don't use red for emphasis or green as an accent.
 - **Read colours from the theme.** Use palette keys (`"warning.main"`, `color="error"`), not hexes, so dark mode follows. The fixed colours above are the only exceptions.
-- **Don't tint chrome.** Surfaces are `background.paper` with a `divider` border; group with spacing and headings, not coloured panels.
+- **Tint only the navigation.** The sidebar, and the bar a narrow screen has in its place, are `grey.100` in light mode and `grey.900` in dark, which sets them apart from the page. Every other surface is `background.paper` with a `divider` border; group with spacing and headings, not coloured panels.
 
 ## Status vocabulary
 
@@ -93,15 +92,15 @@ The base size is 16px on the body; most text on screen is `body2` at 14px.
 | Chip label | | 13px |
 | Mini chip label | | 0.65rem (about 10px), chip height 18px |
 
-The "Seedling" wordmark in the app bar is `h6` at weight 700 with `-0.5px` letter spacing; it is the only bold `h6`.
+The "Seedling" wordmark in the sidebar is `h6` at weight 700 with `-0.5px` letter spacing; it is the only bold `h6`.
 There are no `h1` to `h4` variants in the app; the sign-in and offline cards use `h5` rendered as an `h1` element.
 Button labels are upper case, MUI's default, at 14px weight 500; write them in sentence case in code and let the theme transform them.
 
 ### Monospace
 
-Identifiers render in the browser's `monospace` family: app, resource, instance, gate, action and registry names; fingerprints, serials, digests and hashes; cron expressions; the hostname in the app bar; fault messages; log lines; dialog titles that name an entity.
+Identifiers render in the browser's `monospace` family: app, resource, instance, gate, action and registry names; fingerprints, serials, digests and hashes; cron expressions; the hostname in the sidebar; the safety mode; fault messages; log lines; dialog titles that name an entity.
 Identifier inputs set the same family on the input element.
-Sizes step down for long machine strings: fingerprints and serials at 0.8rem, PEM text and stack traces at 0.75rem, event summaries at 0.72rem, log lines at 0.78rem with line height 1.4.
+Sizes step down for long machine strings: fingerprints and serials at 0.8rem, PEM text and stack traces at 0.75rem, event summaries at 0.8rem, log lines at 0.78rem with line height 1.4.
 Truncated IDs show their first 12 characters.
 
 ## Spacing
@@ -121,15 +120,17 @@ The ladder in use:
 
 - Radius is MUI's 4px on buttons, inputs, Paper and alerts; chips are fully round (16px on a 24px chip).
 - Surfaces are flat: `Paper variant="outlined"` with a 1px `divider` border.
-- The app bar keeps MUI's elevation shadow, and the sign-in and offline cards are `Paper elevation={3}`. Nothing else is raised.
+- The sign-in and offline cards are `Paper elevation={3}`. Nothing else is raised.
 
 ## Layout
 
 The [page layout](components/page-layout.md) doc has the measurements.
 
-- **App bar.** Fixed, dense (48px), primary green in light mode. Left to right: the 🌱 mark and "Seedling" wordmark linking home, then one small icon link per area (sessions, keys, registries, Canopy, images, services, ingresses, certificates, volumes, templates, restarts), each labelled only by its tooltip. On the right: the fault count chip (only when there are faults), the reconnecting chip (only while reconnecting), the safety mode chip, the host name in monospace, and the events sidebar toggle.
-- **Body.** A flex row under the bar, filling the viewport: the shells sidebar on the left while shells are open, the page in the middle (scrolling on its own), the events sidebar on the right while open. The sidebars are outlined square Paper panels, resizable by a 4px drag handle on their inner edge, with their open state and width kept in local storage.
-- **Page container.** `Box sx={{ p: 3, maxWidth, mx: "auto" }}`, centred. Width by content: 900px for lists and the app detail page, 960px for editors, 1100px for wide tables (keys, restarts, images, certificates), 1400px for ingresses. Log and shell pages are full-bleed.
+- **Sidebar.** Full height at the left, 240px, tinted. From the top: the 🌱 mark and "Seedling" wordmark linking home, with the open web sessions beside it; the host name in monospace; the [navigation](../specs/web/console.md#navigation) in sections, which scrolls on its own; notes on the console's own state (counts unavailable, reconnecting), only when there is one; and the safety mode band. It does not collapse.
+- **Navigation.** A section is a `body1` heading at weight 500 that opens and closes its pages, listed beneath it in `body2`. Sections and pages have no icons. The section the operator is in starts open. The current page is `primary.main` on the theme's selected tint, and its section is `text.primary` where the others are `text.secondary`. A count is a small pill at the right edge, in the colour of its meaning; a closed section carries the counts of its pages.
+- **Narrow screens** (below MUI's `md`) have a 48px top bar in place of the sidebar: a menu button, the wordmark, the fault count when there are faults, and the safety mode. The menu button opens the sidebar as a drawer, which closes once a page is chosen.
+- **Body.** The rest of the viewport: the shells sidebar on the left while shells are open, then the page, scrolling on its own. The shells sidebar is an outlined square Paper panel, resizable by a 4px drag handle on its inner edge, with its width kept in local storage.
+- **Page container.** `Box sx={{ p: 3, maxWidth, mx: "auto" }}`, centred. Width by content: 900px for lists and the app detail page, 960px for editors, 1100px for wide tables (events, infrastructure, auth, restarts, images, certificates), 1400px for ingresses. Log and shell pages are full-bleed.
 - **Page header.** A flex row with `mb: 2`: the `h5` title growing to fill, then the page's actions. An intro paragraph in `body2` `text.secondary` may follow.
 - **Breadcrumbs** on detail and editor pages: parent links in `body2` `text.secondary`, underlined on hover, separated by `/` in `text.disabled`.
 - **Sections.** List pages stack sections with a `subtitle1` heading at weight 600; the app detail page stacks `h6` sections separated by dividers. Grouped settings sit in an outlined Paper card with `p: 2`.
@@ -156,9 +157,9 @@ The [guarded controls](../specs/web/console.md#guarded-controls) the spec requir
 
 - **Tier colour.** Read is primary, write is warning, dangerous is error. An action button's colour is its tier's.
 - **Stripes.** A tier is also a diagonal stripe in its light colour: write leans 135°, dangerous 45°, 6px stripes at 24% alpha over 6px gaps at 7%. The angle tells the two apart without colour.
-- **The mode chip** in the app bar is outlined white in read-only, and filled with the tier colour plus stripes when elevated, with the time left in monospace (`Write · 9m`).
+- **The mode band** runs across the foot of the sidebar: `text.secondary` on the sidebar's own colour in read-only, and white on the tier colour plus stripes when elevated, with the time left in monospace (`Write · 9m`). Its options open upwards. On a narrow screen it is the last part of the top bar.
 - **Forbidden controls** stay visible but disabled, with stripes greyscaled at rest that colour in on hover and a not-allowed cursor. A control disabled for another reason (loading, an invalid form) shows MUI's plain disabled style.
-- **Another operator elevated** adds an outlined `Others: Write` chip before the mode chip, and outlines the mode chip in the highest tier's colour.
+- **Another operator elevated** adds an outlined `Others: Write` chip above the mode band, and outlines the band in the highest tier's colour.
 
 There is no page banner for the mode.
 
@@ -174,7 +175,7 @@ There is no page banner for the mode.
 
 ## Iconography
 
-Icons are `@mui/icons-material`, filled style, at `fontSize="small"` in the app bar and tables and 14 to 16px inside dense rows.
+Icons are `@mui/icons-material`, filled style, at `fontSize="small"` in tables and 14 to 16px inside dense rows.
 An icon button always has a tooltip, which is its only label.
 Reuse the existing meaning for an icon before choosing a new one:
 

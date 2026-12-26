@@ -1,26 +1,23 @@
-import { Box, CircularProgress, Toolbar } from "@mui/material";
+import { Box, CircularProgress } from "@mui/material";
 import { useContext } from "react";
 import { Navigate, Outlet } from "react-router-dom";
-import { EventsSidebar } from "./EventsSidebar";
-import { Navbar } from "./Navbar";
 import { SessionContext } from "./SessionProvider";
 import { ShellsSidebar } from "./ShellsSidebar";
+import { Sidebar } from "./Sidebar";
 
 export function ProtectedRoute() {
-  const { session, probing, sidebarOpen, shellTabs } = useContext(SessionContext);
+  const { session, probing, shellTabs } = useContext(SessionContext);
   if (probing) return <CircularProgress sx={{ m: 4 }} />;
   if (!session) return <Navigate to="/login" replace />;
   return (
-    <>
-      <Navbar />
-      <Toolbar variant="dense" />
-      <Box sx={{ display: "flex", height: "calc(100vh - 48px)" }}>
+    <Box sx={{ display: "flex", flexDirection: { xs: "column", md: "row" }, height: "100vh" }}>
+      <Sidebar />
+      <Box sx={{ display: "flex", flexGrow: 1, minWidth: 0, minHeight: 0 }}>
         {shellTabs.length > 0 && <ShellsSidebar />}
-        <Box component="main" sx={{ flexGrow: 1, overflow: "auto" }}>
+        <Box component="main" sx={{ flexGrow: 1, minWidth: 0, overflow: "auto" }}>
           <Outlet />
         </Box>
-        {sidebarOpen && <EventsSidebar />}
       </Box>
-    </>
+    </Box>
   );
 }

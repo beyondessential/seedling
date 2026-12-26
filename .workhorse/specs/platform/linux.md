@@ -279,7 +279,7 @@ The runtime MUST hold all its packet-filtering rules in the nftables tables belo
 | table | holds | built from |
 | --- | --- | --- |
 | `seedling_net` | [ingress redirection](../runtime/infrastructure.md#ingress-redirection), [mount translation](../runtime/infrastructure.md#mount-endpoint-addressing) for running pods, and [service translation](../runtime/infrastructure.md#service-translation) | the rules the runtime holds as absolute state |
-| `seedling_isolation` | the rules on [pod network sources](../runtime/infrastructure.md#pod-network-sources), the [forwarding policy](../runtime/infrastructure.md#forwarding-policy) and [pod traffic to the host](../runtime/infrastructure.md#pod-traffic-to-the-host), and the source translation that gives [NAT64](../runtime/nat64.md#translator) traffic the source it is told apart by | the host prefix alone |
+| `seedling_isolation` | the rules on [pod network sources](../runtime/infrastructure.md#pod-network-sources), the [forwarding policy](../runtime/infrastructure.md#forwarding-policy), [pod traffic to the host](../runtime/infrastructure.md#pod-traffic-to-the-host) and [access to runtime endpoints](../runtime/infrastructure.md#access-to-runtime-endpoints), and the source translation that gives [NAT64](../runtime/nat64.md#translator) traffic the source it is told apart by | the host prefix alone |
 | `seedling_sessions` | mount translation for live shell sessions | the translations of the live sessions |
 
 The runtime MUST replace the whole contents of a table in one atomic change whenever it writes that table.
@@ -287,6 +287,19 @@ The runtime MUST replace the whole contents of a table in one atomic change when
 > [!NOTE]
 > Fixed tables of its own let the runtime replace its rules atomically without flushing the host's ruleset, so an operator's firewall in other tables keeps working, and make Seedling's rules easy to tell apart when inspecting the host.
 > The isolation rules depend on nothing an app contributes, so they live apart from the translation rules and stay in force while an apply of those is withheld.
+
+## Network interfaces
+
+The host's side of each network the runtime creates MUST be a bridge interface with the name below:
+
+| network | interface |
+| --- | --- |
+| [proxy network](../runtime/proxy.md#proxy-addresses) | `sdl-proxy` |
+| [resolver network](../runtime/resolver.md#resolver-addresses) | `sdl-resolver` |
+| [pod network](../runtime/infrastructure.md#pod-network) | `sdp-` followed by the fourth group of the network's prefix, as four hexadecimal digits |
+
+> [!NOTE]
+> Host firewall rules match these names, both an operator's and those the [Debian package](debian.md#host-firewall) adds.
 
 ## NAT64 translator
 

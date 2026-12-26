@@ -99,9 +99,7 @@ fn gate_input(oi: &TestOi, name: &str, cancelled: bool) -> GateRunInput {
     }
 }
 
-fn kinds_of(
-    events: &mut tokio::sync::broadcast::Receiver<seedling_protocol::events::OiEvent>,
-) -> Vec<String> {
+fn kinds_of(events: &mut seedling_protocol::events::EventReceiver) -> Vec<String> {
     let mut kinds = Vec::new();
     while let Ok(event) = events.try_recv() {
         kinds.push(

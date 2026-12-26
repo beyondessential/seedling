@@ -1148,3 +1148,119 @@ fn canopy_events_wire_shape() {
     });
     assert_eq!(enrolled["actor"]["id"], "fp123");
 }
+
+// spec: EVT#event-objects
+#[test]
+fn event_ids_increase_with_the_clock_and_past_the_last_one_known() {
+    let before = u64::try_from(Timestamp::now().as_microsecond()).unwrap();
+    let tx = new_event_channel();
+    let mut rx = tx.subscribe();
+    tx.server_busy("one");
+    tx.server_busy("two");
+    let first = rx.try_recv_published().unwrap().event_id;
+    let second = rx.try_recv_published().unwrap().event_id;
+    assert!(before <= first && first < second);
+
+    // The clock has gone back an hour since the last event a host recorded.
+    let recorded = first + 3_600_000_000;
+    let tx = event_channel(DEFAULT_CAPACITY, recorded);
+    let mut rx = tx.subscribe();
+    tx.server_busy("after a restart");
+    tx.server_busy("again");
+    assert_eq!(rx.try_recv_published().unwrap().event_id, recorded + 1);
+    assert_eq!(rx.try_recv_published().unwrap().event_id, recorded + 2);
+}
+
+// spec: EVT#ordering
+#[test]
+fn an_event_occurred_no_later_than_the_identifier_it_is_published_under() {
+    let tx = new_event_channel();
+    let mut rx = tx.subscribe();
+    for n in 0..50 {
+        tx.server_busy(&n.to_string());
+    }
+    let mut last = Timestamp::from_microsecond(0).unwrap();
+    for _ in 0..50 {
+        let published = rx.try_recv_published().unwrap();
+        let occurred = occurred_at(&published);
+        assert!(
+            occurred >= last,
+            "an event occurred before the one before it"
+        );
+        assert!(
+            u64::try_from(occurred.as_microsecond()).unwrap() <= published.event_id,
+            "an event occurred after the identifier it was published under"
+        );
+        last = occurred;
+    }
+}
+
+/// When the event of `published` occurred, as the event itself gives it.
+fn occurred_at(published: &PublishedEvent) -> Timestamp {
+    serde_json::to_value(&published.event).unwrap()["timestamp"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+// spec: EVT#ordering
+#[test]
+fn a_restart_under_a_clock_put_back_stamps_nothing_before_the_last_event() {
+    // As a host leaves behind whose clock has gone back an hour since the last
+    // event it published.
+    let published = u64::try_from(Timestamp::now().as_microsecond()).unwrap() + 3_600_000_000;
+    let tx = event_channel(DEFAULT_CAPACITY, published);
+    let mut rx = tx.subscribe();
+    tx.server_busy("after a restart");
+    let event = rx.try_recv_published().unwrap();
+    assert!(event.event_id > published);
+    assert!(u64::try_from(occurred_at(&event).as_microsecond()).unwrap() >= published);
+}
+
+// spec: EVT#ordering
+#[test]
+fn events_published_at_once_arrive_in_the_order_of_their_ids() {
+    let tx = event_channel(4096, 0);
+    let mut rx = tx.subscribe();
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                for _ in 0..200 {
+                    tx.server_busy("busy");
+                }
+            });
+        }
+    });
+    let published: Vec<_> = std::iter::from_fn(|| rx.try_recv_published().ok()).collect();
+    assert_eq!(published.len(), 1600);
+    let ids: Vec<u64> = published.iter().map(|e| e.event_id).collect();
+    assert!(ids.is_sorted_by(|a, b| a < b));
+    // Events out of order by time would list in the history out of order too.
+    let times: Vec<Timestamp> = published.iter().map(occurred_at).collect();
+    assert!(
+        times.is_sorted(),
+        "events published at once went back in time"
+    );
+}
+
+// spec: EVT#event-objects
+#[test]
+fn a_published_event_carries_its_id_beside_its_own_members() {
+    let tx = new_event_channel();
+    let mut rx = tx.subscribe();
+    tx.app_registered(&app(), 1, None);
+    let published = rx.try_recv_published().unwrap();
+    let value = serde_json::to_value(&published).unwrap();
+    assert_eq!(value["event_id"], json!(published.event_id));
+    assert_eq!(value["type"], "AppRegistered");
+    assert_eq!(value["app"], "web");
+    assert!(value["timestamp"].is_string());
+
+    assert_eq!(
+        serde_json::to_value(OiEvent::events_dropped(Some(3)))
+            .unwrap()
+            .get("event_id"),
+        None
+    );
+}

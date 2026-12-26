@@ -13,7 +13,10 @@ use super::proxy::{CaddyAddrs, CaddyProxy};
 use crate::system::{
     ContainerRuntime, NetworkProxy, PROXY_BRIDGE, ProcessManager, proxy_ipv4_subnet,
     translate::container::{id_map_args, volume_arg},
-    types::{ContainerState, ContainerStatus, ProxyConfig, TransientRestart, TransientUnitSpec},
+    types::{
+        ContainerState, ContainerStatus, ProxyConfig, TransientRestart, TransientUnitSpec,
+        version_label,
+    },
 };
 use crate::system::{journal::INFRA_FIELD, priority::UnitStanding};
 
@@ -118,7 +121,10 @@ fn caddy_db_open(data_dir: &std::path::Path) -> Result<rusqlite::Connection, rus
     Ok(conn)
 }
 
-fn read_active_container(conn: &rusqlite::Connection) -> rusqlite::Result<Option<String>> {
+/// The proxy container traffic is directed to, if one has been.
+pub(crate) fn read_active_container(
+    conn: &rusqlite::Connection,
+) -> rusqlite::Result<Option<String>> {
     conn.query_row(
         "SELECT active_container FROM caddy_state WHERE singleton = 1",
         [],
@@ -350,6 +356,9 @@ async fn start_slot(
             .chain([
                 "--name".to_owned(),
                 container_name.to_owned(),
+                // spec: STS#infrastructure-status
+                "--label".to_owned(),
+                version_label("Caddy"),
                 "--network".to_owned(),
                 PROXY_NETWORK.to_owned(),
                 // spec: ACTU#volume-mounts
@@ -785,10 +794,32 @@ mod addr_tests {
             finished_at: None,
             pod_addr: v6,
             pod_addr_v4: v4,
+            image: None,
             image_id: None,
             spec_hash: None,
+            version: None,
             id_range: None,
         }
+    }
+
+    // spec: STS#infrastructure-status
+    #[tokio::test]
+    async fn a_started_proxy_records_the_version_it_runs() {
+        use std::sync::Arc;
+
+        use crate::system::stub::{StubContainerRuntime, StubProcessManager};
+
+        let dir = tempfile::tempdir().unwrap();
+        let container = Arc::new(StubContainerRuntime::new(dir.path().join("vols")));
+        let process = StubProcessManager::new(Arc::clone(&container));
+        start_slot(CADDY_GREEN, &*container, &process, dir.path(), 524288)
+            .await
+            .unwrap();
+        let started = container.inspect(CADDY_GREEN).await.unwrap().unwrap();
+        assert_eq!(
+            started.version.as_deref(),
+            seedling_licences::infrastructure_version("Caddy")
+        );
     }
 
     // spec: ACTU#user-namespaces

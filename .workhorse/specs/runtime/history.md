@@ -4,7 +4,7 @@ id: HIST
 
 # Runtime history
 
-Applies to the records the [runtime](../overview.md#runtime) keeps of its observations of a [host](../overview.md#host) and of the operations it performs there.
+Applies to the records the [runtime](../overview.md#runtime) keeps of its observations of a [host](../overview.md#host) of the operations it performs there, and of the events it publishes.
 
 ## Terminology
 
@@ -24,9 +24,13 @@ The record, in order, of the runtime calls each [lifecycle operation](../overvie
 
 The observations and the rule that caused the runtime to perform an autonomous operation.
 
+### Event history
+
+The record of the [events](../interface/events.md#event-objects) the runtime has published, kept for clients to read back.
+
 ## Durability
 
-The runtime MUST store the world observation history, the autonomous operations log and the action execution log durably.
+The runtime MUST store the world observation history, the autonomous operations log, the action execution log and the event history durably.
 Every record MUST survive a restart of the runtime, including one after unexpected termination or loss of power to the host.
 A write that changes several records together MUST be atomic.
 
@@ -99,3 +103,18 @@ It MUST match the map's values as [matching](secrets.md#matching) specifies.
 Replay of that entry is specified by [sub-action parameters](operations.md#sub-action-parameters).
 
 The action execution log MUST hold enough to [replay](suspension.md#replay) an interrupted lifecycle operation from its beginning and fast-forward to the point of interruption.
+
+## Published events
+
+The runtime MUST record in the event history every event it publishes on the [event feed](../interface/events.md#event-types), other than an `EventsDropped` event written to one subscriber, and keep it until [garbage collection](garbage-collection.md#retention) deletes it.
+Each event MUST be recorded as the event feed carries it, masked as [responses and events](secrets.md#responses-and-events) requires.
+An event whose app's [sensitive values](secrets.md#sensitive-value) cannot be read is an event the runtime cannot record.
+Deregistering an app MUST NOT remove its events from the event history.
+
+The runtime MUST NOT delay or withhold an event from the event feed, or block or stop, because it fails to record the event.
+While it cannot record events, the runtime MUST hold an [`event_history_unavailable`](faults.md#reporting-faults) fault, and MUST try again with each later event.
+When it next records an event after failing to record others, the runtime MUST first record an `EventsDropped` event in the event history, whose `skipped` gives the number that went unrecorded where the runtime knows it.
+
+> [!NOTE]
+> The [audit log](audit-log.md) holds the same events and is the lasting record of them.
+> Its rotation belongs to the host, so the runtime keeps a copy of its own to answer clients from.

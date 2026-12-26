@@ -89,9 +89,7 @@ fn secret_param_is_redacted_in_describe_and_history() {
     assert!(!generations.to_string().contains("hunter2-Gravel-Otter-91"));
 }
 
-fn drain_events(
-    rx: &mut tokio::sync::broadcast::Receiver<seedling_protocol::events::OiEvent>,
-) -> Vec<serde_json::Value> {
+fn drain_events(rx: &mut seedling_protocol::events::EventReceiver) -> Vec<serde_json::Value> {
     let mut out = Vec::new();
     while let Ok(event) = rx.try_recv() {
         out.push(serde_json::to_value(&event).unwrap());

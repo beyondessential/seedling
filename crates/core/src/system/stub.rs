@@ -31,7 +31,10 @@ use super::{
     ProxyConfig, ServiceRoute, SessionTable, TransientUnitSpec, UnitState, UnitSummary,
     host_report::{BTRFS_CHECK, Check, HostCheck, HostSource, btrfs},
     priority::{AppStandings, UnitStanding},
-    types::{ActiveState, Confinement, ID_RANGE_LABEL, ImageUserFiles, SPEC_HASH_LABEL, UnitExit},
+    types::{
+        ActiveState, Confinement, ID_RANGE_LABEL, ImageUserFiles, SPEC_HASH_LABEL, UnitExit,
+        VERSION_LABEL,
+    },
     volume_store::{ConfinedEntry, ConfinedPath, ConfinedWriteError, RmdirOutcome, VolumeOwner},
 };
 
@@ -331,6 +334,17 @@ impl StubContainerRuntime {
         self.seed_container_on(name, "", labels);
     }
 
+    /// [`Self::seed_container`], from `image`.
+    #[cfg(test)]
+    pub(crate) fn seed_container_from(&self, name: &str, image: &str) {
+        self.seed_container(name, &[]);
+        let mut s = self.state.lock();
+        let image_id = Self::ensure_image_for(&mut s, image);
+        let container = s.containers.get_mut(name).expect("the container exists");
+        container.spec.image = image.to_owned();
+        container.image_id = image_id;
+    }
+
     /// Set the label `key` of the container `name` to `value`, or remove it
     /// for `None`, as a container started with other labels would carry.
     #[cfg(test)]
@@ -440,8 +454,10 @@ impl ContainerRuntime for StubContainerRuntime {
                 finished_at: None,
                 pod_addr: None,
                 pod_addr_v4: None,
+                image: Some(c.spec.image.clone()),
                 image_id: Some(c.image_id.clone()),
                 spec_hash: c.spec.labels.get(SPEC_HASH_LABEL).cloned(),
+                version: c.spec.labels.get(VERSION_LABEL).cloned(),
                 id_range: c
                     .spec
                     .labels
@@ -478,6 +494,9 @@ impl ContainerRuntime for StubContainerRuntime {
                 if let Some(network) = filter.network
                     && c.spec.network != network
                 {
+                    continue;
+                }
+                if filter.running && c.state != ContainerStatus::Running {
                     continue;
                 }
                 let labels: HashMap<String, String> = c

@@ -28,8 +28,7 @@ It MUST let the operator create a [template](../interface/templates.md) and upda
 It MUST let the operator set and unset several of an app's parameters as one [change](../interface/params.md#parameter-changes), scale its deployments, set its priority, rotate its [seed](../interface/app-control.md#seed-rotation), view its generation history, and plan a change.
 It MUST let the operator install an app, invoke its lifecycle actions, and run its gates.
 
-The console MUST let the operator list the authorised client keys, authorise a key, and revoke a key.
-It MUST let the operator list, add and remove the hostnames on the container registry allowlist.
+The console MUST let the operator list, add and remove the hostnames on the container registry allowlist.
 
 The console MUST let the operator list manual and discovered site ingresses, each kind apart from the other.
 It MUST let the operator create, update and delete manual site ingresses.
@@ -43,16 +42,60 @@ It MUST list the volumes apps export.
 It MUST let the operator list, add, remap and remove external volume mappings.
 It MUST list held volumes, and let the operator confirm a held volume's deletion.
 
-The console MUST offer a host page showing the host's name, the running Seedling version, how long the daemon has been up, the server's key fingerprint, and the form the host's [secret key](../runtime/secrets.md#secret-key) is kept in, as the [server status](../interface/status.md#server-status) reports them.
-The host page MUST also show the [host facts and checks](../interface/status.md#host-checks), with when the checks last ran, each check's result, and for a check graded across instances, each instance's key and result.
+The console MUST offer a Metrics page showing the host's name, the running Seedling version, how long the daemon has been up, the server's key fingerprint, and the form the host's [secret key](../runtime/secrets.md#secret-key) is kept in, as the [server status](../interface/status.md#server-status) reports them.
+The Metrics page MUST also show the [host facts and checks](../interface/status.md#host-checks), with when the checks last ran, each check's result, and for a check graded across instances, each instance's key and result.
 
-The host page MUST graph the [host metrics](../runtime/metrics.md#host-metrics), the [Seedling metrics](../runtime/metrics.md#seedling-metrics) and the ingress metrics of site ingresses' hostnames, and the app detail view MUST graph the app's [metrics](../runtime/metrics.md#app-metrics) and the [ingress metrics](../runtime/metrics.md#ingress-metrics) of its hostnames, each as [graphs](#metric-graphs) specifies.
+The Metrics page MUST graph the [host metrics](../runtime/metrics.md#host-metrics), the [Seedling metrics](../runtime/metrics.md#seedling-metrics) other than those the [Infrastructure page](#infrastructure) graphs, and the ingress metrics of site ingresses' hostnames, and the app detail view MUST graph the app's [metrics](../runtime/metrics.md#app-metrics) and the [ingress metrics](../runtime/metrics.md#ingress-metrics) of its hostnames, each as [graphs](#metric-graphs) specifies.
 
-The operator MUST be able to collapse and expand each section of the host page and of the app detail view under its heading.
+The operator MUST be able to collapse and expand each section of the Metrics page and of the app detail view under its heading.
 Every section MUST be expanded when the page loads.
 
 The console MUST show the operator the error of each request that fails.
 It MUST NOT present a read that failed as an empty result.
+
+## Navigation
+
+Every view of the console other than [signing in](#signing-in) MUST show a sidebar that lists the console's pages under these sections, in this order.
+
+| section | page | path |
+| --- | --- | --- |
+| Apps | Apps | `/` |
+| Apps | Images | `/images` |
+| Apps | Postgres | `/postgres` |
+| Apps | Restarts | `/restarts` |
+| Apps | Templates | `/templates` |
+| Logs | Events | `/events` |
+| Logs | Faults | `/faults` |
+| Network | Services | `/services` |
+| Network | Ingresses | `/ingresses` |
+| Network | TLS certificates | `/certificates` |
+| Storage | Volumes | `/volumes` |
+| Storage | Backups | `/backups` |
+| System | Auth | `/keys` |
+| System | Canopy | `/canopy` |
+| System | DNS providers | `/dns-providers` |
+| System | Image registries | `/registries` |
+| System | Infrastructure | `/infrastructure` |
+| System | Metrics | `/host` |
+| System | TLS settings | `/tls-settings` |
+| System | About | `/about` |
+
+Each of these pages MUST be headed by the name the sidebar gives it.
+The sidebar MUST mark the page the operator is on and the section that page is in.
+A view reached from a page, such as an app's detail view from Apps, MUST count as that page and its section.
+
+The section the operator is in MUST be open, showing its pages, when the operator arrives in it.
+The operator MUST be able to open and close any section, the one they are in included.
+
+The sidebar MUST show the number of active [faults](../overview.md#fault) beside Faults and the number of [held volumes](../runtime/actuation.md#held-volume) beside Volumes, each only where there are any.
+While a section is closed, the sidebar MUST show its pages' counts beside the section's name.
+While the console cannot read a count, the sidebar MUST say that counts are unavailable, and MUST NOT show the count as absent.
+
+The sidebar MUST show the host's name, the number of open [web sessions](serving.md#web-session) leading to the [Auth page](#auth), and the [safety mode](#safety-mode) with the control that changes it.
+While the console has lost its web session and is opening another, the sidebar MUST say that it is reconnecting.
+
+On a screen too narrow for the sidebar and a page side by side, the console MUST hide the sidebar behind a control that opens it over the page, and MUST close it when the operator chooses a page.
+While the sidebar is hidden, the console MUST still show the number of active faults, where there are any, and the safety mode.
 
 ## Metric graphs
 
@@ -94,11 +137,60 @@ The flag MUST show, in the colour the console gives that mode, the highest mode 
 > The safety mode guards against slips, not against a hostile operator.
 > The web interface relays every request whatever mode a console reports.
 
-## Event feed
+## Events
 
-The console MUST subscribe to the [event feed](serving.md#event-relay) for as long as its web session is open, and show the operator events as they arrive.
+### Event feed
+
+The console MUST subscribe to the [event feed](serving.md#event-relay) for as long as its web session is open.
 A view the console keeps current from the feed MUST update without polling and without a reload.
 On receiving an `EventsDropped` event, the console MUST read afresh every view it keeps current from the feed.
+
+### Events page
+
+The Events page MUST list the host's events, most recent first, each with its time, its type, its app where it names one, a summary of its other members, and the [actor](../interface/wire.md#actor) that caused it where it carries one.
+It MUST list both the events recorded in the [event history](../interface/events.md#event-history) and those arriving on the event feed, with no event listed twice.
+It MUST let the operator load older events until the history has no more.
+
+The operator MUST be able to narrow the list by kind, app, actor, and text the event contains, in any combination.
+A filter MUST apply to the whole of the event history and to events as they arrive.
+The apps and actors offered MUST be those the event history [holds](../interface/events.md#event-filters), whether or not the app is still registered.
+
+| kind | events |
+| --- | --- |
+| Apps | [app events](../interface/events.md#app-events) |
+| Operations | [operation events](../interface/events.md#operation-events) |
+| Faults | `FaultFiled` and `FaultCleared` |
+| Resources | `ResourceStateChanged` and `InstanceHealthChanged` |
+| Site | [site resource events](../interface/events.md#site-resource-events) |
+| Postgres | [Postgres events](../interface/events.md#postgres-events) |
+| Sessions | [session events](../interface/events.md#session-events) and the web interface's [web session events](serving.md#session-tracking) |
+| System | [server events](../interface/events.md#server-events) |
+
+Every kind except Sessions MUST be shown when the page loads.
+The list MUST mark each place where events are missing, as an `EventsDropped` event reports them.
+
+> [!NOTE]
+> The web interface originates web session events itself, so they are listed as they arrive and are not in the event history.
+> They are frequent enough to bury everything else, which is why the page opens without them.
+
+## Faults
+
+The Faults page MUST list every active [fault](../overview.md#fault) on the host, each with its app, kind, description and when it was filed, and MUST keep the list current without a reload.
+For a fault whose description names something with logs, the page MUST lead to those logs.
+
+## Infrastructure
+
+The Infrastructure page MUST show each component of the [infrastructure status](../interface/status.md#infrastructure-status) with its state, its software and version, its image, and for each of its instances, the instance's name and when it started.
+Where an instance runs another version or image than its component's, the page MUST show the instance's own.
+While a component has more than one instance, the page MUST list each apart, and MUST show which one is serving.
+The page MUST distinguish what the server could not determine from a component that is stopped.
+It MUST lead to each component's [logs](../interface/logs.md).
+It SHOULD refresh what it shows periodically while it is open.
+
+> [!NOTE]
+> A component has two instances while a [proxy upgrade](../runtime/proxy.md#proxy-upgrades) is under way.
+
+The page MUST graph the [Seedling metrics](../runtime/metrics.md#seedling-metrics) of the proxy and the resolver, as [graphs](#metric-graphs) specifies.
 
 ## Definition forms
 
@@ -190,7 +282,7 @@ The console MUST offer each shell an app defines, as an action of kind `shell` i
 It MUST offer a [volume shell](../interface/shells.md#volume-shells) over a single volume from each site volume and each app volume resource it lists, and MUST open it without asking the operator for anything further.
 The console MUST label a volume shell with the volume's [display name](../interface/shells.md#volume-shells).
 
-The console MUST show open shells in a persistent sidebar on the left of its layout, one tab per shell, and MUST let several shells be open at once.
+The console MUST show open shells in a persistent sidebar of their own, between the [navigation](#navigation) and the page, one tab per shell, and MUST let several shells be open at once.
 It MUST fit each terminal to the space it has and send [`/shells/resize`](../interface/shells.md#resizing-a-terminal) when that space changes, with at most one resize request in flight for a shell at a time.
 When a shell exits, the console MUST show its exit code and offer to close or reopen it.
 When the operator closes a shell that has not exited, the console MUST stop it with [`/shells/stop`](../interface/shells.md#stopping-a-session).
@@ -202,8 +294,7 @@ The safety mode in force when the operator opens a shell MUST govern its mounts 
 
 ## Images
 
-The console MUST offer an images view at the path `/images`.
-It MUST show every image in the host's local storage, with its references, size, last use, and whether it is pinned or in use, and let the operator remove it.
+The Images page MUST show every image in the host's local storage, with its references, size, last use, and whether it is pinned or in use, and let the operator remove it.
 It MUST show the host's image pins, with the pinning app, reference and time pinned, and let the operator clear each.
 It MUST let the operator remove every image that is not backing a running container in one action.
 
@@ -226,24 +317,20 @@ Before the console deletes a volume or confirms the deletion of a held volume, i
 | deleting a snapshot site volume | the snapshot's data is removed permanently, and its source volume is untouched |
 | deleting a bind site volume | only the reference is dropped, and the host path is untouched |
 
-The console MUST show the number of held volumes on every view, and keep it current without a reload.
+The console MUST keep the number of held volumes in its [navigation](#navigation) current without a reload.
 
 ## Restart history
 
-The console MUST offer a restart history view at the path `/restarts`.
-It MUST list [restart records](../interface/faults.md#restart-records), most recent first, with their app, instance, time and exit status, and let the operator filter them by app.
+The Restarts page MUST list [restart records](../interface/faults.md#restart-records), most recent first, with their app, instance, time and exit status, and let the operator filter them by app.
 It MUST distinguish deliberate restarts from recovery restarts.
 It MUST show the crash-loop rate threshold and window, and let the operator change them.
 
 ## Certificates
 
-The console MUST offer a certificates view at the path `/certificates`.
-It MUST let the operator list per-hostname certificate policies, clear one, and add one binding a hostname or wildcard either to ACME DNS-01 through a configured DNS provider or to the Canopy-only policy.
-It MUST let the operator view and edit the ACME contact email and the certificate profile used for issuance.
-It MUST let the operator list DNS providers without their credentials, add a Route 53 provider, and delete a provider.
+The TLS certificates page MUST let the operator list per-hostname certificate policies, clear one, and add one binding a hostname or wildcard either to ACME DNS-01 through a configured DNS provider or to the Canopy-only policy.
 For each hostname, it MUST show the strategy responsible for it and when that strategy falls through to the next, as [hostname listing](../interface/tls.md#hostname-view) reports, with Canopy certificates among the others.
 
-The console MUST group stored certificates by label and show each one's state, origin, issuer, expiry and serial.
+The page MUST group stored certificates by label and show each one's state, origin, issuer, expiry and serial.
 It MUST flag a self-signed certificate, and one that expires within fourteen days.
 For a certificate obtained through a certificate signing request, the console MUST show the hostnames requested where they differ from the certificate's primary subject alternative name, and MUST flag the certificate, naming the missed hostnames, when it does not cover them all.
 
@@ -252,13 +339,17 @@ For an active manual or request-derived certificate that expires within fourteen
 To renew, the console MUST begin a certificate signing request pre-filled, editably, with the certificate's DNS subject alternative names and the hostnames it currently serves.
 Where the certificate already has a pending renewal, the console MUST lead to that renewal instead, and MUST name the certificate a pending renewal renews.
 
+The TLS settings page MUST let the operator view and edit the ACME contact email and the certificate profile used for issuance.
+
+The DNS providers page MUST let the operator list DNS providers without their credentials, add a Route 53 provider, and delete a provider.
+When adding a provider also creates a [`*` policy](../runtime/tls/certificates.md#policies), the page MUST say so, and lead to the TLS certificates page.
+
 > [!NOTE]
 > The TLS secrets the Operator Interface withholds, and the console therefore never receives, are set by [TLSM](../interface/tls.md#conventions).
 
 ## Canopy
 
-The console MUST offer a Canopy view at the path `/canopy`.
-It MUST show whether the host is [enrolled](../runtime/canopy.md#enrolled), not enrolled, or holds a registration the runtime [cannot read](../runtime/canopy.md#unreadable-registration), and while it is enrolled, the server identifier, the API address, when it was enrolled, and when Canopy was last contacted.
+The Canopy page MUST show whether the host is [enrolled](../runtime/canopy.md#enrolled), not enrolled, or holds a registration the runtime [cannot read](../runtime/canopy.md#unreadable-registration), and while it is enrolled, the server identifier, the API address, when it was enrolled, and when Canopy was last contacted.
 It MUST show the outcome and time of the most recent Seedling report, the most recent host report and the most recent source report of each source, each with its error when it failed, and each Canopy application of each app relying on Canopy, with its app and type.
 
 The console MUST let the operator [enrol](../interface/canopy.md#enrolling) the host with a ticket and passphrase, and [import](../interface/canopy.md#importing) a registration with an export and passphrase, whether or not the host is enrolled.
@@ -276,7 +367,7 @@ The console MUST show an export's passphrase only until the operator leaves the 
 
 ### Canopy DNS names
 
-The Canopy view MUST show the [DNS status](../interface/canopy.md#dns-status): whether DNS publishing is on, the DNS addresses with each mismatched one marked, and each hostname with its state, its apps, the addresses Canopy accepted for it, and the reason of its latest request where it has one.
+The Canopy page MUST show the [DNS status](../interface/canopy.md#dns-status): whether DNS publishing is on, the DNS addresses with each mismatched one marked, and each hostname with its state, its apps, the addresses Canopy accepted for it, and the reason of its latest request where it has one.
 It MUST show the DNS status whether or not the host is enrolled, MUST say that nothing is registered while the host is not enrolled, and MUST say that DNS requests are held while the runtime [cannot read the registration](../runtime/canopy.md#unreadable-registration).
 
 The console MUST let the operator edit the DNS addresses and save them, in the `write` safety mode while DNS publishing is off, and while it is on in the `dangerous` mode, after asking the operator to confirm, saying that the host's [accepted names](../runtime/canopy-dns.md#accepted-name) will move to the new addresses.
@@ -289,18 +380,16 @@ The console MUST keep the DNS status current from `CanopyDnsChanged` events, and
 
 ## Backups
 
-The console MUST offer a Backups view at the path `/backups`, reached from its navigation.
-It MUST show each [own backup type](../runtime/backups.md#own-backup-type) with what the [backup status](../interface/backups.md#status) reports of it: the latest run with when it ended, its outcome, and its snapshot identifier or its error; the run in progress with what it has uploaded against what it expects; when a back-off in force ends; and for `seedling-config`, whether a configuration change is waiting for a run.
+The Backups page MUST show each [own backup type](../runtime/backups.md#own-backup-type) with what the [backup status](../interface/backups.md#status) reports of it: the latest run with when it ended, its outcome, and its snapshot identifier or its error; the run in progress with what it has uploaded against what it expects; when a back-off in force ends; and for `seedling-config`, whether a configuration change is waiting for a run.
 It MUST follow runs starting and ending without the operator reloading the view.
 When the oldest staged journal entry of `seedling-logs` is a day old or more, the view MUST mark the type with how many whole days old it is, as "1 day out of date" or "N days out of date", and MUST show nothing of staging otherwise.
 
 While the host is enrolled, the console MUST let the operator [back up](../interface/backups.md#running-a-backup) each type now, in the `write` [safety mode](#guarded-controls), unless a run of that type is in progress.
-While the host is not enrolled, the view MUST say so and link to the [Canopy view](#canopy).
+While the host is not enrolled, the view MUST say so and link to the [Canopy page](#canopy).
 
 ## Postgres
 
-The console MUST offer a Postgres view at the path `/postgres`, reached from its navigation, apart from the apps.
-It MUST list each [Postgres cluster](../overview.md#postgres-cluster) with what [`/postgres/clusters/list`](../interface/postgres.md#listing-clusters) reports of it: its name, major version and running version, its state, its budget weight, its connection capacity, count and minimum, its last backup, and, where they apply, that it is behind the host catalog and what awaits a restart.
+The Postgres page MUST list each [Postgres cluster](../overview.md#postgres-cluster) with what [`/postgres/clusters/list`](../interface/postgres.md#listing-clusters) reports of it: its name, major version and running version, its state, its budget weight, its connection capacity, count and minimum, its last backup, and, where they apply, that it is behind the host catalog and what awaits a restart.
 It MUST show the host's [Postgres budget](../interface/postgres.md#reading-the-budget), and whether an operator has set it.
 Under each cluster it MUST list the Postgres databases mapped to it, each with its app, its recorded database name and whether it is ready, with the reason where it is not, and the cluster's held databases.
 It MUST list apart the Postgres databases that are not mapped.
@@ -325,10 +414,28 @@ Before the console restarts, upgrades or deletes a cluster, unmaps or remaps a P
 
 Where the cluster has [held databases](../runtime/postgres/databases.md#held-databases), the confirmation of its deletion MUST also state how many, and that they can no longer be restored one by one.
 
-## Connected clients
+## Auth
 
-The console MUST show the open web sessions, shell sessions and port forwards, and the recently active actors, that [`/connected-clients/list`](serving.md#connected-clients) reports.
+The Auth page MUST list the authorised client keys, and let the operator authorise a key and revoke a key.
+It MUST also show the host's [connected clients](#connected-clients).
+
+### Connected clients
+
+The Auth page MUST show the open web sessions, shell sessions and port forwards, and the recently active actors, that [`/connected-clients/list`](serving.md#connected-clients) reports.
 Each entry MUST show its actor and when it connected or opened, with the app for a shell or forward.
 A web session entry MUST also show its `last_seen` and its safety mode.
-The console MUST show the number of open web sessions on every view, and keep it current without a reload.
-The console MUST keep the view current from the `WebSessionStarted`, `WebSessionStopped`, `WebSessionModeChanged`, `ShellStarted`, `ShellExited`, `ForwardStarted` and `ForwardStopped` events, without polling.
+The console MUST keep the number of open web sessions in its [navigation](#navigation) current without a reload.
+The console MUST keep the page current from the `WebSessionStarted`, `WebSessionStopped`, `WebSessionModeChanged`, `ShellStarted`, `ShellExited`, `ForwardStarted` and `ForwardStopped` events, without polling.
+
+## About
+
+The About page MUST show the version of the web interface that serves the console, a link to Seedling's [source](../licensing.md#seedlings-licence), and a link to BES International at `https://www.bes.au`.
+It MUST show the [licence notice](../licensing.md#licence-notice), and let the operator open the full text of Seedling's licence.
+It MUST list the [infrastructure software](../licensing.md#infrastructure-software-credits), with the name, version and licence of each and a link to its address, and MUST say where a version varies between hosts.
+
+The page MUST list every package of the [package listing](../licensing.md#package-listing), with its name, version and licence, in name order.
+It MUST let the operator open any package's licence texts and follow a link to its address.
+It MUST let the operator filter the packages by name or licence, and MUST show how many match.
+
+> [!NOTE]
+> The [Metrics page](#operator-capabilities) shows the version of the daemon, which can differ from that of the web interface.

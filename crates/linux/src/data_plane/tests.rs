@@ -506,15 +506,27 @@ fn metadata_port() -> serde_json::Value {
 
 // spec: INFRA#pod-traffic-to-the-host
 // spec: INFRA#metadata-endpoint-addressing
+// spec: INFRA#access-to-runtime-endpoints
 #[test]
 fn a_pod_reaches_the_host_by_accepted_or_mounted_connections_metadata_and_neighbour_discovery() {
     let rules: Vec<_> = to_host_rules(&sample_prefix())
         .iter()
         .map(|r| rule_json(r))
         .collect();
+    let only_from = |bridge: &str, gateway: &str, proto: &str, port: u16| {
+        json!([
+            {"match": {"op": "!=", "left": {"meta": {"key": "iifname"}}, "right": {"set": [bridge, "lo"]}}},
+            {"match": {"op": "==", "left": {"payload": {"protocol": "ip6", "field": "daddr"}}, "right": gateway}},
+            {"match": {"op": "==", "left": {"payload": {"protocol": proto, "field": "dport"}}, "right": port}},
+            {"drop": null},
+        ])
+    };
     assert_eq!(
         rules,
         [
+            only_from("sdl-proxy", "fd5e:1234:5678:ff00::1", "tcp", 7892),
+            only_from("sdl-resolver", "fd5e:1234:5678:fd00::1", "tcp", 53),
+            only_from("sdl-resolver", "fd5e:1234:5678:fd00::1", "udp", 53),
             json!([
                 {"match": {"op": "!=", "left": {"meta": {"key": "iifname"}}, "right": "sdp-*"}},
                 to_metadata_endpoint(),

@@ -26,7 +26,7 @@ describe("SafetyModeSwitcher", () => {
     vi.useRealTimers();
   });
 
-  it("shows the read-only chip by default", () => {
+  it("starts read-only", () => {
     renderSwitcher();
     expect(screen.getByText("Read-only")).toBeTruthy();
     expect(screen.queryByText(/Write ·/)).toBeNull();
@@ -51,7 +51,7 @@ describe("SafetyModeSwitcher", () => {
   });
 
   // spec: UI#guarded-controls
-  it("reverts the chip to read-only when the elevation expires", () => {
+  it("reverts to read-only when the elevation expires", () => {
     renderSwitcher();
     switchTo("Write");
     act(() => {
@@ -68,7 +68,7 @@ describe("SafetyModeSwitcher", () => {
 
     fireEvent.click(screen.getByText("Cancel"));
     // Flush the menu/dialog exit transitions so the closed menu's
-    // "Read-only" item unmounts and only the chip remains.
+    // "Read-only" item unmounts and only the control remains.
     act(() => {
       vi.advanceTimersByTime(1_000);
     });
@@ -88,14 +88,10 @@ describe("SafetyModeSwitcher", () => {
   });
 
   // spec: UI#guarded-controls
-  it("flags peer sessions already elevated at each tier in the menu", () => {
+  it("says how many peers are already in each mode it offers", () => {
     renderSwitcher({ tier: "dangerous", writeCount: 2, dangerousCount: 1 });
     fireEvent.click(screen.getByText("Read-only"));
-    expect(
-      screen.getByText("2 other operators already at this level"),
-    ).toBeTruthy();
-    expect(
-      screen.getByText("1 other operator already at this level"),
-    ).toBeTruthy();
+    expect(screen.getByText(/2 other operators already here/)).toBeTruthy();
+    expect(screen.getByText(/1 other operator already here/)).toBeTruthy();
   });
 });

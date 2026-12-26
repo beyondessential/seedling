@@ -61,10 +61,56 @@ running beside Seedling — see [bestool's daemon](#bestools-daemon).
   authorised with the daemon (see [Host tooling](#host-tooling-bestool)).
 - A drop-in, `/usr/lib/systemd/system/bestool-alertd.service.d/seedling.conf`,
   that stops bestool's daemon starting (see [bestool's daemon](#bestools-daemon)).
+- Three ufw rules, where ufw is installed (see [Host firewall](#host-firewall)).
+- Licences: `/usr/share/doc/seedling/copyright`, with the licence of Seedling and
+  of every third-party package in it, and the licences of the software it runs
+  in its own containers.
 
 On first install the daemon starts immediately with sensible defaults
 (`--data-dir /var/lib/seedling`). Workloads keep running while the daemon is
 restarted, so upgrades (`apt-get upgrade`) are non-disruptive.
+
+### Host firewall
+
+Seedling's own containers connect to the daemon on the host, so a firewall that
+denies incoming traffic has to let them in. Where ufw is installed, the package
+adds these rules on install and on every upgrade, whether or not ufw is enabled:
+
+| Rule | For | Without it |
+| --- | --- | --- |
+| `ufw allow in on sdl-proxy to any port 7892 proto tcp` | certificates for the proxy | apps do not answer over HTTPS unless the proxy already holds their certificate |
+| `ufw allow in on sdl-resolver to any port 53` | DNS for the resolver | containers cannot resolve names outside the host |
+| `ufw allow in on sdp-+ to any port 80 proto tcp` | the metadata endpoint for pods | apps cannot use the metadata endpoint |
+
+Each carries a comment beginning `Seedling:`, which `ufw status` shows. Removing
+the package deletes them.
+
+- **After `ufw reset`, or where ufw was installed after Seedling**, run
+  `sudo dpkg-reconfigure seedling` to add them. It restarts the daemon, as an
+  upgrade does.
+- **To keep one of these paths blocked**, replace the rule with a `deny` of the
+  same traffic, such as `ufw deny in on sdl-resolver to any port 53`. The package
+  adds nothing where ufw has a rule for the same traffic, but adds back a rule
+  that is only deleted.
+- **With another firewall**, add the equivalent rules to it. All three addresses
+  are IPv6.
+- **With `IPV6=no` in `/etc/default/ufw`**, ufw drops all IPv6 but loopback, and
+  these rules have no effect. Set it to `yes`.
+
+The rules do not open these ports to anyone else. Seedling's own packet rules
+drop connections to them from any other interface, with or without a firewall on
+the host.
+
+A site service that runs on the host itself needs a rule of its own, as the
+package cannot know its port. For one on port 5432, that is
+`ufw allow in on sdp-+ to any port 5432 proto tcp`, or `in on sdl-nat64` where
+the site service's endpoint is one of the host's IPv4 addresses.
+
+The daemon checks all three paths from inside a container's network, three times
+a minute. When one fails three times in a row, it files a
+`runtime_endpoint_unreachable` fault that says which path it is and whether the
+daemon is listening. The fault clears once the path works. Dropped packets show
+as `[UFW BLOCK]` in the kernel log (`journalctl -k`).
 
 ### Secret key
 
@@ -75,7 +121,7 @@ never held the key unsealed, a copy of the disk is useless on any other
 machine. Without a TPM, or when started with
 `--without-tpm`, the key is kept unsealed in `/var/lib/seedling/seedling.db.key`.
 The daemon converts between the two at start to match, and `seedling-ctl
-status` and the web interface's Host page show which form the key is in.
+status` and the web interface's Metrics page show which form the key is in.
 
 The seal is not tied to boot state, so firmware, bootloader and kernel updates
 never lock the key out. It guards against a copied disk, not a stolen machine.
@@ -100,9 +146,13 @@ The daemon deletes stale operational records, and removes images that nothing ha
 used for 30 days, once per collection interval (`--gc-interval-secs`, default
 3600). Retention is set with `--gc-retain-action-log-secs` (24 hours),
 `--gc-retain-cleared-faults-secs` (7 days), `--gc-retain-completed-operations-secs`
-(7 days), `--gc-retain-unscheduled-instances-secs` (10 minutes) and
+(7 days), `--gc-retain-unscheduled-instances-secs` (10 minutes),
 `--gc-retain-restart-records` (the 50 most recent restart records of each
-resource instance).
+resource instance), `--gc-retain-events-secs` (90 days) and
+`--gc-retain-events` (the 500,000 most recent events). Events are deleted by
+whichever of the last two limits they reach first. The web interface's Events
+page and `seedling-ctl events list` show the events kept; the audit log is
+separate, and its rotation is unaffected.
 
 ### Metrics and volume use
 
@@ -181,6 +231,14 @@ safe. The unit orders after `tailscaled` and waits (briefly, best-effort) for
 the tailnet address at startup, so a normal boot binds `tailscale0`
 automatically; if you enable Tailscale on an already-running host, `sudo
 systemctl restart seedling.service` to pick it up.
+
+`seedling-ctl about` prints the CLI's version, where Seedling's source is, and its
+licence notice, without needing a server. `about licence` prints the full licence,
+`about packages` lists the third-party packages in Seedling with their licences, and
+`about package <name>` prints one package's licence texts. `about infrastructure`
+lists the software Seedling runs in its own containers, such as Caddy and CoreDNS,
+with its versions and licences. The web interface shows the same on its About page,
+and `seedling --licences` prints it all.
 
 ## App definitions
 
@@ -424,7 +482,7 @@ not the host is enrolled, so they can be read before enrolling:
 seedling-ctl host
 ```
 
-The web interface's host page shows them too, along with when the checks last
+The web interface's Metrics page shows them too, along with when the checks last
 ran. A fact Seedling cannot determine is left out of the host report, and shown
 as missing rather than as `no` or `0`. Only the public addresses wait for
 enrolment; once enrolled, Seedling looks each one up once an hour, over HTTPS
@@ -789,7 +847,7 @@ against the HTTPS handlers in `tailscale serve`'s configuration (a proxy target
 of `localhost` matches a loopback listener on the same port). The result, the
 console address, is reported to Canopy as `consoleUrl`, and `<console
 address>/host` is the host's `metricsUrl` fact, which links Canopy to the
-console's host page. While seedling-web is not connected, `tailscale serve`
+console's Metrics page. While seedling-web is not connected, `tailscale serve`
 does not proxy to it, or Tailscale cannot be read, both are left out. A console
 reached any other way, such as by password login on an address of your own, has
 no link.

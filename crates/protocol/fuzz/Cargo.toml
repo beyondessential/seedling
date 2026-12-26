@@ -2,6 +2,7 @@
 name = "seedling-protocol-fuzz"
 version = "0.0.0"
 publish = false
+license = "GPL-3.0-or-later"
 edition = "2021"
 
 [package.metadata]

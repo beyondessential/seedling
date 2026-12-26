@@ -1,42 +1,27 @@
--- The Postgres databases set aside on their clusters after their apps stopped
--- using them, each kept until an operator restores or drops it. A record
--- outlives the app it was held from.
---
--- `dbname` is the name the database has on the cluster while it is held.
--- `recorded_dbname` is the recorded name a hold renames it from, and a restore
--- renames it to, so that either can be finished after a restart.
---
--- `state` is 'holding', 'held', 'restoring' or 'dropping'. Every state but
--- 'held' is unfinished work on the cluster.
-CREATE TABLE IF NOT EXISTS postgres_held_databases (
-    id              TEXT NOT NULL PRIMARY KEY,
-    app             TEXT NOT NULL,
-    database        TEXT NOT NULL,
-    cluster         TEXT NOT NULL REFERENCES postgres_clusters(name),
-    dbname          TEXT NOT NULL UNIQUE,
-    recorded_dbname TEXT NOT NULL,
-    -- 'uninstall', 'unmapping', 'remapping' or 'deregistration'.
-    cause           TEXT NOT NULL,
-    -- The cluster a remapping moved the mapping to.
-    remapped_to     TEXT,
-    state           TEXT NOT NULL,
-    held_at         TEXT NOT NULL
+-- The events the host has published, as the event feed carries them, kept for
+-- clients to read back until garbage collection deletes them.
+CREATE TABLE IF NOT EXISTS event_history (
+    event_id      INTEGER NOT NULL PRIMARY KEY,
+    -- Microseconds since the Unix epoch, never greater than `event_id`, but
+    -- for an `EventsDropped` marker, which carries the time of the event it
+    -- comes before and an identifier one less than that event's.
+    occurred_at   INTEGER NOT NULL,
+    type          TEXT NOT NULL,
+    app           TEXT,
+    actor_kind    TEXT,
+    actor_id      TEXT,
+    actor_display TEXT,
+    -- The whole event as JSON, masked before it was recorded.
+    event         TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS postgres_held_databases_cluster
-    ON postgres_held_databases (cluster);
+CREATE INDEX IF NOT EXISTS event_history_type ON event_history (type, event_id);
 
--- The roles held with a database, the owner role's `role` being ''.
-CREATE TABLE IF NOT EXISTS postgres_held_database_roles (
-    held_id            TEXT NOT NULL
-        REFERENCES postgres_held_databases(id) ON DELETE CASCADE,
-    role               TEXT NOT NULL,
-    role_name          TEXT NOT NULL UNIQUE,
-    recorded_role_name TEXT NOT NULL,
-    PRIMARY KEY (held_id, role)
-);
+CREATE INDEX IF NOT EXISTS event_history_app
+    ON event_history (app, event_id) WHERE app IS NOT NULL;
 
--- Whether taking over the database the mapping adopted has yet to finish, so
--- that a takeover something interrupted is gone on with rather than leaving
--- objects in the database owned by whoever placed it.
-ALTER TABLE postgres_database_mappings ADD COLUMN adopting INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS event_history_actor
+    ON event_history (actor_kind, actor_id, event_id)
+    WHERE actor_kind IS NOT NULL AND actor_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS event_history_occurred_at ON event_history (occurred_at);

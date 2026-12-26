@@ -42,6 +42,15 @@ Open **`http://localhost:7890/`** (Vite's port, not the Rust server's). Vite's d
 
 If you add npm dependencies, run `just frontend-install` first.
 
+## Licences
+
+Releases list every third-party package in them with its licence, in the web UI's About page, `seedling-ctl about packages`, `seedling --licences` and the Debian package's copyright file.
+`just licences` generates that listing from the lockfiles into `crates/licences/generated/`, and the next build embeds it.
+A development build without one, or with one generated for other lockfiles, says that it carries none. A `--release` build fails instead, so `just build-release` generates it first.
+
+A dependency that declares no licence, or one that isn't an SPDX expression, fails the generation, in CI as well as in a release.
+The programs and platforms it covers are read from the build matrix in `.github/workflows/release.yml`, so a target added there is listed without any other change.
+
 ## Controlling
 
 Use `just ctl <args>` to invoke `seedling-ctl`, e.g. `just ctl app list`. You'll need to follow the bootstrap guide in the README on first start to authenticate.

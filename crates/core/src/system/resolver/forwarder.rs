@@ -29,6 +29,9 @@ use tracing::{debug, trace, warn};
 /// allocations per query.
 const UDP_BUFFER_BYTES: usize = 4096;
 
+/// The length of a DNS message header. No query is shorter.
+const DNS_HEADER_BYTES: usize = 12;
+
 /// Per-query timeout waiting for an upstream reply before the
 /// ephemeral forwarding socket is dropped.
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(5);
@@ -91,6 +94,17 @@ async fn udp_loop(listener: UdpSocket, upstream: SocketAddr) {
                 continue;
             }
         };
+        // spec: INFRA#runtime-endpoint-checks
+        // Too short for a DNS query, so it is a check that the forwarder can be
+        // reached. It is sent back rather than forwarded, so that the answer
+        // does not depend on the upstream, and it can be used to amplify
+        // nothing, as the answer is no larger than what was asked.
+        if n < DNS_HEADER_BYTES {
+            if let Err(e) = listener.send_to(&buf[..n], client_addr).await {
+                trace!(%client_addr, error = %e, "DNS forwarder could not answer a check");
+            }
+            continue;
+        }
         let query = buf[..n].to_vec();
         let listener = std::sync::Arc::clone(&listener);
         tokio::spawn(async move {
@@ -198,7 +212,10 @@ mod tests {
         let give_up_at = std::time::Instant::now() + Duration::from_secs(30);
         let mut buf = [0u8; 512];
         let n = loop {
-            client.send_to(b"query", forwarder_listen).await.unwrap();
+            client
+                .send_to(b"a whole query", forwarder_listen)
+                .await
+                .unwrap();
             match time::timeout(Duration::from_millis(100), client.recv_from(&mut buf)).await {
                 Ok(received) => break received.unwrap().0,
                 Err(_) => assert!(
@@ -208,6 +225,31 @@ mod tests {
             }
         };
         assert_eq!(&buf[..n], b"\xaa\xbb\xcc");
+    }
+
+    // spec: INFRA#runtime-endpoint-checks
+    #[tokio::test]
+    async fn answers_a_datagram_too_short_for_a_query_without_the_upstream() {
+        // Bound and never read, so nothing sent to it is answered.
+        let silent = UdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .await
+            .unwrap();
+        let listener = UdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .await
+            .unwrap();
+        let listen = listener.local_addr().unwrap();
+        tokio::spawn(udp_loop(listener, silent.local_addr().unwrap()));
+
+        let client = UdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .await
+            .unwrap();
+        client.send_to(b"check", listen).await.unwrap();
+        let mut buf = [0u8; 512];
+        let (n, _) = time::timeout(Duration::from_secs(10), client.recv_from(&mut buf))
+            .await
+            .expect("an answer")
+            .unwrap();
+        assert_eq!(&buf[..n], b"check");
     }
 
     #[tokio::test]

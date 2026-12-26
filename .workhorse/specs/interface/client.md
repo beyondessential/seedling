@@ -70,6 +70,13 @@ After a successful connection, the next wait MUST start again at one second.
 If no connection succeeds within five minutes of the stream being lost, the CLI MUST exit with a non-zero status.
 If the server refuses the subscription, the CLI MUST exit with a non-zero status without retrying.
 
+## Event history
+
+`events list` MUST show events from the [event history](events.md#event-history), with each one's time, type, app and actor, and its other members.
+It MUST take a condition on each member `/events/list` takes other than `before`, and MUST take the time range as [`metrics query`](#metrics) does, except that a range is not required.
+When the server has more events meeting the conditions than the CLI has shown, the CLI MUST say so.
+`events filters` MUST list the apps and actors the event history [can be narrowed by](events.md#event-filters).
+
 ## Log display
 
 `apps logs` MUST print one line per log entry, holding the entry's timestamp, its most specific source name, and its message.
@@ -322,6 +329,11 @@ While `AVAILABLE_MEMORY` is undetermined, the evaluation MUST fail where the scr
 
 `host` MUST show the [host facts and checks](status.md#host-checks), with when the checks last ran, each check's result, and each instance's key and result for a check graded across instances.
 
+## Infrastructure status
+
+`infra status` MUST show each component of the [infrastructure status](status.md#infrastructure-status) with its state, software, version and image, and each of its instances with its name, version, image, when it started and whether it is serving.
+It MUST show what the server could not determine as undetermined.
+
 ## Reported checks
 
 `apps checks <app>` MUST show the app's [reported checks](apps.md#reported-checks) grouped by Canopy application, each application headed by its type and status, with each check's source, name, result, reporting pod and when it was reported, marking each whose report has expired.
@@ -410,3 +422,17 @@ Without it, the CLI MUST send no request that changes anything, and MUST report 
 
 `backups status` MUST show the [backup status](backups.md#status).
 `backups run <type>` MUST [start a run](backups.md#running-a-backup) of the type and report the run identifier.
+
+## About
+
+These commands MUST work without connecting to a server and without a [client identity key](#client-identity-key).
+
+| command | prints |
+| --- | --- |
+| `about` | the CLI's Seedling version, the addresses of Seedling's [source](../licensing.md#seedlings-licence) and of BES International, and the [licence notice](../licensing.md#licence-notice) |
+| `about licence` | the full text of Seedling's licence |
+| `about infrastructure` | the name, version, licence and address of each piece of [infrastructure software](../licensing.md#infrastructure-software-credits), one per line, in name order, saying where a version varies between hosts |
+| `about packages` | the name, version and licence of every package of the [package listing](../licensing.md#package-listing), one package per line, in name order |
+| `about package <name>` | the whole entry of each version of the named package in the package listing |
+
+When the package listing holds no package of the name given, `about package` MUST report an error naming it and exit with a non-zero status.
