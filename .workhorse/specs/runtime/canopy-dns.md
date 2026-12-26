@@ -32,7 +32,7 @@ A hostname, other than an [internal name](tls/certificates.md#internal-name) or 
 
 ### Accepted name
 
-A hostname for which Canopy has accepted a name registration naming addresses that no [withdrawal](#withdrawing) or [refusal](#answers) has since ended, recorded with the addresses, the application type it was sent under, if any, and the time of the latest such registration Canopy accepted.
+A hostname for which Canopy has accepted a name registration naming addresses that no [withdrawal](#withdrawing) or [refusal](#answers) has since ended, recorded with the addresses and the time of the latest such registration Canopy accepted, and with the application type of the latest that carried one, if any did.
 
 ## Settings
 
@@ -75,17 +75,18 @@ The runtime MUST make at most one request per hostname at a time, however many a
 ## Withdrawing
 
 While the host is enrolled, the runtime MUST withdraw each accepted name that is not a candidate, and, while DNS publishing is off, every accepted name.
-A withdrawal is a name registration naming no addresses, carrying the application type the accepted name was sent under, if it was sent under one.
+A withdrawal is a name registration naming no addresses, carrying the application type recorded for the accepted name, if one is.
 When Canopy accepts a withdrawal, the hostname MUST stop being an accepted name.
 
 A hostname that becomes a candidate again while DNS publishing is on, before its withdrawal is accepted, MUST be registered as any candidate is, and MUST NOT be withdrawn.
 
-When a registration of a candidate would carry an application type, and its accepted name was sent under a different one, the runtime MUST withdraw the hostname under the accepted name's type, and MUST register it under the new type only once that withdrawal is accepted.
-When only one of the two carries an application type, the runtime MUST NOT withdraw the hostname on that account, and its next registration carries the type, or none, that [requests](#requests) gives it.
+When a registration of a candidate would carry an application type, and a different one is recorded for its accepted name, the runtime MUST withdraw the hostname under the accepted name's type, and MUST register it under the new type only once that withdrawal is accepted.
+When the registration would carry none, or none is recorded for the accepted name, the runtime MUST NOT withdraw the hostname on that account, and its next registration carries the type, or none, that [requests](#requests) gives it.
 
 > [!NOTE]
 > Canopy refuses a name registered under one application to another, so the host releases the name from the application that holds it before claiming it for the next.
 > A registration without a type goes to whichever application holds the name, so a hostname that passes between an app's ingress and a site ingress stays published throughout.
+> Such a registration leaves the name with the application that held it, so the type recorded earlier still says which application that is.
 
 While the runtime cannot tell whether a hostname is a candidate, because the definition or install phase of an app that may declare it, or the site ingresses, cannot be read, it MUST neither register nor withdraw the hostname.
 While it cannot read the DNS settings or its [records](#records), it MUST make no name registration, and MUST log the failure.
@@ -139,7 +140,7 @@ A failure to make [contact](canopy.md#contact) with Canopy MUST be classified as
 
 The runtime MUST act on each answer:
 
-- accepted, for a candidate: record the hostname as an accepted name, with the addresses and application type sent, and record `published`;
+- accepted, for a candidate: record the hostname as an accepted name, with the addresses sent and the application type sent, or the type already recorded for it where none was sent, and record `published`;
 - accepted, for a withdrawal: the hostname stops being an accepted name;
 - refusal: record the refusal and its reason, and register the hostname again no sooner than an hour later, or withdraw it again no sooner than an hour later after a refused withdrawal;
 - unavailable: record the reason, and ask again on the next report tick.
