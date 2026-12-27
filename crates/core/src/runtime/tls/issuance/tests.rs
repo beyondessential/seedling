@@ -31,6 +31,7 @@ struct Fake {
     /// What the next issuances answer; one with nothing queued succeeds.
     failures: Mutex<Vec<&'static str>>,
     zones: Mutex<Option<Result<Vec<String>, String>>>,
+    zone_reads: Mutex<usize>,
     asked: Mutex<Vec<(Strategy, String)>>,
     /// Issuances wait on this when it is set.
     gate: Option<Arc<Notify>>,
@@ -85,6 +86,7 @@ impl Authorities for Fake {
     }
 
     fn zones<'a>(&'a self, _: &'a DnsProviderEntry) -> BoxFuture<'a, Result<Vec<String>, String>> {
+        *self.zone_reads.lock() += 1;
         let zones = self
             .zones
             .lock()
@@ -376,6 +378,31 @@ async fn an_operator_retry_has_the_zones_read_once() {
 
     bed.coordinator.read_zones_soon();
     assert!(asked(&bed).is_some(), "a changed provider is read at once");
+}
+
+// spec: TLS#dns-providers
+#[tokio::test(start_paused = true)]
+async fn a_read_that_fails_before_an_issuance_is_repeated_within_five_minutes() {
+    let bed = Bed::new();
+    let reads = || *bed.fake.zone_reads.lock();
+    let reader = bed.coordinator.spawn_zone_reader(Arc::default());
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(reads(), 1, "every provider is read as the runtime starts");
+
+    bed.fake.holds(Err("access denied"));
+    bed.coordinator.issue_now(HOST).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert_eq!(reads(), 2, "a read that fails is not repeated at once");
+
+    bed.coordinator.issue_now(HOST).await.unwrap();
+    assert_eq!(reads(), 3);
+    tokio::time::sleep(Duration::from_secs(180)).await;
+    assert_eq!(
+        reads(),
+        4,
+        "five minutes after the first failure, whatever has failed since"
+    );
+    reader.abort();
 }
 
 // spec: TLS#attempt-log

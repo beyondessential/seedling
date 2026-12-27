@@ -4,7 +4,7 @@
 use std::{sync::Arc, time::Duration};
 
 use seedling_protocol::names::AppName;
-use tokio::{sync::Notify, task::JoinSet};
+use tokio::{sync::Notify, task::JoinSet, time::Instant};
 
 use super::Coordinator;
 use crate::runtime::{
@@ -66,9 +66,17 @@ impl Coordinator {
                 } else {
                     RETRY
                 };
-                tokio::select! {
-                    () = tokio::time::sleep(wait) => {}
-                    () = me.zones_wanted.notified() => {}
+                let mut due = Instant::now() + wait;
+                loop {
+                    tokio::select! {
+                        () = tokio::time::sleep_until(due) => break,
+                        () = me.zones_wanted.notified() => break,
+                        // The first failure sets when the next read is due:
+                        // later ones must not put it off.
+                        () = me.zone_read_failed.notified() => {
+                            due = due.min(Instant::now() + RETRY);
+                        }
+                    }
                 }
             }
         })
