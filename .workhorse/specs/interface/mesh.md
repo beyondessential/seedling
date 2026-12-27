@@ -440,7 +440,8 @@ The result is an object with `connections`, an array of the entries below, and `
 | `not_offered` | the exposing node has no such service that the other node can use |
 | `target_refused` | the service's target refused it |
 | `target_unreachable` | the service's target could not be reached, or it had none |
-| `node_unreachable` | the exposing node could not be reached |
+| `node_unreachable` | the exposing node could not be reached, or did not answer in time |
+| `given_up` | the client stopped waiting, or for a connection to this host's service, the client's node did |
 
 The server MUST refuse the request with `internal` while it cannot read the log, and MUST NOT answer as though there were no connections.
 

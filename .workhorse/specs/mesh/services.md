@@ -186,7 +186,7 @@ Each host MUST record every connection to a service it exposes and every connect
 | volume | the bytes carried each way, counted before [compression](#compression) |
 
 The connection log MUST NOT hold anything of a connection's contents.
-It MUST also record each connection the host refused, and each that a peer refused, with the reason.
+It MUST also record each connection the host refused, each that a peer refused, and each given up on before it opened, with the reason.
 Refusals of one node, service and reason within one minute MAY share an entry that says how many there were.
 An operator MUST be able to read and export it.
 

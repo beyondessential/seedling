@@ -640,7 +640,9 @@ The exposing node MUST answer on the same stream with a CBOR array of:
 The exposing node MUST answer 1 both where it has no such service and where the service's [access](services.md#access) leaves the client's node out, and MUST NOT otherwise let the two be told apart.
 It MUST answer 0 to a request for a TCP connection only once the target has accepted a connection.
 It MUST finish the stream after any other answer.
-A client's node MUST take a result it does not know as 3.
+A client's node that stops waiting for the answer, because its client has gone away or the [time allowed](services.md#traffic) has passed, MUST reset the stream.
+An exposing node whose stream is reset before it has answered MUST stop trying the target, and MUST reset a connection the target has accepted.
+A client's node MUST take a result it does not know as 3, and likewise a stream that the exposing node refuses or resets before it has answered.
 It MUST take a service's name that breaks the [name rules](../language/overview.md#names) as null.
 It MUST NOT send anything more on the stream before it has the answer.
 A node MUST reset the stream where a request or an answer is one it cannot decode or is longer than 65,536 bytes.
