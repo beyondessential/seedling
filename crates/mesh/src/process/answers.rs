@@ -234,7 +234,12 @@ impl Process {
     /// Say which node each of several texts names.
     // spec: MSHM#shared-forms
     fn resolve(&self, params: ResolveParams) -> Answer<Vec<Resolved>> {
-        let live = self.live()?;
+        let (_changing, live) = match params.to_change {
+            true => self
+                .change()
+                .map(|(changing, live)| (Some(changing), live))?,
+            false => (None, self.live()?),
+        };
         let own = live.node.identities();
         let resolved = params.nodes.iter().map(|text| {
             let found = known(&live.node, text);

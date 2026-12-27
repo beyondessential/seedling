@@ -421,7 +421,8 @@ fn host(db: &Db, tree: &mut Tree) -> Result<(), ExportError> {
         let endpoints = rows(
             db,
             &format!("site service {name}: its endpoints"),
-            "SELECT service_port, protocol, remote_host, remote_port FROM site_service_endpoints
+            "SELECT service_port, protocol, remote_host, remote_port, node_id
+             FROM site_service_endpoints
              WHERE site_service = ?1 ORDER BY service_port, protocol, remote_host, remote_port",
             &[&name],
         )?;
@@ -636,12 +637,14 @@ fn host(db: &Db, tree: &mut Tree) -> Result<(), ExportError> {
 
     // spec: BKP#configuration-contents
     let mesh = part("the mesh settings", mesh::store::settings(db))?;
+    let exposed = part("the exposed services", mesh::services::list(db))?;
     tree.json(
         host.join("mesh.json"),
         &json!({
             "description": mesh.description,
             "names": mesh.names,
             "peer_addresses": mesh.addresses,
+            "exposed_services": exposed,
         }),
     );
     Ok(())

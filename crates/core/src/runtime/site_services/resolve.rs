@@ -1,10 +1,14 @@
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::{
+    collections::BTreeSet,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+};
 
-use crate::runtime::nat64_prefix::synth_v4;
+use super::SiteServiceEndpoint;
+use crate::{runtime::nat64_prefix::synth_v4, system::mesh_link};
 
 /// Classification of a `remote_host` string.
 ///
-/// Site service endpoints accept three shapes; everything past validation in
+/// Site service endpoints accept four shapes; everything past validation in
 /// the OI/CLI layer falls into one of these. Anything else has been rejected
 /// upstream — but we still treat unparseable input as `Dns` of one final
 /// failed lookup, because the DB column carries no shape constraint and a
@@ -15,6 +19,9 @@ pub enum HostKind {
     Ipv6(Ipv6Addr),
     Ipv4(Ipv4Addr),
     Dns(String),
+    /// The mesh name of a node.
+    // spec: MADR#mesh-names
+    Mesh,
 }
 
 impl HostKind {
@@ -26,6 +33,8 @@ impl HostKind {
             Self::Ipv6(v6)
         } else if let Ok(v4) = host.parse::<Ipv4Addr>() {
             Self::Ipv4(v4)
+        } else if is_mesh_name(host) {
+            Self::Mesh
         } else {
             Self::Dns(host.to_owned())
         }
@@ -69,6 +78,10 @@ pub struct ResolveCtx<'a> {
     pub nat64_active: bool,
     pub has_ipv6_egress: bool,
     pub resolver: &'a dyn HostnameLookup,
+    /// The nodes with a link that the host does not trust, or nothing while the
+    /// mesh process cannot be asked.
+    // spec: SITE#endpoint-addressing
+    pub untrusted: Option<&'a BTreeSet<String>>,
 }
 
 /// Outcome of resolving a single endpoint's `remote_host`.
@@ -93,6 +106,8 @@ pub enum UnroutableReason {
     /// IPv4 fallback to reach instead. NAT64 is irrelevant here: it
     /// translates v6 to v4, and the problem is the other direction.
     NoIpv6Egress,
+    /// A link to a node that this host is not in a mesh with, or doesn't trust.
+    NeedsTrustedNode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,11 +119,16 @@ pub enum UnresolvedReason {
     LookupFailed,
 }
 
-/// Resolve a single `remote_host` string into the data-plane address list (or
+/// Resolve a single endpoint into the data-plane address list (or
 /// a structured failure). See `SITE#endpoint-addressing`.
 // spec: SITE#endpoint-addressing
-pub fn resolve_endpoint(host: &str, ctx: &ResolveCtx<'_>) -> ResolveOutcome {
-    match HostKind::classify(host) {
+pub fn resolve_endpoint(endpoint: &SiteServiceEndpoint, ctx: &ResolveCtx<'_>) -> ResolveOutcome {
+    match HostKind::classify(&endpoint.remote_host) {
+        HostKind::Mesh => resolve_link(endpoint, ctx),
+        // Only a link holds the traffic to one node.
+        HostKind::Ipv6(v6) if mesh_link::MESH_PREFIX.contains(&v6) => ResolveOutcome::Unroutable {
+            reason: UnroutableReason::NeedsTrustedNode,
+        },
         HostKind::Ipv6(v6) if ctx.has_ipv6_egress => ResolveOutcome::Routable(vec![v6]),
         HostKind::Ipv6(_) => ResolveOutcome::Unroutable {
             reason: UnroutableReason::NoIpv6Egress,
@@ -123,6 +143,50 @@ pub fn resolve_endpoint(host: &str, ctx: &ResolveCtx<'_>) -> ResolveOutcome {
             }
         }
         HostKind::Dns(name) => resolve_dns(&name, ctx),
+    }
+}
+
+/// The address of the node recorded with a link, whichever its mesh name could
+/// stand for.
+// spec: SITE#mesh-endpoints
+fn resolve_link(endpoint: &SiteServiceEndpoint, ctx: &ResolveCtx<'_>) -> ResolveOutcome {
+    let trusted = |node: &&String| ctx.untrusted.is_none_or(|not| !not.contains(*node));
+    let node = endpoint.node_id.as_ref().filter(trusted);
+    match node.and_then(|node| mesh_link::address_of(node)) {
+        Some(address) => ResolveOutcome::Routable(vec![address]),
+        None => ResolveOutcome::Unroutable {
+            reason: UnroutableReason::NeedsTrustedNode,
+        },
+    }
+}
+
+fn is_mesh_name(host: &str) -> bool {
+    host.to_ascii_lowercase().ends_with(".mesh.internal")
+}
+
+/// The addresses at which the host itself reaches an endpoint, an IPv4 one as
+/// it is.
+// spec: SITE#endpoint-addressing
+pub fn native_addresses(
+    host: &str,
+    has_ipv6_egress: bool,
+    names: Option<&dyn HostnameLookup>,
+) -> Vec<IpAddr> {
+    match HostKind::classify(host) {
+        HostKind::Ipv6(v6) if has_ipv6_egress && !mesh_link::MESH_PREFIX.contains(&v6) => {
+            vec![v6.into()]
+        }
+        HostKind::Ipv4(v4) => vec![v4.into()],
+        HostKind::Dns(name) => {
+            let found = names.and_then(|names| names.lookup(&name));
+            let found = found.unwrap_or_default();
+            if has_ipv6_egress && !found.aaaa.is_empty() {
+                found.aaaa.into_iter().map(IpAddr::V6).collect()
+            } else {
+                found.a.into_iter().map(IpAddr::V4).collect()
+            }
+        }
+        HostKind::Ipv6(_) | HostKind::Mesh => Vec::new(),
     }
 }
 
@@ -184,7 +248,7 @@ pub fn into_ip_addrs(outcome: &ResolveOutcome) -> Vec<IpAddr> {
 }
 
 #[cfg(test)]
-pub use tests::StaticHostnameLookup;
+pub use tests::{StaticHostnameLookup, to};
 
 #[cfg(test)]
 mod tests {
@@ -228,7 +292,69 @@ mod tests {
             nat64_active: nat64,
             has_ipv6_egress: v6_egress,
             resolver,
+            untrusted: None,
         }
+    }
+
+    /// An endpoint at a host.
+    pub fn to(host: &str) -> SiteServiceEndpoint {
+        SiteServiceEndpoint {
+            service_port: 5432,
+            protocol: crate::runtime::site_services::SiteServiceProtocol::Tcp,
+            remote_host: host.into(),
+            remote_port: 5432,
+            node_id: None,
+        }
+    }
+
+    // spec: SITE#mesh-endpoints
+    // spec: SITE#endpoint-addressing
+    #[test]
+    fn a_link_goes_to_its_recorded_node_alone_and_only_while_that_is_trusted() {
+        let node = "7f000000000000010000000000000000000000000000000000000000000000ff";
+        let r = StaticHostnameLookup::new();
+        let link = SiteServiceEndpoint {
+            node_id: Some(node.into()),
+            ..to("Lusab-babad-babab-babab.Mesh.Internal")
+        };
+        assert!(link.is_link());
+        let there = ResolveOutcome::Routable(vec!["fd6d:6573:6800:0:7f00::1".parse().unwrap()]);
+        // Whatever ways out the host has.
+        let mut ctx = ctx(false, false, &r);
+        assert_eq!(resolve_endpoint(&link, &ctx), there);
+        let others = BTreeSet::from(["another".to_owned()]);
+        ctx.untrusted = Some(&others);
+        assert_eq!(resolve_endpoint(&link, &ctx), there);
+
+        let nowhere = ResolveOutcome::Unroutable {
+            reason: UnroutableReason::NeedsTrustedNode,
+        };
+        let untrusted = BTreeSet::from([node.to_owned()]);
+        ctx.untrusted = Some(&untrusted);
+        assert_eq!(resolve_endpoint(&link, &ctx), nowhere);
+        ctx.untrusted = None;
+        ctx.has_ipv6_egress = true;
+        for unrecorded in [link.remote_host.as_str(), "fd6d:6573:6800::7"] {
+            assert_eq!(resolve_endpoint(&to(unrecorded), &ctx), nowhere);
+        }
+    }
+
+    // spec: SITE#endpoint-addressing
+    #[test]
+    fn the_host_itself_uses_what_it_has_a_way_to() {
+        let mut r = StaticHostnameLookup::new();
+        r.insert("both.example", &["2001:db8::1"], &["192.0.2.1"], false);
+        let of = |host, ipv6| native_addresses(host, ipv6, Some(&r));
+        let v4: IpAddr = "192.0.2.1".parse().unwrap();
+        let v6: IpAddr = "2001:db8::1".parse().unwrap();
+        assert_eq!(of("both.example", false), [v4]);
+        assert_eq!(of("both.example", true), [v6]);
+        assert_eq!(of("192.0.2.1", false), [v4]);
+        assert_eq!(of("2001:db8::1", true), [v6]);
+        for nowhere in ["2001:db8::1", "a.mesh.internal", "unknown.example"] {
+            assert!(of(nowhere, false).is_empty(), "{nowhere}");
+        }
+        assert!(of("fd6d:6573:6800::7", true).is_empty());
     }
 
     // spec: SITE#endpoint-addressing
@@ -236,7 +362,7 @@ mod tests {
     fn ipv6_literal_routes_natively_with_ipv6_egress_whatever_nat64_state() {
         let r = StaticHostnameLookup::new();
         for nat64 in [true, false] {
-            let outcome = resolve_endpoint("2001:db8::1", &ctx(nat64, true, &r));
+            let outcome = resolve_endpoint(&to("2001:db8::1"), &ctx(nat64, true, &r));
             assert_eq!(
                 outcome,
                 ResolveOutcome::Routable(vec!["2001:db8::1".parse().unwrap()])
@@ -249,7 +375,7 @@ mod tests {
     fn ipv6_literal_is_unroutable_without_ipv6_egress() {
         let r = StaticHostnameLookup::new();
         for nat64 in [true, false] {
-            let outcome = resolve_endpoint("2001:db8::1", &ctx(nat64, false, &r));
+            let outcome = resolve_endpoint(&to("2001:db8::1"), &ctx(nat64, false, &r));
             assert_eq!(
                 outcome,
                 ResolveOutcome::Unroutable {
@@ -262,7 +388,7 @@ mod tests {
     #[test]
     fn ipv4_literal_synthesised_when_nat64_active() {
         let r = StaticHostnameLookup::new();
-        let outcome = resolve_endpoint("192.0.2.10", &ctx(true, false, &r));
+        let outcome = resolve_endpoint(&to("192.0.2.10"), &ctx(true, false, &r));
         assert_eq!(
             outcome,
             ResolveOutcome::Routable(vec!["64:ff9b::c000:20a".parse().unwrap()])
@@ -272,7 +398,7 @@ mod tests {
     #[test]
     fn ipv4_literal_unroutable_without_nat64() {
         let r = StaticHostnameLookup::new();
-        let outcome = resolve_endpoint("192.0.2.10", &ctx(false, false, &r));
+        let outcome = resolve_endpoint(&to("192.0.2.10"), &ctx(false, false, &r));
         assert!(matches!(
             outcome,
             ResolveOutcome::Unroutable {
@@ -284,7 +410,7 @@ mod tests {
     #[test]
     fn dns_unknown_host_returns_not_in_cache() {
         let r = StaticHostnameLookup::new();
-        let outcome = resolve_endpoint("example.com", &ctx(true, true, &r));
+        let outcome = resolve_endpoint(&to("example.com"), &ctx(true, true, &r));
         assert!(matches!(
             outcome,
             ResolveOutcome::Unresolved {
@@ -302,7 +428,7 @@ mod tests {
             &["10.0.0.1"],
             false,
         );
-        let outcome = resolve_endpoint("db.example.com", &ctx(true, true, &r));
+        let outcome = resolve_endpoint(&to("db.example.com"), &ctx(true, true, &r));
         match outcome {
             ResolveOutcome::Routable(addrs) => {
                 let mut sorted = addrs;
@@ -323,7 +449,7 @@ mod tests {
     fn dns_a_only_with_nat64_synthesises() {
         let mut r = StaticHostnameLookup::new();
         r.insert("db.example.com", &[], &["10.0.0.1", "10.0.0.2"], false);
-        let outcome = resolve_endpoint("db.example.com", &ctx(true, true, &r));
+        let outcome = resolve_endpoint(&to("db.example.com"), &ctx(true, true, &r));
         match outcome {
             ResolveOutcome::Routable(addrs) => {
                 let mut sorted = addrs;
@@ -344,7 +470,7 @@ mod tests {
     fn dns_dual_stack_without_v6_egress_uses_a_via_nat64() {
         let mut r = StaticHostnameLookup::new();
         r.insert("db.example.com", &["2001:db8::5"], &["10.0.0.1"], false);
-        let outcome = resolve_endpoint("db.example.com", &ctx(true, false, &r));
+        let outcome = resolve_endpoint(&to("db.example.com"), &ctx(true, false, &r));
         assert_eq!(
             outcome,
             ResolveOutcome::Routable(vec!["64:ff9b::a00:1".parse().unwrap()])
@@ -355,7 +481,7 @@ mod tests {
     fn dns_a_only_without_nat64_unroutable() {
         let mut r = StaticHostnameLookup::new();
         r.insert("db.example.com", &[], &["10.0.0.1"], false);
-        let outcome = resolve_endpoint("db.example.com", &ctx(false, true, &r));
+        let outcome = resolve_endpoint(&to("db.example.com"), &ctx(false, true, &r));
         assert!(matches!(
             outcome,
             ResolveOutcome::Unroutable {
@@ -373,7 +499,7 @@ mod tests {
         let mut r = StaticHostnameLookup::new();
         r.insert("db.example.com", &["2001:db8::5"], &[], false);
         // No A fallback and no v6 egress → no path works.
-        let outcome = resolve_endpoint("db.example.com", &ctx(true, false, &r));
+        let outcome = resolve_endpoint(&to("db.example.com"), &ctx(true, false, &r));
         assert!(matches!(
             outcome,
             ResolveOutcome::Unroutable {
@@ -386,7 +512,7 @@ mod tests {
     fn dns_failed_with_no_records_is_unresolved() {
         let mut r = StaticHostnameLookup::new();
         r.insert("missing.example.com", &[], &[], true);
-        let outcome = resolve_endpoint("missing.example.com", &ctx(true, true, &r));
+        let outcome = resolve_endpoint(&to("missing.example.com"), &ctx(true, true, &r));
         assert!(matches!(
             outcome,
             ResolveOutcome::Unresolved {

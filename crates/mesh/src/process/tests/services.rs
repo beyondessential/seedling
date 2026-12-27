@@ -441,3 +441,22 @@ async fn the_log_is_there_whether_or_not_the_node_is() {
     let discards = host.watched().await.discards.unwrap();
     assert_eq!(discards.series, unmarked.series);
 }
+
+/// The runtime works a node's address out from its ID by itself.
+// spec: MADR#mesh-addresses
+#[test]
+fn the_runtime_and_grove_give_a_node_the_same_address() {
+    use seedling_core::system::mesh_link::address_of;
+
+    for byte in [0x00, 0x7f, 0xff] {
+        let id: Vec<u8> = (0..32).map(|n| byte ^ n).collect();
+        let node = grove::id::NodeId::from_bytes(id.try_into().unwrap());
+        assert_eq!(
+            address_of(&node.to_string()),
+            Some(grove::address::mesh_address(node))
+        );
+    }
+    for not_an_id in ["", "7f00", &"g".repeat(64), &"é".repeat(32)] {
+        assert_eq!(address_of(not_an_id), None);
+    }
+}

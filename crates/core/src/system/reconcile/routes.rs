@@ -160,9 +160,7 @@ pub(super) fn build(
                 .map(|eps| {
                     let mut out: Vec<Ipv6Addr> = Vec::new();
                     for e in eps {
-                        if let ResolveOutcome::Routable(addrs) =
-                            resolve_endpoint(&e.remote_host, resolve_ctx)
-                        {
+                        if let ResolveOutcome::Routable(addrs) = resolve_endpoint(e, resolve_ctx) {
                             out.extend(addrs);
                         }
                     }
@@ -201,7 +199,7 @@ pub(super) fn build(
                         eps.iter().any(|e| {
                             e.service_port == *port
                                 && matches!(
-                                    resolve_endpoint(&e.remote_host, resolve_ctx),
+                                    resolve_endpoint(e, resolve_ctx),
                                     ResolveOutcome::Routable(_)
                                 )
                         })
@@ -396,6 +394,7 @@ mod tests {
                     protocol: SiteServiceProtocol::Tcp,
                     remote_host: "2001:db8::10".to_owned(),
                     remote_port: *port,
+                    node_id: None,
                 })
                 .collect(),
         );
@@ -413,6 +412,7 @@ mod tests {
                 nat64_active: false,
                 has_ipv6_egress: true,
                 resolver: &lookup,
+                untrusted: None,
             },
         )
         .expect("builds");

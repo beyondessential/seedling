@@ -34,6 +34,12 @@ pub const RESERVED_EXTERNAL_VOLUME_PREFIXES: &[&str] = &["seedling-op-"];
 // spec: LINUX#container-id-ranges
 pub const ID_RANGE_RECORD_PREFIX: &str = "seedling-";
 
+/// What the names of the services that Seedling itself exposes to its mesh
+/// begin with.
+// spec: IDN#reserved-names
+// spec: MSVC#built-in-services
+pub const RESERVED_EXPOSED_SERVICE_PREFIX: &str = "seedling-";
+
 /// Site-ingress names the daemon claims.
 pub const RESERVED_SITE_INGRESS_NAMES: &[&str] =
     &[crate::runtime::tailscale::TAILSCALE_INGRESS_NAME];
@@ -125,6 +131,23 @@ pub fn check_site_ingress_name(name: &SiteIngressName) -> Result<(), ReservedNam
         return Err(ReservedName {
             name: name.as_str().to_owned(),
             reason: "this site ingress name is maintained by a discovery provider".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Reject a name for an exposed service that the daemon claims.
+///
+/// Creation only, for the same reason as above.
+// spec: IDN#reserved-names
+pub fn check_exposed_service_name(name: &str) -> Result<(), ReservedName> {
+    if name.starts_with(RESERVED_EXPOSED_SERVICE_PREFIX) {
+        return Err(ReservedName {
+            name: name.to_owned(),
+            reason: format!(
+                "the names of exposed services beginning {RESERVED_EXPOSED_SERVICE_PREFIX:?} \
+                 belong to the services Seedling exposes itself"
+            ),
         });
     }
     Ok(())

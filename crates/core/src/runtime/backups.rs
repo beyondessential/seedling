@@ -31,11 +31,13 @@ use self::{journal::JournalStaging, runner::Runner};
 use crate::runtime::{
     canopy::link::{CanopyLink, Session, Standing},
     db::DbHandle,
+    mesh::Mesh,
     retry::RetryGate,
     secrets::Cipher,
 };
 
 pub mod config;
+mod connections;
 pub mod journal;
 pub mod logs;
 mod run;
@@ -211,6 +213,7 @@ pub struct Backups {
     runner: Arc<dyn Runner>,
     paths: Paths,
     journal: Arc<JournalStaging>,
+    mesh: Arc<Mesh>,
     clock: Clock,
     live: Mutex<Live>,
     wake: Notify,
@@ -229,6 +232,7 @@ impl Backups {
         events: EventSender,
         paths: Paths,
         journal: Arc<JournalStaging>,
+        mesh: Arc<Mesh>,
     ) -> Arc<Self> {
         Self::with_runner(
             db,
@@ -237,6 +241,7 @@ impl Backups {
             events,
             paths,
             journal,
+            mesh,
             Arc::new(runner::KopiaRunner),
             Arc::new(Timestamp::now),
         )
@@ -254,6 +259,7 @@ impl Backups {
         events: EventSender,
         paths: Paths,
         journal: Arc<JournalStaging>,
+        mesh: Arc<Mesh>,
         runner: Arc<dyn Runner>,
         clock: Clock,
     ) -> Arc<Self> {
@@ -265,6 +271,7 @@ impl Backups {
             runner,
             paths,
             journal,
+            mesh,
             clock,
             live: Mutex::new(Live {
                 runs: BTreeMap::new(),

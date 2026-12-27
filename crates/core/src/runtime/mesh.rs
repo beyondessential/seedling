@@ -5,6 +5,7 @@
 //! to the process as it is, and so does its answer.
 
 use std::{
+    collections::BTreeSet,
     convert::Infallible,
     panic::AssertUnwindSafe,
     sync::Arc,
@@ -28,12 +29,16 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 
-use self::control::{
-    AskError, HELLO, Hello, Request, Standing, TELL, Taken, Told, WATCH, WATCH_FOR, WatchParams,
-    Watched, can_direct,
+use self::{
+    control::{
+        AskError, HELLO, Hello, Request, Standing, TELL, Taken, Told, ToldResult, WATCH, WATCH_FOR,
+        WatchParams, Watched, can_direct,
+    },
+    targets::Targets,
 };
 use crate::{
     runtime::{
+        canopy::link::CanopyLink,
         db::{Db, DbHandle},
         retry::Backoff,
     },
@@ -41,9 +46,13 @@ use crate::{
 };
 
 pub mod control;
+mod exposing;
 mod faults;
+mod log;
+pub mod services;
 pub mod store;
 pub mod stub;
+pub mod targets;
 #[cfg(test)]
 mod tests;
 
@@ -90,13 +99,75 @@ pub trait MeshProcess: Send + Sync + 'static {
     fn ask<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<Value, AskError>>;
 }
 
+/// What the mesh has to do with of the rest of the runtime.
+pub struct Around {
+    pub db: DbHandle,
+    pub events: EventSender,
+    /// Whether the secret key is kept sealed, and so whether these keys are.
+    pub sealed: bool,
+    pub own_networks: Vec<IpNet>,
+    pub targets: Targets,
+    pub canopy: Arc<CanopyLink>,
+    /// Wakes the reconciler.
+    pub tick_notify: Arc<Notify>,
+}
+
+#[cfg(test)]
+impl Around {
+    /// A host with no apps, that is not enrolled with Canopy.
+    pub fn for_tests(db: &DbHandle, events: EventSender) -> Self {
+        use crate::runtime::{
+            canopy::link::testing::{FakeCanopy, FakeEnroller},
+            registry::DbInstanceRegistry,
+            secrets::Cipher,
+        };
+
+        Self {
+            db: db.clone(),
+            events,
+            sealed: true,
+            own_networks: Vec::new(),
+            targets: Targets {
+                apps: Arc::default(),
+                instances: Arc::new(DbInstanceRegistry::new(db.clone())),
+                node_prefix: "fd5e:ed11:9000::/48".parse().expect("a prefix"),
+                names: None,
+            },
+            canopy: Arc::new(CanopyLink::load_with(
+                db.clone(),
+                Arc::new(Cipher::for_tests()),
+                Instant::now(),
+                FakeCanopy::answering(|_| Ok((200, Vec::new()))),
+                FakeEnroller::answering([]),
+            )),
+            tick_notify: Arc::default(),
+        }
+    }
+}
+
+/// What the mesh process last found, of what the runtime goes by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    /// The nodes with a link that this host does not trust.
+    pub untrusted: Arc<BTreeSet<String>>,
+    /// Why containers' traffic cannot get to the mesh process.
+    pub no_device: Option<String>,
+}
+
 pub struct Mesh {
     process: Arc<dyn MeshProcess>,
     db: DbHandle,
     events: EventSender,
-    /// Whether the secret key is kept sealed, and so whether these keys are.
     sealed: bool,
     own_networks: Vec<IpNet>,
+    targets: Targets,
+    canopy: Arc<CanopyLink>,
+    tick_notify: Arc<Notify>,
+    /// What was found when the mesh process was last asked, or nothing before
+    /// this daemon first asked it.
+    found: RwLock<Option<Found>>,
+    /// The instances of the running pods that mount a service with a link.
+    pods_with_links: RwLock<BTreeSet<String>>,
     /// The mesh process as it was when reached, or why there's none that answers.
     reached: RwLock<Result<Hello, String>>,
     /// What this mesh process was last told. Held while telling it, so that
@@ -104,6 +175,8 @@ pub struct Mesh {
     told: Mutex<Option<Told>>,
     /// Goes off when there's reason to try the mesh process again at once.
     again: Notify,
+    /// Goes off when there may be something to tell it.
+    changed: Notify,
 }
 
 /// Why the mesh process is no longer being followed.
@@ -114,22 +187,22 @@ struct Lost {
 }
 
 impl Mesh {
-    pub fn new(
-        process: Arc<dyn MeshProcess>,
-        db: DbHandle,
-        events: EventSender,
-        sealed: bool,
-        own_networks: Vec<IpNet>,
-    ) -> Arc<Self> {
+    pub fn new(process: Arc<dyn MeshProcess>, around: Around) -> Arc<Self> {
         Arc::new(Self {
             process,
-            db,
-            events,
-            sealed,
-            own_networks,
+            db: around.db,
+            events: around.events,
+            sealed: around.sealed,
+            own_networks: around.own_networks,
+            targets: around.targets,
+            canopy: around.canopy,
+            tick_notify: around.tick_notify,
+            found: RwLock::default(),
+            pods_with_links: RwLock::default(),
             reached: RwLock::new(Err("the daemon has yet to reach it".into())),
             told: Mutex::default(),
             again: Notify::new(),
+            changed: Notify::new(),
         })
     }
 
@@ -287,7 +360,7 @@ impl Mesh {
     async fn converse(&self, hello: Hello, reached: &mut bool) -> Result<Infallible, String> {
         let mut watching = WatchParams {
             taken: self.records(store::taken)?,
-            discards_taken: None,
+            discards_taken: self.records(store::discards_taken)?,
             seen: None,
         };
         let directing = hello.started_at;
@@ -305,13 +378,26 @@ impl Mesh {
             }
             // spec: MPRC#direction
             self.tell().await?;
-            let watched = self.ask_for::<Watched>(WATCH, &watching, WATCH_FOR + GRACE);
-            let watched = watched.await.map_err(|e| e.to_string())?;
+            self.hand_marks_over().await;
+            let watched = {
+                let watched = self.ask_for::<Watched>(WATCH, &watching, WATCH_FOR + GRACE);
+                tokio::pin!(watched);
+                loop {
+                    tokio::select! {
+                        watched = &mut watched => break watched.map_err(|e| e.to_string())?,
+                        () = self.changed.notified() => {
+                            self.tell().await?;
+                            self.hand_marks_over().await;
+                        }
+                    }
+                }
+            };
             let mut begun = false;
             if watched.standing == Standing::Running && !self.records(store::begun)? {
                 self.records(store::note_begun)?;
                 begun = true;
             }
+            self.note_found(&watched);
             let (standing, conditions) = (watched.standing, watched.conditions);
             self.records(move |db| {
                 faults::settle(db, &standing, &conditions)?;
@@ -331,11 +417,66 @@ impl Mesh {
                     .taken
                     .is_some_and(|last| last.series == taken.series && last.number >= taken.number);
                 if !recorded {
-                    self.record(taken, report.what, report.actor)?;
+                    self.record(taken, report.what, report.actor).await?;
                     watching.taken = Some(taken);
                 }
             }
+            if let Some(discards) = watched.discards {
+                watching.discards_taken = self.note_discards(discards)?;
+            }
             watching.seen = (!begun).then_some(watched.seen);
+        }
+    }
+
+    // spec: SITE#endpoint-addressing
+    fn note_found(&self, watched: &Watched) {
+        let conditions = &watched.conditions;
+        let mut found = self.found.write();
+        // One without a node has nothing to say of whom it trusts.
+        let untrusted = match (&watched.standing, &*found) {
+            (Standing::Running, _) => Arc::new(conditions.untrusted.iter().cloned().collect()),
+            (_, Some(before)) => Arc::clone(&before.untrusted),
+            (_, None) => return,
+        };
+        let now = Found {
+            untrusted,
+            no_device: conditions.no_device.clone(),
+        };
+        if found.as_ref() != Some(&now) {
+            *found = Some(now);
+            self.tick_notify.notify_one();
+        }
+    }
+
+    /// What the mesh process last found, or nothing where this daemon has yet
+    /// to hear.
+    pub fn found(&self) -> Option<Found> {
+        self.found.read().clone()
+    }
+
+    pub fn note_pods_with_links(&self, instances: BTreeSet<String>) {
+        *self.pods_with_links.write() = instances;
+    }
+
+    /// The instances of the running pods whose traffic may go to the mesh
+    /// process, or none while it can't be reached.
+    // spec: INFRA#runtime-endpoint-checks
+    pub fn link_users(&self) -> BTreeSet<String> {
+        match self.running() {
+            Ok(_) => self.pods_with_links.read().clone(),
+            Err(_) => BTreeSet::new(),
+        }
+    }
+
+    /// Look again at what there is to tell the mesh process, and hold the
+    /// faults for what is wrong with it, whether or not the mesh process is
+    /// there to be told.
+    // spec: MPRC#direction
+    pub fn look_again(&self) {
+        if self.running().is_ok() {
+            self.changed.notify_one();
+        } else if let Err(e) = self.survey() {
+            error!("cannot look at what is told to the mesh process: {e}");
         }
     }
 
@@ -351,22 +492,36 @@ impl Mesh {
     /// Record a report with the event it's of, before the mesh process hears
     /// that it's been taken.
     // spec: MPRC#reports
-    fn record(
+    async fn record(
         &self,
         report: Taken,
         what: Option<MeshChange>,
         actor: Option<Actor>,
     ) -> Result<(), String> {
         let events = self.events.clone();
-        let recorded = self.db.call(move |db| match what {
-            // spec: EVT#mesh-events
-            // spec: MESH#operators-and-the-mesh
-            Some(change) => events.mesh_recorded(change, actor.map(Arc::new), |event| {
-                store::record(db, report, Some(event))
-            }),
-            None => {
-                warn!("the mesh process reports something this version does not know");
-                store::record(db, report, None)
+        let actor = actor.map(Arc::new);
+        // spec: MJN#leaving
+        // Nothing is exposed between the services going and the report being
+        // recorded, which is when the mesh process exposes anything again.
+        let has_left = matches!(what, Some(MeshChange::Left { .. }));
+        let _told = match has_left {
+            true => Some(self.told.lock().await),
+            false => None,
+        };
+        let recorded = self.db.call(move |db| {
+            if has_left {
+                exposing::unexpose_all(db, &events, actor.as_ref())?;
+            }
+            match what {
+                // spec: EVT#mesh-events
+                // spec: MESH#operators-and-the-mesh
+                Some(change) => events.mesh_recorded(change, actor, |event| {
+                    store::record(db, report, Some(event))
+                }),
+                None => {
+                    warn!("the mesh process reports something this version does not know");
+                    store::record(db, report, None)
+                }
             }
         });
         recorded.map_err(|e| {
@@ -379,26 +534,53 @@ impl Mesh {
     // spec: MPRC#direction
     async fn tell(&self) -> Result<(), String> {
         let mut told = self.told.lock().await;
+        self.tell_now(&mut told).await.map(drop)
+    }
+
+    /// [`Mesh::tell`], for whoever already holds what was last told. Gives
+    /// nothing where it isn't told, because what there is to tell can't be
+    /// read.
+    async fn tell_now(&self, told: &mut Option<Told>) -> Result<Option<ToldResult>, String> {
+        let Some(tell) = self.survey()? else {
+            return Ok(None);
+        };
+        if told.as_ref() == Some(&tell) {
+            return Ok(Some(ToldResult::default()));
+        }
+        *told = None;
+        let result = self
+            .ask_for::<ToldResult>(TELL, &tell, TO_TELL)
+            .await
+            .map_err(|e| format!("it cannot be told what to go by: {e}"))?;
+        *told = Some(tell);
+        Ok(Some(result))
+    }
+
+    /// What there is to tell the mesh process, or nothing while the exposed
+    /// services or the links can't be read. Holds the faults for what is wrong
+    /// with either.
+    // spec: MPRC#direction
+    fn survey(&self) -> Result<Option<Told>, String> {
         let (settings, begun) = self.records(|db| Ok((store::settings(db)?, store::begun(db)?)))?;
-        let tell = Told {
+        let exposing = match self.exposing() {
+            Ok(exposing) => exposing,
+            Err(why) => {
+                self.records(move |db| faults::services_unreadable(db, &why))?;
+                return Ok(None);
+            }
+        };
+        let (missing, untold) = (exposing.missing, exposing.untold);
+        self.records(move |db| faults::targets(db, missing, &untold))?;
+        Ok(Some(Told {
             description: settings.description,
             names: settings.names,
             addresses: settings.addresses,
             sealed: self.sealed,
             begun,
             own_networks: self.own_networks.clone(),
-            services: Vec::new(),
-            links: Vec::new(),
-        };
-        if told.as_ref() == Some(&tell) {
-            return Ok(());
-        }
-        *told = None;
-        self.ask_for::<Value>(TELL, &tell, TO_TELL)
-            .await
-            .map_err(|e| format!("it cannot be told what to go by: {e}"))?;
-        *told = Some(tell);
-        Ok(())
+            services: exposing.services,
+            links: exposing.links,
+        }))
     }
 
     /// Put an operator's request to the mesh process as it is.

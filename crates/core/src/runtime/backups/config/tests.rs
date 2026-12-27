@@ -256,7 +256,13 @@ fn the_hosts_own_configuration_is_under_host() {
                  INSERT INTO canopy_dns_settings (singleton, enabled, addresses, updated_at)
                     VALUES (1, 1, '[\"203.0.113.7\",\"2001:db8::7\"]', '2026-12-01T00:00:00Z');
                  UPDATE mesh_settings SET description = 'Clinic', names = '[\"clinic.example\"]';
-                 INSERT INTO mesh_peer_addresses (node_id, addresses) VALUES ('n1', '[\"203.0.113.9\"]');",
+                 INSERT INTO mesh_peer_addresses (node_id, addresses) VALUES ('n1', '[\"203.0.113.9\"]');
+                 INSERT INTO site_service_endpoints
+                    (site_service, service_port, protocol, remote_host, remote_port, node_id)
+                    VALUES ('mail', 26, 'tcp', 'a-b-c-d.mesh.internal', 25, 'n2');
+                 INSERT INTO mesh_services
+                    (name, port, protocol, tags, target_app, target_service, target_port, access, nodes, compression)
+                    VALUES ('sync', 8080, 'tcp', '[\"tamanu\"]', 'demo', 'web', 80, 'nodes', '[\"n1\"]', 1);",
             )?;
             db.conn.execute(
                 "INSERT INTO tls_dns_providers (name, kind, config_ciphertext, created_at, updated_at)
@@ -282,6 +288,10 @@ fn the_hosts_own_configuration_is_under_host() {
         json_at(&tree, "host/site-services.json")[0]["endpoints"][0]["remote_host"],
         "smtp.example"
     );
+    assert_eq!(
+        json_at(&tree, "host/site-services.json")[0]["endpoints"][1]["node_id"],
+        "n2"
+    );
     let ingress = &json_at(&tree, "host/site-ingresses.json")[0];
     assert_eq!(ingress["hostname"], "example.test");
     assert_eq!(ingress["attachments"][0]["target_service"], "web");
@@ -299,6 +309,17 @@ fn the_hosts_own_configuration_is_under_host() {
             "description": "Clinic",
             "names": ["clinic.example"],
             "peer_addresses": {"n1": ["203.0.113.9"]},
+            "exposed_services": [{
+                "name": "sync",
+                "port": 8080,
+                "protocol": "tcp",
+                "tags": ["tamanu"],
+                "target": {"kind": "app", "app": "demo", "service": "web"},
+                "target_port": 80,
+                "access": "nodes",
+                "nodes": ["n1"],
+                "compression": true,
+            }],
         })
     );
     assert_eq!(

@@ -1,7 +1,12 @@
 //! The services that the runtime has this host expose, and its links to those of
 //! its peers.
 
-use std::{collections::BTreeMap, net::Ipv6Addr, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::Ipv6Addr,
+    sync::Arc,
+    time::Duration,
+};
 
 use grove::{
     address::mesh_address,
@@ -345,6 +350,17 @@ impl Process {
                 protocol: forms::protocol_name(link.protocol),
             })
             .filter(|link| link.node.node_type.is_some())
+            .collect()
+    }
+
+    /// The nodes with a link that this host does not trust.
+    // spec: SITE#endpoint-addressing
+    pub(super) fn untrusted_links(&self, live: &Live) -> BTreeSet<String> {
+        let nodes = self.links().into_iter().map(|link| link.node);
+        let nodes = nodes.map(|node| forms::summary(&live.node, node));
+        nodes
+            .filter(|node| node.node_type.is_none())
+            .map(|node| node.node_id)
             .collect()
     }
 

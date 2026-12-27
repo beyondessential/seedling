@@ -313,6 +313,26 @@ impl TestOi {
                 Instant::now(),
             ),
         });
+        let mesh_process = Arc::new(crate::runtime::mesh::stub::StubMesh::default());
+        let mesh = crate::runtime::mesh::Mesh::new(
+            Arc::clone(&mesh_process) as _,
+            crate::runtime::mesh::Around {
+                db: db.clone(),
+                events: event_tx.clone(),
+                sealed: true,
+                own_networks: Vec::new(),
+                targets: crate::runtime::mesh::targets::Targets {
+                    apps: Arc::clone(&engine.registry),
+                    instances: Arc::new(crate::runtime::registry::DbInstanceRegistry::new(
+                        db.clone(),
+                    )),
+                    node_prefix: "fd5e:ed11:9000::/48".parse().expect("valid /48"),
+                    names: None,
+                },
+                canopy: Arc::clone(&canopy),
+                tick_notify: Arc::clone(&engine.tick_notify),
+            },
+        );
         std::fs::create_dir_all(data_dir.path().join("logs")).expect("create the log directory");
         let backup_runner = FakeRunner::new();
         let journal_staging = crate::runtime::backups::journal::JournalStaging::new(
@@ -333,10 +353,10 @@ impl TestOi {
                 audit_log: data_dir.path().join("logs").join("audit.log"),
             },
             journal_staging,
+            Arc::clone(&mesh),
             Arc::clone(&backup_runner) as _,
             Arc::new(jiff::Timestamp::now),
         );
-        let mesh_process = Arc::new(crate::runtime::mesh::stub::StubMesh::default());
         let state = Arc::new(OiState {
             registry: Arc::clone(&engine.registry),
             spki_fingerprint: OnceLock::new(),
@@ -367,13 +387,7 @@ impl TestOi {
             definition_registry: Arc::clone(&registry) as _,
             gate_runtime: Arc::clone(&engine.gate_runtime),
             metrics: Arc::new(crate::runtime::metrics::MetricsState::in_memory()),
-            mesh: crate::runtime::mesh::Mesh::new(
-                Arc::clone(&mesh_process) as _,
-                engine.db.clone(),
-                engine.event_tx.clone(),
-                true,
-                Vec::new(),
-            ),
+            mesh,
             host: crate::runtime::host::HostReporting::new(
                 host_source.unwrap_or_else(|| Arc::new(crate::system::stub::StubHostSource)),
                 console.unwrap_or_else(|| {

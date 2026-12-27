@@ -30,7 +30,7 @@ impl Daemon {
     fn start(db: &DbHandle, process: &Arc<StubMesh>) -> Self {
         let events = new_event_channel();
         let heard = events.subscribe();
-        let mesh = Mesh::new(process.clone(), db.clone(), events, true, Vec::new());
+        let mesh = Mesh::new(process.clone(), Around::for_tests(db, events));
         Self {
             following: tokio::spawn(mesh.clone().keep_running()),
             events: heard,
@@ -243,6 +243,7 @@ async fn the_faults_are_as_the_mesh_process_says_and_stay_while_it_cannot() {
                 node: node("far", Some("Clinic")),
                 address: "192.0.2.7:6374".into(),
             }],
+            ..control::Conditions::default()
         };
     });
     let daemon = Daemon::start(&db, &process);
@@ -471,4 +472,164 @@ async fn an_installed_one_that_cannot_be_directed_is_left_running() {
     let refused = daemon.mesh.replace(&actor()).await.unwrap_err();
     assert_eq!(refused.code, ErrorCode::MeshUnavailable);
     assert!(refused.message.contains("cannot direct"), "{refused:?}");
+}
+
+/// Record what is linked to and exposed, as an operator has had it.
+fn configure(db: &DbHandle, sql: &'static str) {
+    db.call(move |db| db.conn.execute_batch(sql)).unwrap();
+}
+
+const FAR: &str = "7f0000000000000000000000000000000000000000000000000000000000000a";
+
+/// A site service linked to a peer, and one that is exposed.
+const LINKED_AND_EXPOSED: &str = "
+    INSERT INTO site_services (name, created_at) VALUES ('central', 't'), ('files', 't');
+    INSERT INTO site_service_endpoints
+        (site_service, service_port, protocol, remote_host, remote_port, node_id)
+    VALUES
+        ('central', 80, 'tcp', 'far.mesh.internal', 8080,
+         '7f0000000000000000000000000000000000000000000000000000000000000a'),
+        ('files', 80, 'tcp', '192.0.2.4', 9000, NULL);
+    INSERT INTO mesh_services
+        (name, port, protocol, target_site, target_port, access, compression)
+    VALUES ('files', 8080, 'tcp', 'files', 80, 'hosts', 1);";
+
+// spec: MPRC#direction
+#[tokio::test(start_paused = true)]
+async fn the_mesh_process_is_told_what_is_exposed_and_what_is_linked() {
+    let (db, process) = (db(), Arc::new(StubMesh::default()));
+    configure(&db, LINKED_AND_EXPOSED);
+    let daemon = Daemon::start(&db, &process);
+    until("it is told", || process.now().told.is_some()).await;
+    let told = process.now().told.unwrap();
+    assert_eq!(told.services[0].to, ["192.0.2.4:9000".parse().unwrap()]);
+    assert!(told.services[0].outside);
+    assert_eq!(told.links.len(), 1);
+    assert_eq!(
+        (told.links[0].node.as_str(), told.links[0].port),
+        (FAR, 8080)
+    );
+
+    // spec: FLT#mesh-faults
+    configure(
+        &db,
+        "UPDATE site_service_endpoints SET service_port = 81 WHERE site_service = 'files'",
+    );
+    daemon.mesh.look_again();
+    until("the target is missing", || held(&db).len() == 1).await;
+    let (kind, subject, description) = held(&db).remove(0);
+    assert_eq!(
+        (kind.as_str(), subject.as_str()),
+        ("mesh_service_target_missing", "files")
+    );
+    assert!(
+        description.contains("no tcp endpoint at port 80"),
+        "{description}"
+    );
+    until("it goes nowhere", || {
+        process
+            .now()
+            .told
+            .is_some_and(|told| told.services[0].to.is_empty())
+    })
+    .await;
+    configure(
+        &db,
+        "UPDATE site_service_endpoints SET service_port = 80 WHERE site_service = 'files'",
+    );
+    daemon.mesh.look_again();
+    until("the target is back", || held(&db).is_empty()).await;
+}
+
+// spec: MPRC#direction
+// spec: FLT#mesh-faults
+#[tokio::test(start_paused = true)]
+async fn while_the_services_cannot_be_read_the_mesh_process_goes_by_what_it_has() {
+    let (db, process) = (db(), Arc::new(StubMesh::default()));
+    configure(&db, LINKED_AND_EXPOSED);
+    let daemon = Daemon::start(&db, &process);
+    until("it is told", || process.now().told.is_some()).await;
+    let before = process.now().told.unwrap();
+    configure(&db, "UPDATE mesh_services SET access = 'everyone'");
+    daemon.mesh.look_again();
+    until("that is a fault", || {
+        held(&db).iter().any(|f| f.0 == "mesh_services_unreadable")
+    })
+    .await;
+    sleep(Duration::from_secs(300)).await;
+    assert_eq!(process.now().told.unwrap(), before);
+    configure(&db, "UPDATE mesh_services SET access = 'all'");
+    daemon.mesh.look_again();
+    until("the fault clears", || held(&db).is_empty()).await;
+}
+
+// spec: SITE#endpoint-addressing
+// spec: FLT#mesh-faults
+#[tokio::test(start_paused = true)]
+async fn what_is_found_of_links_and_the_log_wakes_the_runtime_and_is_a_fault() {
+    let (db, process) = (db(), Arc::new(StubMesh::default()));
+    configure(&db, LINKED_AND_EXPOSED);
+    let daemon = Daemon::start(&db, &process);
+    until("something is found", || daemon.mesh.found().is_some()).await;
+    daemon.mesh.tick_notify.notified().await;
+    process.change(|so| {
+        so.conditions.untrusted = [FAR.to_owned()].into();
+        so.conditions.no_device = Some("there is no such device".into());
+        so.conditions.log_failed = Some("it is damaged".into());
+        so.conditions.refused = vec![control::RefusedLink {
+            node: node(FAR, Some("Central")),
+            port: 8080,
+            protocol: seedling_protocol::mesh::services::Protocol::Tcp,
+        }];
+    });
+    daemon.mesh.tick_notify.notified().await;
+    let found = daemon.mesh.found().unwrap();
+    assert!(found.untrusted.contains(FAR) && found.no_device.is_some());
+    until("both are faults", || held(&db).len() == 2).await;
+    let faults = held(&db);
+    assert_eq!(faults[0].0, "mesh_connection_log_failed");
+    assert_eq!(
+        (faults[1].0.as_str(), faults[1].1.as_str()),
+        ("site_service_endpoint_refused", "central")
+    );
+    assert!(faults[1].2.contains("Central"), "{}", faults[1].2);
+
+    // One without a node says nothing of whom it trusts.
+    process.change(|so| {
+        so.conditions = control::Conditions::default();
+        so.standing = Standing::Unusable {
+            problem: "a later version wrote it".into(),
+        };
+    });
+    until("it is unusable", || {
+        held(&db).iter().any(|f| f.0 == "mesh_state_unusable")
+    })
+    .await;
+    assert!(daemon.mesh.found().unwrap().untrusted.contains(FAR));
+}
+
+// spec: MPRC#connection-log-storage
+// spec: BKP#connection-log-files
+#[tokio::test(start_paused = true)]
+async fn what_the_log_discards_is_recorded_once_and_is_no_fault_where_nothing_is_backed_up() {
+    let (db, process) = (db(), Arc::new(StubMesh::default()));
+    process.change(|so| {
+        so.discards = Some(control::Discards {
+            series: so.series,
+            discarded: vec![control::Discarded {
+                number: 3,
+                oldest: Timestamp::UNIX_EPOCH,
+                newest: Timestamp::now(),
+            }],
+        });
+    });
+    let _daemon = Daemon::start(&db, &process);
+    until("they are taken", || process.now().discards.is_none()).await;
+    let taken = Taken {
+        series: 1,
+        number: 3,
+    };
+    assert_eq!(db.call(store::discards_taken).unwrap(), Some(taken));
+    let faults = db.call(|db| list_active_faults(db, None)).unwrap();
+    assert!(faults.is_empty(), "{faults:?}");
 }

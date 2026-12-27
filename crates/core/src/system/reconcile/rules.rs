@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4},
 };
 
@@ -397,7 +397,7 @@ impl BackendView {
                     .map(|ep| ResolvedEndpoint {
                         service_port: ep.service_port,
                         protocol: ep.protocol,
-                        addrs: match resolve_endpoint(&ep.remote_host, resolve_ctx) {
+                        addrs: match resolve_endpoint(ep, resolve_ctx) {
                             ResolveOutcome::Routable(addrs) => addrs
                                 .into_iter()
                                 .map(|addr| (addr, ep.remote_port))
@@ -520,6 +520,32 @@ fn protocols_match(site_proto: SiteServiceProtocol, fwd_proto: ForwardProto) -> 
     )
 }
 
+/// The instances of the running pods that mount a service with a link among its
+/// endpoints.
+// spec: INFRA#runtime-endpoint-checks
+pub(super) fn pods_with_links(
+    running_pods_by_app: &HashMap<AppName, Vec<RunningPod>>,
+    snapshot: &ExternalServiceSnapshot,
+) -> BTreeSet<String> {
+    let has_link = |app: &AppName, mount: &ServicePort| {
+        let BoundService::External(ext) = &mount.service else {
+            return false;
+        };
+        let slot = ExternalServiceName::new_unchecked(ext.name.as_str().to_owned());
+        let Some(ServiceRef::Site { name }) = snapshot.mappings.get(&(app.clone(), slot)) else {
+            return false;
+        };
+        let endpoints = snapshot.site_endpoints.get(name);
+        endpoints.is_some_and(|all| all.iter().any(|endpoint| endpoint.is_link()))
+    };
+    running_pods_by_app
+        .iter()
+        .flat_map(|(app, pods)| pods.iter().map(move |pod| (app, pod)))
+        .filter(|(app, pod)| pod_service_mounts(pod).iter().any(|m| has_link(app, m)))
+        .map(|(_, pod)| pod.instance.id.to_hex())
+        .collect()
+}
+
 /// The mount translations of every running pod of `app_name`.
 pub(super) fn build_mount_rules(
     running_pods: &[RunningPod],
@@ -619,6 +645,7 @@ mod tests {
             nat64_active: true,
             has_ipv6_egress: true,
             resolver,
+            untrusted: None,
         }
     }
 
@@ -662,6 +689,7 @@ mod tests {
                 protocol: SiteServiceProtocol::Tcp,
                 remote_host: "fd5e::1".into(),
                 remote_port: 6432,
+                node_id: None,
             }],
         );
         snap.mappings.insert(
@@ -707,18 +735,21 @@ mod tests {
                 protocol: SiteServiceProtocol::Tcp,
                 remote_host: "fd5e::1".into(),
                 remote_port: 8080,
+                node_id: None,
             },
             SiteServiceEndpoint {
                 service_port: 3000,
                 protocol: SiteServiceProtocol::Tcp,
                 remote_host: "fd5e::2".into(),
                 remote_port: 8080,
+                node_id: None,
             },
             SiteServiceEndpoint {
                 service_port: 4000,
                 protocol: SiteServiceProtocol::Tcp,
                 remote_host: "fd5e::1".into(),
                 remote_port: 4000,
+                node_id: None,
             },
         ];
         let snap = snapshot_with_site(site.as_str(), endpoints);
@@ -745,12 +776,14 @@ mod tests {
                 protocol: SiteServiceProtocol::Http,
                 remote_host: "example.com".into(),
                 remote_port: 80,
+                node_id: None,
             },
             SiteServiceEndpoint {
                 service_port: 80,
                 protocol: SiteServiceProtocol::Http,
                 remote_host: "fd5e::42".into(),
                 remote_port: 80,
+                node_id: None,
             },
         ];
         let snap = snapshot_with_site(site.as_str(), endpoints);
@@ -800,6 +833,7 @@ mod tests {
             protocol: SiteServiceProtocol::Tcp,
             remote_host: "192.0.2.10".into(),
             remote_port: 5432,
+            node_id: None,
         }];
         let snap = snapshot_with_site(site.as_str(), endpoints);
 
@@ -817,6 +851,7 @@ mod tests {
             nat64_active: false,
             has_ipv6_egress: true,
             resolver: &resolver,
+            untrusted: None,
         };
         let backends = BackendView::new(HashMap::new(), Some(&snap), &no_nat64).external_backends(
             &ServiceRef::Site { name: site },

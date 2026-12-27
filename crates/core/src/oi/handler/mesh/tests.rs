@@ -16,7 +16,7 @@ use crate::{
 use super::*;
 
 /// Every method that waits on the mesh process.
-const THROUGH_IT: [&str; 19] = [
+const THROUGH_IT: [&str; 25] = [
     "/mesh/nodes/list",
     "/mesh/describe",
     "/mesh/names",
@@ -36,6 +36,12 @@ const THROUGH_IT: [&str; 19] = [
     "/mesh/identities/make-primary",
     "/mesh/identities/give-up",
     "/mesh/discard",
+    "/mesh/services/list",
+    "/mesh/services/expose",
+    "/mesh/services/change",
+    "/mesh/services/unexpose",
+    "/mesh/services/offered",
+    "/mesh/connections/list",
 ];
 
 fn code(refused: Result<Value, (String, String)>) -> String {
@@ -297,4 +303,269 @@ fn the_mesh_process_is_replaced_with_the_installed_one() {
     let replaced = oi.call("/mesh/process/replace", Value::Null).unwrap();
     assert_eq!(replaced, json!({ "version": "9.9.9" }));
     assert!(before.elapsed() < Duration::from_secs(30));
+}
+
+const SHOP: &str = r#"
+    let web = app.service("web").exported().http(80);
+    app.service("inner").http(81);
+    app.deployment("web")
+        .image("docker.io/library/nginx:1.29")
+        .http(80, web.route("/"));
+"#;
+
+/// A host with an app and a site service, in a mesh with a few others, and the
+/// first of those.
+fn in_a_mesh() -> (TestOi, Node) {
+    let oi = TestOi::with_mesh();
+    oi.call("/apps/create", json!({ "app": "shop", "script": SHOP }))
+        .unwrap();
+    let endpoint = json!({
+        "service_port": 80, "protocol": "tcp", "remote_host": "192.0.2.4", "remote_port": 8080,
+    });
+    let site = json!({ "name": "files", "endpoints": [endpoint] });
+    oi.call("/services/site/create", site).unwrap();
+    oi.call("/mesh/join", json!({ "ticket": TICKET })).unwrap();
+    let nodes = oi.call("/mesh/nodes/list", Value::Null).unwrap();
+    let nodes: Vec<Node> = serde_json::from_value(nodes).unwrap();
+    (oi, nodes[0].clone())
+}
+
+fn message(refused: Result<Value, (String, String)>) -> String {
+    let (code, message) = refused.expect_err("a refusal");
+    assert_eq!(code, "requirements_invalid", "{message}");
+    message
+}
+
+/// What the mesh process goes by.
+fn told(oi: &TestOi) -> crate::runtime::mesh::control::Told {
+    oi.mesh_process.now().told.unwrap()
+}
+
+// spec: MSHM#exposing-a-service
+// spec: MSHM#listing-exposed-services
+// spec: EVT#mesh-events
+#[test]
+fn an_exposed_service_is_in_force_once_it_is_answered() {
+    let (oi, peer) = in_a_mesh();
+    let mut events = oi.state.event_tx.subscribe();
+    let params = json!({
+        "name": "shop", "port": 8080, "protocol": "tcp", "tags": ["web"],
+        "target": { "kind": "app", "app": "shop", "service": "web" }, "target_port": 80,
+        "nodes": [peer.node.mesh_name],
+    });
+    oi.call("/mesh/services/expose", params.clone()).unwrap();
+
+    let services = told(&oi).services;
+    let [service] = &services[..] else {
+        panic!("{services:?}");
+    };
+    assert_eq!(service.nodes, std::slice::from_ref(&peer.node.node_id));
+    assert!(service.compression && !service.outside);
+    assert_eq!(service.to.len(), 1);
+    assert_eq!(service.to[0].port(), 80);
+
+    let (shown, _) = next(&oi, &mut events, "MeshServiceExposed");
+    assert_eq!(shown["nodes"], json!([peer.node.node_id]));
+    assert_eq!(shown["actor"]["id"], "test-suite");
+
+    let listed = oi.call("/mesh/services/list", Value::Null).unwrap();
+    assert_eq!(listed[0]["nodes"][0]["node_id"], peer.node.node_id);
+    assert_eq!(listed[0]["compression"], true);
+    assert_eq!(listed[0]["target_missing"], false);
+    message(oi.call("/mesh/services/expose", params));
+}
+
+// spec: MSHM#exposing-a-service
+// spec: IDN#reserved-names
+#[test]
+fn a_service_that_cannot_be_exposed_leaves_nothing_behind() {
+    let (oi, peer) = in_a_mesh();
+    let own = status(&oi).identities.unwrap()[0].node_id.clone();
+    for (change, says) in [
+        (json!({ "name": "seedling-shop" }), "seedling-"),
+        (json!({ "port": 0 }), "port"),
+        (json!({ "nodes": [own] }), "this server itself"),
+        (json!({ "nodes": ["nobody"] }), "nobody"),
+        (
+            json!({ "access": "all", "nodes": [peer.node.node_id] }),
+            "nodes",
+        ),
+        (
+            json!({ "target": { "kind": "app", "app": "shop", "service": "inner" } }),
+            "does not export",
+        ),
+        (
+            json!({ "target": { "kind": "app", "app": "gone", "service": "web" } }),
+            "no app gone",
+        ),
+        (json!({ "target_port": 81 }), "port 81"),
+        (json!({ "protocol": "udp" }), "udp"),
+        (
+            json!({ "target": { "kind": "site", "name": "gone" } }),
+            "no site service gone",
+        ),
+    ] {
+        let mut params = json!({
+            "name": "shop", "port": 80, "protocol": "tcp",
+            "target": { "kind": "app", "app": "shop", "service": "web" },
+        });
+        let change = change.as_object().unwrap().clone();
+        params.as_object_mut().unwrap().extend(change);
+        let refused = message(oi.call("/mesh/services/expose", params));
+        assert!(refused.contains(says), "{says}: {refused}");
+    }
+    assert_eq!(
+        oi.call("/mesh/services/list", Value::Null).unwrap(),
+        json!([])
+    );
+    assert!(told(&oi).services.is_empty());
+}
+
+// spec: MSHM#changing-an-exposed-service
+// spec: MSHM#stopping-exposing-a-service
+#[test]
+fn an_exposed_service_is_changed_in_what_is_given_and_then_stopped() {
+    let (oi, peer) = in_a_mesh();
+    let nodes = json!([peer.node.node_id]);
+    let expose = json!({
+        "name": "tamanu-sync", "port": 8080, "protocol": "tcp", "nodes": nodes,
+        "target": { "kind": "site", "name": "files" }, "target_port": 80,
+    });
+    oi.call("/mesh/services/expose", expose).unwrap();
+    let change = |mut params: Value| {
+        params["name"] = "tamanu-sync".into();
+        oi.call("/mesh/services/change", params)
+    };
+    let listed = || oi.call("/mesh/services/list", Value::Null).unwrap()[0].clone();
+    let mut events = oi.state.event_tx.subscribe();
+
+    change(json!({ "compression": false })).unwrap();
+    assert_eq!(listed()["compression"], false);
+    assert_eq!(listed()["nodes"][0]["node_id"], peer.node.node_id);
+    next(&oi, &mut events, "MeshServiceChanged");
+    message(change(json!({ "nodes": nodes })));
+    // One that the mesh no longer has keeps the access it was given.
+    oi.mesh_process.change(|so| so.forget(&peer.node.node_id));
+    change(json!({ "access": "nodes", "nodes": nodes, "tags": ["sync"] })).unwrap();
+    change(json!({ "access": "hosts" })).unwrap();
+    assert_eq!(listed()["nodes"], json!([]));
+    assert_eq!(listed()["tags"], json!(["sync"]));
+    message(change(json!({ "access": "nodes", "nodes": nodes })));
+    assert_eq!(
+        code(oi.call("/mesh/services/change", json!({ "name": "gone" }))),
+        "not_found"
+    );
+
+    // spec: SVCM#site-service-deletion
+    let site = json!({ "name": "files" });
+    let refused = message(oi.call("/services/site/delete", site.clone()));
+    assert!(refused.contains("tamanu-sync"), "{refused}");
+
+    oi.mesh_process.change(|so| so.connect_in("tamanu-sync"));
+    let stop = json!({ "name": "tamanu-sync" });
+    let stopped = oi.call("/mesh/services/unexpose", stop.clone()).unwrap();
+    assert_eq!(stopped, json!({ "closed": 1 }));
+    assert!(told(&oi).services.is_empty());
+    next(&oi, &mut events, "MeshServiceUnexposed");
+    assert_eq!(code(oi.call("/mesh/services/unexpose", stop)), "not_found");
+    oi.call("/services/site/delete", site).unwrap();
+}
+
+// spec: MJN#leaving
+#[test]
+fn a_host_that_leaves_its_mesh_exposes_nothing() {
+    let (oi, _) = in_a_mesh();
+    let expose = json!({
+        "name": "files", "port": 80, "protocol": "tcp", "access": "hosts",
+        "target": { "kind": "site", "name": "files" },
+    });
+    oi.call("/mesh/services/expose", expose).unwrap();
+    let mut events = oi.state.event_tx.subscribe();
+    oi.call("/mesh/leave", Value::Null).unwrap();
+    let (gone, _) = next(&oi, &mut events, "MeshServiceUnexposed");
+    assert_eq!(gone["name"], "files");
+    next(&oi, &mut events, "MeshLeft");
+    assert_eq!(
+        oi.call("/mesh/services/list", Value::Null).unwrap(),
+        json!([])
+    );
+}
+
+// spec: SVCM#endpoint-objects
+// spec: SITE#mesh-endpoints
+#[test]
+fn a_link_is_kept_with_the_node_it_goes_to() {
+    let (oi, peer) = in_a_mesh();
+    let own = status(&oi).identities.unwrap()[0].mesh_name.clone();
+    let link = |host: &str, protocol: &str| {
+        json!({
+            "name": "files", "service_port": 81, "protocol": protocol,
+            "remote_host": host, "remote_port": 8080,
+        })
+    };
+    let add = |params| oi.call("/services/site/endpoint/add", params);
+    for (host, protocol, says) in [
+        (
+            "babab-babab-babab-babab.mesh.internal",
+            "tcp",
+            "no such node",
+        ),
+        (own.as_str(), "tcp", "this server itself"),
+        (peer.node.mesh_name.as_str(), "http", "protocol"),
+        ("fd6d:6573:6800::7", "tcp", "mesh address"),
+    ] {
+        let refused = message(add(link(host, protocol)));
+        assert!(refused.contains(says), "{says}: {refused}");
+    }
+    add(link(&peer.node.mesh_name, "tcp")).unwrap();
+    message(add(link(&peer.node.mesh_name, "tcp")));
+    let listed = oi.call("/services/site/list", Value::Null).unwrap();
+    let endpoints = &listed[0]["endpoints"];
+    assert!(endpoints[0].get("node_id").is_none());
+    assert_eq!(endpoints[1]["node_id"], peer.node.node_id);
+
+    // spec: MSVC#exposed-services
+    let expose = json!({
+        "name": "files", "port": 80, "protocol": "tcp", "access": "hosts",
+        "target": { "kind": "site", "name": "files" },
+    });
+    message(oi.call("/mesh/services/expose", expose.clone()));
+    let link = link(&peer.node.mesh_name, "tcp");
+    oi.call("/services/site/endpoint/remove", link.clone())
+        .unwrap();
+    oi.call("/mesh/services/expose", expose).unwrap();
+    message(oi.call("/services/site/endpoint/add", link));
+
+    // spec: SVCM#site-service-creation
+    let mut endpoint = json!({
+        "service_port": 81, "protocol": "udp", "remote_port": 53,
+        "remote_host": peer.node.mesh_name,
+    });
+    let create = json!({ "name": "far", "endpoints": [endpoint.clone()] });
+    oi.call("/services/site/create", create).unwrap();
+    let listed = oi.call("/services/site/list", Value::Null).unwrap();
+    assert_eq!(
+        listed[0]["endpoints"][0]["node_id"], peer.node.node_id,
+        "{listed}"
+    );
+    endpoint["remote_host"] = own.into();
+    let create = json!({ "name": "near", "endpoints": [endpoint] });
+    message(oi.call("/services/site/create", create));
+}
+
+// spec: SVCM#endpoint-objects
+#[test]
+fn a_link_waits_for_a_mesh_process_and_nothing_else_does() {
+    let oi = TestOi::new();
+    let site = |name: &str, host: &str| {
+        let endpoint = json!({
+            "service_port": 80, "protocol": "tcp", "remote_host": host, "remote_port": 8080,
+        });
+        json!({ "name": name, "endpoints": [endpoint] })
+    };
+    let far = site("far", "babab-babab-babab-babab.mesh.internal");
+    let refused = oi.call("/services/site/create", far);
+    assert_eq!(code(refused), "mesh_unavailable");
+    oi.call("/services/site/create", site("near", "files.example"))
+        .unwrap();
 }

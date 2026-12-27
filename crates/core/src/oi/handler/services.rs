@@ -4,10 +4,12 @@ use seedling_protocol::names::{AppName, ExternalServiceName, ServiceRef, SiteSer
 use serde::Deserialize;
 use serde_json::json;
 
+use super::definition::block_on;
 use crate::oi::{handler::RequestCtx, state::OiState};
 use crate::runtime::site_services::{
     self, EndpointChange, SiteServiceDef, SiteServiceEndpoint, SiteServiceProtocol,
 };
+use crate::system::mesh_link::MESH_PREFIX;
 
 fn internal(what: &str, e: impl std::fmt::Display) -> OiError {
     OiError::new(ErrorCode::Internal, format!("{what}: {e}"))
@@ -117,6 +119,7 @@ impl From<EndpointParams> for SiteServiceEndpoint {
             protocol: p.protocol,
             remote_host: p.remote_host,
             remote_port: p.remote_port,
+            node_id: None,
         }
     }
 }
@@ -146,6 +149,10 @@ fn validate_remote_host(host: &str) -> Result<(), OiError> {
             Ok(())
         }
         Ok(std::net::IpAddr::V6(v6)) => {
+            // spec: MADR#mesh-addresses
+            if MESH_PREFIX.contains(&v6) {
+                return Err(invalid("is a mesh address; give the node's mesh name"));
+            }
             let mapped_loopback = v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback());
             if v6.is_loopback() || v6.is_unspecified() || mapped_loopback {
                 return Err(invalid(
@@ -174,7 +181,43 @@ fn is_valid_dns_name(s: &str) -> bool {
 fn validate_endpoint(ep: &SiteServiceEndpoint) -> Result<(), OiError> {
     super::validate_port("service_port", ep.service_port)?;
     super::validate_port("remote_port", ep.remote_port)?;
-    validate_remote_host(&ep.remote_host)
+    validate_remote_host(&ep.remote_host)?;
+    // spec: MSVC#links
+    if ep.is_link() && ep.protocol == SiteServiceProtocol::Http {
+        return Err(OiError::invalid(format!(
+            "protocol: an endpoint at the mesh name {} carries \"tcp\" or \"udp\", and cannot be \
+             \"http\"",
+            ep.remote_host
+        )));
+    }
+    Ok(())
+}
+
+/// Record with each link which node it goes to.
+// spec: SITE#mesh-endpoints
+// spec: SVCM#endpoint-objects
+fn find_nodes(state: &OiState, endpoints: &mut [SiteServiceEndpoint]) -> Result<(), OiError> {
+    let mut links: Vec<_> = endpoints.iter_mut().filter(|ep| ep.is_link()).collect();
+    if links.is_empty() {
+        return Ok(());
+    }
+    let names = links.iter().map(|ep| ep.remote_host.to_ascii_lowercase());
+    let resolved = block_on(state.mesh.resolve(names.collect()))?;
+    for (link, resolved) in links.iter_mut().zip(resolved) {
+        let refused =
+            |why: String| OiError::invalid(format!("remote_host {:?}: {why}", link.remote_host));
+        let Some(node) = resolved.node else {
+            let why = resolved.problem.map(|problem| problem.message);
+            return Err(refused(
+                why.unwrap_or_else(|| "no such node is known".into()),
+            ));
+        };
+        if resolved.own {
+            return Err(refused("that is this server itself".into()));
+        }
+        link.node_id = Some(node.node_id);
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -192,11 +235,11 @@ pub(crate) fn create_site_service(
     params: CreateSiteServiceParams,
     ctx: &RequestCtx,
 ) -> HandlerResult {
-    let endpoints: Vec<SiteServiceEndpoint> =
+    let mut endpoints: Vec<SiteServiceEndpoint> =
         params.endpoints.into_iter().map(Into::into).collect();
     for (i, ep) in endpoints.iter().enumerate() {
         validate_endpoint(ep)?;
-        if endpoints[..i].contains(ep) {
+        if endpoints[..i].iter().any(|had| had.is_same(ep)) {
             return Err(OiError::new(
                 ErrorCode::RequirementsInvalid,
                 format!(
@@ -206,6 +249,7 @@ pub(crate) fn create_site_service(
             ));
         }
     }
+    find_nodes(state, &mut endpoints)?;
     let def = SiteServiceDef {
         name: params.name.clone(),
         description: params.description.clone(),
@@ -265,12 +309,16 @@ pub(crate) fn list_site_services(state: &OiState) -> HandlerResult {
                 .endpoints
                 .iter()
                 .map(|e| {
-                    json!({
+                    let mut endpoint = json!({
                         "service_port": e.service_port,
                         "protocol": e.protocol.as_str(),
                         "remote_host": e.remote_host,
                         "remote_port": e.remote_port,
-                    })
+                    });
+                    if let Some(node_id) = &e.node_id {
+                        endpoint["node_id"] = json!(node_id);
+                    }
+                    endpoint
                 })
                 .collect();
             let mut obj = json!({
@@ -312,6 +360,14 @@ pub(crate) fn delete_site_service(
                 format!("no site service named {:?}", params.name.as_str()),
             ));
         }
+        // spec: SVCM#site-service-deletion
+        site_services::Deletion::Exposed(exposed) => {
+            return Err(OiError::invalid(format!(
+                "site service {:?} is what this server exposes to its mesh as {exposed}; stop \
+                 exposing that service or give it another target first",
+                params.name.as_str(),
+            )));
+        }
         site_services::Deletion::Mapped { app, external_name } => {
             return Err(OiError::new(
                 ErrorCode::RequirementsInvalid,
@@ -352,13 +408,15 @@ pub(crate) fn add_site_service_endpoint(
     ctx: &RequestCtx,
 ) -> HandlerResult {
     let name = params.name.clone();
-    let ep = SiteServiceEndpoint {
+    let mut ep = SiteServiceEndpoint {
         service_port: params.service_port,
         protocol: params.protocol,
         remote_host: params.remote_host.clone(),
         remote_port: params.remote_port,
+        node_id: None,
     };
     validate_endpoint(&ep)?;
+    find_nodes(state, std::slice::from_mut(&mut ep))?;
     let ep_for_db = ep.clone();
     match state
         .db
@@ -367,6 +425,15 @@ pub(crate) fn add_site_service_endpoint(
     {
         EndpointChange::Done => {}
         EndpointChange::NoService => return Err(no_site_service(&params.name)),
+        // spec: MSVC#exposed-services
+        EndpointChange::Exposed(exposed) => {
+            return Err(OiError::invalid(format!(
+                "remote_host {:?} is on the mesh, and site service {:?} is what this server \
+                 exposes to its mesh as {exposed}, which cannot have an endpoint there",
+                ep.remote_host,
+                params.name.as_str(),
+            )));
+        }
         EndpointChange::Endpoint => {
             return Err(OiError::new(
                 ErrorCode::RequirementsInvalid,
@@ -417,6 +484,7 @@ pub(crate) fn remove_site_service_endpoint(
         protocol: params.protocol,
         remote_host: params.remote_host.clone(),
         remote_port: params.remote_port,
+        node_id: None,
     };
     match state
         .db
@@ -425,6 +493,10 @@ pub(crate) fn remove_site_service_endpoint(
     {
         EndpointChange::Done => {}
         EndpointChange::NoService => return Err(no_site_service(&params.name)),
+        // Only adding a link can give this.
+        EndpointChange::Exposed(_) => {
+            return Err(OiError::internal("removing was taken for adding"));
+        }
         EndpointChange::Endpoint => {
             return Err(OiError::new(
                 ErrorCode::NotFound,

@@ -29,12 +29,15 @@ use tokio::{
 };
 use tracing::{debug, error, warn};
 
-use crate::runtime::{
-    db::DbHandle,
-    site_services::{
-        self,
-        resolve::{HostKind, HostnameLookup, HostnameLookupResult},
+use crate::{
+    runtime::{
+        db::DbHandle,
+        site_services::{
+            self,
+            resolve::{HostKind, HostnameLookup, HostnameLookupResult},
+        },
     },
+    system::mesh_link::MESH_PREFIX,
 };
 
 /// Maximum interval between refreshes of a single host's records, even when
@@ -612,6 +615,8 @@ async fn lookup_records(resolver: &TokioResolver, host: &str) -> Lookup {
                             RData::AAAA(a) => Some(a.0),
                             _ => None,
                         })
+                        // spec: SITE#endpoint-addressing
+                        .filter(|a| !MESH_PREFIX.contains(a))
                         .collect();
                     Ok((v6, Some(lookup.valid_until())))
                 }
@@ -675,7 +680,7 @@ fn combine_families(
 mod tests {
     use super::*;
     use crate::runtime::site_services::resolve::{
-        HostnameLookup, ResolveCtx, ResolveOutcome, resolve_endpoint,
+        HostnameLookup, ResolveCtx, ResolveOutcome, resolve_endpoint, to,
     };
 
     fn mkresolver() -> Arc<SiteServiceResolver> {
@@ -989,23 +994,24 @@ mod tests {
             nat64_active: true,
             has_ipv6_egress: true,
             resolver: lookup,
+            untrusted: None,
         };
 
-        match resolve_endpoint("v6.example", &ctx) {
+        match resolve_endpoint(&to("v6.example"), &ctx) {
             ResolveOutcome::Routable(addrs) => {
                 assert_eq!(addrs, vec!["2001:db8::1".parse::<Ipv6Addr>().unwrap()]);
             }
             other => panic!("expected Routable, got {other:?}"),
         }
 
-        match resolve_endpoint("v4.example", &ctx) {
+        match resolve_endpoint(&to("v4.example"), &ctx) {
             ResolveOutcome::Routable(addrs) => {
                 assert_eq!(addrs, vec!["64:ff9b::a00:1".parse::<Ipv6Addr>().unwrap()]);
             }
             other => panic!("expected Routable, got {other:?}"),
         }
 
-        match resolve_endpoint("missing.example", &ctx) {
+        match resolve_endpoint(&to("missing.example"), &ctx) {
             ResolveOutcome::Unresolved { .. } => {}
             other => panic!("expected Unresolved, got {other:?}"),
         }

@@ -4,7 +4,11 @@
 //! can answer by itself goes to it as it is, and its answer comes back the same
 //! way. The methods here are the ones the two have between themselves.
 
-use std::{collections::BTreeMap, io, net::SocketAddr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    net::SocketAddr,
+};
 
 use ipnet::IpNet;
 use jiff::Timestamp;
@@ -264,6 +268,10 @@ pub struct Conditions {
     // spec: MSVC#links
     #[serde(default)]
     pub refused: Vec<RefusedLink>,
+    /// The nodes with a link that this host does not trust.
+    // spec: SITE#endpoint-addressing
+    #[serde(default)]
+    pub untrusted: BTreeSet<String>,
     /// Why containers' traffic cannot get to the mesh process.
     // spec: INFRA#mesh-link-endpoint
     #[serde(default)]
@@ -320,6 +328,11 @@ pub fn read_change<'de, D: Deserializer<'de>>(from: D) -> Result<Option<MeshChan
 pub struct ResolveParams {
     /// Node IDs and mesh names.
     pub nodes: Vec<String>,
+    /// Whether this is for changing what the host has in its mesh, which it
+    /// can't while it is leaving.
+    // spec: MSHM#refusals
+    #[serde(default)]
+    pub to_change: bool,
 }
 
 /// What was found for each node asked about, in the same order.

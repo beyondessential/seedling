@@ -25,6 +25,10 @@ pub(super) async fn answer(
         "/mesh/names" => mesh.announce(params, actor).await,
         "/mesh/nodes/addresses" => mesh.set_addresses(params, actor).await,
         "/mesh/process/replace" => mesh.replace(actor).await,
+        "/mesh/services/list" => mesh.services().await,
+        "/mesh/services/expose" => mesh.expose(params, actor).await,
+        "/mesh/services/change" => mesh.change_service(params, actor).await,
+        "/mesh/services/unexpose" => mesh.unexpose(params, actor).await,
         // spec: MSHM#refusals
         "/mesh/nodes/list"
         | "/mesh/invites/issue"
@@ -41,7 +45,9 @@ pub(super) async fn answer(
         | "/mesh/identities/add"
         | "/mesh/identities/make-primary"
         | "/mesh/identities/give-up"
-        | "/mesh/discard" => mesh.ask(method, params, Some(actor)).await,
+        | "/mesh/discard"
+        | "/mesh/services/offered"
+        | "/mesh/connections/list" => mesh.ask(method, params, Some(actor)).await,
         other => Err(OiError::not_found(format!("unknown method: {other}"))),
     }
 }

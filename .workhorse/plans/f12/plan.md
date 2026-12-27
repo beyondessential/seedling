@@ -129,19 +129,19 @@ Each section leaves clippy, fmt, the tests it touches and both spec checks passi
 
 ### The daemon
 
-- [ ] `just migration mesh-services`: a table of exposed services with access and tags, `node_id` on `site_service_endpoints`, marks waiting for the mesh process, triggers that refuse deleting a site service that is a target, and `change_seq` triggers for the configuration backup
-- [ ] `crates/protocol/src/mesh.rs`: the types for the methods below. `events/mesh.rs`: `MeshServiceExposed`, `MeshServiceChanged`, `MeshServiceUnexposed`
-- [ ] `crates/core/src/runtime/mesh/services.rs`: store the services, check them (names, reserved names, ports, whole node IDs), and tell whether a target is missing, which an unreadable definition doesn't decide
-- [ ] Work out where each goes: an app service's service address, or a site service's A records and literals and, with IPv6 egress, its AAAA ones, from the existing resolver
-- [ ] `mesh/control.rs`: `Told` gains the services and links, `Conditions` the new conditions, `REVISION` goes to 2. While the services can't be read, `tell` sends nothing and `mesh_services_unreadable` is held
-- [ ] `oi/handler/mesh.rs`: list, expose, change, unexpose and offered, and the connection list. A change is answered once the mesh process goes by it. `Mesh::set` only logs a failure to tell it, so these need their own path, which answers with an error that says the change is stored and not yet in force
-- [ ] `oi/handler/services.rs`: a mesh name as `remote_host` looks its node up, is recorded with the whole node ID, and is refused as the services interface spec lists. `delete_unmapped` also refuses for an exposed service, in the same transaction
-- [ ] `site_services/resolve.rs`: a new host kind for mesh names, routed to the recorded node's mesh address and never looked up in DNS, and unroutable where the node isn't trusted
-- [ ] `mesh/faults.rs` and `reconcile/faults.rs`: the four new kinds, filed and cleared as FLT has them, and `logs_culled` from the reported discards
-- [ ] Have the reconciler tell the mesh process when a target's address or a link changes
-- [ ] `system/endpoint_checks.rs`: a fourth endpoint, used by pods that mount a service with a link while the mesh process can be reached. Whether it is listening is asked of the mesh process, since the host's own packets to the mesh prefix are dropped
-- [ ] `backups/config.rs`: exposed services with their access, and `node_id` on endpoints
-- [ ] `backups/logs.rs`, `staging.rs`, `run.rs`: write `connections/<date>.jsonl` by page, leave it out where the log can't be read, save the marks before the run is recorded as successful, and hand them over when the mesh process can take them. Sweep what an interrupted run left
+- [x] `just migration mesh-services`: a table of exposed services with access and tags, `node_id` on `site_service_endpoints`, marks waiting for the mesh process, triggers that refuse deleting a site service that is a target, and `change_seq` triggers for the configuration backup
+- [x] `crates/protocol/src/mesh.rs`: the types for the methods below. `events/mesh.rs`: `MeshServiceExposed`, `MeshServiceChanged`, `MeshServiceUnexposed`
+- [x] `crates/core/src/runtime/mesh/services.rs`: store the services, check them (names, reserved names, ports, whole node IDs), and tell whether a target is missing, which an unreadable definition doesn't decide
+- [x] Work out where each goes: an app service's service address, or a site service's A records and literals and, with IPv6 egress, its AAAA ones, from the existing resolver
+- [x] `mesh/control.rs`: `Told` gains the services and links, `Conditions` the new conditions, `REVISION` goes to 2. While the services can't be read, `tell` sends nothing and `mesh_services_unreadable` is held
+- [x] `oi/handler/mesh.rs`: list, expose, change, unexpose and offered, and the connection list. A change is answered once the mesh process goes by it. `Mesh::set` only logs a failure to tell it, so these need their own path, which answers with an error that says the change is stored and not yet in force
+- [x] `oi/handler/services.rs`: a mesh name as `remote_host` looks its node up, is recorded with the whole node ID, and is refused as the services interface spec lists. `delete_unmapped` also refuses for an exposed service, in the same transaction
+- [x] `site_services/resolve.rs`: a new host kind for mesh names, routed to the recorded node's mesh address and never looked up in DNS, and unroutable where the node isn't trusted
+- [x] `mesh/faults.rs` and `reconcile/faults.rs`: the four new kinds, filed and cleared as FLT has them, and `logs_culled` from the reported discards
+- [x] Have the reconciler tell the mesh process when a target's address or a link changes
+- [x] `system/endpoint_checks.rs`: a fourth endpoint, used by pods that mount a service with a link while the mesh process can be reached. Whether it is listening is asked of the mesh process, since the host's own packets to the mesh prefix are dropped
+- [x] `backups/config.rs`: exposed services with their access, and `node_id` on endpoints
+- [x] `backups/logs.rs`, `staging.rs`, `run.rs`: write `connections/<date>.jsonl` by page, leave it out where the log can't be read, save the marks before the run is recorded as successful, and hand them over when the mesh process can take them. Sweep what an interrupted run left
 
 ### The command line
 

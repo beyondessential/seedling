@@ -21,3 +21,15 @@ pub const LINK_ENDPOINT: SocketAddrV6 = SocketAddrV6::new(
     0,
     0,
 );
+
+/// The address of a node in its mesh, or nothing for what is not a node ID.
+// spec: MADR#mesh-addresses
+pub fn address_of(node_id: &str) -> Option<Ipv6Addr> {
+    if node_id.len() != 64 || !node_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let node = u64::from_str_radix(node_id.get(..16)?, 16).ok()?;
+    Some(Ipv6Addr::from_bits(
+        MESH_PREFIX.network().to_bits() | u128::from(node),
+    ))
+}

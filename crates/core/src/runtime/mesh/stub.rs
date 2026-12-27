@@ -20,6 +20,10 @@ use seedling_protocol::{
         IssueInviteParams, IssuedInvite, JoinOutcome, JoinParams, JoinResult, LeaveResult,
         MeshState, NamesParams, Node, NodeSummary, NodeType, Reason, Removal, RemovalParams,
         RemovalState, RemoveParams, Removed, Review, Route, StatusResult, TicketText,
+        services::{
+            ConnectionState, ConnectionsParams, ConnectionsResult, Direction, LoggedConnection,
+            OfferedParams, OfferedService, Protocol, RefusedFor,
+        },
     },
 };
 use serde_json::{Value, json};
@@ -28,8 +32,9 @@ use tokio::{sync::watch, time::timeout};
 use super::{
     MeshProcess,
     control::{
-        AskError, Conditions, HELLO, Hello, REVISION, Report, Request, Standing, TELL, Told, WATCH,
-        WATCH_FOR, WatchParams, Watched,
+        AskError, CONNECTIONS_MARK, CONNECTIONS_UNMARKED, Conditions, Discards, HELLO, Hello,
+        MarkParams, RESOLVE, REVISION, Report, Request, ResolveParams, Resolved, Standing, TELL,
+        Told, ToldResult, Unmarked, UnmarkedParams, WATCH, WATCH_FOR, WatchParams, Watched,
     },
 };
 use crate::system::{BoxError, BoxFuture};
@@ -57,6 +62,13 @@ pub struct Pretence {
     removals: Vec<Removal>,
     former_secrets: usize,
     secret_changed_at: Timestamp,
+    /// What each peer that can be reached offers.
+    pub offers: Vec<OfferedService>,
+    /// The connection log, the earliest first.
+    pub connections: Vec<LoggedConnection>,
+    /// What the runtime has said its backups hold of the log.
+    pub marked: Vec<(i64, i64)>,
+    pub discards: Option<Discards>,
 }
 
 pub struct StubMesh {
@@ -83,6 +95,10 @@ impl Default for StubMesh {
             removals: Vec::new(),
             former_secrets: 0,
             secret_changed_at: Timestamp::now(),
+            offers: Vec::new(),
+            connections: Vec::new(),
+            marked: Vec::new(),
+            discards: None,
         };
         so.begin(0);
         Self {
@@ -128,6 +144,27 @@ impl Pretence {
         self.removals.clear();
         self.conditions = Conditions::default();
         self.former_secrets = 0;
+        self.offers.clear();
+    }
+
+    /// Go by what the runtime says, closing what a service that is gone had
+    /// open.
+    fn take_in(&mut self, told: Told) -> ToldResult {
+        let mut result = ToldResult::default();
+        for entry in &mut self.connections {
+            let is_offered =
+                |name: &String| told.services.iter().any(|service| service.name == *name);
+            if let (Direction::In, ConnectionState::Open, Some(service)) =
+                (entry.direction, entry.state, &entry.service)
+                && !is_offered(service)
+            {
+                *result.closed.entry(service.clone()).or_default() += 1;
+                entry.state = ConnectionState::Closed;
+                entry.closed_at = Some(Timestamp::now());
+            }
+        }
+        self.told = Some(told);
+        result
     }
 
     fn itself(&self) -> NodeSummary {
@@ -149,6 +186,82 @@ impl Pretence {
             .ok_or_else(|| OiError::not_found("this server holds no such node"))
     }
 
+    /// Which node each of these is, whether by its ID or its name.
+    fn resolve(&self, nodes: Vec<String>) -> Vec<Resolved> {
+        let resolved = nodes.into_iter().map(|named| {
+            let is_it = |id: &str, name: &str| id == named || name == named;
+            let own = self
+                .identities
+                .iter()
+                .any(|own| is_it(&own.node_id, &own.mesh_name));
+            let node = match own {
+                true => Ok(self.itself()),
+                false => self.node(&named).map(|node| node.node.clone()),
+            };
+            let problem = node.as_ref().err().cloned();
+            // One that is given in full can be told of all the same.
+            let is_whole = named.len() == 64;
+            let unknown = || NodeSummary {
+                mesh_name: format!("{}.mesh.internal", &named[..23]),
+                node_id: named.clone(),
+                description: None,
+                node_type: None,
+                dormant: false,
+            };
+            Resolved {
+                own,
+                problem,
+                node: node.ok().or_else(|| is_whole.then(unknown)),
+            }
+        });
+        resolved.collect()
+    }
+
+    fn logged(&self, asked: &ConnectionsParams) -> ConnectionsResult {
+        let is_wanted = |entry: &&LoggedConnection| {
+            asked
+                .before
+                .is_none_or(|before| entry.connection_id < before)
+                && asked
+                    .node
+                    .as_ref()
+                    .is_none_or(|node| [&entry.node_id, &entry.mesh_name].contains(&node))
+                && (asked.service.is_none() || asked.service == entry.service)
+                && asked.direction.is_none_or(|way| entry.direction == way)
+                && asked.state.is_none_or(|state| entry.state == state)
+                && asked
+                    .from
+                    .is_none_or(|from| entry.closed_at.is_none_or(|closed| closed >= from))
+                && asked.to.is_none_or(|to| entry.opened_at < to)
+        };
+        let mut wanted = self.connections.iter().rev().filter(is_wanted);
+        let limit = asked.limit.unwrap_or(100).clamp(1, 1_000);
+        let connections = wanted.by_ref().take(limit as usize).cloned().collect();
+        ConnectionsResult {
+            connections,
+            more: wanted.next().is_some(),
+        }
+    }
+
+    fn is_marked(&self, entry: &LoggedConnection) -> bool {
+        let mut marked = self.marked.iter();
+        marked.any(|(first, last)| (*first..=*last).contains(&entry.connection_id))
+    }
+
+    fn unmarked(&self, asked: &UnmarkedParams) -> Unmarked {
+        let mut wanted = self.connections.iter().filter(|entry| {
+            entry.connection_id > asked.after
+                && entry.state != ConnectionState::Open
+                && !self.is_marked(entry)
+        });
+        let connections = wanted.by_ref().take(asked.limit).cloned().collect();
+        Unmarked {
+            series: self.series,
+            connections,
+            more: wanted.next().is_some(),
+        }
+    }
+
     /// Take in what was changed about the removals.
     fn settle(&mut self) {
         let pending = |r: &&Removal| r.state == RemovalState::Pending;
@@ -167,6 +280,27 @@ impl Pretence {
             actor,
             what: what.into(),
         });
+    }
+
+    /// Hold no such node any more.
+    #[cfg(test)]
+    pub fn forget(&mut self, node_id: &str) {
+        self.nodes.retain(|node| node.node.node_id != node_id);
+    }
+
+    /// Have a peer connect to a service of this host.
+    #[cfg(test)]
+    pub fn connect_in(&mut self, service: &str) {
+        let last = self.connections.last().expect("a connection");
+        let entry = LoggedConnection {
+            connection_id: last.connection_id + 1,
+            direction: Direction::In,
+            service: Some(service.into()),
+            state: ConnectionState::Open,
+            closed_at: None,
+            ..last.clone()
+        };
+        self.connections.push(entry);
     }
 
     fn review(&self, params: &RemovalParams) -> Result<Review, OiError> {
@@ -236,10 +370,22 @@ impl StubMesh {
     }
 
     async fn watch(&self, params: WatchParams) -> Watched {
-        if let Some(taken) = params.taken {
-            let mut so = self.so.lock();
-            if so.series == taken.series {
+        {
+            let mut held = self.so.lock();
+            let so = &mut *held;
+            if let Some(taken) = params.taken
+                && so.series == taken.series
+            {
                 so.reports.retain(|report| report.number > taken.number);
+            }
+            if let Some(taken) = params.discards_taken
+                && let Some(discards) = &mut so.discards
+                && discards.series == taken.series
+            {
+                discards.discarded.retain(|d| d.number > taken.number);
+                if discards.discarded.is_empty() {
+                    so.discards = None;
+                }
             }
         }
         let mut changed = self.changed.subscribe();
@@ -253,7 +399,7 @@ impl StubMesh {
             conditions: so.conditions,
             series: so.series,
             reports: so.reports,
-            discards: None,
+            discards: so.discards,
         }
     }
 
@@ -294,13 +440,51 @@ impl StubMesh {
         so.removals = vec![Removal {
             node: old,
             state: RemovalState::Pending,
-            signers: vec![central],
+            signers: vec![central.clone()],
             reason: Some(Reason::Retired),
             keep: Vec::new(),
             undo: Vec::new(),
         }];
         so.former_secrets = 1;
         so.settle();
+        let offered = |name: &str, port, protocol, tags: &[&str]| OfferedService {
+            name: name.into(),
+            port,
+            protocol,
+            tags: tags.iter().map(|tag| (*tag).into()).collect(),
+        };
+        so.offers = vec![
+            offered("tamanu-sync", 8080, Protocol::Tcp, &["tamanu", "sync"]),
+            offered("time", 123, Protocol::Udp, &[]),
+        ];
+        let logged = |n: i64, node: &NodeSummary, direction, state, ago: i64| LoggedConnection {
+            connection_id: n,
+            direction,
+            node_id: node.node_id.clone(),
+            mesh_name: node.mesh_name.clone(),
+            description: node.description.clone(),
+            service: Some("tamanu-sync".into()),
+            port: 8080,
+            protocol: Protocol::Tcp,
+            state,
+            reason: (state == ConnectionState::Refused).then_some(RefusedFor::NotOffered),
+            count: if state == ConnectionState::Refused {
+                14
+            } else {
+                1
+            },
+            opened_at: now - SignedDuration::from_mins(ago),
+            closed_at: (state != ConnectionState::Open)
+                .then(|| now - SignedDuration::from_mins(ago - 2)),
+            bytes_sent: (state != ConnectionState::Refused).then_some(48_213_004),
+            bytes_received: (state != ConnectionState::Refused).then_some(1_730_992),
+        };
+        so.connections = vec![
+            logged(1, &clinic, Direction::In, ConnectionState::Refused, 190),
+            logged(2, &clinic, Direction::In, ConnectionState::Closed, 180),
+            logged(3, &central, Direction::Out, ConnectionState::Lost, 65),
+            logged(4, &central, Direction::Out, ConnectionState::Open, 12),
+        ];
     }
 
     fn answer(&self, method: &str, params: Value, actor: Option<Actor>) -> HandlerResult {
@@ -528,6 +712,34 @@ impl StubMesh {
                     false => nothing(),
                 }
             }
+            RESOLVE => {
+                let ResolveParams { nodes, .. } = read_params(params)?;
+                to_answer(so.resolve(nodes))
+            }
+            "/mesh/services/offered" => {
+                let OfferedParams { node } = read_params(params)?;
+                match so.node(&node)?.route {
+                    Route::None => Err(OiError::new(
+                        ErrorCode::MeshUnreachable,
+                        "that node did not say what it offers",
+                    )),
+                    _ => to_answer(&so.offers),
+                }
+            }
+            "/mesh/connections/list" | CONNECTIONS_UNMARKED | CONNECTIONS_MARK
+                if so.conditions.log_failed.is_some() =>
+            {
+                Err(OiError::internal("the connection log cannot be read"))
+            }
+            "/mesh/connections/list" => to_answer(so.logged(&read_params(params)?)),
+            CONNECTIONS_UNMARKED => to_answer(so.unmarked(&read_params(params)?)),
+            CONNECTIONS_MARK => {
+                let MarkParams { series, held } = read_params(params)?;
+                if series == so.series {
+                    so.marked.extend(held);
+                }
+                nothing()
+            }
             "/mesh/secret/rotate" => {
                 so.former_secrets += 1;
                 so.secret_changed_at = Timestamp::now();
@@ -636,17 +848,23 @@ impl MeshProcess for StubMesh {
             let running = self.now().running.ok_or_else(gone)?;
             let answered = match method.as_str() {
                 HELLO => to_answer(&running),
-                TELL => read_params(params).map(|told| {
-                    self.change(|so| so.told = Some(told));
-                    json!({})
-                }),
+                TELL => match read_params(params) {
+                    Ok(told) => to_answer(self.change(|so| so.take_in(told))),
+                    Err(error) => Err(error),
+                },
                 WATCH => match read_params(params) {
                     Ok(params) => to_answer(self.watch(params).await),
                     Err(error) => Err(error),
                 },
                 _ => {
                     let answered = self.answer(&method, params, actor);
-                    self.changed.send_modify(|changes| *changes += 1);
+                    let is_only_asking = matches!(
+                        method.as_str(),
+                        RESOLVE | CONNECTIONS_UNMARKED | CONNECTIONS_MARK
+                    );
+                    if !is_only_asking {
+                        self.changed.send_modify(|changes| *changes += 1);
+                    }
                     answered
                 }
             };

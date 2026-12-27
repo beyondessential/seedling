@@ -952,10 +952,12 @@ impl Reconciler {
                 // a setting that was already on and could not have helped.
                 let mut needs_nat64: Vec<&str> = Vec::new();
                 let mut needs_v6: Vec<&str> = Vec::new();
+                let mut needs_node: Vec<&str> = Vec::new();
                 for (host, reason) in hosts {
                     match reason {
                         UnroutableReason::NeedsNat64ButDisabled => needs_nat64.push(host),
                         UnroutableReason::NoIpv6Egress => needs_v6.push(host),
+                        UnroutableReason::NeedsTrustedNode => needs_node.push(host),
                     }
                 }
                 let mut parts: Vec<String> = Vec::new();
@@ -971,6 +973,13 @@ impl Reconciler {
                         needs_v6.join(", ")
                     ));
                 }
+                if !needs_node.is_empty() {
+                    parts.push(format!(
+                        "endpoint(s) on a mesh node that this server does not trust or is not in \
+                         a mesh with: {}",
+                        needs_node.join(", ")
+                    ));
+                }
                 by_kind.entry(KIND_UNROUTABLE).or_default().insert(
                     faults::FaultKey::new(&system, KIND_UNROUTABLE, name.as_str()),
                     (
@@ -978,6 +987,31 @@ impl Reconciler {
                         format!("site service {:?} has {}", name.as_str(), parts.join("; ")),
                     ),
                 );
+            }
+
+            // spec: MPRC#reports
+            // Which nodes are trusted is not known, so what was last found of
+            // them stands.
+            let scope = faults::FaultScope::AppKind(system.clone(), KIND_UNROUTABLE.to_owned());
+            match faults::list_active_faults_in_scope(db, &scope) {
+                Ok(held) => {
+                    let current = by_kind.entry(KIND_UNROUTABLE).or_default();
+                    for fault in held.into_iter().filter(|f| set.untold.contains(f.subject.as_str())) {
+                        current
+                            .entry(faults::FaultKey::new(&system, KIND_UNROUTABLE, fault.subject.clone()))
+                            .or_insert_with(|| {
+                                (
+                                    faults::FaultMeta::resource("site_service", &fault.subject),
+                                    fault.description,
+                                )
+                            });
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!("failed to converge {KIND_UNROUTABLE} faults: {e}");
+                    by_kind.remove(KIND_UNROUTABLE);
+                    return;
+                }
             }
 
             // Each kind converges within its own scope, so an empty set for

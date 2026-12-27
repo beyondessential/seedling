@@ -109,6 +109,7 @@ impl Process {
             conditions.mixed = given.keys().map(|of| forms::summary(node, *of)).collect();
         }
         conditions.refused = self.refused_links(live);
+        conditions.untrusted = self.untrusted_links(live);
         conditions.blocked = self
             .blocked
             .lock()
