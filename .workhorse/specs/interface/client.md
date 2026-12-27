@@ -398,7 +398,7 @@ Without it, the CLI MUST send no request that changes anything, and MUST report 
 For a node not reached directly for that reason, `mesh nodes` MUST show the command that would give it an address.
 `mesh removals` MUST [list the removals](mesh.md#listing-removals) the host holds, each with its state and signers, and for one awaiting an operator the options that would start from its signer's choices.
 
-`mesh relaying` MUST show [how the host relays](mesh.md#status), with its rate now and its limit, and [each pair of nodes](mesh.md#listing-what-is-relayed) it is relaying for.
+`mesh relaying` MUST show [how the host relays](mesh.md#status), with its rate now and its limit where it has one, and [each pair of nodes](mesh.md#listing-what-is-relayed) it is relaying for.
 
 `mesh join [<ticket>]` MUST [redeem](mesh.md#joining) the ticket given, or the ticket read from standard input when none is.
 `mesh invite` MUST [issue a ticket](mesh.md#issuing-an-invite), writing the ticket alone to standard output, with `--days` choosing how long it lasts, and when it expires to standard error.

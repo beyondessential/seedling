@@ -21,11 +21,12 @@ Checked on 28 December 2026: upstream issues 904 and 807 are both still open, an
 - **A link's quality costs 1 for each 200 ms of round trip and 1 for each 2% of packets lost,** in proportion, which R10 settled. Loss weighs that much because a link losing 1% carries about as much as a clean path through one relay, so the two change places a little above 1%. Loss above 2% was never measured, so the weight is a starting point. Keep the formula in one place in grove, since retuning it means every node agreeing at once.
 - **Measurements are smoothed, and a move to a cheaper path needs a margin.** Without the margin, two paths of nearly equal cost trade places with each sample, and each change is told to the neighbours. The margin is each node's own, because the node that opened a connection chooses the paths for both ends, so no two nodes have to arrive at the same answer.
 
+- **A host relays without a limit until an operator sets one,** which R10 confirmed. A default would throttle a site at the moment it has lost its route, with nobody having chosen it. The console and the CLI therefore show the rate against a limit only where there is one, and the methods take and report no limit as null. The 10 Mbit/s in R10's Mesh page mockups is a limit an operator has set, not a default.
+
 ## Asked of R10
 
-Each is assumed as below until R10 answers.
+Assumed as below until R10 answers.
 
-- **The default limit.** Assumed: none. The mockup of a mesh of one shows 10 Mbit/s.
 - **Moving back to a direct path that only the acceptor can open.** Only the end that opened a QUIC connection can add a path to it. Assumed: a new direct connection takes everything begun after it, and what was already open finishes over the relay.
 
 ## Shared with F12
