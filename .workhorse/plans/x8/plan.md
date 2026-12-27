@@ -20,13 +20,13 @@ The specs hold the behaviour. These notes cover what they leave to the build.
 ## Build order
 
 - [x] Canopy DNS names on a page of their own under Network, off the Canopy page
-- [ ] Migration for the four points above
-- [ ] Strategies, admission and the longer default chain in `tls/chain.rs` and `tls/state.rs`, with DNS-01 decided there rather than in `decide_acme_dns`
-- [ ] Position kept when a certificate expires during a cycle, with tests for a cycle under way, a host switched off throughout, and an operator retry after expiry
-- [ ] Zones read and remembered per DNS provider, with the `dns_provider_unreadable` fault
-- [ ] Managed hostnames to include site ingresses, replacing `site_ingress_tls_hostnames`, with certificate faults filed against them
-- [ ] Proxy configuration that takes its issuer from the hostname's chain. It is chosen today by the shape of the name alone, which is why the `internal` mode has no effect
-- [ ] Pins from site ingress modes, and refusal of conflicting pins from both sides
-- [ ] DNS name candidates to include site ingresses, and the new rule for type changes
-- [ ] Operator interface, CLI and console
-- [ ] `docs/deploying.md` (certificates from Canopy, DNS names), `docs/networking.md`, `docs/threat-model.md`
+- [x] Migration for the four points above
+- [x] Strategies, admission and the longer default chain in `tls/chain.rs` and `tls/state.rs`, with DNS-01 decided there rather than in `decide_acme_dns`
+- [x] Position kept when a certificate expires during a cycle, with tests for a cycle under way, a host switched off throughout, and an operator retry after expiry
+- [x] Zones read and remembered per DNS provider, with the `dns_provider_unreadable` fault
+- [x] Managed hostnames to include site ingresses, replacing `site_ingress_tls_hostnames`, with certificate faults filed against them
+- [x] Proxy configuration that takes its issuer from the hostname's chain. It is chosen today by the shape of the name alone, which is why the `internal` mode has no effect
+- [x] Pins from site ingress modes, and refusal of conflicting pins from both sides
+- [x] DNS name candidates to include site ingresses, and the new rule for type changes
+- [x] Operator interface, CLI and console
+- [x] `docs/deploying.md` (certificates from Canopy, DNS names), `docs/networking.md`, `docs/threat-model.md`
