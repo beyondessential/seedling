@@ -106,8 +106,9 @@ as `duplicate column name`. The answer is the same.
 Seedling's own containers connect to the daemon on the host, so a firewall that
 denies incoming traffic has to let them in. Traffic between containers and
 [other servers](#using-a-service-on-another-server) is forwarded by the host, so a
-firewall that denies forwarded traffic has to let that through as well. Where ufw is installed, the package
-adds these rules on install and on every upgrade, whether or not ufw is enabled:
+firewall that denies forwarded traffic has to let that through as well. Where ufw
+is installed, the package adds these rules on install and on every upgrade, whether
+or not ufw is enabled:
 
 | Rule | For | Without it |
 | --- | --- | --- |
@@ -130,7 +131,9 @@ the package deletes them.
   that is only deleted.
 - **With another firewall**, add the equivalent rules to it. A firewall that drops
   forwarded traffic needs both of the `route` rules, whichever way services are
-  used, and needs to let replies back. All but the last are for IPv6 addresses,
+  used, and needs to let replies back. It also needs rules that let the proxy reach
+  apps, from `sdl-proxy` to `sdp-+`, which ufw needs too where its policy for routed
+  traffic is to deny. All but the last are for IPv6 addresses,
   and the last is for both IPv4 and IPv6.
 - **With `IPV6=no` in `/etc/default/ufw`**, ufw drops all IPv6 but loopback, and
   all but the last have no effect. Set it to `yes`.
@@ -150,7 +153,8 @@ package cannot know its port. For one on port 5432, that is
 the site service's endpoint is one of the host's IPv4 addresses.
 
 The daemon checks the first four paths from inside a container's network, three times
-a minute, and the one for links only while an app uses one. When one fails three times in a row, it files a
+a minute, and the one for links only while an app uses one. When one fails three
+times in a row, it files a
 `runtime_endpoint_unreachable` fault that says which path it is and whether the
 daemon is listening. The fault clears once the path works. Dropped packets show
 as `[UFW BLOCK]` in the kernel log (`journalctl -k`).
@@ -205,7 +209,8 @@ operator confirms. Choose `--retired` for a server that was replaced or returned
 and `--revoked` for one that was lost or stolen, since whoever has it could have
 let others in.
 
-Once the new server has joined, repoint what used the old one. On each server that
+**Replacing a server.** The new server is a node of its own, so what used the old
+one's [services](#using-a-service-on-another-server) does not follow by itself. On each server that
 linked to it, add an endpoint for the new server's service and remove the old one's.
 On each server that exposed a service to it by name, let the new server use the
 service and take the old one off the list.

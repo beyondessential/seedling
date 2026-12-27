@@ -158,10 +158,16 @@ pub(super) fn build(
                 .site_endpoints
                 .get(site_name)
                 .map(|eps| {
+                    // Endpoints for several ports are often on one machine, and
+                    // the kernel refuses a route with the same hop twice.
                     let mut out: Vec<Ipv6Addr> = Vec::new();
                     for e in eps {
                         if let ResolveOutcome::Routable(addrs) = resolve_endpoint(e, resolve_ctx) {
-                            out.extend(addrs);
+                            for addr in addrs {
+                                if !out.contains(&addr) {
+                                    out.push(addr);
+                                }
+                            }
                         }
                     }
                     out
@@ -362,7 +368,9 @@ mod tests {
     use super::*;
     use crate::runtime::site_services::{SiteServiceEndpoint, SiteServiceProtocol};
 
-    fn health(endpoint_ports: &[u16]) -> Vec<&'static str> {
+    type Observed = (ResourceInstance, &'static str, serde_json::Value);
+
+    fn built(endpoint_ports: &[u16]) -> (Vec<ServiceRoute>, Vec<Observed>) {
         let app_name = AppName::new_unchecked("demo");
         let (app, err) = crate::runtime::apps::evaluate_script(
             &app_name,
@@ -399,7 +407,7 @@ mod tests {
                 .collect(),
         );
         let lookup = crate::runtime::site_services::resolve::EmptyLookup;
-        let (_, observations) = build(
+        build(
             &DesiredState::default(),
             &app.def.load(),
             &"fd5e:ed11:9000::/48".parse().unwrap(),
@@ -415,7 +423,11 @@ mod tests {
                 untrusted: None,
             },
         )
-        .expect("builds");
+        .expect("builds")
+    }
+
+    fn health(endpoint_ports: &[u16]) -> Vec<&'static str> {
+        let (_, observations) = built(endpoint_ports);
         observations
             .into_iter()
             .filter(|(i, k, _)| {
@@ -430,5 +442,13 @@ mod tests {
     fn an_external_service_is_healthy_only_while_every_mounted_port_has_a_backend() {
         assert_eq!(health(&[5432]), ["backend_lost"]);
         assert_eq!(health(&[5432, 6379]), ["backend_healthy"]);
+    }
+
+    // spec: SITE#external-mappings
+    #[test]
+    fn a_machine_with_several_ports_is_one_hop_of_the_route() {
+        let (routes, _) = built(&[5432, 6379]);
+        let backends: Vec<_> = routes.iter().map(|route| &route.backends).collect();
+        assert_eq!(backends, [&["2001:db8::10".parse::<Ipv6Addr>().unwrap()]]);
     }
 }
