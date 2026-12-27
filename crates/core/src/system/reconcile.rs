@@ -2624,25 +2624,20 @@ impl Reconciler {
                 None
             }
             // spec: PRX#proxy-upgrades
-            // spec: FLT#host-faults
+            // spec: FLT#filing-and-clearing
             // Read and not parsed: no later read recovers it, so what a proxy
             // that was already running serves is not established, and nothing
             // is kept for the rules in force. The configuration this iteration
-            // applies establishes both and restores the record.
+            // applies establishes both and restores the record, and the fault
+            // for serving nothing meanwhile is filed from the settling, where
+            // the iteration that establishes it does not file and clear one
+            // fault in turn.
             Err(e @ caddy::CachedConfigError::Parse { .. }) => {
                 error!(
                     error = %e,
                     "the configuration last recorded for the proxy does not parse; serving no \
                      HTTP service until this run's own configuration and rules establish what \
                      the proxy serves and what the data plane in force reaches"
-                );
-                self.file_system_fault(
-                    "proxy_failed",
-                    &format!(
-                        "the configuration last recorded for the proxy does not parse, so no \
-                         HTTP service is served until this run has applied a configuration and \
-                         rules of its own. Error: {e}"
-                    ),
                 );
                 Some(listeners::Ledger::resumed(
                     served.unwrap_or_default(),
@@ -2759,6 +2754,16 @@ impl Reconciler {
             .listener_ledger
             .as_ref()
             .is_none_or(listeners::Ledger::is_recorded);
+        // spec: INFRA#what-the-proxy-serves
+        // The record of a proxy that was already running could not be parsed,
+        // and this iteration's own configuration has not established what it
+        // serves either. Filed here rather than where the record is read, so
+        // that an iteration which goes on to establish it neither files nor
+        // clears the fault twice over.
+        let serving_unknown = self
+            .listener_ledger
+            .as_ref()
+            .is_some_and(|ledger| !ledger.serving_established());
         match (applied, cached) {
             // An apply that failed is the fault's live reason.
             (Some(Err(e)), _) => {
@@ -2778,6 +2783,13 @@ impl Reconciler {
                 "proxy_failed",
                 "the configuration the proxy holds is not recorded, so the packet-filtering \
                  rules are held as last applied until a configuration is applied and recorded",
+            ),
+            _ if serving_unknown => self.file_system_fault(
+                "proxy_failed",
+                "what the proxy serves is not established, the configuration last recorded for \
+                 it not having parsed, so no HTTP service is served and the packet-filtering \
+                 rules sending traffic to the proxy are held until a configuration of this \
+                 run's own has been applied",
             ),
             (Some(Ok(())), _) => self.clear_system_fault("proxy_failed"),
             (None, _) => {}
@@ -10793,11 +10805,6 @@ mod tests {
 
         oi.block_on(reconciler.resume_listener_ledger(&caddy::ProxyServing::FromBefore));
         let ledger = reconciler.listener_ledger.take().expect("resumed");
-        assert!(
-            active_kinds(&oi, "_system")
-                .iter()
-                .any(|(kind, _)| kind == "proxy_failed")
-        );
 
         let apps = [snapshot_with_priorities(
             "shop",
@@ -10839,6 +10846,58 @@ mod tests {
             [61000],
             "and the next iteration serves the service"
         );
+    }
+
+    // spec: FLT#filing-and-clearing
+    // spec: FLT#host-faults
+    // spec: INFRA#what-the-proxy-serves
+    // An unparsable record leaves what the proxy serves unknown, which the
+    // iteration's own configuration may go on to establish. Filed while the
+    // record was read, the fault was cleared again by the settling of the same
+    // iteration, which must never file and clear one key in turn.
+    #[test]
+    fn what_the_proxy_serves_being_unknown_is_filed_from_the_settling() {
+        let dir = tempfile::tempdir().unwrap();
+        let (oi, planes, mut reconciler) = resuming_reconciler(dir.path());
+        rusqlite::Connection::open(dir.path().join("seedling.db"))
+            .unwrap()
+            .execute(
+                "INSERT INTO caddy_proxy_config (singleton, config_json) VALUES (1, 'nonsense')
+                 ON CONFLICT(singleton) DO UPDATE SET config_json = excluded.config_json",
+                [],
+            )
+            .expect("record nonsense");
+        let filed = || {
+            active_kinds(&oi, "_system")
+                .iter()
+                .any(|(kind, _)| kind == "proxy_failed")
+        };
+
+        oi.block_on(reconciler.resume_listener_ledger(&caddy::ProxyServing::FromBefore));
+        assert!(
+            !filed(),
+            "nothing has been applied yet, so the iteration may still establish it"
+        );
+
+        // An iteration that withholds its proxy configuration leaves what the
+        // proxy serves unknown, and the fault is filed for it.
+        reconciler.settle_proxy_fault(None, None);
+        assert!(filed());
+
+        // The next iteration's configuration establishes what it serves, and
+        // the fault clears without the same iteration having filed it.
+        let ledger = reconciler.listener_ledger.as_mut().expect("resumed");
+        let applied = oi.block_on(apply_proxy_then_rules(
+            &*planes,
+            &*planes,
+            dir.path(),
+            (&Default::default(), &BTreeMap::new(), Coverage::Complete),
+            (&Default::default(), Coverage::Complete),
+            ledger,
+        ));
+        assert!(matches!(applied.proxy, Some(Ok(()))));
+        reconciler.settle_proxy_fault(applied.proxy.as_ref(), applied.cached.as_ref());
+        assert!(!filed(), "and it clears once a configuration is applied");
     }
 
     // spec: INFRA#what-the-proxy-serves

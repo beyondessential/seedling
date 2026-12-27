@@ -158,6 +158,14 @@ impl Ledger {
         self.recorded
     }
 
+    /// Whether what the proxy serves is established. It is not where the
+    /// record of a proxy that was already running could not be parsed, until
+    /// the proxy takes a configuration of this run's own.
+    // spec: INFRA#what-the-proxy-serves
+    pub fn serving_established(&self) -> bool {
+        self.served.is_some()
+    }
+
     /// The host took rules reaching `reach`.
     pub fn rules_took(&mut self, reach: RulesReach) {
         self.reaches = reach.listeners;
