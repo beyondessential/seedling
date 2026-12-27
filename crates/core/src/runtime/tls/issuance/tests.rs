@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use futures_util::FutureExt;
 use secrecy::SecretString;
 use seedling_protocol::names::AppName;
 
@@ -336,6 +337,45 @@ async fn the_zones_are_read_again_before_an_issuance_that_rests_on_them() {
         "the zone went since it was last read, so there is nothing to answer a challenge with"
     );
     assert_eq!(bed.decision(HOST).strategies, [Strategy::Http01]);
+}
+
+// spec: TLS#dns-providers
+// spec: TLS#retry-blocks-and-retries
+#[tokio::test(flavor = "multi_thread")]
+async fn an_operator_retry_has_the_zones_read_once() {
+    let bed = Bed::new();
+    let asked = |bed: &Bed| bed.coordinator.zones_wanted.notified().now_or_never();
+    let retry_at = |at: i64| {
+        bed.db.call(move |db| {
+            store::set_force_retry(db, HOST).unwrap();
+            db.conn
+                .execute("UPDATE tls_cert_force_retry SET requested_at = ?1", [at])
+                .unwrap();
+        });
+    };
+    bed.tick().await;
+    assert!(asked(&bed).is_none(), "nobody has asked for a retry");
+
+    retry_at(100);
+    bed.tick().await;
+    assert!(asked(&bed).is_some());
+    bed.tick().await;
+    assert!(
+        asked(&bed).is_none(),
+        "a read that fails is repeated when due, not on every tick"
+    );
+    assert_eq!(
+        bed.db.call(store::list_force_retries).unwrap().len(),
+        1,
+        "the retry waits for the cover to be known"
+    );
+
+    retry_at(200);
+    bed.tick().await;
+    assert!(asked(&bed).is_some(), "another retry asks again");
+
+    bed.coordinator.read_zones_soon();
+    assert!(asked(&bed).is_some(), "a changed provider is read at once");
 }
 
 // spec: TLS#attempt-log

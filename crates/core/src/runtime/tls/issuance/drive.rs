@@ -1,7 +1,7 @@
 //! One reconciliation's worth of the chains: recording where each hostname has
 //! got to, and starting what is due.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use super::{
     ChainState, Coordinator,
@@ -61,7 +61,7 @@ impl Coordinator {
         let mut upkeep = Vec::new();
         let mut held = IssueFaults::default();
         let mut due = Vec::new();
-        let mut zones_wanted = false;
+        let mut waiting = BTreeMap::new();
         for hostname in state.hostnames() {
             let st = state::compute_state(&state.snapshot, hostname);
             let Decision::Chain(c) = &st.decision else {
@@ -74,12 +74,16 @@ impl Coordinator {
             note_faults(&mut held, state.snapshot.now, &st, c);
             match c.act {
                 ChainAct::Issue => due.push(hostname.to_owned()),
-                ChainAct::Undetermined => zones_wanted |= st.force_retry_at.is_some(),
+                ChainAct::Undetermined => {
+                    if let Some(requested_at) = st.force_retry_at {
+                        waiting.insert(hostname.to_owned(), requested_at);
+                    }
+                }
                 _ => {}
             }
         }
         // spec: TLS#dns-providers
-        if zones_wanted {
+        if self.asks_for_a_read(&state.snapshot, waiting) {
             self.read_zones_soon();
         }
 
@@ -101,6 +105,29 @@ impl Coordinator {
         for hostname in due {
             self.start_issuance(&hostname);
         }
+    }
+}
+
+impl Coordinator {
+    /// Whether any of `waiting`, the operator retries waiting to learn whether a
+    /// provider covers their hostname and when each was requested, has yet to
+    /// have the zones read for it.
+    ///
+    /// A retry stays queued until the cover is known, so it asks once: a read
+    /// that fails is repeated by the reader, at its own pace.
+    // spec: TLS#dns-providers
+    fn asks_for_a_read(&self, snap: &Snapshot, waiting: BTreeMap<String, i64>) -> bool {
+        let mut read_for = self.zones_read_for.lock();
+        read_for.retain(|hostname, requested_at| {
+            snap.force_retries
+                .iter()
+                .any(|r| r.hostname == *hostname && r.requested_at == *requested_at)
+        });
+        let mut asks = false;
+        for (hostname, requested_at) in waiting {
+            asks |= read_for.insert(hostname, requested_at).is_none();
+        }
+        asks
     }
 }
 

@@ -223,6 +223,9 @@ pub struct Coordinator {
     chain_state: Mutex<Option<(std::time::Instant, Arc<ChainState>)>>,
     /// Asks for the DNS providers' zones to be read now.
     zones_wanted: Notify,
+    /// The operator retries the zones have been asked to be read for, by
+    /// hostname and when each was requested.
+    zones_read_for: Mutex<BTreeMap<String, i64>>,
 }
 
 /// How long one reading of the world serves every chain decision made against
@@ -319,6 +322,7 @@ impl Coordinator {
             environment: std::sync::OnceLock::new(),
             chain_state: Mutex::new(None),
             zones_wanted: Notify::new(),
+            zones_read_for: Mutex::default(),
         })
     }
 
