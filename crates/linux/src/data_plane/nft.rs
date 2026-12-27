@@ -20,6 +20,7 @@ use nftables::{
 
 use seedling_core::system::{
     POD_BRIDGE_PREFIX, PROXY_BRIDGE,
+    mesh_link::MESH_LINK,
     translate::proxy::node_metadata_addr,
     types::{ForwardProto, IngressRule, MountRule, ServiceDnatRule},
 };
@@ -416,15 +417,25 @@ pub(super) fn mount_rule_stmts(rule: &MountRule) -> Vec<Vec<Statement<'static>>>
     }
 }
 
-/// Service translation for traffic arriving from the proxy network, for the
-/// prerouting chain.
+/// Service translation for traffic arriving from the proxy network and from
+/// the mesh process, for the prerouting chain.
 pub(super) fn service_dnat_prerouting_stmts(
     rule: &ServiceDnatRule,
 ) -> Vec<Vec<Statement<'static>>> {
     // spec: INFRA#service-translation
-    // Only the proxy reaches a service by its address; a pod reaches it
-    // through its mount endpoint.
-    service_dnat_stmts(rule, &[match_meta_eq(MetaKey::Iifname, PROXY_BRIDGE)])
+    // Only the proxy and the mesh process reach a service by its address; a pod
+    // reaches it through its mount endpoint.
+    let from = |links: &[&'static str]| {
+        let links = links
+            .iter()
+            .map(|link| Expression::String(Cow::Borrowed(link)));
+        let links = links.map(SetItem::Element).collect();
+        match_eq(
+            meta(MetaKey::Iifname),
+            Expression::Named(NamedExpression::Set(links)),
+        )
+    };
+    service_dnat_stmts(rule, &[from(&[PROXY_BRIDGE, MESH_LINK])])
 }
 
 /// Service translation for traffic originating on the host, for the output

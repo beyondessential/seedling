@@ -27,7 +27,7 @@ R10's specs hold most of the behaviour, chiefly in Mesh services (MSVC). This ca
 
 The daemon makes a persistent TUN device, `sdl-mesh`, owned by the user the mesh process runs as, and routes the mesh prefix to it. The mesh process attaches to it and runs a TCP stack in user space, with `smoltcp`.
 
-- **An ordinary listening socket cannot do this,** since the kernel completes a handshake before the program hears of it, and the client must not be connected until the far end has answered. `smoltcp` can hold its answer to a SYN.
+- **An ordinary listening socket cannot do this,** since the kernel completes a handshake before the program hears of it, and the client must not be connected until the far end has answered. The mesh process keeps the client's SYN, and gives it to `smoltcp` only once the far end has accepted.
 - **The process most exposed to the network gains no privilege.** Attaching to a persistent device takes none, where transparent sockets or holding packets in a queue would take `CAP_NET_ADMIN`. NAT64 already has a device of this kind, `sdl-nat64`.
 - **The phone apps can use the same stack,** since the VPN interfaces of Android and iOS hand over packets as a TUN device does.
 - **It also gives an app service the client's mesh address as its source,** by connecting from that address over the same device.
@@ -52,7 +52,7 @@ What follows from it:
 - **The control interface goes to revision 2.** A mesh process of revision 1 ignores exposed services in what it is told, so the daemon would report a service as exposed that isn't. The daemon replaces such a process by itself. No release has had revision 1.
 - **`connections.db` has migrations of its own,** in the form of the other two databases', with `just connections-migration`.
 - **The daemon is told by its reconciler when a target changes,** since app definitions, exports and endpoints all change without an operator touching the exposed service.
-- **Dependencies:** `smoltcp` (0BSD) and `zstd` (BSD-3-Clause, wraps the reference C library, which builds for grove's phone and Windows targets as `aws-lc-rs` does). `smoltcp` is used directly, since holding a handshake is its own `socket-tcp-pause-synack` feature.
+- **Dependencies:** `smoltcp` (0BSD) and `zstd` (BSD-3-Clause, wraps the reference C library, which builds for grove's phone and Windows targets as `aws-lc-rs` does). `smoltcp` is used directly, with one socket set per connection, so that a packet is only ever looked up by its ends.
 
 ## Documents to change with the build
 
@@ -96,15 +96,15 @@ Each section leaves clippy, fmt, the tests it touches and both spec checks passi
 
 ### The device and packet rules
 
-- [ ] `crates/linux/src/mesh_link.rs`: make `sdl-mesh` persistent, owned by the daemon's user, MTU 1500, up, with the route for the mesh prefix. The route goes by `rtnetlink`, as in `tayga.rs`, and the device by the kernel's TUN interface, which `rtnetlink` can't make. Leave a right one alone, so that a daemon restart cuts nothing. Attaching to it goes there too, for the mesh process
-- [ ] Have the daemon ensure it at start, after the isolation rules are in, and in each reconciliation with the other routes, so that `routes_failed` covers a device or route that cannot be made
-- [ ] `isolation.rs`, a chain in prerouting and one in output that run after connection tracking and before translation: drop packets to or from the mesh prefix, except those of established connections, from a pod bridge to the link endpoint, and from `sdl-mesh` with a mesh source
-- [ ] `isolation.rs`, forwarding and input: drop packets for the mesh prefix that leave by anything but `sdl-mesh`; from `sdl-mesh`, accept only replies and connections that service translation rewrote; let none in to the host but replies
-- [ ] `isolation.rs`: translate the source of links to itself, beside `proxy_source_rules`
-- [ ] `nft.rs`: `service_dnat_prerouting_stmts` also covers `sdl-mesh`
-- [ ] Tests in `data_plane/tests.rs` for each rule and its order, and a run in a network namespace where a forged mesh source, a pod dialling a mesh address, and the host dialling one are all dropped
-- [ ] `mesh_unit.rs`: `LimitNOFILE` for one socket per connection to a service outside the host. Check that the unit's confinement still lets it open `/dev/net/tun`, with no added capability
-- [ ] `host_addresses.rs` and `mesh_networks.rs`: leave `sdl-mesh` out of the host's addresses and of the networks for beacons
+- [x] `crates/linux/src/mesh_link.rs`: make `sdl-mesh` persistent, owned by the daemon's user, MTU 1500, up, with the route for the mesh prefix. The route goes by `rtnetlink`, as in `tayga.rs`, and the device by the kernel's TUN interface, which `rtnetlink` can't make. Leave a right one alone, so that a daemon restart cuts nothing. Attaching to it goes there too, for the mesh process
+- [x] Have the daemon ensure it at start, after the isolation rules are in, and in each reconciliation with the other routes, so that `routes_failed` covers a device or route that cannot be made
+- [x] `isolation.rs`, a chain in prerouting and one in output that run after connection tracking and before translation: drop packets to or from the mesh prefix, except those of established connections, from a pod bridge to the link endpoint, and from `sdl-mesh` with a mesh source
+- [x] `isolation.rs`, forwarding and input: drop packets for the mesh prefix that leave by anything but `sdl-mesh`; from `sdl-mesh`, accept only replies and connections that service translation rewrote; let none in to the host but replies
+- [x] `isolation.rs`: translate the source of links to itself, beside `proxy_source_rules`
+- [x] `nft.rs`: `service_dnat_prerouting_stmts` also covers `sdl-mesh`
+- [x] Tests in `data_plane/tests.rs` for each rule and its order, and a run in a network namespace where a forged mesh source, a pod dialling a mesh address, and the host dialling one are all dropped
+- [x] `mesh_unit.rs`: `LimitNOFILE` for one socket per connection to a service outside the host. Check that the unit's confinement still lets it open `/dev/net/tun`, with no added capability
+- [x] `host_addresses.rs` and `mesh_networks.rs`: leave `sdl-mesh` out of the host's addresses and of the networks for beacons
 
 ### The mesh process: traffic
 

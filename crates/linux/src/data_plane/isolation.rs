@@ -24,7 +24,9 @@ use nftables::{
 use seedling_core::{
     runtime::nat64_prefix::{NAT64_PREFIX_NET, synth_v4},
     system::{
-        CERTIFICATE_ENDPOINT_PORT, PROXY_BRIDGE, RESOLVER_BRIDGE, proxy_bridge_gateway,
+        CERTIFICATE_ENDPOINT_PORT, PROXY_BRIDGE, RESOLVER_BRIDGE,
+        mesh_link::{LINK_ENDPOINT, MESH_LINK, MESH_PREFIX},
+        proxy_bridge_gateway,
         resolver::{DNS_RELAY_PORT, resolver_addr, resolver_gateway_addr},
         translator::{
             POD_SOURCE_V4, TRANSLATOR_LINK, mount_source_v6, pod_source_v6, translator_network_v4,
@@ -45,8 +47,14 @@ pub(super) const CHAIN_FORWARD: &str = "forwarding";
 pub(super) const CHAIN_TO_HOST: &str = "to_host";
 pub(super) const CHAIN_NAT64_DROPS: &str = "nat64_drops";
 pub(super) const CHAIN_PROXY_SOURCES: &str = "proxy_sources";
+pub(super) const CHAIN_MESH_ARRIVING: &str = "mesh_arriving";
+pub(super) const CHAIN_MESH_FROM_HOST: &str = "mesh_from_host";
+pub(super) const CHAIN_MESH_LEAVING: &str = "mesh_leaving";
 
 const PRIO_RAW: i32 = -300;
+/// Once the connection a packet is of is known, and before its destination is
+/// rewritten, so that a rule here sees where the sender addressed it.
+const PRIO_MANGLE: i32 = -150;
 const PRIO_FILTER: i32 = 0;
 /// Ahead of the container network backend's own source translation, which
 /// masquerades whatever leaves a network's subnet at the standard srcnat
@@ -68,13 +76,34 @@ pub(super) fn isolation_batch(host_prefix: &Ipv6Net) -> Batch<'static> {
     let mut batch = Batch::new();
     batch.add(NfListObject::Table(table(TABLE)));
     batch.add_cmd(NfCmd::Flush(FlushObject::Table(table(TABLE))));
-    let chains: [ChainSpec; 6] = [
+    let chains: [ChainSpec; 9] = [
         (
             CHAIN_SOURCES,
             NfChainType::Filter,
             NfHook::Prerouting,
             PRIO_RAW,
             pod_source_rules(host_prefix),
+        ),
+        (
+            CHAIN_MESH_ARRIVING,
+            NfChainType::Filter,
+            NfHook::Prerouting,
+            PRIO_MANGLE,
+            mesh_arriving_rules(),
+        ),
+        (
+            CHAIN_MESH_FROM_HOST,
+            NfChainType::Filter,
+            NfHook::Output,
+            PRIO_MANGLE,
+            mesh_from_host_rules(),
+        ),
+        (
+            CHAIN_MESH_LEAVING,
+            NfChainType::Filter,
+            NfHook::Postrouting,
+            PRIO_FILTER,
+            mesh_leaving_rules(),
         ),
         (
             CHAIN_FORWARD,
@@ -109,7 +138,7 @@ pub(super) fn isolation_batch(host_prefix: &Ipv6Net) -> Batch<'static> {
             NfChainType::NAT,
             NfHook::Postrouting,
             PRIO_BEFORE_SRCNAT,
-            proxy_source_rules(),
+            kept_source_rules(),
         ),
     ];
     for (name, kind, hook, prio, rules) in chains {
@@ -236,24 +265,115 @@ pub(super) fn nat64_source_rules(host_prefix: &Ipv6Net) -> Vec<Vec<Statement<'st
     ]
 }
 
-/// Proxy traffic into a pod network keeps the proxy's own address.
+/// What arrives from elsewhere for the mesh, or claiming to come from it.
+///
+/// A link's packets are still addressed to the mount or service whose
+/// translation is about to rewrite them, so whatever is addressed to the mesh
+/// here was not sent through one.
+// spec: INFRA#mesh-addresses
+// spec: MADR#mesh-addresses
+pub(super) fn mesh_arriving_rules() -> Vec<Vec<Statement<'static>>> {
+    let mut rules = vec![
+        vec![
+            match_ct_state_established_related(),
+            Statement::Accept(None),
+        ],
+        vec![
+            match_pod_bridge(MetaKey::Iifname),
+            match_eq(
+                payload_expr("ip6", "daddr"),
+                Expression::String(Cow::Owned(LINK_ENDPOINT.ip().to_string())),
+            ),
+            match_eq(
+                payload_expr("tcp", "dport"),
+                Expression::Number(LINK_ENDPOINT.port().into()),
+            ),
+            Statement::Accept(None),
+        ],
+        // The mesh process speaks for nodes of the mesh alone.
+        vec![
+            match_meta_eq(MetaKey::Iifname, MESH_LINK),
+            match_nfproto(NFPROTO_IPV6),
+            Statement::Match(Match {
+                left: payload_expr("ip6", "saddr"),
+                right: mesh_prefix_expr(),
+                op: Operator::NEQ,
+            }),
+            Statement::Drop(None),
+        ],
+        vec![
+            match_meta_neq(MetaKey::Iifname, MESH_LINK),
+            match_eq(payload_expr("ip6", "saddr"), mesh_prefix_expr()),
+            Statement::Drop(None),
+        ],
+    ];
+    rules.push(to_mesh_dropped());
+    rules
+}
+
+/// What the host itself sends to the mesh or from an address in it.
+// spec: INFRA#mesh-addresses
+pub(super) fn mesh_from_host_rules() -> Vec<Vec<Statement<'static>>> {
+    vec![
+        vec![
+            match_ct_state_established_related(),
+            Statement::Accept(None),
+        ],
+        vec![
+            match_eq(payload_expr("ip6", "saddr"), mesh_prefix_expr()),
+            Statement::Drop(None),
+        ],
+        to_mesh_dropped(),
+    ]
+}
+
+fn to_mesh_dropped() -> Vec<Statement<'static>> {
+    vec![
+        match_eq(payload_expr("ip6", "daddr"), mesh_prefix_expr()),
+        Statement::Drop(None),
+    ]
+}
+
+/// Without its device, the mesh prefix would follow the host's default route.
+// spec: INFRA#mesh-addresses
+pub(super) fn mesh_leaving_rules() -> Vec<Vec<Statement<'static>>> {
+    vec![vec![
+        match_meta_neq(MetaKey::Oifname, MESH_LINK),
+        match_eq(payload_expr("ip6", "daddr"), mesh_prefix_expr()),
+        Statement::Drop(None),
+    ]]
+}
+
+/// Proxy traffic into a pod network keeps the proxy's own address, and that of
+/// a link keeps the address of whoever uses it.
 ///
 /// The first source translation a connection meets is the one it keeps, so
 /// translating the source to itself here, ahead of the container network
-/// backend's masquerade, leaves the source as the proxy sent it.
+/// backend's masquerade, leaves the source as it was sent.
 // spec: INFRA#forwarding-policy
-pub(super) fn proxy_source_rules() -> Vec<Vec<Statement<'static>>> {
-    vec![vec![
-        match_nfproto(NFPROTO_IPV6),
-        match_meta_eq(MetaKey::Iifname, PROXY_BRIDGE),
-        match_pod_bridge(MetaKey::Oifname),
+pub(super) fn kept_source_rules() -> Vec<Vec<Statement<'static>>> {
+    let to_itself = || {
         Statement::SNAT(Some(NAT {
             addr: Some(payload_expr("ip6", "saddr")),
             family: Some(NATFamily::IP6),
             port: None,
             flags: None,
-        })),
-    ]]
+        }))
+    };
+    vec![
+        vec![
+            match_nfproto(NFPROTO_IPV6),
+            match_meta_eq(MetaKey::Iifname, PROXY_BRIDGE),
+            match_pod_bridge(MetaKey::Oifname),
+            to_itself(),
+        ],
+        // The device has no address to give it instead.
+        vec![
+            match_nfproto(NFPROTO_IPV6),
+            match_meta_eq(MetaKey::Oifname, MESH_LINK),
+            to_itself(),
+        ],
+    ]
 }
 
 pub(super) fn forwarding_rules(host_prefix: &Ipv6Net) -> Vec<Vec<Statement<'static>>> {
@@ -293,6 +413,13 @@ pub(super) fn forwarding_rules(host_prefix: &Ipv6Net) -> Vec<Vec<Statement<'stat
         ],
         // spec: INFRA#forwarding-policy
         vec![match_ct_translated(), Statement::Accept(None)],
+        // spec: INFRA#mesh-addresses
+        // The mesh process reaches nothing but the services whose translation
+        // has just rewritten its packets.
+        vec![
+            match_meta_eq(MetaKey::Iifname, MESH_LINK),
+            Statement::Drop(None),
+        ],
         // spec: INFRA#forwarding-policy
         vec![
             match_meta_eq(MetaKey::Iifname, PROXY_BRIDGE),
@@ -351,6 +478,16 @@ pub(super) fn to_host_rules(host_prefix: &Ipv6Net) -> Vec<Vec<Statement<'static>
         vec![
             match_not_pod_bridge(MetaKey::Iifname),
             match_metadata_endpoint(host_prefix),
+            Statement::Drop(None),
+        ],
+        // spec: INFRA#mesh-addresses
+        vec![
+            match_meta_eq(MetaKey::Iifname, MESH_LINK),
+            match_ct_state_established_related(),
+            Statement::Accept(None),
+        ],
+        vec![
+            match_meta_eq(MetaKey::Iifname, MESH_LINK),
             Statement::Drop(None),
         ],
         // spec: INFRA#pod-traffic-to-the-host
@@ -483,6 +620,10 @@ fn snat(family: NATFamily, addr: String) -> Statement<'static> {
 
 fn host_prefix_expr(host_prefix: &Ipv6Net) -> Expression<'static> {
     prefix_expr(host_prefix.network().to_string(), host_prefix.prefix_len())
+}
+
+fn mesh_prefix_expr() -> Expression<'static> {
+    prefix_expr(MESH_PREFIX.network().to_string(), MESH_PREFIX.prefix_len())
 }
 
 fn match_meta_neq(key: MetaKey, value: &'static str) -> Statement<'static> {

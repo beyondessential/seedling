@@ -8,8 +8,9 @@ use seedling_core::system::types::{ForwardProto, IngressRule, MountRule, Service
 use super::{
     host_addresses::{AddrEvent, ElementChange, HostAddrs, Notice, held_v4, notice, set_elements},
     isolation::{
-        forwarding_rules, isolation_batch, nat64_drop_rules, nat64_source_rules, pod_source_rules,
-        proxy_source_rules, to_host_rules,
+        forwarding_rules, isolation_batch, kept_source_rules, mesh_arriving_rules,
+        mesh_from_host_rules, mesh_leaving_rules, nat64_drop_rules, nat64_source_rules,
+        pod_source_rules, to_host_rules,
     },
     metadata_address::{held_as_wanted, lifetimes},
     nft::{
@@ -20,6 +21,8 @@ use super::{
     sessions::sessions_batch,
     translation_batch,
 };
+
+mod mesh_packets;
 
 fn test_rule(port: u16, proto: ForwardProto) -> IngressRule {
     IngressRule {
@@ -282,6 +285,10 @@ fn set_ct_translated() -> serde_json::Value {
     json!({"mangle": {"key": {"ct": {"key": "mark"}}, "value": {"|": [{"ct": {"key": "mark"}}, CT_MARK_TRANSLATED]}}})
 }
 
+fn iifname_mesh() -> serde_json::Value {
+    json!({"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "sdl-mesh"}})
+}
+
 fn iifname_translator() -> serde_json::Value {
     json!({"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "sdl-nat64"}})
 }
@@ -425,18 +432,67 @@ fn pod_traffic_to_the_translator_takes_the_pod_or_mount_source_and_leaves_masque
 
 // spec: INFRA#forwarding-policy
 #[test]
-fn proxy_traffic_into_a_pod_network_keeps_its_source() {
-    let rules: Vec<_> = proxy_source_rules().iter().map(|r| rule_json(r)).collect();
+fn proxy_traffic_into_a_pod_network_and_a_links_keep_their_source() {
+    let rules: Vec<_> = kept_source_rules().iter().map(|r| rule_json(r)).collect();
     assert_eq!(
         rules,
-        [json!([
-            nfproto(10),
-            {"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "sdl-proxy"}},
-            {"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": "sdp-*"}},
-            {"snat": {"addr": {"payload": {"protocol": "ip6", "field": "saddr"}}, "family": "ip6"}},
-        ])],
+        [
+            json!([
+                nfproto(10),
+                {"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "sdl-proxy"}},
+                {"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": "sdp-*"}},
+                {"snat": {"addr": {"payload": {"protocol": "ip6", "field": "saddr"}}, "family": "ip6"}},
+            ]),
+            json!([
+                nfproto(10),
+                {"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": "sdl-mesh"}},
+                {"snat": {"addr": {"payload": {"protocol": "ip6", "field": "saddr"}}, "family": "ip6"}},
+            ]),
+        ],
         "the source is translated to itself, binding the connection's source translation before the \
          container network backend's masquerade can"
+    );
+}
+
+fn mesh_prefix_json(op: &str, field: &str) -> serde_json::Value {
+    json!({"match": {
+        "op": op,
+        "left": {"payload": {"protocol": "ip6", "field": field}},
+        "right": {"prefix": {"addr": "fd6d:6573:6800::", "len": 64}},
+    }})
+}
+
+// spec: INFRA#mesh-addresses
+#[test]
+fn a_mesh_address_is_let_through_only_on_its_way_to_or_from_the_mesh_process() {
+    let not_mesh = |key: &str| json!({"match": {"op": "!=", "left": {"meta": {"key": key}}, "right": "sdl-mesh"}});
+    let json = |rules: Vec<Vec<_>>| -> Vec<_> { rules.iter().map(|r| rule_json(r)).collect() };
+    assert_eq!(
+        json(mesh_arriving_rules()),
+        [
+            json!([ct_established_related(), {"accept": null}]),
+            json!([
+                iifname_pods(),
+                {"match": {"op": "==", "left": {"payload": {"protocol": "ip6", "field": "daddr"}}, "right": "fd6d:6573:6800::1"}},
+                {"match": {"op": "==", "left": {"payload": {"protocol": "tcp", "field": "dport"}}, "right": 7895}},
+                {"accept": null},
+            ]),
+            json!([iifname_mesh(), nfproto(10), mesh_prefix_json("!=", "saddr"), {"drop": null}]),
+            json!([not_mesh("iifname"), mesh_prefix_json("==", "saddr"), {"drop": null}]),
+            json!([mesh_prefix_json("==", "daddr"), {"drop": null}]),
+        ]
+    );
+    assert_eq!(
+        json(mesh_from_host_rules()),
+        [
+            json!([ct_established_related(), {"accept": null}]),
+            json!([mesh_prefix_json("==", "saddr"), {"drop": null}]),
+            json!([mesh_prefix_json("==", "daddr"), {"drop": null}]),
+        ]
+    );
+    assert_eq!(
+        json(mesh_leaving_rules()),
+        [json!([not_mesh("oifname"), mesh_prefix_json("==", "daddr"), {"drop": null}])]
     );
 }
 
@@ -482,6 +538,7 @@ fn forwarding_to_the_host_prefix_is_dropped_but_for_the_exceptions() {
             ]),
             json!([ct_established_related(), {"accept": null}]),
             json!([ct_translated(), {"accept": null}]),
+            json!([iifname_mesh(), {"drop": null}]),
             json!([
                 {"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "sdl-proxy"}},
                 {"accept": null},
@@ -532,6 +589,8 @@ fn a_pod_reaches_the_host_by_accepted_or_mounted_connections_metadata_and_neighb
                 to_metadata_endpoint(),
                 {"drop": null},
             ]),
+            json!([iifname_mesh(), ct_established_related(), {"accept": null}]),
+            json!([iifname_mesh(), {"drop": null}]),
             json!([iifname_pods(), ct_established_related(), {"accept": null}]),
             json!([iifname_pods(), ct_translated(), {"accept": null}]),
             json!([
@@ -611,6 +670,9 @@ fn the_isolation_table_is_replaced_whole_in_one_batch() {
         chains,
         [
             chain("pod_sources", "filter", "prerouting", -300),
+            chain("mesh_arriving", "filter", "prerouting", -150),
+            chain("mesh_from_host", "filter", "output", -150),
+            chain("mesh_leaving", "filter", "postrouting", 0),
             chain("forwarding", "filter", "forward", 0),
             chain("to_host", "filter", "input", 0),
             chain("nat64_drops", "filter", "postrouting", 0),
@@ -647,19 +709,20 @@ fn service_translation(proto: &str) -> Vec<serde_json::Value> {
 
 // spec: INFRA#service-translation
 #[test]
-fn service_traffic_arriving_from_outside_the_host_is_translated_only_from_the_proxy_network() {
+fn service_traffic_arriving_from_outside_the_host_is_translated_only_from_the_proxy_and_the_mesh() {
     let rules: Vec<_> = service_dnat_prerouting_stmts(&service_rule(ForwardProto::Both))
         .iter()
         .map(|r| rule_json(r))
         .collect();
-    let from_proxy = |proto: &str| {
+    let from_either = |proto: &str| {
+        let either = json!({"set": ["sdl-proxy", "sdl-mesh"]});
         let mut stmts = vec![
-            json!({"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "sdl-proxy"}}),
+            json!({"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": either}}),
         ];
         stmts.extend(service_translation(proto));
         json!(stmts)
     };
-    assert_eq!(rules, [from_proxy("tcp"), from_proxy("udp")]);
+    assert_eq!(rules, [from_either("tcp"), from_either("udp")]);
 }
 
 // spec: INFRA#service-translation

@@ -102,6 +102,7 @@ Slice={INFRA_SLICE}
 OOMScoreAdjust={INFRA_OOM_SCORE_ADJUST}
 LogExtraFields=SEEDLING_INFRA=mesh
 CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_NET_RAW
+LimitNOFILE=524288
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only

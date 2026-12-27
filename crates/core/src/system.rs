@@ -26,6 +26,7 @@ pub mod host_probes;
 pub mod host_report;
 pub mod image_users;
 pub mod isolation;
+pub mod mesh_link;
 pub mod metadata_endpoint;
 pub mod metrics;
 pub mod nat64;
