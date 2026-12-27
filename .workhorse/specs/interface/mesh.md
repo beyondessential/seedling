@@ -394,7 +394,7 @@ A client MUST show the names and tags as that node's own words.
 
 ## Listing connections
 
-`/mesh/connections/list` lists entries of the [connection log](../mesh/services.md#connection-log), those whose connection opened last coming first.
+`/mesh/connections/list` lists entries of the [connection log](../mesh/services.md#connection-log), that with the highest `connection_id` coming first.
 
 | member | type | required | meaning |
 | --- | --- | --- | --- |
@@ -426,8 +426,8 @@ The result is an object with `connections`, an array of the entries below, and `
 | `count` | integer | how many refusals the entry stands for, and 1 for every connection that opened |
 | `opened_at` | string | when the connection opened, or was first refused |
 | `closed_at` | string or null | when it closed, or was last refused, `null` while it is open and where that is not known |
-| `bytes_sent` | integer or null | the bytes this host sent to the other node, `null` where that is not known |
-| `bytes_received` | integer or null | the bytes it received from it, `null` where that is not known |
+| `bytes_sent` | integer or null | the bytes this host has sent to the other node, so far where the connection is open, and `null` where that is not known |
+| `bytes_received` | integer or null | the bytes it has received from it, in the same way, and `null` where that is not known |
 
 | `state` | meaning |
 | --- | --- |
