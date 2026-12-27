@@ -57,7 +57,7 @@ A [Canopy node](joining.md#canopy-nodes) MUST give itself a relay cost of 10.
 
 A node MUST count a relay's cost as no lower than the default for its kind of node, whatever that relay says.
 A direct path has no relays, so its cost before measurement is 0.
-A node MUST prefer the path of lowest cost.
+A node MUST use the path of lowest cost, as far as the margin for [changing paths](#changing-paths) allows.
 Between two host nodes, a path on which either end sends by one of its [excluded interfaces](process.md#excluded-interfaces), to an address that no operator of either end [gave](connections.md#finding-peers), MUST cost more than every other path, whatever their relay costs and measured quality.
 The two ends of a connection MUST agree on which paths it uses.
 
@@ -94,12 +94,13 @@ It MUST NOT spread traffic over a path that has a device node as a relay.
 While its traffic to a peer uses one path, a node MUST hold the next best path open as a backup where one exists.
 A node MUST notice that a path in use has stopped working, and MUST move the connections on it to the backup without closing them.
 It SHOULD do so within one second.
-A node MUST go on trying a direct path that has failed, and MUST move connections back to it once it works and is again the path of lowest cost.
+A node MUST go on trying a direct path that has failed, and MUST move connections back to it once it works and costs less than the path in use by the margin below.
 Where it can reach the peer directly and the peer cannot [add a direct path](wire.md#connections-over-several-paths) to the connection, the node MUST instead open a direct connection to that peer, and both ends MUST then begin on that connection everything they begin afterwards.
 What is already open MUST go on through the relays until it ends.
 
-A node that moves its traffic to another path because that path now costs less MUST do so only where it costs less by a margin of the node's own choosing, which MUST be wide enough that two paths of nearly equal cost do not trade places as what is measured changes.
-This margin MUST NOT hold back a move off a path that has stopped working.
+A node MUST move its traffic from a path that works only to one that costs less by a margin.
+The margin is of the node's own choosing, and MUST be wide enough that two paths of nearly equal cost do not trade places as what is measured changes.
+The margin MUST NOT hold back a move off a path that has stopped working.
 
 > [!NOTE]
 > An app sees a pause, not a dropped connection.
