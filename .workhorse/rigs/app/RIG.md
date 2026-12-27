@@ -44,4 +44,4 @@ Needs `cargo` and `node`/`npm` on the PATH the manager runs with. Recipe steps r
 
 There is no Postgres, so `rig reset` does nothing: release the lease and take another for a fresh daemon.
 
-The web UI's app bar shows the host's name, and the CLI records the person's OS username against what it pushes. Before committing a snapshot captured from a lease, replace both with placeholders (`host-01`, `operator`).
+The web UI's sidebar shows the host's name, the CLI records the person's OS username against what it pushes, and fault messages name paths in the lease's data directory. Before committing a snapshot captured from a lease, replace them with placeholders (`host-01`, `operator`, `/var/lib/seedling`).
