@@ -215,4 +215,4 @@ The runtime MUST withhold the proxy's ordering for a hostname waiting at a strat
 > [!NOTE]
 > Letting the proxy order early costs one certificate ordered sooner than the chain would like; withholding wrongly leaves the hostname served nothing.
 
-A hostname whose only covering certificate is staged to begin later MUST NOT have the proxy held back while it waits, since that certificate cannot be served before it begins.
+A hostname whose only covering certificate is staged to begin later, and whose chain holds a strategy the proxy carries out, MUST NOT have the proxy held back while it waits, since that certificate cannot be served before it begins.

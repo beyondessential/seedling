@@ -1449,7 +1449,11 @@ fn decide(ctx: &ChainContext<'_>) -> ChainDecision {
         // must not serve that certificate early, so the proxy is all the
         // hostname has meanwhile.
         // spec: CHAIN#proxy-strategies
-        (chain::Cycle::Idle { .. }, Some(_)) if serving.is_none() => chain::ProxyFrom::Always,
+        (chain::Cycle::Idle { .. }, Some(_))
+            if serving.is_none() && strategies.iter().any(|s| s.is_proxy()) =>
+        {
+            chain::ProxyFrom::Always
+        }
         _ => chain::proxy_from(&strategies, serving, &cycle),
     };
 
@@ -2553,6 +2557,44 @@ mod tests {
             super::super::serve::FallThrough::Allow,
             "withholding here would fail every handshake until the staged certificate started"
         );
+    }
+
+    // spec: CHAIN#proxy-strategies
+    #[test]
+    fn a_staged_certificate_lets_no_proxy_order_for_a_chain_without_a_proxy_strategy() {
+        use super::super::serve::{FallThrough, endpoint_gate};
+
+        let now = 1_000_000;
+        let public = "host.example.com";
+        let tailnet = "host.tail1234.ts.net";
+        let cases = [
+            (
+                public,
+                vec![policy(public, Strategy::Canopy)],
+                Strategy::Canopy,
+            ),
+            (public, vec![policy_acme(public, "p")], Strategy::Acme),
+            (tailnet, vec![], Strategy::Tailscale),
+        ];
+        for (host, policies, only) in cases {
+            let mut staged = fake_cert(host, 1, 0, now + 90 * 86_400);
+            staged.not_before = Some(now + 3_600);
+            let mut s = snap(policies, vec![staged], vec![], vec![], vec![], "ops@x", now);
+            s.env = canopy_env(host, &["tamanu"], false);
+            s.sites = vec![site("tailscale", tailnet, TlsProvider::Tailscale)];
+            s.env.proxy.insert(host.to_owned(), ProxyHolding::Nothing);
+
+            let st = compute_state(&s, host);
+            let c = chain_of(&st);
+            assert_eq!(c.strategies, [only]);
+            assert!(matches!(c.cycle, chain::Cycle::Idle { .. }));
+            assert_eq!(c.proxy_from, chain::ProxyFrom::Never, "{only}");
+            assert_eq!(
+                endpoint_gate(c),
+                FallThrough::Withhold,
+                "the proxy would order over HTTP-01 for a chain of {only}"
+            );
+        }
     }
 
     // spec: CHAIN#proxy-strategies
