@@ -152,12 +152,12 @@ Each section leaves clippy, fmt, the tests it touches and both spec checks passi
 
 ### The console
 
-- [ ] `lib/types.ts`, `lib/events.ts`, `lib/navigation.ts`: the new types, the three events with a kind on the Events page, and `/mesh/connections`
-- [ ] The exposed services panel on `routes/Mesh.tsx`, from its mockup, with confirmation before access is taken away
-- [ ] `components/mesh/ExposeDialog.tsx`, from its mockup, for exposing and changing
-- [ ] `routes/MeshConnections.tsx`, from its mockup: search, paging, export and the state where the log can't be read. It opens while the rest of the Mesh page can't
-- [ ] The endpoint dialog in `routes/Services.tsx`, from its mockup: choose a node and one of its services, or give the port where it doesn't answer. Show links by description and mesh name
-- [ ] Unit tests beside each, and `e2e/tests/mesh.spec.ts` for exposing, linking and searching
+- [x] `lib/types.ts`, `lib/events.ts`, `lib/navigation.ts`: the new types, the three events with a kind on the Events page, and `/mesh/connections`
+- [x] The exposed services panel on `routes/Mesh.tsx`, from its mockup, with confirmation before access is taken away
+- [x] `components/mesh/ExposeDialog.tsx`, from its mockup, for exposing and changing
+- [x] `routes/MeshConnections.tsx`, from its mockup: search, paging, export and the state where the log can't be read. It opens while the rest of the Mesh page can't
+- [x] The endpoint dialog in `routes/Services.tsx`, from its mockup: choose a node and one of its services, or give the port where it doesn't answer. Show links by description and mesh name
+- [x] Unit tests beside each, and `e2e/tests/mesh.spec.ts` for exposing, linking and searching
 
 ### Package and documents
 

@@ -1,5 +1,7 @@
 // spec: UI#mesh
 
+import type { Page } from "@playwright/test";
+
 import { enableWriteMode, expect, test } from "../test-fixtures";
 
 test("a new host is alone in its mesh, and gives out a ticket once", async ({ page, stack }) => {
@@ -15,4 +17,76 @@ test("a new host is alone in its mesh, and gives out a ticket once", async ({ pa
   await dialog.getByRole("button", { name: "Close" }).click();
   await expect(dialog).toBeHidden();
   await expect(page.getByRole("cell", { name: "Host member" })).toBeVisible();
+});
+
+const pick = async (page: Page, field: string, option: string | RegExp) => {
+  await page.getByRole("combobox", { name: field, exact: true }).click();
+  await page.getByRole("option", { name: option }).click();
+};
+
+// spec: UI#links-to-a-peers-service
+// spec: UI#connection-log
+test("a service is exposed, a peer's is linked, and connections are searched", async ({
+  page,
+  stack,
+}) => {
+  const addSiteService = async (name: string) => {
+    await page.getByRole("button", { name: "New" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Name").fill(name);
+    await dialog.getByRole("button", { name: "Create" }).click();
+    await expect(dialog).toBeHidden();
+    await page.getByRole("button", { name: "Add endpoint" }).last().click();
+    return dialog;
+  };
+
+  await page.goto(`${stack.baseUrl}/mesh`);
+  await enableWriteMode(page);
+  // The stub of the mesh process takes any ticket that begins as its own do.
+  await page.getByLabel("Ticket").fill("seedling-stub-ticket-0");
+  await page.getByRole("button", { name: "Join", exact: true }).click();
+  await page.getByRole("button", { name: "Close" }).click();
+  await expect(page.getByRole("table", { name: "Host nodes" })).toBeVisible();
+
+  await page.getByRole("link", { name: "Services", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Services", exact: true })).toBeVisible();
+  let endpoint = await addSiteService("archive");
+  await endpoint.getByLabel("Service port").fill("80");
+  await endpoint.getByLabel("Remote host").fill("192.0.2.4");
+  await endpoint.getByLabel("Remote port").fill("8080");
+  await endpoint.getByRole("button", { name: "Add endpoint" }).click();
+  await expect(page.getByText("192.0.2.4:8080")).toBeVisible();
+
+  endpoint = await addSiteService("central");
+  await endpoint.getByRole("radio", { name: "Mesh node" }).check();
+  await pick(page, "Node", /^Central /);
+  await pick(page, "Service", /^tamanu-sync 8080\/tcp/);
+  await endpoint.getByLabel("Service port").fill("80");
+  await endpoint.getByRole("button", { name: "Add endpoint" }).click();
+  await expect(endpoint).toBeHidden();
+  await expect(page.getByRole("cell", { name: /^Central.*\.mesh\.internal:8080$/ })).toBeVisible();
+
+  await page.getByRole("link", { name: "Mesh", exact: true }).click();
+  await page.getByRole("button", { name: "Expose" }).click();
+  const dialog = page.getByRole("dialog");
+  await pick(page, "Target", "archive");
+  await dialog.getByLabel("Name").fill("files");
+  await dialog.getByRole("checkbox", { name: /Northern clinic/ }).check();
+  await dialog.getByRole("button", { name: "Expose" }).click();
+  const row = page.getByRole("table", { name: "Exposed services" }).getByRole("row").nth(1);
+  await expect(row.getByRole("cell").first()).toHaveText("files");
+  await expect(row).toContainText("80/tcp");
+  await expect(row).toContainText("Northern clinic");
+
+  await page.getByRole("link", { name: "Connection log" }).click();
+  await expect(page).toHaveURL(/\/mesh\/connections$/);
+  const log = page.getByRole("table", { name: "Connections" }).getByRole("row");
+  await expect(log).toHaveCount(5);
+  await expect(log.nth(1)).toContainText("open");
+  await pick(page, "Node", /Northern clinic/);
+  await expect(log).toHaveCount(3);
+  await expect(log.nth(2)).toContainText("refused 14 times");
+  const saved = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export" }).click();
+  expect((await saved).suggestedFilename()).toMatch(/^mesh-connections-.*\.csv$/);
 });

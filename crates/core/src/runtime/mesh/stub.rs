@@ -474,7 +474,7 @@ impl StubMesh {
                 1
             },
             opened_at: now - SignedDuration::from_mins(ago),
-            closed_at: (state != ConnectionState::Open)
+            closed_at: matches!(state, ConnectionState::Closed | ConnectionState::Refused)
                 .then(|| now - SignedDuration::from_mins(ago - 2)),
             bytes_sent: (state != ConnectionState::Refused).then_some(48_213_004),
             bytes_received: (state != ConnectionState::Refused).then_some(1_730_992),
@@ -491,7 +491,12 @@ impl StubMesh {
         let mut held = self.so.lock();
         let so = &mut *held;
         let nothing = || Ok(json!({}));
-        if so.standing != Standing::Running && !matches!(method, "/mesh/status" | "/mesh/discard") {
+        if so.standing != Standing::Running
+            && !matches!(
+                method,
+                "/mesh/status" | "/mesh/discard" | "/mesh/connections/list"
+            )
+        {
             return Err(OiError::new(
                 ErrorCode::MeshUnavailable,
                 "the mesh process has no node to go on with",
