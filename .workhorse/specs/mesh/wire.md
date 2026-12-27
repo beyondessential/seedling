@@ -822,6 +822,9 @@ It MUST answer 2 where the next node has not answered within 10 seconds.
 A node MUST answer 3 to a request that names it, or names any node twice.
 A node MUST reset the stream where a request or an answer is one it cannot decode or is longer than 65,536 bytes, and MUST take a stream reset before it is answered, and a result it does not know, as 2.
 
+A node whose request is refused or times out MUST pass over that path and ask for the next best one it knows of.
+It MUST ask again for a path it has passed over only once a route it depends on has changed, or after at least 30 seconds.
+
 Once the path is open, the node it starts at MUST send the use of the path on the stream again, as a CBOR unsigned integer, each time it changes, and each relay MUST pass it on.
 Any node on the path MAY close it, by finishing or resetting its streams of the path.
 A relay that sees one of its two streams end MUST end the other.
