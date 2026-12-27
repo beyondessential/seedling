@@ -70,14 +70,14 @@ The two ends of a connection MUST agree on which paths it uses.
 
 ### Measured quality
 
-A node MUST measure the round-trip delay of each [link](wire.md#link) it holds open, and the proportion of the packets it sends there that are lost.
-It MUST add to the link's cost 1 for each 200 ms of that delay and 1 for each 2% of those packets, in proportion, and a path's cost MUST include that of every link on it.
-Every node MUST work this out in the same way, since each adds the cost of its own link to the cost it is [told](wire.md#routes).
+A node MUST measure the round-trip delay of each [hop](wire.md#hop) it holds open, and the proportion of the packets it sends there that are lost.
+It MUST add to the hop's cost 1 for each 200 ms of that delay and 1 for each 2% of those packets, in proportion, and a path's cost MUST include that of every hop on it.
+Every node MUST work this out in the same way, since each adds the cost of its own hop to the cost it is [told](wire.md#routes).
 A node MUST smooth what it measures, so that a single sample out of keeping with the others does not change a path's cost.
 
 > [!NOTE]
 > A direct link that is barely working can then lose to a good relay.
-> Loss weighs as much as it does because a link that loses 1% of packets carries about as much as a clean path through one relay, so the two are about to change places there.
+> A direct path that loses 2% of its packets therefore costs what a clean path through one host does, which is near where the relayed path starts to carry more.
 > Smoothing also keeps a node from telling its peers of a change that the next sample takes back.
 
 ### Sharing paths

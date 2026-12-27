@@ -53,7 +53,7 @@ A value that names a [stealth secret](connections.md#stealth-secret) without dis
 
 A value that names a signed statement by what it says.
 
-### Link
+### Hop
 
 The direct way between two nodes that have a connection open, with no [relay](relaying.md#relay) on it.
 
@@ -752,7 +752,7 @@ Every CBOR value in it MUST be in deterministic encoding.
 A node MUST ignore the items of an array, and the fields of a map, that it does not know.
 
 A cost is an unsigned integer, in thousandths of the unit that [relay costs](relaying.md#relay-cost) are given in.
-What a link costs is what its [measured quality](relaying.md#measured-quality) adds.
+What a hop costs is what its [measured quality](relaying.md#measured-quality) adds.
 
 ### Routes
 
@@ -770,7 +770,7 @@ A route is a CBOR array of:
 
 1. the node ID of the node it leads to, a byte string;
 2. the node IDs of the relays between the sender and that node, in order from the sender, an array of byte strings, empty where the sender reaches the node directly;
-3. what the path costs from the sender on, an unsigned integer: its links and those relays, with the sender's own relay cost left out.
+3. what the path costs from the sender on, an unsigned integer: its hops and those relays, with the sender's own relay cost left out.
 
 A node MUST send its route of lowest cost to each node it trusts, including one it has no connection open with but takes to be [within reach](connections.md#open-connections).
 It MUST leave out a route to the receiver or through it, and MUST send a [device node](overview.md#host-node-and-device-node) only the routes that lead to host nodes.
@@ -780,14 +780,14 @@ A node whose relaying is turned off MUST withdraw every route it has sent.
 
 A node MUST disregard a route that names itself, that names any node twice, or that leads to or through a node it does not trust.
 It MUST take a route to cost no less than the [default relay costs](relaying.md#path-choice) of the relays on it, and the sender's relay cost to be no less than the default for its kind of node.
-What a path through the sender costs the receiver is the link between them, the sender's relay cost and the route's cost together.
+What a path through the sender costs the receiver is the hop between them, the sender's relay cost and the route's cost together.
 
 A node MUST forget the routes a node has sent once its connection with that node is lost, and MUST keep them where the connection was closed for being [out of use](connections.md#open-connections).
 A node MUST refuse the rest of a stream that it cannot decode or on which one map is longer than 1,048,576 bytes, and MUST then forget the routes it had from it.
 
 > [!NOTE]
 > Naming the relays keeps a route from ever going round in a circle, and lets each node check the cost it is told.
-> Routes are not signed statements: each is one node's own word to its neighbour, over a connection that already proves whose word it is, and a signature many times its size would have to be made each time a link went up or down.
+> Routes are not signed statements: each is one node's own word to its neighbour, over a connection that already proves whose word it is, and a signature many times its size would have to be made each time a hop went up or down.
 > A node that lies about its routes gains only traffic it cannot read, and the two ends find out that a path does not work when they try it.
 > Many phones can come and go at a busy node, and a phone has no use for a route to another.
 
@@ -808,7 +808,7 @@ The receiver MUST answer on the same stream with a CBOR array of a result from t
 | 1 | the node does not relay |
 | 2 | the node cannot reach the next one |
 | 3 | the node does not trust the next one, or a node at either end of the path |
-| 4 | the link to the next node cannot carry a packet of 1,200 bytes |
+| 4 | the hop to the next node cannot carry a packet of 1,200 bytes |
 | 5 | the node is relaying for as many paths as it can |
 
 A relay MUST answer 0 only once the node after it has, and MUST otherwise pass back the answer it was given.
@@ -817,8 +817,9 @@ A node MUST answer 3 to a request that names it, or names any node twice.
 A node MUST reset the stream where a request or an answer is one it cannot decode or is longer than 65,536 bytes, and MUST take a stream reset before it is answered, and a result it does not know, as 2.
 
 Once the path is open, the node it starts at MUST send the use of the path on the stream again, as a CBOR unsigned integer, each time it changes, and each relay MUST pass it on.
-Any node on the path MUST close it by finishing or resetting its streams of the path, and a node that sees one of them end MUST end the other.
-A relay MUST close a path when its relaying is turned off, when it loses the link on either side, and when it stops trusting the next node or a node at either end.
+Any node on the path MAY close it, by finishing or resetting its streams of the path.
+A relay that sees one of its two streams end MUST end the other.
+A relay MUST close a path when its relaying is turned off, when it loses the hop on either side, and when it stops trusting the next node or a node at either end.
 
 > [!NOTE]
 > A relay further along takes the word of the one before it for where a path starts.
@@ -828,19 +829,19 @@ A relay MUST close a path when its relaying is turned off, when it loses the lin
 ### Relayed packets
 
 Every node MUST offer, in its transport parameters, to receive QUIC datagrams.
-A packet between the two ends of a path MUST be carried over each link as one QUIC datagram, which holds, in order:
+A packet between the two ends of a path MUST be carried over each hop as one QUIC datagram, which holds, in order:
 
 1. its kind, the CBOR unsigned integer 3;
-2. the path's number on that link, which is the stream ID of the path's stream there, a CBOR unsigned integer;
+2. the path's number on that hop, which is the stream ID of the path's stream there, a CBOR unsigned integer;
 3. the packet, which is what the two ends would have sent each other as the payload of one UDP datagram.
 
 A relay MUST pass on the packet unchanged.
-A node MUST carry a packet over a link alone, and never through a further relay.
-A node MUST drop a packet whose number is not that of a path open on that link, one too large for the next link, and one whose first byte has the QUIC bit clear.
+A node MUST carry a packet over a hop alone, and never through a further relay.
+A node MUST drop a packet whose number is not that of a path open on that hop, one too large for the next hop, and one whose first byte has the QUIC bit clear.
 A relay MUST drop what it cannot send on in time, or within its own [limit](relaying.md#relaying), and MUST NOT tell either end that it has.
 
 > [!NOTE]
-> The two ends see a relay's limit as they see any slow link, and send no faster than it allows.
+> The two ends see a relay's limit as they see any slow hop, and send no faster than it allows.
 > A path that crossed another path would add a layer of encryption at each crossing, and could lead back to itself.
 
 ### Connections over several paths
