@@ -51,10 +51,25 @@ Corrected, the round stands at 4 critical, 8 suggestions, 6 nits. Recognising th
 
 ### Round 1 fixes
 
-- Fixer A (Opus), `crates/core/`: the fault sync, the zone reader's back-off, the pin window, foreign error text, the stale fault description.
-- Fixer B (Sonnet), `crates/web/frontend/src/`: the three accessibility findings.
-- Fixer C (Sonnet), after A: the CLI's lists, `ProxyFrom`, the chain order, `is_caddy_internal`, the spec heading.
+| Finding | Outcome |
+|---|---|
+| Fault cleared and filed again each tick; no-zone fault cleared while cover is unread | `64dfbfdda` |
+| Queued retry defeats the zone reader's back-off | `b17d365dd` |
+| Newly managed hostname missing from the cached state | `bb5bd668c` |
+| Foreign error text untidied | `fa7586059` |
+| Accessible names, helper text | `1b0063dad`, `514ad0264`, `c8683c84e` |
+| `is_caddy_internal` module, chain order, CLI lists, spec heading | `f337c2f8e`, `fdbd4fe2a`, `99a2c801c`, `9e21fc2af` |
+| `cert_acquisition_failed` description never refreshed | Does not hold: `file_once` refreshes it. A second finding I had filed as confirmed without reading far enough |
+| `ProxyFrom::Never` and `Unknown` | Skipped: each documents its own reason |
+
+That leaves round 1 at 4 critical, 7 suggestions, 6 nits that held.
+
+Checkpoint: clippy, formatting, spec checks, typecheck, 780 console tests and 1,156 core tests in the affected modules pass. CI runs the rest.
 
 ### Containment, for the report
 
 The reviewers ran in this worktree, so they had whatever its configuration gave them. That configuration is the base branch's `AGENTS.md` (unchanged by this branch), no `.mcp.json` at all, and a `.claude/` holding only a `.gitignore`. The Explore agent type turned out to be genuinely read-only here: every reviewer reported it could not write its report file, and returned its findings in its reply instead. The security reviewer looked for text addressed to an agent in the diff and found none.
+
+## Round 2
+
+All six lenses again, since each found something in round 1. Fresh agents, given the ledger, the rejections and round 1's fixes as a diff to break.
