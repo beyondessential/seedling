@@ -216,7 +216,7 @@ The runtime MUST hold a fault of kind `canopy_certificate_failed` against each i
 
 - Canopy is the responsible strategy for the hostname and cannot be asked about it;
 - the hostname is [pinned to Canopy](#hostnames-pinned-to-canopy) and Canopy cannot be asked about it;
-- the last answer Canopy gave for the hostname rejected the runtime's CSR;
+- the hostname's chain includes Canopy, and the last answer Canopy gave for the hostname rejected the runtime's CSR;
 - the hostname's chain includes Canopy, a cycle is running, no usable certificate serves the hostname, and a reason is recorded for the responsible strategy's last failure;
 - the hostname's chain includes Canopy and at least one other strategy, and a cycle replacing a certificate has reached the last of them.
 
