@@ -211,7 +211,7 @@ An entry ends when its connection closes, when the host records its connection a
 An entry that has ended MUST NOT change.
 
 The runtime MUST [back up](../runtime/backups.md#connection-log-files) the connection log.
-A host MUST keep each entry for 90 days after it ended, or for 7 days where a successful backup holds it.
+A host MUST keep each entry for 90 days after it ended, or for 7 days where a successful backup holds it, and MUST then discard it.
 Where the log would take more than 1 GiB of storage, the host MUST discard entries that have ended before then, first those that a successful backup holds, then those of connections that never opened, and then the others, the oldest of each first.
 The host MUST log each time it discards entries that no successful backup holds.
 An entry MUST NOT be discarded because the host left the mesh, stopped exposing the service or stopped trusting the node.
