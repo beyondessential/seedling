@@ -641,6 +641,7 @@ The exposing node MUST answer 1 both where it has no such service and where the 
 It MUST answer 0 to a request for a TCP connection only once the target has accepted a connection.
 It MUST finish the stream after any other answer.
 A client's node MUST take a result it does not know as 3.
+It MUST take a service's name that breaks the [name rules](../language/overview.md#names) as null.
 It MUST NOT send anything more on the stream before it has the answer.
 A node MUST reset the stream where a request or an answer is one it cannot decode or is longer than 65,536 bytes.
 
