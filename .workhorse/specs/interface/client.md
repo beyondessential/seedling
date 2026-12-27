@@ -435,7 +435,9 @@ For `mesh remove`, the CLI MUST ask for the [review](mesh.md#reviewing-a-removal
 Given `--yes`, it MUST also be given `--review <review>`, the `review` value that the report without `--yes` showed, and MUST pass that value on.
 
 A `<target>` is `_site/<name>` for a site service and `<app>/<service>` for an app's exported service.
-For `mesh services change`, `--allow` and `--disallow` MUST add to and take from the nodes the service lists, and `--allow` MUST be refused for a service that every node or every host node can use.
+`--allow-all` lets every node use the service, `--allow-hosts` every host node, and `--allow-none` no node but those given with `--allow` beside it.
+The CLI MUST refuse a command given more than one of those three, or given `--allow` or `--disallow` with either of the first two.
+For `mesh services change`, `--allow` and `--disallow` MUST add to and take from the nodes the service lists, and without `--allow-none` MUST be refused for a service that every node or every host node can use.
 `mesh services expose` MUST say, on success, that no node can use the service yet where that is so.
 `mesh connections export` MUST write the [export](mesh.md#connection-log-export) to standard output.
 

@@ -442,7 +442,7 @@ Where it is revoked, the console MUST list [the nodes it let in and the devices 
 ### Connection log
 
 The Mesh page MUST lead to a view of the host's [connection log](../mesh/services.md#connection-log), at the path `/mesh/connections`, that lists each connection with its direction, node, service, when it opened and closed, and the bytes carried each way.
-It MUST show each refused connection as refused, with the reason and how many times.
+It MUST show each connection still open as open, each that was lost as lost, and each refused as refused, with the reason and how many times.
 It MUST let the operator search the log by node, service and time, and [export](../interface/mesh.md#connection-log-export) everything the search finds.
 While the log cannot be read, the view MUST say so in place of the list.
 
