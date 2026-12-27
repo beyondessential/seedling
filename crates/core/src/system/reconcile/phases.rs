@@ -7,11 +7,8 @@ use ipnet::Ipv6Net;
 use seedling_protocol::names::{AppName, SiteServiceName};
 
 use super::{
-    AppSnapshot, Coverage, RunningPod,
-    listeners::{Ledger, ListenerPort},
-    pods, proxy, routes, rules,
-    services::ServicesByApp,
-    site_proxy, volumes,
+    AppSnapshot, Coverage, RunningPod, listeners::Ledger, pods, proxy, routes, rules,
+    services::ServicesByApp, site_proxy, volumes,
 };
 use crate::{
     runtime::{
@@ -245,9 +242,6 @@ pub(super) struct NftablesBuild {
     /// The backends `rules` route to, from which shell sessions' mount
     /// translations are built once `rules` are applied.
     pub backends: rules::BackendView,
-    /// The proxy's listeners `rules` send traffic to, every one of which the
-    /// proxy has to serve before they are applied.
-    pub listeners: BTreeSet<ListenerPort>,
     /// `Partial` when an app's rules could not be built, or the site
     /// ingresses, or the site services and external service mappings, could
     /// not be read. Their rules are absent from `rules`, which is applied
@@ -339,7 +333,6 @@ pub(super) fn compute_nftables_rules(
         },
         degraded_services_by_app: degraded_by_app,
         backends,
-        listeners: targets.listeners_named(),
         // spec: SITE#unreadable-site-ingresses
         // spec: SITE#unreadable-site-services
         // The ingress rules are the proxy build's, which is partial when an
@@ -388,11 +381,9 @@ pub(super) struct ProxyBuildResult {
     /// complete: an ingress missing from the build is absent, not removed.
     // spec: PRX#dtls-terminating-ingresses
     pub dtls_ingresses: Option<Vec<(AppName, String)>>,
-    /// Every HTTP service the proxy is given to serve.
-    pub http_services: Vec<HttpServiceRef>,
-    /// The port each served HTTP service's traffic is to be sent to. A service
-    /// that has just moved off a port an ingress claims is served at both, and
-    /// this is the one the rules follow.
+    /// Every HTTP service the proxy is given to serve, with the port its
+    /// traffic is to be sent to. A service that has just moved off a port an
+    /// ingress claims is served at both, and this is the one the rules follow.
     pub service_ports: BTreeMap<HttpServiceRef, u16>,
     /// The HTTP services there is no way to have the proxy serve. `None`
     /// unless `coverage` is complete. A service left unserved for this tick
@@ -613,12 +604,7 @@ pub(super) fn compute_proxy_config(
     // The service takes a second port at once, so that this tick's rules move
     // to it and the next tick has the claimed port to give.
     let claimed = site_proxy::claimed_ports(&surviving_app, &surviving_site);
-    let mut services: Vec<HttpServiceRef> =
-        wanted_listeners.iter().map(|w| w.service.clone()).collect();
     let assignment = ledger.assign(wanted_listeners, &claimed, session_ports);
-    services.retain(|service| {
-        !assignment.unserved.contains(service) && !assignment.waiting.contains(service)
-    });
     if !assignment.held_back.is_empty() {
         tracing::warn!(
             ports = ?assignment.held_back,
@@ -694,7 +680,6 @@ pub(super) fn compute_proxy_config(
         unresolved_site_attachments: decided
             .then(|| std::mem::take(&mut surviving_site.unresolved)),
         dtls_ingresses: decided.then_some(served.dtls_owners),
-        http_services: services,
         service_ports: assignment.ports,
         // spec: FLT#ingress-and-service-faults
         // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy

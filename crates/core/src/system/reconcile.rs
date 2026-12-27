@@ -2256,7 +2256,6 @@ impl Reconciler {
                     rules: dp_rules,
                     degraded_services_by_app,
                     backends: rule_backends,
-                    listeners: rule_listeners,
                     coverage: rules_coverage,
                 } = nft_build;
                 let rules_coverage = rules_coverage.and(app_coverage).and(ledger_coverage);
@@ -2270,7 +2269,6 @@ impl Reconciler {
                     conflicts: ingress_conflicts,
                     unresolved_site_attachments,
                     dtls_ingresses,
-                    http_services,
                     service_ports,
                     unserved_services,
                 } = proxy_build;
@@ -2400,7 +2398,6 @@ impl Reconciler {
                                 data_dir,
                                 (&proxy_config, &service_ports, proxy_coverage),
                                 (&dp_rules, rules_coverage),
-                                rule_listeners,
                                 ledger,
                             )
                             .await
@@ -2459,7 +2456,7 @@ impl Reconciler {
                         self.file_proxy_apply_failed_faults(
                             app_ingresses,
                             site_ingress_names,
-                            http_services,
+                            service_ports.keys().cloned().collect(),
                             &format!("apply_config failed: {e}"),
                         );
                     }
@@ -4246,8 +4243,8 @@ struct ProxyThenRules {
 }
 
 /// Apply this tick's proxy config, record it, and then apply the
-/// packet-filtering rules, which send the traffic of the HTTP services in
-/// `named` to the proxy's listeners. Rules that name a listener the proxy does
+/// packet-filtering rules, which send the traffic of each HTTP service in
+/// `serving` to its listener on the proxy. Rules that name a listener the proxy does
 /// not serve, or that the record does not hold, are withheld.
 // spec: INFRA#what-the-proxy-serves
 async fn apply_proxy_then_rules(
@@ -4260,7 +4257,6 @@ async fn apply_proxy_then_rules(
         Coverage,
     ),
     (rules, rules_coverage): (&crate::system::types::DataPlaneRules, Coverage),
-    named: BTreeSet<listeners::ListenerPort>,
     ledger: &mut listeners::Ledger,
 ) -> ProxyThenRules {
     let proxy_res = apply_proxy_plane(proxy, config, proxy_coverage).await;
@@ -4280,6 +4276,16 @@ async fn apply_proxy_then_rules(
         }
         cached = Some(written);
     }
+    // spec: INFRA#service-translation
+    // Every service served is an HTTP service of a served app, and the rules
+    // translate each to this listener and no other. A service that is no
+    // longer HTTP may still hold a listener the proxy serves, and is absent
+    // here: no rule sends traffic there, so naming it would have it kept for
+    // rules that do not exist, and kept for ever.
+    let named: BTreeSet<listeners::ListenerPort> = serving
+        .iter()
+        .map(|(service, port)| (service.clone(), *port))
+        .collect();
     if !ledger.proxy_serves(&named) {
         warn!(
             "the proxy does not serve every HTTP service this tick's nftables rules send to it; \
@@ -9953,7 +9959,7 @@ mod tests {
             BTreeSet::from([&"/", &"/api"])
         );
         assert_eq!(service("shop/old").2, ["/v1"]);
-        assert_eq!(build.http_services.len(), 2);
+        assert_eq!(build.service_ports.len(), 2);
         assert_eq!(build.unserved_services, Some(Vec::new()));
     }
 
@@ -10242,14 +10248,17 @@ mod tests {
                 &resolve_ctx,
                 &proxy,
             );
-            assert_eq!(nft.listeners.len(), 1, "a rule sends the service to it");
+            assert_eq!(
+                proxy.service_ports.len(),
+                1,
+                "a rule sends the service to it"
+            );
             oi.block_on(apply_proxy_then_rules(
                 &planes,
                 &planes,
                 data_dir,
                 (&proxy.config, &proxy.service_ports, proxy.coverage),
                 (&nft.rules, nft.coverage),
-                nft.listeners,
                 ledger,
             ))
         };
@@ -10338,7 +10347,6 @@ mod tests {
                 dir.path(),
                 (&proxy.config, &proxy.service_ports, proxy.coverage),
                 (&nft.rules, nft.coverage),
-                nft.listeners,
                 &mut ledger,
             ));
             assert!(applied.proxy.is_some());
@@ -10431,7 +10439,6 @@ mod tests {
                 dir.path(),
                 (&Default::default(), &BTreeMap::new(), Coverage::Complete),
                 (&Default::default(), Coverage::Complete),
-                BTreeSet::new(),
                 ledger,
             ));
             assert!(matches!(applied.proxy, Some(Ok(()))));
@@ -10501,7 +10508,6 @@ mod tests {
                 dir.path(),
                 (&proxy.config, &proxy.service_ports, proxy.coverage),
                 (&nft.rules, nft.coverage),
-                nft.listeners,
                 &mut ledger,
             ));
             assert!(
@@ -10730,7 +10736,10 @@ mod tests {
         oi.install("shop");
         let reconciler = test_reconciler(&oi);
         let (apps, _) = reconciler.snapshot_all_apps();
-        let services = proxy_config_for(&apps, &listeners::tests::started()).http_services;
+        let services: Vec<_> = proxy_config_for(&apps, &listeners::tests::started())
+            .service_ports
+            .into_keys()
+            .collect();
         let web = services
             .iter()
             .find(|s| s.to_string() == "shop/web")

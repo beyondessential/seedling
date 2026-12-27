@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, HashMap},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4},
 };
 
@@ -10,7 +10,6 @@ use seedling_protocol::names::{
 
 use super::{
     RunningPod,
-    listeners::ListenerPort,
     services::{AppServices, PoolKey, ServicesByApp, pod_service_mounts},
 };
 use crate::{
@@ -40,13 +39,13 @@ use crate::{
 pub(crate) type AppBackendMap = HashMap<(ServiceId, ForwardProto), Vec<(Ipv6Addr, u16)>>;
 
 /// Where the proxy serves each HTTP service it does.
-#[derive(Debug, Clone)]
-pub(crate) struct ProxyTargets {
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ProxyTargets<'a> {
     proxy: Ipv6Addr,
-    ports: BTreeMap<HttpServiceRef, u16>,
+    ports: &'a BTreeMap<HttpServiceRef, u16>,
 }
 
-impl ProxyTargets {
+impl<'a> ProxyTargets<'a> {
     /// Each HTTP service's own port on the proxy at `proxy`, as the build that
     /// gave the proxy its configuration assigned them.
     ///
@@ -54,27 +53,8 @@ impl ProxyTargets {
     /// listeners, which hold a service that has just moved at the port it is
     /// leaving as well as the one it is taking.
     // spec: INFRA#service-translation
-    pub fn of(proxy: Ipv6Addr, ports: &BTreeMap<HttpServiceRef, u16>) -> Self {
-        Self {
-            proxy,
-            ports: ports.clone(),
-        }
-    }
-
-    /// The listeners rules built over these targets send traffic to.
-    ///
-    /// Every service here is an HTTP service of a served app, from this tick's
-    /// assignment, and [`backend_map`] translates each of them to its listener
-    /// and no other. A service that is no longer HTTP may still hold a
-    /// listener the proxy serves, and is absent here: no rule sends traffic
-    /// there, so naming it would have it kept for rules that do not exist, and
-    /// kept for ever.
-    // spec: INFRA#service-translation
-    pub fn listeners_named(&self) -> BTreeSet<ListenerPort> {
-        self.ports
-            .iter()
-            .map(|(service, port)| (service.clone(), *port))
-            .collect()
+    pub fn of(proxy: Ipv6Addr, ports: &'a BTreeMap<HttpServiceRef, u16>) -> Self {
+        Self { proxy, ports }
     }
 
     fn port(&self, app: &AppName, service: &ServiceId) -> Option<u16> {
@@ -944,7 +924,7 @@ mod tests {
         let services = AppServices::collect(&app_def, &pods);
         let view = BackendView::collect(
             &HashMap::from([(app.clone(), services.clone())]),
-            &targets(&[]),
+            &ProxyTargets::of(ipv6(PROXY), &BTreeMap::new()),
             None,
             &ctx(&empty_resolver()),
         );
@@ -976,22 +956,19 @@ mod tests {
     const PROXY: &str = "fd00:1:0:ff00::2";
 
     /// The proxy serving each of `served`, an app's service, at a port.
-    fn targets(served: &[(&str, ServiceId, u16)]) -> ProxyTargets {
-        ProxyTargets::of(
-            ipv6(PROXY),
-            &served
-                .iter()
-                .map(|(app, service, port)| {
-                    (
-                        HttpServiceRef {
-                            app: AppName::new_unchecked(*app),
-                            service: service.clone(),
-                        },
-                        *port,
-                    )
-                })
-                .collect(),
-        )
+    fn ports(served: &[(&str, ServiceId, u16)]) -> BTreeMap<HttpServiceRef, u16> {
+        served
+            .iter()
+            .map(|(app, service, port)| {
+                (
+                    HttpServiceRef {
+                        app: AppName::new_unchecked(*app),
+                        service: service.clone(),
+                    },
+                    *port,
+                )
+            })
+            .collect()
     }
 
     fn definition(script: &str) -> std::sync::Arc<crate::defs::app::AppDef> {
@@ -1055,15 +1032,14 @@ mod tests {
                     AppServices::collect(&other_def, std::slice::from_ref(&other_client)),
                 ),
             ]);
-            let targets = targets(&[("shop", ServiceId::named("web"), 61000)]);
+            let served = ports(&[("shop", ServiceId::named("web"), 61000)]);
+            let targets = ProxyTargets::of(ipv6(PROXY), &served);
             let view = BackendView::collect(
                 &services_by_app,
                 &targets,
                 Some(&snap),
                 &ctx(&empty_resolver()),
             );
-            assert_eq!(targets.listeners_named().len(), 1);
-
             let registry = crate::runtime::registry::EphemeralInstanceRegistry::new();
             let dnat = |app: &AppName, pods: &[RunningPod]| {
                 let mut rules: Vec<_> = build_service_dnat_rules(
@@ -1122,9 +1098,9 @@ mod tests {
             true,
         )];
         let services_by_app = HashMap::from([(shop.clone(), AppServices::collect(&def, &pods))]);
-        let targets = targets(&[]);
+        let served = BTreeMap::new();
+        let targets = ProxyTargets::of(ipv6(PROXY), &served);
         let view = BackendView::collect(&services_by_app, &targets, None, &ctx(&empty_resolver()));
-        assert!(targets.listeners_named().is_empty());
         assert!(build_mount_rules(&pods, &shop, &view).is_empty());
     }
 
