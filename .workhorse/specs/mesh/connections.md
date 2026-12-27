@@ -124,12 +124,17 @@ A node MUST look a DNS name up afresh each time it tries the peer, and MUST trea
 > The weekly announcement is how nodes that never connect to one another know that each is [still there](trust.md#nodes-not-heard-from).
 
 To reach a peer, a node MUST try, at the same time, every address it holds for that peer from any of these, together with any [beacon](#beacons) answered on its local network.
+A host MUST leave out each address that its routes, as they stand when it tries, would have it send to by an [excluded interface](process.md#excluded-interfaces), whether it holds the address itself or found it from a DNS name.
+It MUST NOT leave out an address or name that an operator gave it for that peer, or one in a [ticket](joining.md#ticket) that an operator has asked it to redeem.
 An address is only a hint: a node MUST NOT take having reached an address as evidence of which node is there.
 A node that is trying to reach host nodes and is connected to none MUST also try the addresses and DNS names it holds for host nodes, those that have been removed and those that have departed included, with [no given node in mind](wire.md#first-packets), and MUST then judge the node that answers as it would any other.
 
 > [!NOTE]
 > A server that replaces another is a new node, and often has the old one's address or name.
 > A phone that was away while that happened finds it this way, and trusts it through the admission it presents.
+>
+> A tailnet can carry traffic for a whole site's network, so a peer's ordinary local address can lead over the tailnet as well as its tailnet one does.
+> Only the route tells.
 
 Finding peers MUST go on working without DNS and without DHCP, over link-local addresses where a node has no others.
 
@@ -141,6 +146,7 @@ A host MUST tell each trusted host node it has a direct connection with the addr
 
 A host MUST announce each address it learns in these ways that is not already its own, with the [mesh port](#mesh-port), and MUST mark it in the announcement as learned.
 It MUST stop announcing a learned address once 24 hours have passed in which no node it was connected to saw it there.
+It MUST NOT learn an address from a peer over a connection that runs over an [excluded interface](process.md#excluded-interfaces).
 It MUST hold at most 8 learned addresses, and MUST discard first those it was told of longest ago.
 
 > [!NOTE]
@@ -152,6 +158,7 @@ It MUST hold at most 8 learned addresses, and MUST discard first those it was to
 ### Beacons
 
 A node MUST listen for beacons on its local networks, and MUST answer one from its own mesh.
+The networks of a host's [excluded interfaces](process.md#excluded-interfaces) are not among its local networks.
 A node MUST send beacons when it starts, when its network changes, and while it cannot reach directly a peer it expects to reach, and MUST NOT send them otherwise.
 The peers a node expects to reach are the trusted host nodes that are not [dormant](trust.md#dormant-node) and that it last reached at an address on one of its local networks, or every trusted host node while it is connected to none of them.
 A device node MUST expect to reach a peer only while it is trying to [open a connection](#open-connections).
@@ -198,6 +205,7 @@ What two nodes send each other on connecting MUST depend on how far the statemen
 When a host can reach an address that a trusted [host node](overview.md#host-node-and-device-node) that is not [dormant](trust.md#dormant-node) currently [announces](#finding-peers) as its own, and that node does not answer there at the mesh port for 15 minutes, the runtime MUST hold a [`mesh_port_blocked`](../runtime/faults.md#mesh-faults) fault.
 While a host is [enrolled](../runtime/canopy.md#enrolled) in Canopy, the runtime MUST hold the same fault when the host can reach Canopy's API address, and for 15 minutes nothing has answered at the mesh port at any address or DNS name of a [Canopy node](joining.md#canopy-nodes) that the host trusts or holds a [ticket](joining.md#bringing-hosts-together) from.
 The runtime MUST count only attempts that the host made in that time, and MUST NOT count a peer as failing to answer because the two have [no connection open](#open-connections).
+An address that the host [leaves out](#finding-peers) because of an excluded interface MUST count as one it cannot reach.
 The fault MUST say that a firewall between the two may be blocking the port, and that the peer may instead have stopped its mesh, removed this host or stopped accepting the [stealth secret](#rotation) this host uses.
 
 > [!NOTE]

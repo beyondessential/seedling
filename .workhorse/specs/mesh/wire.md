@@ -209,6 +209,8 @@ A node's announcement of its [addresses](connections.md#finding-peers), and of t
 An address is an array of a byte string and an unsigned integer: the 4 bytes of an IPv4 address or the 16 bytes of an IPv6 address, and then the UDP port.
 A name is an array of a text string and an unsigned integer: a DNS name of at most 253 characters, and then the UDP port.
 A node MUST NOT announce a loopback address, a link-local address or a [mesh address](addresses.md#mesh-address), in either address field.
+A host MUST also leave out of both fields every address that one of its [excluded interfaces](process.md#excluded-interfaces) holds.
+That limits only what the host announces by itself: an operator MAY put such an address in a [ticket](#tickets), and MAY give it for a peer.
 A learned address MUST NOT also be in field 5, and its port MUST be the [mesh port](connections.md#mesh-port).
 Any of fields 5, 9 and 10 MAY be empty, and a node MUST act on an announcement that gives no address or name at all.
 A node MUST disregard all but the first 8 addresses in field 9, all but the first 8 names in field 10, and a name that is longer than that or that is not in the form of a DNS name.
@@ -419,7 +421,7 @@ A revision of this protocol that a node of the current revision cannot interoper
 
 A host node MUST offer, in its transport parameters, both to send and to receive address discovery reports, and a device node MUST offer neither.
 A node MAY send a report before its [connection checks](#connection-checks) have passed.
-A host node MUST act on a report only on a connection with a node it trusts as a host node, only once the connection checks have passed, and only where the connection goes through no [relay](relaying.md#relay).
+A host node MUST act on a report only on a connection with a node it trusts as a host node, only once the connection checks have passed, and only where the connection goes through no [relay](relaying.md#relay) and does not run over an [excluded interface](process.md#excluded-interfaces).
 It MUST disregard every other report.
 
 > [!NOTE]

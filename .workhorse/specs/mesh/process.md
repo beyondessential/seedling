@@ -28,6 +28,10 @@ A named change to the database that holds the mesh state, which each such databa
 
 The interface through which the runtime directs the mesh process.
 
+### Excluded interface
+
+One of the host's network interfaces that the runtime has told the mesh process the mesh does not use by itself.
+
 ## Mesh directory contents
 
 The mesh directory MUST be the directory `mesh` in the [data directory](../runtime/actuation.md#data-directory), and MUST be closed to every user but the one the daemon runs as.
@@ -109,7 +113,7 @@ Each time the runtime connects to the mesh process, and whenever any of it chang
 - the further addresses an operator has given for each [peer](overview.md#peer);
 - whether keys are to be kept sealed;
 - whether it has a record of a mesh of one having been [begun](#unreadable-state);
-- which of the host's network interfaces are the runtime's own, made for containers;
+- the host's [excluded interfaces](#excluded-interface);
 - the [exposed services](services.md#exposed-services), each with the addresses and ports its traffic goes to and whether they are outside the host, or that it has no target;
 - the [links](services.md#links), each as a node ID, a port and a protocol.
 
@@ -117,10 +121,27 @@ The mesh process MUST keep what it was last told, and MUST go on by it while the
 The runtime MUST NOT tell the mesh process anything while it cannot read one of these, and MUST NOT present what it could not read as empty.
 While it cannot read the exposed services, the runtime MUST hold a [`mesh_services_unreadable`](../runtime/faults.md#mesh-faults) fault.
 
-The mesh process MUST NOT send a beacon on an interface that is the runtime's own, answer one that arrives there, or [announce](wire.md#announcements) an address that is on one.
+### Excluded interfaces
+
+The runtime MUST exclude the interfaces that are its own, made for containers, and the interface that holds the host's tailnet addresses, which the [Linux platform](../platform/linux.md#tailnet-interface) settles how to recognise.
+It MUST NOT exclude any other.
+The mesh process MUST treat every excluded interface alike, whatever the runtime excluded it for.
+
+The mesh process MUST NOT send a beacon on an excluded interface, answer one that arrives there, or [announce](wire.md#announcements) an address that is on one.
+It MUST leave excluded interfaces out when it [tries a peer's addresses](connections.md#finding-peers) and when it [learns its own](connections.md#learned-addresses), as those sections set out.
+It MUST accept a connection that arrives on an excluded interface as it would on any other.
+
+When the excluded interfaces change, the mesh process MUST go by the new ones without restarting.
+It MUST keep an open connection that comes to run over an excluded interface, whether the interfaces or the routes changed, for as long as the connection works.
 
 > [!NOTE]
 > A beacon on a pod network would reach the host's own containers, and an address there means nothing to another host.
+>
+> The tailnet is how administrators reach a host, and the mesh is how applications reach each other.
+> Two hosts that connected over the tailnet by themselves would hide that the mesh port is blocked on the route meant for it.
+> An operator who wants the tailnet used gives the peer's address on it.
+>
+> A VPN that an operator set up as the route between two sites is that route, so the mesh uses it as it does any other network.
 
 ### Reports
 
