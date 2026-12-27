@@ -46,7 +46,7 @@ An endpoint is identified by all four members together.
 
 `remote_host` MUST be one of:
 
-- an IPv6 address in the IPv6 text form, with no enclosing brackets and no zone index, other than the loopback address `::1`, the unspecified address `::`, and an IPv4-mapped IPv6 address within `::ffff:127.0.0.0/104`;
+- an IPv6 address in the IPv6 text form, with no enclosing brackets and no zone index, other than the loopback address `::1`, the unspecified address `::`, an IPv4-mapped IPv6 address within `::ffff:127.0.0.0/104`, and an address in the [mesh prefix](../mesh/addresses.md#mesh-addresses);
 - an IPv4 address as four decimal numbers from 0 to 255 separated by dots, none with a leading zero, outside the loopback range `127.0.0.0/8` and other than the unspecified address `0.0.0.0`;
 - a DNS name.
 

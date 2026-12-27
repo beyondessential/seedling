@@ -144,6 +144,8 @@ On a host without IPv6 egress, AAAA records are unusable.
 The runtime MUST route through NAT64 by embedding the IPv4 address in the Well-Known Prefix.
 While the host's [IPv6 egress](nat64.md#ipv6-egress) is undetermined, the runtime MUST route endpoints as for a host without IPv6 egress, as the resolver synthesises for one.
 
+The runtime MUST disregard an address in the [mesh prefix](../mesh/addresses.md#mesh-addresses) that a DNS name resolves to, as though the lookup had not returned it.
+
 A lookup of a name is unanswered when it returned no records from either address family, whether a family's lookup failed or both returned no records.
 
 The runtime MUST report an endpoint as unroutable when it needs NAT64 and NAT64 is not [active](nat64.md#active-nat64), or when the host has no IPv6 egress and the endpoint is an IPv6 literal or a name with only AAAA records.
@@ -162,6 +164,7 @@ A link whose peer refuses it is reported as [links](../mesh/services.md#links) s
 
 > [!NOTE]
 > A mesh name holds only part of a node ID, so the whole of it is kept to tell a node from one made to look like it.
+> An endpoint that gave a peer's mesh address, or a DNS name for it, would reach the peer with no node ID to hold it to, so a mesh name is the only way to give one.
 
 ### Partial DNS answers
 
