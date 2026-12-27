@@ -258,13 +258,23 @@ The runtime MUST drop every packet with a source or destination in the [mesh pre
 
 - packets of a connection whose destination [mount translation](#mount-endpoint-addressing) or [service translation](#service-translation) rewrote to a mesh address;
 - packets the [mesh process](../mesh/overview.md#mesh-process) delivers to an [exposed service](../mesh/services.md#exposed-services);
-- packets of a connection already accepted under either, or related to one.
+- packets from a pod network addressed to the [mesh link endpoint](#mesh-link-endpoint);
+- packets of a connection already accepted under any of these, or related to one.
 
 The runtime MUST keep this rule in force whenever a container on a pod network is running, as it does the [forwarding policy](#forwarding-policy).
 
 > [!NOTE]
 > A pod reaches a peer's service only through one it mounts, so knowing a mesh address gives a container nothing.
 > A packet arriving from the network that claims a mesh address is forged.
+
+### Mesh link endpoint
+
+The mesh link endpoint is TCP port 7895 of the address `fd6d:6573:6800::1`, at which the mesh process shows that traffic from containers reaches it.
+The mesh process MUST accept a connection there whether or not the host has any peer, and MUST close it without reading from it or sending anything.
+
+> [!NOTE]
+> A connection to a peer's service cannot tell a host firewall from a peer that is away, so the [endpoint checks](#runtime-endpoint-checks) use an address the mesh process answers by itself.
+> The address is that of a node whose node ID begins with 63 zero bits, which no node is expected ever to have.
 
 ## Pod traffic to the host
 
@@ -315,16 +325,17 @@ The runtime MUST keep these rules in force whenever it is listening at either en
 
 ## Runtime endpoint checks
 
-The runtime MUST check that containers can reach each runtime endpoint, at least once a minute while the endpoint is in use:
+The runtime MUST check that containers can reach each runtime endpoint, and the [mesh link endpoint](#mesh-link-endpoint), at least once a minute while the endpoint is in use:
 
 | endpoint | in use while |
 | --- | --- |
 | certificate endpoint | the proxy is running |
 | DNS relay | the resolver is running and forwards to the system resolver |
 | metadata endpoint | a workload container is running and the runtime is serving the endpoint |
+| mesh link endpoint | a running pod mounts a service that has a [link](../mesh/services.md#links) among its endpoints, and the runtime can reach the mesh process |
 
 A check MUST connect from the network of a container that uses the endpoint, so that it meets the same packet rules as the container's own connections.
-The check of the metadata endpoint MAY connect from the pod network of any one running pod.
+The check of the metadata endpoint MAY connect from the pod network of any one running pod, and that of the mesh link endpoint from that of any one pod for which it is in use.
 The check of the DNS relay MUST cover both TCP and UDP, and fails when either does.
 The check of the metadata endpoint MUST NOT send a request over the connection it makes.
 

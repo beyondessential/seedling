@@ -208,6 +208,7 @@ The runtime MUST file and clear the faults below against the app owning the ingr
 | `service_degraded` | the service | the service's routing pool has [fallen back](lifecycle.md#routing-pool) to backends that are running but unhealthy | a backend in the pool is healthy, or the service is unscheduled | condition |
 | `site_service_endpoint_unresolvable` | the site service | an endpoint of the site service is [unresolvable](site-resources.md#endpoint-addressing) | no endpoint of the site service is unresolvable | condition |
 | `site_service_endpoint_unroutable` | the site service | an endpoint of the site service is [unroutable](site-resources.md#endpoint-addressing) | no endpoint of the site service is unroutable | condition |
+| `site_service_endpoint_refused` | the site service | a peer [refuses a link](../mesh/services.md#links) of the site service because it exposes no such service to the host | no link of the site service is refused | condition |
 | `canopy_dns_failed` | the hostname | Canopy has given only errors other than refusals, failures to make contact aside, to the host's requests about the hostname for a day, as [CDNS](canopy-dns.md#failure-fault) specifies | Canopy accepts or refuses a request about the hostname, a [deregistration](canopy.md#deregistration), or the runtime has no request left to make about the hostname | condition |
 
 An `ingress_conflict` fault MUST identify the other party, the port and transport, and each claim's hostname where it has one.
@@ -215,6 +216,7 @@ A `proxy_apply_failed` fault MUST carry the most recent apply error.
 A withheld apply, as [RCN](reconciliation.md#applying-absolute-state) specifies, MUST neither file nor clear `proxy_apply_failed`.
 The runtime MUST file `canopy_dns_failed` against each app that makes the hostname a [candidate](canopy-dns.md#candidate), and against `_system` while no app does, and MUST clear it from an app, or from `_system`, once that no longer holds.
 A site service fault MUST name the failing endpoints, and an unroutable one MUST state whether each needs NAT64, IPv6 egress or a trusted [mesh node](../overview.md#mesh-node).
+A `site_service_endpoint_refused` fault MUST name each peer with its [description](../mesh/addresses.md#descriptions) and the port, and MUST say that the peer either does not expose the service or does not let this host use it.
 
 ## Certificate faults
 
@@ -289,10 +291,10 @@ A `confinement_policy_undetermined` fault MUST say what could not be established
 Either MUST state what confines containers meanwhile: the container runtime's default policy, under which programs whose processes signal each other can hang, or the runtime's own policy denying them nothing.
 An `id_ranges_unpublished` fault MUST name each range concerned and the container it belongs or belonged to.
 A `resolver_failed` or `caddy_failed` fault MUST name the failure.
-The subject of a `runtime_endpoint_unreachable` fault MUST be `certificates` for the certificate endpoint, `dns` for the DNS relay, and `metadata` for the metadata endpoint.
+The subject of a `runtime_endpoint_unreachable` fault MUST be `certificates` for the certificate endpoint, `dns` for the DNS relay, `metadata` for the metadata endpoint, and `mesh` for the [mesh link endpoint](infrastructure.md#mesh-link-endpoint).
 The fault MUST name the endpoint, the containers that cannot reach it, the host network interface their connections arrive on, and the address, port and protocol that failed.
-It MUST say what stops working while the endpoint is unreachable, and whether the runtime is listening at the endpoint.
-Where the runtime is listening, the fault MUST name the host's firewall as a likely cause.
+It MUST say what stops working while the endpoint is unreachable, and whether the runtime, or for the mesh link endpoint the mesh process, is listening at the endpoint.
+Where it is listening, the fault MUST name the host's firewall as a likely cause.
 
 ## Mesh faults
 
@@ -308,7 +310,13 @@ The runtime MUST file and clear the faults below against `_system`.
 | `mesh_removed` | the node ID of the host's identity | a host that this one trusts has [removed](../mesh/trust.md#removing-a-host-node) the identity | the host gives the identity up, or stops trusting every host that removed it | condition |
 | `mesh_environments_mixed` | none | the host trusts [Canopy nodes](../mesh/joining.md#canopy-nodes) of more than one environment, or its mesh is of another environment than the one Canopy [gives it a ticket for](../mesh/joining.md#bringing-hosts-together) | neither holds, or the host is no longer enrolled and trusts Canopy nodes of one environment at most | condition |
 | `mesh_port_blocked` | the node ID of the peer | the peer's address, or for a [Canopy node](../mesh/joining.md#canopy-nodes) Canopy's API address, can be reached and the peer's [mesh port](../mesh/connections.md#blocked-port) cannot | the peer answers at the mesh port, that address cannot be reached either, the host neither trusts it as a host node nor holds a ticket from it, it is [dormant](../mesh/trust.md#dormant-node) and not a Canopy node, or it is a Canopy node and the host is no longer enrolled | condition |
+| `mesh_service_target_missing` | the exposed service's name | an [exposed service](../mesh/services.md#exposed-services)'s target does not exist, is not exported, or has nothing at the target port | it does again, or the host stops exposing the service | condition |
+| `mesh_services_unreadable` | none | the runtime cannot read the [exposed services](../mesh/process.md#direction) | the runtime next reads them | condition |
+| `mesh_connection_log_failed` | none | the mesh process cannot read or write the [connection log](../mesh/process.md#connection-log-storage) | it next does | condition |
 
+A `mesh_service_target_missing` fault MUST name the service's target and target port.
+In an iteration that cannot read an exposed service's target, whether a site service or an app's definition, the runtime MUST NOT file or clear a `mesh_service_target_missing` fault for it.
+A `mesh_connection_log_failed` fault MUST name the file and the cause, and MUST say that connections go on without being recorded.
 A `mesh_state_unusable` fault MUST name each migration concerned and the version running.
 Where the mesh process does not carry a migration, the fault MUST name the version that applied it, and MUST say to install that version or a later one.
 Where a migration failed, the fault MUST give the cause, and MUST say that the version last in use before the running one can still use the state.

@@ -419,13 +419,25 @@ Without it, the CLI MUST send no request that changes anything, and MUST report 
 | `mesh identities add [<ticket>]` | `/mesh/identities/add` |
 | `mesh identities make-primary <node>` | `/mesh/identities/make-primary` |
 | `mesh identities give-up <node>` | `/mesh/identities/give-up` |
+| `mesh services list` | `/mesh/services/list` |
+| `mesh services expose <name> <port>/<protocol> <target> [--target-port <port>] [--tag <tag>]... [--allow <node>]... [--allow-hosts] [--allow-all] [--no-compression]` | `/mesh/services/expose` |
+| `mesh services change <name> [--target <target>] [--target-port <port>] [--tag <tag>]... [--no-tags] [--allow <node>]... [--disallow <node>]... [--allow-hosts] [--allow-all] [--allow-none] [--compression <on or off>]` | `/mesh/services/list`, `/mesh/services/change` |
+| `mesh services unexpose <name>` | `/mesh/services/unexpose` |
+| `mesh services offered <node>` | `/mesh/services/offered` |
+| `mesh connections list [--node <node>] [--service <name>] [--direction <direction>] [--state <state>] [--from <time>] [--to <time>] [--limit <count>] [--before <id>]` | `/mesh/connections/list` |
+| `mesh connections export [--node <node>] [--service <name>] [--direction <direction>] [--state <state>] [--from <time>] [--to <time>]` | `/mesh/connections/list` |
 | `mesh discard` | `/mesh/discard` |
 | `mesh replace-process` | `/mesh/process/replace` |
 
-These commands MUST send the request that makes the change only when given `--yes`: `mesh invites cancel`, `mesh remove`, `mesh removals dismiss`, `mesh leave`, `mesh identities give-up`, `mesh discard`, `mesh replace-process` and `mesh end-former-secrets`.
+These commands MUST send the request that makes the change only when given `--yes`: `mesh services unexpose`, `mesh services change` where it takes a service away from any node, `mesh invites cancel`, `mesh remove`, `mesh removals dismiss`, `mesh leave`, `mesh identities give-up`, `mesh discard`, `mesh replace-process` and `mesh end-former-secrets`.
 Without it, the CLI MUST send no request that changes anything, and MUST report the consequence.
 For `mesh remove`, the CLI MUST ask for the [review](mesh.md#reviewing-a-removal) with the choices given, and MUST report, with or without `--yes`, everything it shows.
 Given `--yes`, it MUST also be given `--review <review>`, the `review` value that the report without `--yes` showed, and MUST pass that value on.
+
+A `<target>` is `_site/<name>` for a site service and `<app>/<service>` for an app's exported service.
+For `mesh services change`, `--allow` and `--disallow` MUST add to and take from the nodes the service lists, and `--allow` MUST be refused for a service that every node or every host node can use.
+`mesh services expose` MUST say, on success, that no node can use the service yet where that is so.
+`mesh connections export` MUST write the [export](mesh.md#connection-log-export) to standard output.
 
 `mesh leave` and `mesh identities give-up` MUST show the peers [told of the departure](mesh.md#leaving), or that none was.
 `mesh end-former-secrets` MUST report, with or without `--yes`, every node not known to hold the current secret and what [ending them](mesh.md#rotating-the-stealth-secret) means for it.

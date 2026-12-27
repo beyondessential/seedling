@@ -37,6 +37,7 @@ The mesh directory MUST be the directory `mesh` in the [data directory](../runti
 | `<node ID>.key.sealed` or `<node ID>.key` | the identity key with that [node ID](identity.md#node-id), sealed or unsealed |
 | `mesh.db` | the mesh state |
 | `mesh.db.key.sealed` or `mesh.db.key` | the state key, sealed or unsealed |
+| `connections.db` | the [connection log](services.md#connection-log) |
 | `mesh.sock` | the [control interface](#control-interface) |
 
 `<node ID>` is the node ID in its [text form](wire.md#keys-and-identifiers).
@@ -78,6 +79,18 @@ The runtime MUST then hold a [`mesh_state_unusable`](../runtime/faults.md#mesh-f
 >
 > A mesh process that did not start could only be reported as out of reach, without the reason.
 
+### Connection log storage
+
+The connection log is not part of the mesh state, and the mesh process MUST go on without it where `connections.db` is missing, unreadable or cannot be written.
+The mesh process MUST begin a new log where the file is missing, and MUST leave a file that it cannot read as it is.
+It MUST bring the file up to date under the rules for [mesh state migrations](#mesh-state-migrations), and MUST treat a file for which one fails, or that a released build has to refuse, as one it cannot read.
+While it cannot read or write the log, the mesh process MUST try again at least every 5 minutes, and MUST tell the runtime why it cannot.
+Discarding the mesh state, or leaving the mesh, MUST NOT discard the connection log.
+
+> [!NOTE]
+> A damaged log costs the host its record of connections and not its place in the mesh.
+> An operator who moves the damaged file away has the log begin again, with the old one kept.
+
 ## Direction
 
 The mesh process MUST offer the control interface as a local socket in the mesh directory, and MUST refuse a connection to it from a process of any user but its own.
@@ -92,9 +105,13 @@ Each time the runtime connects to the mesh process, and whenever any of it chang
 - the further addresses an operator has given for each [peer](overview.md#peer);
 - whether keys are to be kept sealed;
 - whether it has a record of a mesh of one having been [begun](#unreadable-state);
-- which of the host's network interfaces are the runtime's own, made for containers.
+- which of the host's network interfaces are the runtime's own, made for containers;
+- the [exposed services](services.md#exposed-services), each with the address and port its traffic goes to, or that it has no target;
+- the [links](services.md#links), each as a node ID, a port and a protocol.
 
 The mesh process MUST keep what it was last told, and MUST go on by it while the runtime is away.
+The runtime MUST NOT tell the mesh process anything while it cannot read one of these, and MUST NOT present what it could not read as empty.
+While it cannot read the exposed services, the runtime MUST hold a [`mesh_services_unreadable`](../runtime/faults.md#mesh-faults) fault.
 
 The mesh process MUST NOT send a beacon on an interface that is the runtime's own, answer one that arrives there, or [announce](wire.md#announcements) an address that is on one.
 

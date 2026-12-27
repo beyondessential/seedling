@@ -44,7 +44,7 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [CloudNativePG image volume extensions](https://cloudnative-pg.io/docs/current/imagevolume_extensions) | the layout of extension images, under [PGCL](runtime/postgres/clusters.md) |
 | [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000) | QUIC, under [TRN](interface/transport.md), [WIRE](interface/wire.md), [SHL](interface/shells.md), [FWD](interface/port-forwards.md), [PRX](runtime/proxy.md), [MCON](mesh/connections.md), [MWIR](mesh/wire.md) |
 | [RFC 9001](https://www.rfc-editor.org/rfc/rfc9001) | TLS over QUIC, under [TRN](interface/transport.md), [MCON](mesh/connections.md), [MWIR](mesh/wire.md) |
-| [RFC 9221](https://www.rfc-editor.org/rfc/rfc9221) | QUIC datagrams, under [TRN](interface/transport.md), [WIRE](interface/wire.md), [FWD](interface/port-forwards.md), [MSVC](mesh/services.md) |
+| [RFC 9221](https://www.rfc-editor.org/rfc/rfc9221) | QUIC datagrams, under [TRN](interface/transport.md), [WIRE](interface/wire.md), [FWD](interface/port-forwards.md), [MSVC](mesh/services.md), [MWIR](mesh/wire.md) |
 | [RFC 9287](https://www.rfc-editor.org/rfc/rfc9287) | the QUIC bit, under [MWIR](mesh/wire.md) |
 | [draft-seemann-quic-address-discovery](https://datatracker.ietf.org/doc/draft-seemann-quic-address-discovery/) | QUIC address discovery, under [MWIR](mesh/wire.md) |
 | [RFC 9846](https://www.rfc-editor.org/rfc/rfc9846) | TLS 1.3, under [TRN](interface/transport.md), [ING](language/ingress.md), [WEB](web/serving.md), [MCON](mesh/connections.md), [MWIR](mesh/wire.md) |
@@ -88,6 +88,8 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [RFC 4648](https://www.rfc-editor.org/rfc/rfc4648) | base64 and hex encodings, under [DEFN](interface/definitions.md), [TCAN](runtime/tls/canopy.md), [RND](language/random.md), [ENC](language/encoding.md), [CNPY](runtime/canopy.md), [MWIR](mesh/wire.md) |
 | [RFC 1952](https://www.rfc-editor.org/rfc/rfc1952) | gzip, under [DEFN](interface/definitions.md) |
 | [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259) | JSON, under [WIRE](interface/wire.md), [AUD](runtime/audit-log.md), [WEB](web/serving.md), [FMT](language/structured-formats.md) |
+| [RFC 4180](https://www.rfc-editor.org/rfc/rfc4180) | CSV, under [MSHM](interface/mesh.md) |
+| [IANA protocol numbers](https://www.iana.org/assignments/protocol-numbers/protocol-numbers.xhtml) | the protocols of mesh services, under [MWIR](mesh/wire.md) |
 | [RFC 8949](https://www.rfc-editor.org/rfc/rfc8949) | CBOR, under [MWIR](mesh/wire.md) |
 | [JSON Lines](https://jsonlines.org/) | the audit log format, under [AUD](runtime/audit-log.md) |
 | [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) | timestamps, under [APPS](interface/apps.md), [CNPM](interface/canopy.md), [EVT](interface/events.md), [FLTS](interface/faults.md), [FWD](interface/port-forwards.md), [IMGM](interface/images.md), [INGM](interface/site-ingresses.md), [LOG](interface/logs.md), [SHL](interface/shells.md), [SVCM](interface/services.md), [TPL](interface/templates.md), [VOLM](interface/volumes.md), [WEB](web/serving.md) |
@@ -101,7 +103,7 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [RFC 6585](https://www.rfc-editor.org/rfc/rfc6585) | status 429, under [PRX](runtime/proxy.md) |
 | [RFC 8246](https://www.rfc-editor.org/rfc/rfc8246) | immutable responses, under [WEB](web/serving.md) |
 | [RFC 3986](https://www.rfc-editor.org/rfc/rfc3986) | URIs and percent-encoding, under [PRX](runtime/proxy.md), [ENC](language/encoding.md) |
-| [RFC 8878](https://www.rfc-editor.org/rfc/rfc8878) | Zstandard compression, under [HTTP](language/http-service.md) |
+| [RFC 8878](https://www.rfc-editor.org/rfc/rfc8878) | Zstandard compression, under [HTTP](language/http-service.md), [MWIR](mesh/wire.md) |
 | [RFC 2047](https://www.rfc-editor.org/rfc/rfc2047) | encoded header words, under [WEB](web/serving.md) |
 | [RFC 7034](https://www.rfc-editor.org/rfc/rfc7034) | `X-Frame-Options`, under [WEB](web/serving.md) |
 | [Content Security Policy Level 3](https://www.w3.org/TR/CSP3/) | the console's content security policy, under [WEB](web/serving.md) |
@@ -118,7 +120,7 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [RFC 4632](https://www.rfc-editor.org/rfc/rfc4632) | CIDR prefix notation, under [IP](language/ip.md) |
 | [RFC 5952](https://www.rfc-editor.org/rfc/rfc5952) | canonical IPv6 text, under [IP](language/ip.md) |
 | [RFC 4193](https://www.rfc-editor.org/rfc/rfc4193) | unique local IPv6 addresses, under [INFRA](runtime/infrastructure.md) |
-| [RFC 4443](https://www.rfc-editor.org/rfc/rfc4443) | ICMPv6, under [MSVC](mesh/services.md) |
+| [RFC 4443](https://www.rfc-editor.org/rfc/rfc4443) | ICMPv6, under [MSVC](mesh/services.md), [MWIR](mesh/wire.md) |
 | [A Proposal for Proquints](https://arxiv.org/html/0901.4016) | pronounceable identifiers, under [MADR](mesh/addresses.md) |
 | [RFC 6146](https://www.rfc-editor.org/rfc/rfc6146) | stateful NAT64, under [NAT64](runtime/nat64.md), [CONST](language/constants.md), [SITE](runtime/site-resources.md) |
 | [RFC 6147](https://www.rfc-editor.org/rfc/rfc6147) | DNS64, under [NAT64](runtime/nat64.md), [CONST](language/constants.md) |

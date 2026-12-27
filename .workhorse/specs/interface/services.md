@@ -60,7 +60,8 @@ The name MUST NOT be `localhost` or a `.localhost` name, compared case-insensiti
 > A name of digits and dots alone would be read as a malformed IPv4 address.
 
 A DNS name ending in `.mesh.internal` is a [mesh name](../mesh/addresses.md#mesh-names), and the endpoint is a [link](../mesh/services.md#links).
-The server MUST refuse such an endpoint with `requirements_invalid` where its `protocol` is `"http"`, where the runtime knows no node of that name, or where the site service is [exposed](../mesh/services.md#exposed-services).
+The server MUST refuse such an endpoint with `requirements_invalid` where its `protocol` is `"http"`, where the runtime knows no node of that name, where the name is that of one of the host's own [identities](../mesh/identity.md#several-identities), or where the site service is [exposed](../mesh/services.md#exposed-services).
+While the runtime cannot ask the [mesh process](../mesh/overview.md#mesh-process) which nodes it knows, the server MUST refuse to add a link with `mesh_unavailable`.
 
 How the runtime routes each form of `remote_host` is specified in [endpoint addressing](../runtime/site-resources.md#endpoint-addressing).
 
@@ -99,6 +100,8 @@ Its result is an array with one record for each site service, ordered by name in
 | `created_at` | string | when the site service was created, as an [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) timestamp |
 | `endpoints` | array of [endpoint objects](#endpoint-objects) | the site service's endpoints, ordered by `service_port`, then `protocol`, `remote_host` and `remote_port`, the numbers in ascending order and the strings in ascending byte order |
 
+An endpoint object in this listing that is a [link](../mesh/services.md#links) MUST also have `node_id`, the [node ID](../mesh/identity.md#node-id) recorded with it.
+
 The method emits no event and records no audit entry.
 
 ## Site service deletion
@@ -112,7 +115,8 @@ The method emits no event and records no audit entry.
 The server MUST refuse a `name` that breaks the name rules with `requirements_invalid`.
 The server MUST refuse a `name` under which no site service exists with `not_found`.
 The server MUST refuse the request with `requirements_invalid` while an external service mapping targets the site service, as [site service lifecycle](../runtime/site-resources.md#site-service-lifecycle) requires, and its `message` MUST name such a mapping's app and external name.
-The runtime MUST check for mappings and delete the site service as one indivisible step, so that no mapping is left targeting a deleted site service.
+The server MUST likewise refuse it while the site service is the target of an [exposed service](../mesh/services.md#exposed-services), and its `message` MUST name that service.
+The runtime MUST check for mappings and exposed services and delete the site service as one indivisible step, so that nothing is left targeting a deleted site service.
 
 On success the result is `{ "deleted": true }`.
 The server MUST then emit a `SiteServiceDeleted` [event](events.md#site-resource-events) carrying the request's actor, which the audit log records.

@@ -234,7 +234,7 @@ It MUST [leave](#leaving) once every other host node of the mesh has [departed](
 An operator MAY make a host leave its mesh.
 The host MUST sign its [departure](trust.md#departure), and MUST then begin a new mesh of one with a new identity key and stealth secret.
 It MUST discard the identity keys, membership statements, addresses and stealth secrets of the mesh it left.
-It MUST stop exposing the services an operator had exposed, until an operator exposes them again.
+It MUST stop exposing the services an operator had exposed, until an operator exposes them again, and so MUST a host that [discards a node it cannot read](process.md#unreadable-state).
 It MUST NOT redeem a ticket from [Canopy](#bringing-hosts-together) again until an operator asks it to.
 
 > [!NOTE]

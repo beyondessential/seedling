@@ -157,7 +157,8 @@ An unroutable or unresolvable endpoint MUST NOT affect the routing of other endp
 An endpoint whose `remote_host` is a [mesh name](../mesh/addresses.md#mesh-names) is a [link](../mesh/services.md#links): `remote_port` is the port of the peer's [exposed service](../mesh/services.md#exposed-services).
 When an operator adds one, the runtime MUST record with it the whole [node ID](../mesh/identity.md#node-id) of the node that the name stands for, and MUST refuse the endpoint where it knows no such node.
 The runtime MUST NOT route the endpoint to a node with any other node ID, and MUST NOT look its name up in DNS.
-A link MUST be a `tcp` or `udp` endpoint.
+A link MUST be a `tcp` or `udp` endpoint, and MUST NOT be to the host itself.
+A link whose peer refuses it is reported as [links](../mesh/services.md#links) sets out.
 
 > [!NOTE]
 > A mesh name holds only part of a node ID, so the whole of it is kept to tell a node from one made to look like it.
@@ -183,7 +184,7 @@ The runtime MUST reject the deletion of a site service while an external service
 Deleting a site service MUST remove it and its endpoints.
 
 The runtime MUST emit an event and record an audit log entry when a site service is created or deleted, and when an endpoint is added or removed.
-An endpoint event MUST identify the site service and the endpoint's `(service_port, protocol, remote_host, remote_port)`.
+An endpoint event MUST identify the site service and the endpoint's `(service_port, protocol, remote_host, remote_port)`, and for a [link](#mesh-endpoints) the node ID recorded with it.
 
 After each endpoint is added or removed, the runtime SHOULD begin a reconciliation loop iteration without waiting for the next one to fall due.
 
@@ -191,7 +192,7 @@ After each endpoint is added or removed, the runtime SHOULD begin a reconciliati
 
 While the runtime cannot read the site services or the external service mappings, it MUST hold a [`site_services_unreadable`](faults.md#host-faults) fault.
 In an iteration that cannot read them, the runtime MUST NOT apply the routes or the packet-filtering rules, as for an app whose contribution it cannot compute when [applying absolute state](reconciliation.md#applying-absolute-state).
-In such an iteration, the runtime MUST NOT file or clear a [`site_service_endpoint_unresolvable`](faults.md#ingress-and-service-faults) or `site_service_endpoint_unroutable` fault.
+In such an iteration, the runtime MUST NOT file or clear a [`site_service_endpoint_unresolvable`](faults.md#ingress-and-service-faults), `site_service_endpoint_unroutable` or `site_service_endpoint_refused` fault.
 In such an iteration, the runtime MUST NOT change the [lifecycle state](lifecycle.md#services) of an external service.
 
 > [!NOTE]
