@@ -48,13 +48,22 @@ An exposed service has these members:
 A host MUST expose only the services an operator has chosen to, and its [built-in services](#built-in-services).
 The runtime MUST refuse to expose a service whose name or port another has, those of built-in services included.
 An `http` endpoint of a target site service counts as `tcp`.
-The runtime MUST refuse to expose a target that does not exist, or an app service that is not exported.
+The target of an exposed service is missing while:
+
+- it does not exist;
+- it is an app service that is not exported, or whose app has no pod that [binds](../language/pod.md#port-bindings) the target port;
+- it is a site service with no endpoint at the target port and the service's protocol.
+
+The runtime MUST refuse to expose a service whose target is missing.
 The runtime MUST reject the deletion of a site service while it is the target of an exposed service.
 The runtime MUST refuse to expose a site service that has a [link](#links) among its endpoints, and MUST refuse to add a link to a site service that is exposed.
 A name and tags are what the exposing node says of itself, and a node MUST NOT take them as proof of what a service is.
 
-The runtime MUST keep an exposed service whose target stops existing, stops being exported or has nothing at the target port, and MUST refuse connections to it meanwhile.
+The runtime MUST keep an exposed service whose target goes missing, and MUST refuse connections to it meanwhile.
 It MUST then hold a [`mesh_service_target_missing`](../runtime/faults.md#mesh-faults) fault.
+
+> [!NOTE]
+> An app that is stopped still has the pods it declares, so its service is out of reach and not missing.
 
 ### Access
 

@@ -359,7 +359,7 @@ The server MUST refuse the request with `requirements_invalid` where:
 
 - the `name` or a tag breaks the [name rules](../language/overview.md#names), there are more than 16 tags, or the name is [reserved](../runtime/identity.md#reserved-names);
 - another service has the name, or has the port with the same protocol;
-- the target does not [exist](services.md#service-targets), is an app service that is not [exported](../language/service.md#export), or is a site service that has no endpoint at the target port and protocol, or has a [link](../mesh/services.md#links) among its endpoints;
+- the target is [missing](../mesh/services.md#exposed-services), or is a site service that has a [link](../mesh/services.md#links) among its endpoints;
 - `nodes` is not empty with an `access` other than `"nodes"`, or names one of the host's own identities;
 - `compression` is given for `"udp"`.
 
@@ -370,6 +370,7 @@ The server MUST answer a request to expose, change or stop exposing a service on
 `/mesh/services/change` takes the `name` of an exposed service, together with any of `tags`, `target`, `target_port`, `access`, `nodes` and `compression`, and replaces each that is given.
 The result is `{}`.
 The server MUST refuse the request with `not_found` where the host exposes no such service, and otherwise as for [exposing](#exposing-a-service) a service with what would result.
+The server MUST NOT refuse a request that leaves the target as it was because that target is missing.
 The server MUST refuse with `requirements_invalid` a request that gives `nodes` without `access`.
 An `access` other than `"nodes"` MUST discard the nodes listed before.
 A node already listed MAY stay listed after the host has stopped trusting it.
