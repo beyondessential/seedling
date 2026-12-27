@@ -368,6 +368,7 @@ export default function DnsNames() {
                       <TableCell sx={{ textAlign: "right" }}>
                         <Button
                           size="small"
+                          aria-label={`Use ${label.toLowerCase()} addresses`}
                           disabled={!list || list.length === 0}
                           onClick={() => setDraft((list ?? []).join("\n"))}
                         >

@@ -255,8 +255,9 @@ describe("Canopy DNS names", () => {
     fireEvent.click(button("Edit"));
     const dialog = await screen.findByRole("dialog");
     await within(dialog).findByText("192.168.10.5");
+    expect(button("Use public addresses", dialog)).toBeTruthy();
     const localRow = within(dialog).getByText("Local").closest("tr")!;
-    fireEvent.click(within(localRow).getByRole("button", { name: "Use" }));
+    fireEvent.click(within(localRow).getByRole("button", { name: "Use local addresses" }));
     expect((within(dialog).getByLabelText("Addresses") as HTMLTextAreaElement).value).toBe(
       "192.168.10.5",
     );
