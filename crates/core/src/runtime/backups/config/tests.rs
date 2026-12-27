@@ -479,6 +479,8 @@ fn a_snapshot_reads_every_column_of_the_tables_it_reads() {
         ),
         ("scaling_decisions", &["updated_at"]),
         ("site_ingresses", &["stale"]),
+        // What the runtime last read from the provider.
+        ("tls_dns_providers", &["zones", "zones_read_at"]),
         // Of certificates the runtime obtained, which are not snapshotted.
         (
             "tls_certificates",

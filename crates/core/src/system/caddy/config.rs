@@ -302,14 +302,13 @@ pub(crate) fn render(config: &ProxyConfig) -> Rendered {
         // request to the matching server; for warm-only subjects, no server
         // matches and Caddy must be told explicitly via certificates.automate.
         //
-        // We emit one or two automation policies — one for hostnames the
-        // proxy handles with its internal CA (`.localhost`, `.local`,
-        // `.internal`, IP literals, single-label names), and one for the
-        // rest. Caddy's automation only auto-picks the internal CA for
-        // these names when no policy covers them; once we list a policy
-        // for a subject, the unpinned default chain is ACME-only and
-        // would fail on names public CAs cannot issue for. Splitting the
-        // policy explicitly pins the internal issuer for that bucket.
+        // One automation policy per combination of issuer and renewal point,
+        // since both belong to a policy and not to a subject. The internal CA
+        // issues for the names no public CA can (`.localhost`, `.local`,
+        // `.internal`, IP literals, single-label names) and for those the
+        // runtime says it is to. Caddy's automation only picks the internal CA
+        // by itself for names no policy covers: once one lists a subject, the
+        // default issuers are ACME-only.
         //
         // For each policy the chain is:
         //
@@ -320,54 +319,24 @@ pub(crate) fn render(config: &ProxyConfig) -> Rendered {
         //   2. The policy's issuer — Caddy's default chain (ACME) for the
         //      public bucket, the explicit `internal` module for the
         //      internal bucket.
-        let (internal_subjects, public_subjects): (Vec<&str>, Vec<&str>) = all_subjects
-            .iter()
-            .copied()
-            .partition(|h| is_caddy_internal(h));
-
-        let mut policies: Vec<Value> = Vec::with_capacity(2);
-        // spec: CHAIN#proxy-strategies
-        // Subjects the proxy may renew only later than its default are split
-        // out by the point they are given, since the ratio belongs to a policy
-        // and not to a subject. Everything else keeps the one policy it had.
-        let (held_back, public_subjects): (Vec<&str>, Vec<&str>) = public_subjects
-            .iter()
-            .copied()
-            .partition(|h| config.renewal_ratios.contains_key(*h));
-        if !public_subjects.is_empty() {
-            policies.push(Value::Object(build_policy(
-                &public_subjects,
-                config.cert_endpoint_url.as_deref(),
-                None,
-                None,
-            )));
+        let mut by_policy: BTreeMap<(bool, Option<u64>), Vec<&str>> = BTreeMap::new();
+        for host in all_subjects.iter().copied() {
+            // spec: CHAIN#proxy-strategies
+            let internal = is_caddy_internal(host) || config.internal_ca.contains(host);
+            let ratio = config.renewal_ratios.get(host).map(|ratio| ratio.to_bits());
+            by_policy.entry((internal, ratio)).or_default().push(host);
         }
-        let mut by_ratio: std::collections::BTreeMap<u64, (f64, Vec<&str>)> =
-            std::collections::BTreeMap::new();
-        for host in held_back {
-            let ratio = config.renewal_ratios[host];
-            by_ratio
-                .entry(ratio.to_bits())
-                .or_insert_with(|| (ratio, Vec::new()))
-                .1
-                .push(host);
-        }
-        for (ratio, subjects) in by_ratio.into_values() {
-            policies.push(Value::Object(build_policy(
-                &subjects,
-                config.cert_endpoint_url.as_deref(),
-                None,
-                Some(ratio),
-            )));
-        }
-        if !internal_subjects.is_empty() {
-            policies.push(Value::Object(build_policy(
-                &internal_subjects,
-                config.cert_endpoint_url.as_deref(),
-                Some(json!([{ "module": "internal" }])),
-                None,
-            )));
-        }
+        let policies: Vec<Value> = by_policy
+            .into_iter()
+            .map(|((internal, ratio), subjects)| {
+                Value::Object(build_policy(
+                    &subjects,
+                    config.cert_endpoint_url.as_deref(),
+                    internal.then(|| json!([{ "module": "internal" }])),
+                    ratio.map(f64::from_bits),
+                ))
+            })
+            .collect();
 
         let mut tls = json!({ "automation": { "policies": policies } });
         if !warm_subjects.is_empty() {

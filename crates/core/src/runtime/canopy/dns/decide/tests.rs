@@ -31,6 +31,7 @@ fn typed(types: &[&str]) -> Candidate {
             .enumerate()
             .map(|(i, t)| (AppName::new_unchecked(format!("app{i}")), (*t).to_owned()))
             .collect(),
+        site_ingresses: Default::default(),
     }
 }
 

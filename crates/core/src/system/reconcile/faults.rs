@@ -1,7 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
-use seedling_protocol::names::AppName;
+use seedling_protocol::names::{AppName, SiteIngressName};
 
 use super::{Reconciler, pods, volumes};
 use crate::{
@@ -12,36 +12,50 @@ use crate::{
 };
 
 impl Reconciler {
-    /// File `cert_acquisition_failed` for an ingress instance, or bring the
-    /// description of the one already active up to date with the hostnames
-    /// failing now and their latest errors.
+    /// File `cert_acquisition_failed` for an ingress, or bring the description
+    /// of the one already active up to date with the hostnames failing now and
+    /// their latest errors.
     // spec: FLT#certificate-faults
     pub(super) fn file_cert_acquisition_fault(
         &self,
-        instance: &ResourceInstance,
+        ingress: &CertIngress,
         failing: &[(String, AcquisitionError)],
     ) {
-        let instance = instance.clone();
+        let ingress = ingress.clone();
         let description = describe_cert_acquisition(failing);
         self.db
-            .call(move |db| apply_cert_acquisition_fault(db, &instance, &description));
+            .call(move |db| apply_cert_acquisition_fault(db, &ingress, &description));
     }
 
-    /// Clear all active faults of the given kind for a specific resource
-    /// instance.
-    pub(super) fn clear_resource_fault(&self, instance: &ResourceInstance, fault_kind: &str) {
-        let instance = instance.clone();
-        let fault_kind = fault_kind.to_owned();
+    // spec: FLT#certificate-faults
+    pub(super) fn clear_cert_acquisition_fault(&self, ingress: &CertIngress) {
+        let key = ingress.fault_key();
         self.db.call(move |db| {
-            let inst_hex = instance.id.to_hex();
-            let cleared: Vec<_> = faults::list_active_faults(db, Some(&instance.app))
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|f| f.kind == fault_kind && f.instance_id.as_deref() == Some(&inst_hex))
-                .collect();
-            for f in cleared {
-                if let Err(e) = faults::clear_fault(db, &f.id, &instance.app) {
-                    tracing::warn!(app = %instance.app, fault_id = %f.id, "failed to clear resource fault: {e}");
+            if let Err(e) = faults::clear_fault_by_key(db, &key) {
+                tracing::warn!(app = %key.app, subject = %key.subject, error = %e, "failed to clear {CERT_ACQUISITION_FAILED}");
+            }
+        });
+    }
+
+    /// Clear `cert_acquisition_failed` for every site ingress not in
+    /// `declaring`, which are those that declare their hostname.
+    // spec: FLT#certificate-faults
+    pub(super) fn clear_cert_acquisition_faults_of_others(&self, declaring: BTreeSet<String>) {
+        self.db.call(move |db| {
+            let system = AppName::system();
+            let active = match faults::list_active_faults(db, Some(&system)) {
+                Ok(active) => active,
+                Err(e) => {
+                    tracing::warn!(error = %e, "could not read the host's faults to clear {CERT_ACQUISITION_FAILED}");
+                    return;
+                }
+            };
+            for fault in active
+                .iter()
+                .filter(|f| f.kind == CERT_ACQUISITION_FAILED && !declaring.contains(&f.subject))
+            {
+                if let Err(e) = faults::clear_fault(db, &fault.id, &system) {
+                    tracing::warn!(site_ingress = %fault.subject, error = %e, "failed to clear {CERT_ACQUISITION_FAILED}");
                 }
             }
         });
@@ -478,36 +492,6 @@ impl Reconciler {
                     {
                         tracing::warn!(app = %app, fault_id = %f.id, "failed to clear stop_failed fault: {e}");
                     }
-                }
-            }
-        });
-    }
-
-    /// Clear every `cert_issue_failed` fault whose hostname is not one of
-    /// `needing`, the hostnames some ingress needs a certificate for.
-    // spec: FLT#certificate-faults
-    pub(super) fn clear_cert_issue_faults_not_needed(
-        &self,
-        needing: std::collections::BTreeSet<String>,
-    ) {
-        self.db.call(move |db| {
-            let system = AppName::new_unchecked("_system");
-            let active = match faults::list_active_faults(db, Some(&system)) {
-                Ok(active) => active,
-                Err(e) => {
-                    tracing::warn!(
-                        "could not read the host's faults to clear cert_issue_failed: {e}"
-                    );
-                    return;
-                }
-            };
-            for f in active
-                .iter()
-                .filter(|f| f.kind == "cert_issue_failed" && !needing.contains(&f.subject))
-            {
-                let key = faults::FaultKey::new(&system, &f.kind, &f.subject);
-                if let Err(e) = faults::clear_fault_by_key(db, &key) {
-                    tracing::warn!(hostname = %f.subject, "failed to clear cert_issue_failed: {e}");
                 }
             }
         });
@@ -1293,29 +1277,45 @@ pub(super) fn describe_cert_acquisition(failing: &[(String, AcquisitionError)]) 
     )
 }
 
-// spec: FLT#certificate-faults
-pub(super) fn apply_cert_acquisition_fault(
-    db: &Db,
-    instance: &ResourceInstance,
-    description: &str,
-) {
-    let inst_hex = instance.id.to_hex();
-    let key = faults::FaultKey::new(&instance.app, "cert_acquisition_failed", inst_hex.clone());
-    let meta = faults::FaultMeta {
-        resource_type: Some(instance.kind.type_name().to_owned()),
-        resource_name: instance.name.clone(),
-        instance_id: Some(inst_hex),
-    };
-    match faults::file_once(db, &key, &meta, description) {
-        Ok(true) => {}
-        Ok(false) => {
-            if let Err(e) = faults::update_description(db, &key, description) {
-                tracing::warn!(app = %instance.app, error = %e, "failed to refresh cert_acquisition_failed description");
+const CERT_ACQUISITION_FAILED: &str = "cert_acquisition_failed";
+
+/// An ingress whose certificates are observed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) enum CertIngress {
+    App(ResourceInstance),
+    Site(SiteIngressName),
+}
+
+impl CertIngress {
+    // spec: FLT#certificate-faults
+    fn fault_key(&self) -> faults::FaultKey {
+        match self {
+            Self::App(instance) => {
+                faults::FaultKey::new(&instance.app, CERT_ACQUISITION_FAILED, instance.id.to_hex())
+            }
+            Self::Site(name) => {
+                faults::FaultKey::new(&AppName::system(), CERT_ACQUISITION_FAILED, name.as_str())
             }
         }
-        Err(e) => {
-            tracing::warn!(app = %instance.app, error = %e, "failed to file cert_acquisition_failed fault");
+    }
+
+    fn fault_meta(&self) -> faults::FaultMeta {
+        match self {
+            Self::App(instance) => faults::FaultMeta {
+                resource_type: Some(instance.kind.type_name().to_owned()),
+                resource_name: instance.name.clone(),
+                instance_id: Some(instance.id.to_hex()),
+            },
+            Self::Site(name) => faults::FaultMeta::resource("site_ingress", name.as_str()),
         }
+    }
+}
+
+// spec: FLT#certificate-faults
+pub(super) fn apply_cert_acquisition_fault(db: &Db, ingress: &CertIngress, description: &str) {
+    let key = ingress.fault_key();
+    if let Err(e) = faults::file_once(db, &key, &ingress.fault_meta(), description) {
+        tracing::warn!(app = %key.app, subject = %key.subject, error = %e, "failed to file {CERT_ACQUISITION_FAILED}");
     }
 }
 

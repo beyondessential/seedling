@@ -213,6 +213,12 @@ bsl_name_newtype! {
 pub const POSTGRES_CLUSTER_KEY_PREFIX: &str = "_postgres/";
 
 impl AppName {
+    /// The name faults are held under when they are about the host and no app.
+    // spec: FLT#fault-records
+    pub fn system() -> AppName {
+        AppName::new_unchecked("_system")
+    }
+
     /// `raw` as an app name, or as the key of a validly named Postgres
     /// cluster. On the cluster branch the error is the cluster name's own.
     // spec: PGCL#cluster-key

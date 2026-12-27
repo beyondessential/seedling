@@ -1,37 +1,36 @@
-// spec: OBS#ingresses
-//
-// Observe Caddy's on-disk certificate cache and emit `cert_valid` /
-// `cert_acquisition_failed` observations against ingress instances.
-//
-// Caddy stores certs at `<caddy_data>/caddy/certificates/<issuer>/<host>/<host>.crt`,
-// where `<issuer>` is e.g. `local` (internal CA) or
-// `acme-v02.api.letsencrypt.org-directory`. We don't need to know the issuer
-// in advance; we glob across all issuer subdirectories.
+//! What the proxy's own certificate cache on disk holds for a hostname.
+//!
+//! The proxy stores certificates at
+//! `<caddy_data>/caddy/certificates/<issuer>/<host>/<host>.crt`, where
+//! `<issuer>` is `local` for its internal CA or, for example,
+//! `acme-v02.api.letsencrypt.org-directory`. One it obtained from an issuer it
+//! no longer uses for the hostname stays there beside the current one.
 
-use std::path::Path;
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
-use serde_json::{Value, json};
-
-use crate::runtime::identity::ResourceInstance;
-
-/// Locate the on-disk cert file for `hostname` under any issuer subdir.
+/// The certificate file for `hostname` under each issuer that has one, with the
+/// issuer's directory name.
 ///
-/// `Ok(None)` means the cache was read and holds nothing for the hostname. A
-/// cache that could not be read is an error, since that cannot be told from
+/// An empty answer means the cache was read and holds nothing for the hostname.
+/// A cache that could not be read is an error, since that cannot be told from
 /// "holds nothing" by looking at the result.
-fn cert_path_for(
+fn cert_paths_for(
     caddy_data_path: &Path,
     hostname: &str,
-) -> std::io::Result<Option<(String, std::path::PathBuf)>> {
+) -> std::io::Result<Vec<(String, PathBuf)>> {
     let cert_root = caddy_data_path
         .join(super::image::CERT_CACHE_DIR)
         .join("certificates");
     let issuers = match std::fs::read_dir(&cert_root) {
         Ok(issuers) => issuers,
         // The proxy has not written a certificate yet.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
     };
+    let mut found = Vec::new();
     for entry in issuers {
         let entry = entry?;
         let issuer_dir = entry.path();
@@ -40,11 +39,10 @@ fn cert_path_for(
         }
         let cert_path = issuer_dir.join(hostname).join(format!("{hostname}.crt"));
         if cert_path.try_exists()? {
-            let issuer_kind = entry.file_name().to_string_lossy().into_owned();
-            return Ok(Some((issuer_kind, cert_path)));
+            found.push((entry.file_name().to_string_lossy().into_owned(), cert_path));
         }
     }
-    Ok(None)
+    Ok(found)
 }
 
 /// Parsed view of a Caddy-managed certificate read off the certmagic
@@ -75,20 +73,38 @@ pub enum CertRead {
     Present(CaddyCertView),
 }
 
-/// Read and parse the Caddy-managed cert for `hostname` from disk.
-pub fn read_cert_state(caddy_data_path: &Path, hostname: &str) -> CertRead {
-    let (issuer_kind, cert_path) = match cert_path_for(caddy_data_path, hostname) {
-        Ok(Some(found)) => found,
-        Ok(None) => return CertRead::Absent,
-        Err(_) => return CertRead::Unreadable,
-    };
-    let Ok(pem) = std::fs::read_to_string(&cert_path) else {
+/// Read the certificate the proxy holds for `hostname`: of those from several
+/// issuers, one inside its validity window, and then the latest obtained.
+pub fn read_cert_state(caddy_data_path: &Path, hostname: &str, now: i64) -> CertRead {
+    let Ok(paths) = cert_paths_for(caddy_data_path, hostname) else {
         return CertRead::Unreadable;
     };
-    let Ok(parsed) = crate::runtime::tls::parse::parse_chain(&pem) else {
-        return CertRead::Unreadable;
-    };
-    CertRead::Present(CaddyCertView {
+    if paths.is_empty() {
+        return CertRead::Absent;
+    }
+    let mut unreadable = false;
+    let mut views = Vec::new();
+    for (issuer_kind, path) in paths {
+        match read_view(issuer_kind, &path) {
+            Some(view) => views.push(view),
+            None => unreadable = true,
+        }
+    }
+    let best = views
+        .into_iter()
+        .max_by_key(|view| (view.valid_at(now) == Some(true), view.not_before));
+    match best {
+        // One that could not be read may be the one in use, unless there is one
+        // that can be served.
+        Some(view) if !unreadable || view.valid_at(now) == Some(true) => CertRead::Present(view),
+        _ => CertRead::Unreadable,
+    }
+}
+
+fn read_view(issuer_kind: String, path: &Path) -> Option<CaddyCertView> {
+    let pem = std::fs::read_to_string(path).ok()?;
+    let parsed = crate::runtime::tls::parse::parse_chain(&pem).ok()?;
+    Some(CaddyCertView {
         issuer_kind,
         issuer: parsed.metadata.issuer,
         not_before: parsed.metadata.not_before,
@@ -97,60 +113,45 @@ pub fn read_cert_state(caddy_data_path: &Path, hostname: &str) -> CertRead {
     })
 }
 
-/// What one look at the proxy's certificate cache found.
-pub(crate) struct Observed {
-    /// The `cert_valid` observations to persist.
-    pub observations: Vec<(ResourceInstance, &'static str, Value)>,
-    /// Hostnames the cache was read for and holds no certificate inside its
-    /// validity window for: none at all, or one that has expired or not begun.
-    pub not_valid: std::collections::BTreeSet<String>,
-    /// Hostnames whose certificate could not be read, so that whether a
-    /// usable certificate is held for them is unknown rather than no.
-    pub undetermined: std::collections::BTreeSet<String>,
+impl CaddyCertView {
+    /// Whether the certificate is inside its validity window at `now`, or
+    /// `None` when it does not say what that is.
+    fn valid_at(&self, now: i64) -> Option<bool> {
+        Some((self.not_before?..=self.not_after?).contains(&now))
+    }
 }
 
-/// For each `(instance, hostname)` pair, check the cert cache and return any
-/// `cert_valid` observation that should be persisted. A certificate is valid
-/// only inside its validity window, so a file that is there but expired, or
-/// not yet valid, produces none and its hostname is counted as `not_valid`, as
-/// is one the cache holds nothing for. The fault layer is responsible for
-/// filing `cert_acquisition_failed` after a deadline.
+/// What one look at the proxy's certificate cache found, by hostname. One in
+/// neither set has a certificate that could not be read, so that whether a
+/// usable one is held for it is unknown rather than no.
+#[derive(Default)]
+pub(crate) struct Observed {
+    /// The cache holds a certificate inside its validity window.
+    pub valid: BTreeSet<String>,
+    /// The cache was read and holds no certificate inside its validity window:
+    /// none at all, or one that has expired or not begun.
+    pub not_valid: BTreeSet<String>,
+}
+
 // spec: OBS#ingresses
 pub(crate) fn observe(
     caddy_data_path: &Path,
-    targets: &[(ResourceInstance, String)],
+    hostnames: &BTreeSet<String>,
     now: jiff::Timestamp,
 ) -> Observed {
-    let mut observed = Observed {
-        observations: Vec::new(),
-        not_valid: std::collections::BTreeSet::new(),
-        undetermined: std::collections::BTreeSet::new(),
-    };
-    for (instance, hostname) in targets {
-        match read_cert_state(caddy_data_path, hostname) {
-            CertRead::Absent => {
-                observed.not_valid.insert(hostname.clone());
-            }
-            CertRead::Unreadable => {
-                observed.undetermined.insert(hostname.clone());
-            }
-            CertRead::Present(view) => match (view.not_before, view.not_after) {
-                (Some(from), Some(to)) => {
-                    if (from..=to).contains(&now.as_second()) {
-                        observed.observations.push((
-                            instance.clone(),
-                            "cert_valid",
-                            json!({ "hostname": hostname }),
-                        ));
-                    } else {
-                        observed.not_valid.insert(hostname.clone());
-                    }
-                }
-                _ => {
-                    observed.undetermined.insert(hostname.clone());
-                }
-            },
-        }
+    let now = now.as_second();
+    let mut observed = Observed::default();
+    for hostname in hostnames {
+        let valid = match read_cert_state(caddy_data_path, hostname, now) {
+            CertRead::Absent => Some(false),
+            CertRead::Unreadable => None,
+            CertRead::Present(view) => view.valid_at(now),
+        };
+        match valid {
+            Some(true) => observed.valid.insert(hostname.clone()),
+            Some(false) => observed.not_valid.insert(hostname.clone()),
+            None => continue,
+        };
     }
     observed
 }
@@ -158,21 +159,28 @@ pub(crate) fn observe(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::defs::resource::ResourceKind;
+    use crate::runtime::tls::test_support::{expired_pem, self_signed_pem};
 
-    fn ingress_instance(name: &str) -> ResourceInstance {
-        ResourceInstance::new_singleton(
-            seedling_protocol::names::AppName::new("test-app").unwrap(),
-            ResourceKind::Ingress,
-            name,
-        )
+    fn now() -> i64 {
+        jiff::Timestamp::now().as_second()
+    }
+
+    fn write_cert(root: &Path, issuer: &str, host: &str, pem: &str) {
+        let dir = root.join(format!("caddy/certificates/{issuer}/{host}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{host}.crt")), pem).unwrap();
+    }
+
+    fn observe_all(root: &Path, hostnames: &[&str]) -> Observed {
+        let hostnames = hostnames.iter().map(|h| (*h).to_owned()).collect();
+        observe(root, &hostnames, jiff::Timestamp::now())
     }
 
     #[test]
     fn a_missing_cache_holds_nothing() {
         let tmp = tempfile::TempDir::new().unwrap();
         assert!(matches!(
-            read_cert_state(tmp.path(), "example.com"),
+            read_cert_state(tmp.path(), "example.com", now()),
             CertRead::Absent
         ));
     }
@@ -186,70 +194,71 @@ mod tests {
                 tmp.path(),
                 issuer,
                 &host,
-                &crate::runtime::tls::test_support::self_signed_pem(&[host.as_str()]),
+                &self_signed_pem(&[host.as_str()]),
             );
             assert!(matches!(
-                read_cert_state(tmp.path(), &host),
+                read_cert_state(tmp.path(), &host, now()),
                 CertRead::Present(_)
             ));
         }
     }
 
-    fn write_cert(root: &Path, issuer: &str, host: &str, pem: &str) {
-        let dir = root.join(format!("caddy/certificates/{issuer}/{host}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(format!("{host}.crt")), pem).unwrap();
+    // spec: CHAIN#proxy-strategies
+    #[test]
+    fn a_certificate_in_its_window_is_read_ahead_of_one_left_by_another_issuer() {
+        let host = "app.example.com";
+        for (left, current) in [("a-old", "z-new"), ("z-old", "a-new")] {
+            let tmp = tempfile::TempDir::new().unwrap();
+            write_cert(tmp.path(), left, host, &expired_pem(&[host]));
+            write_cert(tmp.path(), current, host, &self_signed_pem(&[host]));
+            let CertRead::Present(view) = read_cert_state(tmp.path(), host, now()) else {
+                panic!("a certificate is there");
+            };
+            assert_eq!(view.issuer_kind, current);
+        }
+    }
+
+    #[test]
+    fn one_that_cannot_be_read_is_only_passed_over_for_one_that_can_be_served() {
+        let host = "app.example.com";
+        let tmp = tempfile::TempDir::new().unwrap();
+        write_cert(tmp.path(), "local", host, "not a certificate");
+        write_cert(tmp.path(), "other", host, &expired_pem(&[host]));
+        assert!(matches!(
+            read_cert_state(tmp.path(), host, now()),
+            CertRead::Unreadable
+        ));
+        write_cert(tmp.path(), "other", host, &self_signed_pem(&[host]));
+        assert!(matches!(
+            read_cert_state(tmp.path(), host, now()),
+            CertRead::Present(_)
+        ));
     }
 
     // spec: OBS#ingresses
     #[test]
-    fn observe_emits_only_for_present_valid_certs() {
+    fn a_hostname_is_valid_only_with_a_certificate_present_and_in_its_window() {
         let tmp = tempfile::TempDir::new().unwrap();
-        write_cert(
+        for (host, pem) in [
+            ("has.example.com", self_signed_pem(&["has.example.com"])),
+            ("old.example.com", expired_pem(&["old.example.com"])),
+        ] {
+            write_cert(tmp.path(), "local", host, &pem);
+        }
+        let seen = observe_all(
             tmp.path(),
-            "local",
-            "has-cert.example.com",
-            &crate::runtime::tls::test_support::self_signed_pem(&["has-cert.example.com"]),
+            &["has.example.com", "old.example.com", "missing.example.com"],
         );
-
-        let targets = vec![
-            (
-                ingress_instance("public"),
-                "has-cert.example.com".to_string(),
-            ),
-            (ingress_instance("other"), "missing.example.com".to_string()),
-        ];
-        let seen = observe(tmp.path(), &targets, jiff::Timestamp::now());
+        assert_eq!(seen.valid, ["has.example.com".to_owned()].into());
         assert_eq!(
-            seen.observations.len(),
-            1,
-            "only the present cert should produce an obs"
-        );
-        assert_eq!(seen.observations[0].1, "cert_valid");
-        assert_eq!(seen.observations[0].2["hostname"], "has-cert.example.com");
-        assert!(
-            seen.not_valid.contains("missing.example.com"),
+            seen.not_valid,
+            [
+                "missing.example.com".to_owned(),
+                "old.example.com".to_owned()
+            ]
+            .into(),
             "nothing held is not valid, which is not the same as unreadable"
         );
-        assert!(seen.undetermined.is_empty());
-    }
-
-    // spec: OBS#ingresses
-    #[test]
-    fn a_certificate_outside_its_validity_window_is_not_observed_valid() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        write_cert(
-            tmp.path(),
-            "local",
-            "old.example.com",
-            &crate::runtime::tls::test_support::expired_pem(&["old.example.com"]),
-        );
-        let targets = vec![(ingress_instance("public"), "old.example.com".to_string())];
-
-        let seen = observe(tmp.path(), &targets, jiff::Timestamp::now());
-        assert!(seen.observations.is_empty(), "an expired file is not valid");
-        assert!(seen.not_valid.contains("old.example.com"));
-        assert!(seen.undetermined.is_empty());
     }
 
     // spec: OBS#ingresses
@@ -257,10 +266,8 @@ mod tests {
     fn a_certificate_that_cannot_be_read_is_undetermined_not_absent() {
         let tmp = tempfile::TempDir::new().unwrap();
         write_cert(tmp.path(), "local", "bad.example.com", "not a certificate");
-        let targets = vec![(ingress_instance("public"), "bad.example.com".to_string())];
-
-        let seen = observe(tmp.path(), &targets, jiff::Timestamp::now());
-        assert!(seen.observations.is_empty());
-        assert!(seen.undetermined.contains("bad.example.com"));
+        let seen = observe_all(tmp.path(), &["bad.example.com"]);
+        assert!(seen.valid.is_empty());
+        assert!(seen.not_valid.is_empty());
     }
 }

@@ -22,7 +22,8 @@ use crate::system::caddy::CertRead;
 /// the daemon's state themselves: the certificate endpoint, and the issuance
 /// coordinator that serves it.
 pub trait Environment: Send + Sync {
-    /// Every TLS-terminating ingress, and the facts a chain depends on for them.
+    /// Every ingress declaring a managed hostname, and the facts a chain depends
+    /// on for them.
     ///
     /// For all of them at once, never for one: what is gathered is shared by
     /// every decision made against it, and one narrowed to a single hostname
@@ -50,7 +51,8 @@ pub fn proxy_holding(caddy_data: Option<&Path>, hostname: &str) -> ProxyHolding 
     let Some(path) = caddy_data else {
         return ProxyHolding::Unreadable;
     };
-    match crate::system::caddy::read_caddy_cert_state(path, hostname) {
+    let now = jiff::Timestamp::now().as_second();
+    match crate::system::caddy::read_caddy_cert_state(path, hostname, now) {
         CertRead::Present(view) => ProxyHolding::Holds(ProxyCert {
             not_before: view.not_before,
             not_after: view.not_after,
@@ -105,7 +107,9 @@ pub fn collect(
     let mut canopy_types: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for ingress in managed {
         let entry = canopy_types.entry(ingress.hostname.clone()).or_default();
-        if let Some(canopy_type) = types_by_app.get(ingress.app.as_str()) {
+        // spec: TCAN#requests
+        // A site ingress has no type of its own, and counts towards none.
+        if let Some(canopy_type) = ingress.app().and_then(|app| types_by_app.get(app.as_str())) {
             entry.insert(canopy_type.clone());
         }
     }
@@ -332,7 +336,7 @@ mod tests {
             "ordering.example.com",
             &chain::Row {
                 identity: chain::Identity::NONE,
-                step: 0,
+                strategy: chain::Strategy::Canopy,
                 since: 1,
                 open_order_since: Some(1),
                 retry_not_before: None,
@@ -345,7 +349,7 @@ mod tests {
             "refused.example.com",
             &chain::Row {
                 identity: chain::Identity::NONE,
-                step: 0,
+                strategy: chain::Strategy::Canopy,
                 since: 1,
                 open_order_since: None,
                 retry_not_before: Some(5),
@@ -370,8 +374,13 @@ mod tests {
         use crate::runtime::tls::{AttemptOutcome, AttemptTrigger};
 
         let db = Db::open_in_memory().unwrap();
-        let attempt =
-            store::insert_attempt(&db, "failed.example.com", AttemptTrigger::Manual).unwrap();
+        let attempt = store::insert_attempt(
+            &db,
+            "failed.example.com",
+            chain::Strategy::Acme,
+            AttemptTrigger::Manual,
+        )
+        .unwrap();
         store::finalize_attempt(
             &db,
             attempt,
@@ -385,7 +394,7 @@ mod tests {
             "refused.example.com",
             &chain::Row {
                 identity: chain::Identity::NONE,
-                step: 0,
+                strategy: chain::Strategy::Canopy,
                 since: 1,
                 open_order_since: None,
                 retry_not_before: Some(5),

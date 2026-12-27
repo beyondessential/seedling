@@ -676,6 +676,11 @@ pub struct ProxyConfig {
     // spec: CHAIN#proxy-strategies
     #[serde(default)]
     pub renewal_ratios: std::collections::BTreeMap<String, f64>,
+    /// The hostnames whose certificates the proxy issues from its internal CA,
+    /// beside those no public CA can issue for.
+    // spec: CHAIN#proxy-strategies
+    #[serde(default)]
+    pub internal_ca: std::collections::BTreeSet<String>,
 }
 
 /// An HTTP service, as the rest of the proxy's configuration and the

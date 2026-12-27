@@ -9,9 +9,13 @@
 //! certificate or the one serving it reaches its renewal point, and within a
 //! cycle each strategy gets half of the time left before the certificate being
 //! replaced expires. The position the clock implies is computed here from the
-//! certificate and the cycle's recorded start, never stored, so a restart
-//! resumes where it was. Only what the clock cannot say is recorded (a
-//! refusal, a revocation, an open order): see [`Row`].
+//! certificate and the cycle's recorded start.
+//!
+//! The position of a cycle that has a certificate to replace is recorded as it
+//! moves, because two things the clock cannot say depend on it: that a cycle
+//! was under way when the certificate expired, and which strategy a hostname
+//! had reached before its chain changed length. A refusal, a revocation and an
+//! open order are recorded with it: see [`Row`].
 //!
 //! What is recorded survives a restart, and each of the questions that asks of
 //! it has an answer:
@@ -19,8 +23,10 @@
 //! - **Who writes the row?** The Canopy engine, in one transaction with the
 //!   certificate and attempt-log changes the answer it is recording caused;
 //!   starting a cycle for an operator retry, in one transaction with consuming
-//!   the retry; and deleting a certificate, which drops the rows that were
-//!   measuring it. Nothing else.
+//!   the retry; recording a cycle's position as it moves
+//!   ([`super::store::record_position`]), which leaves what the engine recorded
+//!   for the same certificate alone; and deleting a certificate, which drops the
+//!   rows that were measuring it. Nothing else.
 //! - **Which restart path reads it?** [`super::state::Snapshot::load`], on the
 //!   next decision, which resolves the position from the row and the clock
 //!   exactly as it did before the restart.
@@ -29,55 +35,118 @@
 //!   them.
 //! - **Which test severs memory between the write and the read?**
 //!   `a_restart_between_the_request_and_the_collection_finds_the_same_key_and_position`
-//!   in the Canopy engine's tests.
+//!   in the Canopy engine's tests, and
+//!   `a_cycle_goes_on_past_the_expiry_of_what_it_replaces_after_a_restart` in
+//!   the issuance coordinator's.
 
-/// One way of obtaining a hostname's certificate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// One way of obtaining a hostname's certificate, in the order a chain tries
+/// them.
+// spec: CHAIN#strategy-identifiers
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Strategy {
+    /// A certificate from the host's Tailscale facility.
+    Tailscale,
+    /// The proxy's own internal CA.
+    Internal,
     /// A certificate requested from Canopy.
-    // spec: TCAN#applicability-and-availability
     Canopy,
+    /// A public certificate the runtime obtains over DNS-01.
+    Acme,
     /// A public certificate the proxy obtains over HTTP-01.
     Http01,
-    /// The proxy's own internal CA, for names no public CA can issue for.
-    InternalCa,
 }
 
 impl Strategy {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Tailscale => "tailscale",
+            Self::Internal => "internal",
             Self::Canopy => "canopy",
-            Self::Http01 => "acme_http01",
-            Self::InternalCa => "internal_ca",
+            Self::Acme => "acme",
+            Self::Http01 => "http01",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "tailscale" => Some(Self::Tailscale),
+            "internal" => Some(Self::Internal),
+            "canopy" => Some(Self::Canopy),
+            "acme" => Some(Self::Acme),
+            "http01" => Some(Self::Http01),
+            _ => None,
         }
     }
 
     /// Whether the proxy, not the runtime, carries this strategy out.
+    // spec: CHAIN#proxy-strategies
     pub fn is_proxy(self) -> bool {
-        matches!(self, Self::Http01 | Self::InternalCa)
+        matches!(self, Self::Http01 | Self::Internal)
     }
 }
 
-/// The chain of a hostname bound to the Canopy-only policy.
-// spec: TCAN#canopy-only-policy
-pub const CANOPY_ONLY: [Strategy; 1] = [Strategy::Canopy];
-
-/// The chain of a hostname with no operator policy.
-///
-/// `canopy_applies` is whether Canopy can be asked about the hostname at all:
-/// a name a public CA can issue for, declared by at least one app with a
-/// Canopy type. It decides whether Canopy is in the chain, since a hostname
-/// Canopy cannot be asked about must not wait out a Canopy window before the
-/// proxy gets to renew it.
-// spec: CHAIN#default-chain
-pub fn default_chain(internal_name: bool, canopy_applies: bool) -> Vec<Strategy> {
-    if internal_name {
-        vec![Strategy::InternalCa]
-    } else if canopy_applies {
-        vec![Strategy::Canopy, Strategy::Http01]
-    } else {
-        vec![Strategy::Http01]
+impl std::fmt::Display for Strategy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
     }
+}
+
+/// What a hostname's name alone says of the strategies that can serve it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameKind {
+    // spec: TLS#tailnet-name
+    Tailnet,
+    // spec: TLS#internal-name
+    Internal,
+    Public,
+}
+
+/// Whether a strategy can supply a certificate for a hostname, as far as can be
+/// told without asking its issuing authority.
+// spec: CHAIN#strategy-admission
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admission {
+    Admits,
+    DoesNot,
+    /// What it rests on could not be read, which is neither of the others: the
+    /// strategy keeps its place in the chain and is not asked.
+    Undetermined,
+}
+
+/// The chain of a hostname.
+///
+/// A tailnet name and an internal name have one strategy whatever pins them,
+/// since no other authority can be asked about either.
+// spec: CHAIN#default-chain
+// spec: CHAIN#pinned-chains
+pub fn chain_for(
+    name: NameKind,
+    pinned: Option<Strategy>,
+    canopy: Admission,
+    acme: Admission,
+) -> Vec<Strategy> {
+    match (name, pinned) {
+        (NameKind::Tailnet, _) => vec![Strategy::Tailscale],
+        (NameKind::Internal, _) => vec![Strategy::Internal],
+        (NameKind::Public, Some(strategy)) => vec![strategy],
+        (NameKind::Public, None) => [
+            (Strategy::Canopy, canopy),
+            (Strategy::Acme, acme),
+            // Whether a challenge would reach the host cannot be told
+            // beforehand, so HTTP-01 admits every public name.
+            (Strategy::Http01, Admission::Admits),
+        ]
+        .into_iter()
+        .filter(|(_, admission)| *admission != Admission::DoesNot)
+        .map(|(strategy, _)| strategy)
+        .collect(),
+    }
+}
+
+/// The strategy after `strategy` in `chain`, if there is one.
+pub fn next_after(chain: &[Strategy], strategy: Strategy) -> Option<Strategy> {
+    let at = chain.iter().position(|s| *s == strategy)?;
+    chain.get(at + 1).copied()
 }
 
 /// Which certificate a cycle is replacing.
@@ -120,13 +189,13 @@ pub struct Serving {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub identity: Identity,
-    /// The chain index of the strategy responsible as of `since`.
-    pub step: usize,
+    /// The strategy responsible as of `since`.
+    pub strategy: Strategy,
     /// When that strategy became responsible.
     pub since: i64,
-    /// When an order with the responsible strategy was opened, if one is.
+    /// When a Canopy order was opened, if one is open.
     pub open_order_since: Option<i64>,
-    /// The earliest the responsible strategy is asked again after a refusal.
+    /// The earliest Canopy is asked again after a refusal or a failed order.
     pub retry_not_before: Option<i64>,
 }
 
@@ -135,6 +204,9 @@ pub struct Inputs<'a> {
     pub chain: &'a [Strategy],
     pub now: i64,
     pub serving: Option<Serving>,
+    /// The expiry of the latest-expiring certificate the hostname has that has
+    /// already expired, for a hostname nothing usable serves.
+    pub expired_at: Option<i64>,
     pub row: Option<&'a Row>,
     /// Whether the host is known not to be enrolled in Canopy, which decides
     /// whether a hostname with nothing to replace skips Canopy. A registration
@@ -152,6 +224,10 @@ pub enum Cycle {
     /// A usable certificate that has not reached its renewal point.
     Idle {
         next_cycle_at: i64,
+        /// A Canopy order is open for the cycle that starts then: one for a key
+        /// that is to replace the one in use, or one a certificate arrived
+        /// ahead of.
+        open_order: bool,
     },
     Running(Running),
 }
@@ -159,14 +235,13 @@ pub enum Cycle {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Running {
     pub identity: Identity,
-    pub step: usize,
     pub responsible: Strategy,
     /// When the responsible strategy became responsible.
     pub since: i64,
     /// When the next strategy takes over, if there is one and the certificate
     /// being replaced has an expiry to measure it from.
     pub fall_through_at: Option<i64>,
-    /// An order with the responsible strategy is open.
+    /// A Canopy order is open.
     pub open_order: bool,
 }
 
@@ -180,74 +255,85 @@ pub fn resolve(inputs: &Inputs<'_>) -> Cycle {
         chain,
         now,
         serving,
+        expired_at,
         row,
         canopy_not_enrolled,
         force,
     } = *inputs;
     assert!(!chain.is_empty(), "a chain has at least one strategy");
-    let last = chain.len() - 1;
 
-    match serving {
-        Some(serving) => {
-            let row = row.filter(|r| r.identity == serving.identity);
-            // spec: CHAIN#return-to-the-first-strategy
-            // An operator retry starts the cycle again from the first strategy,
-            // whatever a refusal or the clock had already moved the hostname to.
-            let (step, since) = match row {
-                _ if force => (0, now),
-                Some(r) => (r.step.min(last), r.since),
-                None if now >= serving.renewal_point => (0, serving.renewal_point),
-                None => {
-                    return Cycle::Idle {
-                        next_cycle_at: serving.renewal_point,
-                    };
-                }
+    if let Some(serving) = serving {
+        let row = row.filter(|r| r.identity == serving.identity);
+        // spec: CHAIN#return-to-the-first-strategy
+        // An operator retry starts the cycle again from the first strategy,
+        // whatever a refusal or the clock had already moved the hostname to.
+        let (at, since) = match row {
+            _ if force => (0, now),
+            Some(r) => place(chain, r, now),
+            None => (0, serving.renewal_point),
+        };
+        if since > now {
+            return Cycle::Idle {
+                next_cycle_at: since,
+                open_order: open_order(chain, row),
             };
-            running(
-                chain,
-                serving.identity,
-                step,
-                since,
-                now,
-                row.is_some_and(|r| r.open_order_since.is_some()),
-            )
         }
-        None => {
-            // A certificate revoked by its issuer is still the one being
-            // replaced: its row says so, and the ladder is measured from its
-            // expiry for as long as that lies ahead.
-            // spec: TCAN#revocation
-            if let Some(r) = row
-                && !r.identity.is_none()
-                && r.identity.not_after.is_some_and(|e| e > now)
-            {
-                return running(
-                    chain,
-                    r.identity,
-                    r.step.min(last),
-                    r.since,
-                    now,
-                    r.open_order_since.is_some(),
-                );
-            }
+        return running(chain, serving.identity, at, since, now, row);
+    }
 
-            let pinned = row.filter(|r| r.identity.is_none() && r.open_order_since.is_some());
-            let step = match pinned {
-                Some(r) => r.step.min(last),
-                None => chain
-                    .iter()
-                    .position(|s| available(*s, chain.len(), canopy_not_enrolled))
-                    .unwrap_or(last),
-            };
-            Cycle::Running(Running {
-                identity: Identity::NONE,
-                step,
-                responsible: chain[step],
-                since: pinned.map_or(now, |r| r.since),
-                fall_through_at: None,
-                open_order: pinned.is_some(),
-            })
-        }
+    // A certificate that is no longer usable is still the one being replaced
+    // where a row says a cycle was replacing it: one revoked by its issuer, and
+    // one that expired before the cycle produced another.
+    // spec: TCAN#revocation
+    // spec: CHAIN#fall-through
+    if let Some(r) = row
+        && let Some(expiry) = r.identity.not_after
+        // A later certificate has come and gone since the row was written, and
+        // no cycle was started to replace that one.
+        && expired_at.is_none_or(|at| at <= expiry)
+        // spec: CHAIN#return-to-the-first-strategy
+        && !(force && expiry <= now)
+    {
+        let (at, since) = if force {
+            (0, now)
+        } else {
+            place(chain, r, now)
+        };
+        return running(chain, r.identity, at, since, now, Some(r));
+    }
+
+    let ordered = row.filter(|r| {
+        r.identity.is_none() && r.open_order_since.is_some() && chain.contains(&r.strategy)
+    });
+    let responsible = match ordered {
+        Some(r) => r.strategy,
+        None => chain
+            .iter()
+            .copied()
+            .find(|s| available(*s, chain.len(), canopy_not_enrolled))
+            .unwrap_or(chain[chain.len() - 1]),
+    };
+    Cycle::Running(Running {
+        identity: Identity::NONE,
+        responsible,
+        since: ordered.map_or(now, |r| r.since),
+        fall_through_at: None,
+        open_order: ordered.is_some(),
+    })
+}
+
+/// Where in `chain` the recorded strategy is, and since when.
+///
+/// One that has left the chain hands over at once to the first after it that is
+/// still there, or to the first of all where none is.
+// spec: CHAIN#fall-through
+fn place(chain: &[Strategy], row: &Row, now: i64) -> (usize, i64) {
+    match chain.iter().position(|s| *s == row.strategy) {
+        Some(at) => (at, row.since),
+        None => (
+            chain.iter().position(|s| *s > row.strategy).unwrap_or(0),
+            now,
+        ),
     }
 }
 
@@ -255,7 +341,8 @@ pub fn resolve(inputs: &Inputs<'_>) -> Cycle {
 ///
 /// The proxy carries out the HTTP-01 and internal-CA strategies on its own
 /// schedule, so left alone it would order or renew the moment its own renewal
-/// point arrived, ahead of Canopy. This says when it is allowed to instead.
+/// point arrived, ahead of the strategies before it. This says when it is
+/// allowed to instead.
 // spec: CHAIN#proxy-strategies
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProxyFrom {
@@ -280,16 +367,17 @@ pub fn proxy_from(chain: &[Strategy], serving: Option<Serving>, cycle: &Cycle) -
     if proxy_at == 0 {
         return ProxyFrom::Always;
     }
-    let (identity, step, since) = match cycle {
+    let (identity, mut at, mut since) = match cycle {
         Cycle::Running(r) => {
-            if r.step >= proxy_at {
+            let at = chain.iter().position(|s| *s == r.responsible).unwrap_or(0);
+            if at >= proxy_at {
                 return ProxyFrom::Always;
             }
-            (r.identity, r.step, r.since)
+            (r.identity, at, r.since)
         }
         // Nothing is running, so what is next is the start of the next cycle
         // and the ladder from there.
-        Cycle::Idle { next_cycle_at } => match serving {
+        Cycle::Idle { next_cycle_at, .. } => match serving {
             Some(s) => (s.identity, 0, *next_cycle_at),
             None => return ProxyFrom::Unknown,
         },
@@ -297,41 +385,52 @@ pub fn proxy_from(chain: &[Strategy], serving: Option<Serving>, cycle: &Cycle) -
     let Some(expiry) = identity.not_after else {
         return ProxyFrom::Unknown;
     };
-    let (mut step, mut since) = (step, since);
-    while step < proxy_at {
+    while at < proxy_at {
         since = halfway(since, expiry);
-        step += 1;
+        at += 1;
     }
     ProxyFrom::At(since)
 }
 
 /// Whether a strategy can be asked right now, for a hostname with nothing to
 /// replace. Only Canopy can be unavailable, and not when it is the whole
-/// chain: a Canopy-only hostname is never moved on because the host is not enrolled.
+/// chain: a hostname pinned to Canopy is never moved on because the host is not
+/// enrolled.
+// spec: CHAIN#hostnames-with-no-certificate
 fn available(strategy: Strategy, chain_len: usize, canopy_not_enrolled: bool) -> bool {
     match strategy {
         Strategy::Canopy => !canopy_not_enrolled || chain_len == 1,
-        Strategy::Http01 | Strategy::InternalCa => true,
+        Strategy::Tailscale | Strategy::Internal | Strategy::Acme | Strategy::Http01 => true,
     }
 }
 
 fn running(
     chain: &[Strategy],
     identity: Identity,
-    step: usize,
+    at: usize,
     since: i64,
     now: i64,
-    open_order: bool,
+    row: Option<&Row>,
 ) -> Cycle {
-    let (step, since) = advance(chain.len(), step, since, identity.not_after, now);
+    let (at, since) = advance(chain.len(), at, since, identity.not_after, now);
     Cycle::Running(Running {
         identity,
-        step,
-        responsible: chain[step],
+        responsible: chain[at],
         since,
-        fall_through_at: fall_through_at(chain.len(), step, since, identity.not_after),
-        open_order,
+        fall_through_at: identity
+            .not_after
+            .filter(|expiry| at + 1 < chain.len() && since < *expiry)
+            .map(|expiry| halfway(since, expiry)),
+        open_order: open_order(chain, row),
     })
+}
+
+/// Whether an order is open with a strategy in the chain. Only Canopy opens
+/// orders that outlast a request, and one it has no place in the chain to
+/// deliver is discarded.
+// spec: CHAIN#fall-through
+fn open_order(chain: &[Strategy], row: Option<&Row>) -> bool {
+    chain.contains(&Strategy::Canopy) && row.is_some_and(|r| r.open_order_since.is_some())
 }
 
 /// When the strategy that became responsible at `since` falls through: halfway
@@ -341,35 +440,31 @@ fn halfway(since: i64, expiry: i64) -> i64 {
     since + (expiry - since).max(0) / 2
 }
 
-fn fall_through_at(len: usize, step: usize, since: i64, expiry: Option<i64>) -> Option<i64> {
-    if step + 1 >= len {
-        return None;
-    }
-    expiry.map(|e| halfway(since, e))
-}
-
 /// Move down the chain for each fall-through point the clock has passed. Each
 /// strategy becomes responsible at the point its predecessor fell through, not
 /// at the moment this runs, so the answer does not depend on when it is asked.
+///
+/// A strategy that became responsible after what is being replaced expired has
+/// no fall-through point, and stays responsible.
 fn advance(
     len: usize,
-    mut step: usize,
+    mut at: usize,
     mut since: i64,
     expiry: Option<i64>,
     now: i64,
 ) -> (usize, i64) {
     let Some(expiry) = expiry else {
-        return (step, since);
+        return (at, since);
     };
-    while step + 1 < len {
-        let at = halfway(since, expiry);
-        if at > now {
+    while at + 1 < len && since < expiry {
+        let passes = halfway(since, expiry);
+        if passes > now {
             break;
         }
-        step += 1;
-        since = at;
+        at += 1;
+        since = passes;
     }
-    (step, since)
+    (at, since)
 }
 
 #[cfg(test)]
@@ -404,6 +499,7 @@ mod tests {
             chain,
             now,
             serving,
+            expired_at: None,
             row,
             canopy_not_enrolled: false,
             force: false,
@@ -426,7 +522,8 @@ mod tests {
         assert_eq!(
             cycle,
             Cycle::Idle {
-                next_cycle_at: 60 * DAY
+                next_cycle_at: 60 * DAY,
+                open_order: false,
             }
         );
     }
@@ -453,16 +550,16 @@ mod tests {
     // spec: CHAIN#fall-through
     #[test]
     fn each_step_halves_what_is_left_for_a_longer_chain() {
-        let chain = [Strategy::Canopy, Strategy::Http01, Strategy::InternalCa];
+        let chain = [Strategy::Canopy, Strategy::Acme, Strategy::Http01];
         let at = |now| running_of(resolve(&inputs(&chain, now, Some(serving()), None)));
 
         let first = at(60 * DAY);
         assert_eq!(first.fall_through_at, Some(75 * DAY));
         let second = at(75 * DAY);
-        assert_eq!(second.responsible, Strategy::Http01);
+        assert_eq!(second.responsible, Strategy::Acme);
         assert_eq!(second.fall_through_at, Some(82 * DAY + DAY / 2));
         let third = at(83 * DAY);
-        assert_eq!(third.responsible, Strategy::InternalCa);
+        assert_eq!(third.responsible, Strategy::Http01);
         assert_eq!(third.fall_through_at, None);
     }
 
@@ -494,7 +591,7 @@ mod tests {
     fn a_recorded_refusal_moves_a_hostname_on_ahead_of_the_clock() {
         let row = Row {
             identity: serving().identity,
-            step: 1,
+            strategy: Strategy::Http01,
             since: 61 * DAY,
             open_order_since: None,
             retry_not_before: None,
@@ -509,23 +606,125 @@ mod tests {
         assert_eq!(r.since, 61 * DAY);
     }
 
-    // spec: CHAIN#refusal-handling
-    #[test]
-    fn a_step_recorded_past_the_end_of_the_chain_is_the_last_strategy() {
-        let row = Row {
+    fn row(strategy: Strategy, since: i64) -> Row {
+        Row {
             identity: serving().identity,
-            step: 9,
-            since: 61 * DAY,
+            strategy,
+            since,
             open_order_since: None,
             retry_not_before: None,
-        };
+        }
+    }
+
+    const THREE: [Strategy; 3] = [Strategy::Canopy, Strategy::Acme, Strategy::Http01];
+
+    // spec: CHAIN#fall-through
+    #[test]
+    fn a_strategy_that_leaves_the_chain_hands_over_to_the_next_at_once() {
         let r = running_of(resolve(&inputs(
             &TWO,
             62 * DAY,
             Some(serving()),
-            Some(&row),
+            Some(&row(Strategy::Acme, 61 * DAY)),
         )));
-        assert_eq!(r.step, 1);
+        assert_eq!(r.responsible, Strategy::Http01);
+        assert_eq!(r.since, 62 * DAY);
+    }
+
+    // spec: CHAIN#fall-through
+    #[test]
+    fn a_strategy_that_leaves_with_none_after_it_hands_over_to_the_first() {
+        let chain = [Strategy::Canopy];
+        let r = running_of(resolve(&inputs(
+            &chain,
+            76 * DAY,
+            Some(serving()),
+            Some(&row(Strategy::Http01, 75 * DAY)),
+        )));
+        assert_eq!(r.responsible, Strategy::Canopy);
+        assert_eq!(r.since, 76 * DAY);
+    }
+
+    // spec: CHAIN#fall-through
+    #[test]
+    fn a_strategy_that_joins_ahead_does_not_take_over_a_cycle_under_way() {
+        let r = running_of(resolve(&inputs(
+            &THREE,
+            62 * DAY,
+            Some(serving()),
+            Some(&row(Strategy::Http01, 61 * DAY)),
+        )));
+        assert_eq!(r.responsible, Strategy::Http01);
+    }
+
+    // spec: CHAIN#fall-through
+    #[test]
+    fn a_certificate_that_expires_during_a_cycle_leaves_it_where_it_got_to() {
+        let recorded = row(Strategy::Canopy, 60 * DAY);
+        let mut i = inputs(&THREE, 91 * DAY, None, Some(&recorded));
+        i.expired_at = Some(90 * DAY);
+        let r = running_of(resolve(&i));
+        assert_eq!(r.responsible, Strategy::Http01);
+        assert_eq!(r.identity, recorded.identity);
+        assert_eq!(r.fall_through_at, None);
+    }
+
+    // spec: CHAIN#fall-through
+    #[test]
+    fn a_strategy_responsible_since_after_the_expiry_is_not_moved_on_by_the_clock() {
+        let recorded = row(Strategy::Canopy, 91 * DAY);
+        let mut i = inputs(&TWO, 95 * DAY, None, Some(&recorded));
+        i.expired_at = Some(90 * DAY);
+        let r = running_of(resolve(&i));
+        assert_eq!(r.responsible, Strategy::Canopy);
+        assert_eq!(r.fall_through_at, None);
+    }
+
+    // spec: CHAIN#hostnames-with-no-certificate
+    #[test]
+    fn a_certificate_that_expired_with_no_cycle_started_is_nothing_to_replace() {
+        let mut i = inputs(&THREE, 91 * DAY, None, None);
+        i.expired_at = Some(90 * DAY);
+        let r = running_of(resolve(&i));
+        assert!(r.identity.is_none());
+        assert_eq!(r.responsible, Strategy::Canopy);
+    }
+
+    // spec: CHAIN#hostnames-with-no-certificate
+    #[test]
+    fn a_cycle_for_an_older_certificate_says_nothing_of_one_that_expired_since() {
+        let recorded = row(Strategy::Http01, 75 * DAY);
+        let mut i = inputs(&THREE, 200 * DAY, None, Some(&recorded));
+        i.expired_at = Some(190 * DAY);
+        let r = running_of(resolve(&i));
+        assert!(r.identity.is_none());
+        assert_eq!(r.responsible, Strategy::Canopy);
+    }
+
+    // spec: CHAIN#return-to-the-first-strategy
+    #[test]
+    fn a_retry_after_the_certificate_expired_starts_as_with_none() {
+        let recorded = row(Strategy::Http01, 75 * DAY);
+        let mut i = inputs(&THREE, 91 * DAY, None, Some(&recorded));
+        i.expired_at = Some(90 * DAY);
+        i.force = true;
+        let r = running_of(resolve(&i));
+        assert!(r.identity.is_none());
+        assert_eq!(r.responsible, Strategy::Canopy);
+        assert_eq!(r.fall_through_at, None);
+    }
+
+    // spec: CHAIN#return-to-the-first-strategy
+    // spec: TCAN#revocation
+    #[test]
+    fn a_retry_of_a_revoked_certificate_starts_its_cycle_again() {
+        let recorded = row(Strategy::Http01, 61 * DAY);
+        let mut i = inputs(&TWO, 62 * DAY, None, Some(&recorded));
+        i.force = true;
+        let r = running_of(resolve(&i));
+        assert_eq!(r.identity, recorded.identity);
+        assert_eq!(r.responsible, Strategy::Canopy);
+        assert_eq!(r.since, 62 * DAY);
     }
 
     // spec: CHAIN#return-to-the-first-strategy
@@ -533,7 +732,7 @@ mod tests {
     fn a_row_for_an_earlier_certificate_is_ignored() {
         let row = Row {
             identity: ident(7, 30 * DAY),
-            step: 1,
+            strategy: Strategy::Http01,
             since: 20 * DAY,
             open_order_since: None,
             retry_not_before: None,
@@ -542,7 +741,8 @@ mod tests {
         assert_eq!(
             cycle,
             Cycle::Idle {
-                next_cycle_at: 60 * DAY
+                next_cycle_at: 60 * DAY,
+                open_order: false,
             },
             "a new certificate starts the next cycle from the first strategy"
         );
@@ -565,7 +765,7 @@ mod tests {
     fn a_cycle_started_early_by_a_retry_goes_on_running() {
         let row = Row {
             identity: serving().identity,
-            step: 0,
+            strategy: Strategy::Canopy,
             since: 10 * DAY,
             open_order_since: None,
             retry_not_before: None,
@@ -604,7 +804,7 @@ mod tests {
     fn nothing_to_replace_stays_with_a_strategy_that_keeps_failing() {
         let row = Row {
             identity: Identity::NONE,
-            step: 0,
+            strategy: Strategy::Canopy,
             since: 1,
             open_order_since: None,
             retry_not_before: None,
@@ -622,7 +822,7 @@ mod tests {
     fn an_open_order_keeps_a_hostname_with_its_strategy_when_the_host_unenrols() {
         let row = Row {
             identity: Identity::NONE,
-            step: 0,
+            strategy: Strategy::Canopy,
             since: 1,
             open_order_since: Some(1),
             retry_not_before: None,
@@ -658,7 +858,7 @@ mod tests {
     fn a_revoked_certificate_is_still_the_one_being_replaced() {
         let row = Row {
             identity: ident(1, 90 * DAY),
-            step: 1,
+            strategy: Strategy::Http01,
             since: 30 * DAY,
             open_order_since: None,
             retry_not_before: None,
@@ -668,33 +868,93 @@ mod tests {
         assert_eq!(r.identity, row.identity);
     }
 
-    // spec: CHAIN#hostnames-with-no-certificate
+    // spec: CHAIN#fall-through
+    // spec: TCAN#revocation
     #[test]
-    fn a_revoked_certificate_that_has_since_expired_is_nothing_to_replace() {
+    fn a_revoked_certificate_that_has_since_expired_keeps_its_cycle() {
         let row = Row {
             identity: ident(1, 30 * DAY),
-            step: 1,
+            strategy: Strategy::Http01,
             since: 20 * DAY,
             open_order_since: None,
             retry_not_before: None,
         };
         let r = running_of(resolve(&inputs(&TWO, 31 * DAY, None, Some(&row))));
-        assert!(r.identity.is_none());
-        assert_eq!(r.responsible, Strategy::Canopy);
+        assert_eq!(r.identity, row.identity);
+        assert_eq!(r.responsible, Strategy::Http01);
     }
 
     // spec: CHAIN#default-chain
+    // spec: CHAIN#strategy-admission
     #[test]
-    fn the_default_chain_has_canopy_only_where_canopy_applies() {
+    fn the_default_chain_holds_what_admits_the_hostname_in_order() {
+        use Admission::*;
+        let public = |canopy, acme| chain_for(NameKind::Public, None, canopy, acme);
+        assert_eq!(public(Admits, Admits), THREE);
+        assert_eq!(public(Admits, DoesNot), TWO);
+        assert_eq!(public(DoesNot, Admits), [Strategy::Acme, Strategy::Http01]);
+        assert_eq!(public(DoesNot, DoesNot), [Strategy::Http01]);
         assert_eq!(
-            default_chain(false, true),
-            vec![Strategy::Canopy, Strategy::Http01]
+            public(DoesNot, Undetermined),
+            [Strategy::Acme, Strategy::Http01],
+            "not knowing is not the strategy not admitting the hostname"
         );
-        assert_eq!(default_chain(false, false), vec![Strategy::Http01]);
+    }
+
+    // spec: CHAIN#default-chain
+    // spec: CHAIN#pinned-chains
+    #[test]
+    fn names_no_public_authority_can_serve_have_one_strategy_whatever_pins_them() {
+        for pinned in [None, Some(Strategy::Canopy), Some(Strategy::Acme)] {
+            let chain = |name| chain_for(name, pinned, Admission::Admits, Admission::Admits);
+            assert_eq!(chain(NameKind::Tailnet), [Strategy::Tailscale]);
+            assert_eq!(chain(NameKind::Internal), [Strategy::Internal]);
+        }
+    }
+
+    // spec: CHAIN#pinned-chains
+    #[test]
+    fn a_pinned_hostname_has_its_strategy_alone_whether_or_not_it_admits() {
+        for pin in [
+            Strategy::Internal,
+            Strategy::Canopy,
+            Strategy::Acme,
+            Strategy::Http01,
+        ] {
+            assert_eq!(
+                chain_for(
+                    NameKind::Public,
+                    Some(pin),
+                    Admission::DoesNot,
+                    Admission::DoesNot
+                ),
+                [pin]
+            );
+        }
+    }
+
+    // spec: CHAIN#strategy-identifiers
+    #[test]
+    fn a_strategy_is_read_back_from_its_identifier() {
+        for strategy in [
+            Strategy::Tailscale,
+            Strategy::Internal,
+            Strategy::Canopy,
+            Strategy::Acme,
+            Strategy::Http01,
+        ] {
+            assert_eq!(Strategy::parse(strategy.as_str()), Some(strategy));
+        }
+        assert_eq!(Strategy::parse("acme_http01"), None);
+    }
+
+    // spec: CHAIN#proxy-strategies
+    #[test]
+    fn the_proxy_waits_for_every_strategy_ahead_of_it() {
+        let idle = resolve(&inputs(&THREE, 10 * DAY, Some(serving()), None));
         assert_eq!(
-            default_chain(true, true),
-            vec![Strategy::InternalCa],
-            "Canopy is never asked for a name no public CA can issue for"
+            proxy_from(&THREE, Some(serving()), &idle),
+            ProxyFrom::At(82 * DAY + DAY / 2)
         );
     }
 
@@ -722,7 +982,7 @@ mod tests {
     fn the_proxy_may_order_as_soon_as_a_refusal_makes_it_responsible() {
         let row = Row {
             identity: serving().identity,
-            step: 1,
+            strategy: Strategy::Http01,
             since: 61 * DAY,
             open_order_since: None,
             retry_not_before: None,
@@ -768,7 +1028,7 @@ mod tests {
     fn an_operator_retry_restarts_a_hostname_a_refusal_had_moved_on() {
         let row = Row {
             identity: serving().identity,
-            step: 1,
+            strategy: Strategy::Http01,
             since: 61 * DAY,
             open_order_since: None,
             retry_not_before: Some(62 * DAY),

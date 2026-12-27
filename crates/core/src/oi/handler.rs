@@ -439,9 +439,7 @@ fn parse_and_dispatch(state: &Arc<OiState>, buf: &[u8], ctx: &RequestCtx) -> Han
         // spec: TLSM#policies
         "/tls/policies/list" => tls::list_policies(state),
         // spec: TLSM#policies
-        "/tls/policies/set-acme-dns" => tls::set_policy_acme_dns(state, params.parse()?),
-        // spec: TLSM#policies
-        "/tls/policies/set-canopy" => tls::set_policy_canopy(state, params.parse()?),
+        "/tls/policies/set" => tls::set_policy(state, params.parse()?),
         // spec: TLSM#policies
         "/tls/policies/clear" => tls::clear_policy(state, params.parse()?),
         // spec: TLSM#certificates

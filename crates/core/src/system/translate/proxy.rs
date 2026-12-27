@@ -216,6 +216,7 @@ pub fn build_proxy_config(
         warm_cert_hostnames: BTreeSet::new(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
+        internal_ca: Default::default(),
     }
 }
 

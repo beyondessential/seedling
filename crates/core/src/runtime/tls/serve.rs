@@ -31,7 +31,7 @@ use subtle::ConstantTimeEq;
 use super::{
     TlsCertOrigin, TlsCertState,
     chain::ProxyFrom,
-    issuance::{Coordinator, ProxyStanding},
+    issuance::Coordinator,
     state::{ChainDecision, ProxyHolding},
     store,
 };
@@ -243,9 +243,8 @@ fn normalise_sni(name: &str) -> String {
     name.trim_end_matches('.').to_ascii_lowercase()
 }
 
-/// [`endpoint_gate`] for a hostname on a chain, [`FallThrough::Withhold`] for
-/// one on no chain that the proxy holds nothing for, and
-/// [`FallThrough::Allow`] when the decision could not be made.
+/// [`endpoint_gate`] for a managed hostname, and [`FallThrough::Allow`] when the
+/// decision could not be made.
 ///
 /// Allowing is the answer to not knowing, because the other error is a
 /// hostname that serves nothing, and the cost of the first is one certificate
@@ -266,8 +265,7 @@ async fn fall_through(coordinator: &Arc<Coordinator>, hostname: &str) -> FallThr
     let decided = tokio::task::spawn_blocking(move || {
         // spec: CHAIN#proxy-strategies
         let gate = match coordinator.proxy_standing(&name) {
-            Some(ProxyStanding::Chain(c)) => endpoint_gate(&c),
-            Some(ProxyStanding::NoChain) => FallThrough::Withhold,
+            Some(c) => endpoint_gate(&c),
             None => FallThrough::Allow,
         };
         if gate == FallThrough::Allow {
@@ -651,8 +649,9 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use crate::runtime::tls::{
+        chain,
         env::Environment,
-        state::{ChainEnv, ManagedIngress, ProxyCert},
+        state::{ChainEnv, Declarer, ManagedIngress, ProxyCert},
     };
 
     struct Facts {
@@ -678,8 +677,10 @@ mod tests {
                 return None;
             }
             let managed = vec![ManagedIngress {
-                app: seedling_protocol::names::AppName::new_unchecked("shop"),
-                ingress_name: "web".to_owned(),
+                declarer: Declarer::Ingress {
+                    app: seedling_protocol::names::AppName::new_unchecked("shop"),
+                    name: "web".to_owned(),
+                },
                 hostname: "shop.example.com".to_owned(),
             }];
             let types: BTreeSet<String> = if self.typed {
@@ -861,9 +862,9 @@ mod tests {
     }
 
     // spec: CHAIN#proxy-strategies
-    // spec: CHAIN#default-chain
+    // spec: CHAIN#pinned-chains
     #[tokio::test(flavor = "multi_thread")]
-    async fn the_proxy_never_orders_for_a_hostname_on_no_chain() {
+    async fn the_proxy_never_orders_where_no_strategy_of_the_chain_is_its_own() {
         let untyped = || {
             let mut facts = typed(Some(ProxyHolding::Nothing));
             facts.typed = false;
@@ -872,7 +873,7 @@ mod tests {
         assert_eq!(
             status_for(Some(untyped())).await,
             204,
-            "on the default chain the proxy is responsible from the start"
+            "with nothing ahead of it the proxy is responsible from the start"
         );
         assert_eq!(
             status_with(Some(untyped()), |db| {
@@ -884,11 +885,12 @@ mod tests {
                         [],
                     )
                     .unwrap();
-                store::set_policy_acme_dns(db, "shop.example.com", "dns").unwrap();
+                store::set_policy(db, "shop.example.com", chain::Strategy::Acme, Some("dns"))
+                    .unwrap();
             })
             .await,
             503,
-            "an ACME DNS-01 policy puts the hostname on no chain"
+            "a hostname pinned to acme never comes to the proxy"
         );
         assert_eq!(
             status_with(Some(untyped()), |db| {
@@ -905,7 +907,7 @@ mod tests {
                             provider: DiscoveryProvider::Tailscale,
                             key: "node".to_owned(),
                         },
-                        tls_provider: TlsProvider::Tailscale,
+                        tls_provider: TlsProvider::Auto,
                         stale: false,
                         created_at: "2026-01-01T00:00:00Z".to_owned(),
                     },
@@ -914,7 +916,7 @@ mod tests {
             })
             .await,
             503,
-            "a hostname that takes a Tailscale certificate is on no chain"
+            "a tailnet name takes its certificate from Tailscale alone"
         );
     }
 
@@ -979,13 +981,13 @@ mod tests {
             "and a caller that has just written something gets a fresh one"
         );
 
-        // The renewal points the proxy is given come from the same reading, so
+        // What the proxy is told of each hostname comes from the same reading, so
         // forgetting it reaches them too.
-        let _ = coordinator.proxy_renewal_ratios();
+        let _ = coordinator.proxy_directions();
         assert_eq!(
             counting.0.load(std::sync::atomic::Ordering::SeqCst),
             2,
-            "one state answers the gate and the proxy's renewal points alike"
+            "one state answers the gate and the proxy's directions alike"
         );
     }
 

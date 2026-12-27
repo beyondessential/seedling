@@ -8,12 +8,12 @@ use super::print_result;
 
 #[derive(Subcommand)]
 pub(super) enum TlsCommand {
-    /// DNS provider credentials for the ACME-DNS strategy
+    /// DNS provider credentials for ACME over DNS-01
     DnsProviders {
         #[command(subcommand)]
         command: DnsProvidersCommand,
     },
-    /// Per-hostname strategy policies. Hostname patterns may be exact,
+    /// Policies pinning hostnames to one strategy. Hostname patterns may be exact,
     /// the catch-all `*`, or a shell-glob subdomain wildcard
     /// (`*.example.com` matches `foo.example.com` and `a.b.example.com`).
     Policies {
@@ -30,9 +30,10 @@ pub(super) enum TlsCommand {
         #[command(subcommand)]
         command: ConfigCommand,
     },
-    /// Per-hostname rollup of TLS state for every TLS-terminating ingress.
+    /// Per-hostname rollup of TLS state for every hostname an app or a site
+    /// ingress takes a certificate for.
     ///
-    /// Combines policy, active certificate, latest attempt outcome, retry
+    /// Combines what pins it, its chain of strategies, active certificate, latest attempt outcome, retry
     /// blocks, and expected next issuance into a single view. Optionally
     /// filtered to a single app's ingresses.
     Hostnames {
@@ -49,7 +50,7 @@ pub(super) enum TlsCommand {
         #[arg(long, default_value_t = 100)]
         limit: i64,
     },
-    /// Retry blocks: per-hostname pauses on automatic ACME-DNS issuance
+    /// Retry blocks: per-hostname pauses on automatic issuance
     RetryBlocks {
         #[command(subcommand)]
         command: RetryBlocksCommand,
@@ -129,7 +130,8 @@ pub(super) enum ConfigCommand {
 
 #[derive(Subcommand)]
 pub(super) enum DnsProvidersCommand {
-    /// List configured DNS providers (credentials are not displayed)
+    /// List configured DNS providers and the zones each holds (credentials are
+    /// not displayed)
     List,
     /// Add or replace a DNS provider entry
     ///
@@ -152,36 +154,30 @@ pub(super) enum DnsProvidersCommand {
 
 #[derive(Subcommand)]
 pub(super) enum PoliciesCommand {
-    /// List per-hostname policies (hostnames absent from the list follow the default
-    /// chain: Canopy where it applies, then ACME-HTTP-01)
+    /// List policies. A hostname that nothing pins follows the default chain:
+    /// Canopy, then ACME over DNS-01, then ACME over HTTP-01, of those that
+    /// can be used for it.
     List,
-    /// Bind a hostname (or wildcard pattern) to ACME-DNS issuance via a
-    /// configured provider.
+    /// Pin a hostname (or wildcard pattern) to one strategy, with no fallback
+    /// to another.
     ///
     /// `<hostname>` may be exact (`foo.example.com`), a shell-glob subdomain
     /// wildcard (`*.example.com`, which covers `foo.example.com`,
-    /// `a.b.example.com`, and any deeper subdomain — *not* RFC 6125
-    /// single-label semantics), or the catch-all `*`. When the global
-    /// contact email is configured (`tls config set-contact`) and the
-    /// hostname is exact, the daemon kicks off auto-issuance in the
-    /// background; the cert lands in `tls certs list` within seconds.
-    SetAcmeDns {
+    /// `a.b.example.com`, and any deeper subdomain, unlike the wildcard of a
+    /// certificate), or the catch-all `*`. It may be pinned before anything
+    /// declares it. A hostname that already holds a usable certificate keeps it
+    /// until its renewal point, or until `tls certs retry`.
+    Set {
         hostname: String,
-        /// Name of a configured DNS provider
+        /// `canopy`, `acme` (DNS-01), `http01`, or `internal` (the proxy's own
+        /// CA, which clients must be made to trust)
+        #[arg(value_parser = ["canopy", "acme", "http01", "internal"])]
+        strategy: String,
+        /// The one DNS provider to use, for `acme` only. Any that holds a zone
+        /// covering the hostname is used otherwise.
         #[arg(long)]
-        provider: String,
-        /// ACME directory URL (defaults to Let's Encrypt production)
-        #[arg(long)]
-        directory: Option<String>,
+        provider: Option<String>,
     },
-    /// Bind a hostname (or wildcard pattern) to Canopy alone: it is never
-    /// handed on to ACME-HTTP-01 or the proxy's internal CA.
-    ///
-    /// Suited to a hostname the server does not yet receive traffic for, where
-    /// a challenge could not succeed. A hostname that already holds a usable
-    /// certificate keeps it until its renewal point, or until `tls certs retry`.
-    /// `<hostname>` takes the same shapes as `set-acme-dns`.
-    SetCanopy { hostname: String },
     /// Remove the policy for a hostname, returning it to the default chain
     Clear { hostname: String },
 }
@@ -214,7 +210,7 @@ pub(super) enum CertsCommand {
         #[command(subcommand)]
         command: CsrCommand,
     },
-    /// Run ACME-DNS issuance now for a hostname covered by an acme_dns policy.
+    /// Run ACME issuance over DNS-01 now for a hostname whose chain holds `acme`.
     ///
     /// Blocks until the flow completes (typically tens of seconds). For a
     /// fire-and-forget retry that survives daemon restarts, use `retry`
@@ -353,23 +349,13 @@ async fn dispatch_policies(client: &OiClient, cmd: PoliciesCommand) {
         PoliciesCommand::List => {
             print_result(client.request("/tls/policies/list", json!({})).await);
         }
-        PoliciesCommand::SetAcmeDns {
+        PoliciesCommand::Set {
             hostname,
+            strategy,
             provider,
-            directory,
         } => {
-            let mut params = json!({ "hostname": hostname, "dns_provider": provider });
-            if let Some(d) = directory {
-                params["directory_url"] = json!(d);
-            }
-            print_result(client.request("/tls/policies/set-acme-dns", params).await);
-        }
-        PoliciesCommand::SetCanopy { hostname } => {
-            print_result(
-                client
-                    .request("/tls/policies/set-canopy", json!({ "hostname": hostname }))
-                    .await,
-            );
+            let params = policy_params(&hostname, &strategy, provider.as_deref());
+            print_result(client.request("/tls/policies/set", params).await);
         }
         PoliciesCommand::Clear { hostname } => {
             print_result(
@@ -506,6 +492,14 @@ async fn dispatch_csr(client: &OiClient, cmd: CsrCommand) {
     }
 }
 
+fn policy_params(hostname: &str, strategy: &str, provider: Option<&str>) -> Value {
+    let mut params = json!({ "hostname": hostname, "strategy": strategy });
+    if let Some(provider) = provider {
+        params["dns_provider"] = json!(provider);
+    }
+    params
+}
+
 /// Parameters for a CSR renewing certificate `id`. With no hostnames given,
 /// none are sent, so the runtime requests the certificate's own SAN set.
 fn csr_renew_params(id: i64, hostnames: &[String], key_type: &str) -> Value {
@@ -621,6 +615,19 @@ mod tests {
             "ecdsa-p256"
         );
         assert!(begin_key_type(&["--key-type", "ecdsa-p521"]).is_err());
+    }
+
+    // spec: TLSM#policies
+    #[test]
+    fn a_policy_names_a_provider_only_when_given_one() {
+        assert_eq!(
+            policy_params("*", "http01", None),
+            json!({ "hostname": "*", "strategy": "http01" })
+        );
+        assert_eq!(
+            policy_params("a.example.com", "acme", Some("r53")),
+            json!({ "hostname": "a.example.com", "strategy": "acme", "dns_provider": "r53" })
+        );
     }
 
     // spec: TLS#certificate-signing-requests

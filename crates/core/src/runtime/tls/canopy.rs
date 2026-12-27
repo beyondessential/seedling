@@ -23,7 +23,7 @@ use snafu::{ResultExt, Snafu};
 
 use super::{
     AttemptOutcome, AttemptTrigger, KeyType, TlsCertState, TlsCertificate, TlsChainRow,
-    chain::{self, Identity},
+    chain::{self, Identity, Strategy},
     keypair,
     parse::{self, ParsedChain},
     state::{AUTO_RETRY_DEBOUNCE_SECS, renewal_point_for},
@@ -283,10 +283,11 @@ pub struct Ask {
     pub app_type: Option<String>,
     /// What the cycle replaces.
     pub replacing: Identity,
-    /// The chain index of the strategy responsible, and when it became so.
-    pub step: usize,
+    /// The strategy responsible, and when it became so.
+    pub strategy: Strategy,
     pub since: i64,
-    pub chain_len: usize,
+    /// The hostname's chain, for what a refusal or a revocation passes it to.
+    pub chain: Vec<Strategy>,
     /// Canopy is the strategy responsible. It is asked without being so to
     /// collect an order that is open or a renewal that is due, and a refusal
     /// then moves nothing.
@@ -411,7 +412,7 @@ impl<R: CertificateRelay> Engine<R> {
         // caller asked from.
         let next = Ask {
             replacing: replacement.replacing,
-            step: replacement.step,
+            strategy: replacement.strategy,
             since: replacement.since,
             ..ask
         };
@@ -602,7 +603,7 @@ pub type Asked = std::result::Result<Outcome, Box<Failed>>;
 #[derive(Debug, Clone)]
 pub struct Replacement {
     replacing: Identity,
-    step: usize,
+    strategy: Strategy,
     since: i64,
     reason: String,
 }
@@ -616,7 +617,7 @@ fn position(db: &Db, ask: &Ask) -> rusqlite::Result<(chain::Row, Option<String>)
             row, last_error, ..
         }) => (
             chain::Row {
-                step: ask.step,
+                strategy: ask.strategy,
                 since: ask.since,
                 ..row
             },
@@ -625,7 +626,7 @@ fn position(db: &Db, ask: &Ask) -> rusqlite::Result<(chain::Row, Option<String>)
         None => (
             chain::Row {
                 identity: ask.replacing,
-                step: ask.step,
+                strategy: ask.strategy,
                 since: ask.since,
                 open_order_since: None,
                 retry_not_before: None,
@@ -651,9 +652,11 @@ fn close_attempt(
     error: Option<&str>,
     log_if_none: bool,
 ) -> rusqlite::Result<()> {
-    let id = match store::latest_pending_attempt(db, &ask.hostname)? {
+    let id = match store::open_order_attempt(db, &ask.hostname)? {
         Some(id) => id,
-        None if log_if_none => store::insert_attempt(db, &ask.hostname, ask.trigger)?,
+        None if log_if_none => {
+            store::insert_attempt(db, &ask.hostname, Strategy::Canopy, ask.trigger)?
+        }
         None => return Ok(()),
     };
     store::finalize_attempt(db, id, outcome, cert_id, error)
@@ -715,12 +718,13 @@ fn ahead_of_the_cycle(db: &Db, ask: &Ask, cert_id: i64) -> rusqlite::Result<Ask>
         not_after: stored.as_ref().and_then(|c| c.not_after),
     };
     let since = stored.map_or(i64::MAX, |c| renewal_point_for(c.not_before, c.not_after));
+    let first = ask.chain.first().copied().unwrap_or(Strategy::Canopy);
     store::put_chain_row(
         db,
         &ask.hostname,
         &chain::Row {
             identity,
-            step: 0,
+            strategy: first,
             since,
             open_order_since: None,
             retry_not_before: None,
@@ -729,7 +733,7 @@ fn ahead_of_the_cycle(db: &Db, ask: &Ask, cert_id: i64) -> rusqlite::Result<Ask>
     )?;
     Ok(Ask {
         replacing: identity,
-        step: 0,
+        strategy: first,
         since,
         canopy_responsible: false,
         trigger: AttemptTrigger::Renewal,
@@ -862,10 +866,11 @@ fn apply_answer(
         Answer::Refused { reason } => {
             // spec: CHAIN#refusal-handling
             close_attempt(db, ask, AttemptOutcome::Failure, None, Some(&reason), true)?;
-            let advances =
-                ask.canopy_responsible && !ask.replacing.is_none() && ask.step + 1 < ask.chain_len;
-            if advances {
-                row.step = ask.step + 1;
+            if ask.canopy_responsible
+                && !ask.replacing.is_none()
+                && let Some(next) = chain::next_after(&ask.chain, Strategy::Canopy)
+            {
+                row.strategy = next;
                 row.since = now;
             }
             row.open_order_since = None;
@@ -911,8 +916,8 @@ fn apply_answer(
 fn pending(db: &Db, mut row: chain::Row, ask: &Ask, now: i64) -> rusqlite::Result<ApplyResult> {
     // One entry per order, asked of the log rather than of the position, which
     // something may have rewritten while the order was in flight.
-    if store::latest_pending_attempt(db, &ask.hostname)?.is_none() {
-        store::insert_attempt(db, &ask.hostname, ask.trigger)?;
+    if store::open_order_attempt(db, &ask.hostname)?.is_none() {
+        store::insert_attempt(db, &ask.hostname, Strategy::Canopy, ask.trigger)?;
     }
     row.open_order_since.get_or_insert(now);
     row.retry_not_before = None;
@@ -968,24 +973,24 @@ fn apply_revocation(
     store::revoke_canopy_certificate(db, cert_id)?;
     close_attempt(db, ask, AttemptOutcome::Failure, None, Some(reason), false)?;
 
-    let (replacing, step, since) = if was_serving {
+    let (replacing, strategy, since) = if was_serving {
         (
             Identity {
                 cert_id: Some(cert_id),
                 not_after: held.as_ref().and_then(|c| c.not_after),
             },
-            1.min(ask.chain_len.saturating_sub(1)),
+            chain::next_after(&ask.chain, Strategy::Canopy).unwrap_or(Strategy::Canopy),
             now,
         )
     } else {
-        (ask.replacing, ask.step, ask.since)
+        (ask.replacing, ask.strategy, ask.since)
     };
     store::put_chain_row(
         db,
         &ask.hostname,
         &chain::Row {
             identity: replacing,
-            step,
+            strategy,
             since,
             // A replacement is outstanding from here until Canopy delivers one
             // or refuses: the hostname serves on the next strategy meanwhile,
@@ -998,9 +1003,44 @@ fn apply_revocation(
     )?;
     Ok(Replacement {
         replacing,
-        step,
+        strategy,
         since,
         reason: reason.to_owned(),
+    })
+}
+
+/// Stop serving a revoked certificate of a hostname whose chain does not hold
+/// Canopy, and destroy its key.
+///
+/// Nothing is asked of Canopy to replace it. `cycle` is the strategy that takes
+/// over, where the hostname is one whose certificate the runtime obtains and no
+/// cycle is running for it: one starts, with this certificate as what is being
+/// replaced.
+// spec: TCAN#revocation
+// spec: CHAIN#cycles
+pub fn revoke_outside_the_chain(
+    db: &Db,
+    hostname: &str,
+    cert_id: i64,
+    cycle: Option<Strategy>,
+    now: i64,
+) -> rusqlite::Result<()> {
+    db.atomically(|db| {
+        let held = store::get_certificate(db, cert_id)?;
+        store::revoke_canopy_certificate(db, cert_id)?;
+        let (Some(held), Some(strategy)) = (held, cycle) else {
+            return Ok(());
+        };
+        store::record_position(
+            db,
+            hostname,
+            Identity {
+                cert_id: Some(cert_id),
+                not_after: held.not_after,
+            },
+            strategy,
+            now,
+        )
     })
 }
 

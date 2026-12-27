@@ -26,7 +26,7 @@ fn site_ingress_create_show_list_delete_roundtrip() {
     let ing = show(&oi, "legacy-portal");
     assert_eq!(ing["hostname"], "portal.example.com");
     assert_eq!(ing["source"], "manual");
-    assert_eq!(ing["tls_provider"], "acme");
+    assert_eq!(ing["tls_provider"], "auto");
     assert_eq!(ing["stale"], false);
     assert_eq!(ing["description"], "old intranet");
     assert_eq!(ing["attachments"], json!([]));
@@ -445,7 +445,7 @@ fn an_update_that_changes_nothing_emits_no_event() {
 
     oi.call(
         "/ingresses/site/update",
-        json!({ "name": "front", "tls_provider": "acme" }),
+        json!({ "name": "front", "tls_provider": "auto" }),
     )
     .unwrap();
     oi.call(

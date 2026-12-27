@@ -35,6 +35,7 @@ use crate::{
         },
         db::Db,
         faults::{self, FaultKey, FaultMeta, FaultScope},
+        tls::site,
     },
 };
 
@@ -55,7 +56,7 @@ fn registered_apps(db: &Db) -> rusqlite::Result<Vec<String>> {
     stmt.query_map([], |r| r.get(0))?.collect()
 }
 
-/// The candidates as the apps stand now.
+/// The candidates as the apps and site ingresses stand now.
 // spec: CDNS#candidate
 pub fn read_candidates(state: &OiState) -> Candidates {
     let registered = match state.db.call(registered_apps) {
@@ -65,8 +66,15 @@ pub fn read_candidates(state: &OiState) -> Candidates {
             None
         }
     };
+    let sites = match state.db.call(site::list) {
+        Ok(sites) => Some(sites),
+        Err(e) => {
+            tracing::error!(error = %e, "canopy dns: cannot read the site ingresses");
+            None
+        }
+    };
     let registry = state.registry.read();
-    candidates::candidates(&registry, registered.as_deref())
+    candidates::candidates(&registry, registered.as_deref(), sites.as_deref())
 }
 
 /// The settings and records, or `None`, logged, when they cannot be read.
@@ -221,11 +229,6 @@ async fn ask<R: NameRelay>(state: &OiState, relay: &R, hostname: &str, request: 
     }
 }
 
-/// The `_system` app, which holds a fault no app accounts for.
-fn system_app() -> AppName {
-    AppName::new_unchecked("_system")
-}
-
 /// Bring `canopy_dns_failed` into line with what is recorded.
 ///
 /// Held for a hostname whose requests Canopy has answered only with errors for
@@ -270,7 +273,7 @@ pub fn sync_faults(state: &OiState) {
         );
         let apps: Vec<AppName> = match candidate {
             Some(c) if !c.apps.is_empty() => c.apps.keys().cloned().collect(),
-            _ => vec![system_app()],
+            _ => vec![AppName::system()],
         };
         for app in apps {
             desired.insert(

@@ -247,13 +247,19 @@ fn an_enrolment_records_its_answer_as_the_first_contact() {
 
 /// Open a Canopy order for `hostname`, as a pending answer would.
 fn open_order(db: &Db, hostname: &str) -> i64 {
-    let attempt = tls::store::insert_attempt(db, hostname, AttemptTrigger::OnDemand).unwrap();
+    let attempt = tls::store::insert_attempt(
+        db,
+        hostname,
+        chain::Strategy::Canopy,
+        AttemptTrigger::OnDemand,
+    )
+    .unwrap();
     tls::store::put_chain_row(
         db,
         hostname,
         &chain::Row {
             identity: chain::Identity::NONE,
-            step: 0,
+            strategy: chain::Strategy::Canopy,
             since: 100,
             open_order_since: Some(100),
             retry_not_before: None,
@@ -297,7 +303,7 @@ fn a_deregistration_discards_what_was_recorded_under_the_registration() {
             cert_id: Some(1),
             not_after: Some(10_000),
         },
-        step: 1,
+        strategy: chain::Strategy::Http01,
         since: 200,
         open_order_since: None,
         retry_not_before: Some(5_000),
@@ -373,8 +379,8 @@ fn a_deregistration_discards_what_was_recorded_under_the_registration() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        (refused_row.row.step, refused_row.row.since),
-        (1, 200),
+        (refused_row.row.strategy, refused_row.row.since),
+        (chain::Strategy::Http01, 200),
         "the hostname keeps its place in its chain"
     );
 

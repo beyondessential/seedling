@@ -459,7 +459,7 @@ fn host(db: &Db, tree: &mut Tree) -> Result<(), ExportError> {
     );
 
     tree.json(host.join("tls/policies.json"), &array(rows(db, "the TLS policies",
-        "SELECT hostname, strategy, dns_provider, cert_id, updated_at FROM tls_policies ORDER BY hostname", &[])?));
+        "SELECT hostname, strategy, dns_provider, updated_at FROM tls_policies ORDER BY hostname", &[])?));
     tree.json(
         host.join("tls/settings.json"),
         &array(rows(

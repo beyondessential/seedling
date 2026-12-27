@@ -17,6 +17,7 @@ use crate::{
         external_service_mappings::ExternalServiceSnapshot,
         identity::InstanceId,
         site_services::resolve::{ResolveCtx, ResolveOutcome, UnroutableReason, resolve_endpoint},
+        tls::issuance::ProxyDirections,
     },
     system::{
         System,
@@ -476,7 +477,7 @@ pub(super) fn compute_proxy_config(
     node_prefix: &Ipv6Net,
     registry: &dyn InstanceRegistry,
     cert_endpoint_url: Option<&str>,
-    renewal_ratios: &std::collections::BTreeMap<String, f64>,
+    directions: &ProxyDirections,
     ledger: &Ledger,
     session_ports: &BTreeSet<u16>,
 ) -> ProxyBuildResult {
@@ -667,7 +668,7 @@ pub(super) fn compute_proxy_config(
         served.dtls,
         all_warm,
         cert_endpoint_url,
-        renewal_ratios,
+        directions,
     );
     // spec: PRX#http-service-serving
     config.service_listeners = assignment.listeners;
@@ -748,12 +749,13 @@ fn finish_proxy_config(
     dtls_routes: Vec<crate::system::types::DtlsRoute>,
     warm: std::collections::BTreeSet<String>,
     cert_endpoint_url: Option<&str>,
-    renewal_ratios: &std::collections::BTreeMap<String, f64>,
+    directions: &ProxyDirections,
 ) -> crate::system::types::ProxyConfig {
     config.l4_routes = l4_routes;
     config.dtls_routes = dtls_routes;
     crate::system::translate::proxy::augment_with_warm_certs(&mut config, warm);
     config.cert_endpoint_url = cert_endpoint_url.map(str::to_owned);
-    config.renewal_ratios = renewal_ratios.clone();
+    config.renewal_ratios = directions.renewal_ratios.clone();
+    config.internal_ca = directions.internal_ca.clone();
     config
 }

@@ -62,8 +62,8 @@ impl Default for TailscaleConfig {
 /// Identity material extracted from `/localapi/v0/status`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveredIdentity {
-    /// Tailnet DNS name (e.g. `host.tailnet-name.ts.net`). Trailing dots
-    /// are stripped.
+    /// Tailnet DNS name (e.g. `host.tailnet-name.ts.net`), in lower case
+    /// and without a trailing dot.
     pub hostname: String,
     /// Stable per-node identifier (`Self.ID` from the local API).
     pub node_id: String,
@@ -482,7 +482,7 @@ fn parse_identity(payload: &StatusPayload) -> Option<DiscoveredIdentity> {
         .as_deref()
         .is_some_and(|s| s == "Running");
     Some(DiscoveredIdentity {
-        hostname: dns_name.trim_end_matches('.').to_owned(),
+        hostname: dns_name.trim_end_matches('.').to_ascii_lowercase(),
         node_id: id,
         backend_running,
     })

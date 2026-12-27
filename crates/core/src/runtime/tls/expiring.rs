@@ -1,24 +1,23 @@
-//! Periodic sweep that files / clears `cert_expiring_soon` faults.
+//! Periodic sweep that files and clears `cert_expiring_soon` faults.
 //!
-//! The runtime cannot autonomously renew manual or CSR-derived certs (no
-//! key + CA pairing it owns). To give operators warning before such a cert
-//! expires, we walk the current TLS-terminating ingresses, look up the
-//! cert covering each hostname, and file a `cert_expiring_soon` fault per
-//! ingress when the cert is within fourteen days of `not_after`.
-//!
-//! ACME-DNS-issued certs are exempt: the renewal task plus the
-//! manual-near-expiry-via-acme-dns upgrade path handle them autonomously.
-//!
-//! Faults are cleared on the same sweep when (a) the cert covering an
-//! affected ingress is no longer expiring, (b) the cert's origin has
-//! transitioned to acme_dns (the runtime took over renewal), or (c) the
-//! ingress no longer exists.
+//! The runtime cannot renew manual or CSR-derived certificates by itself (no
+//! key and CA pairing it owns). To give operators warning before one expires,
+//! the sweep walks the ingresses the runtime manages certificates for, an app's
+//! or the site's, looks up the certificate covering each hostname, and files a
+//! fault per ingress when it is within fourteen days of `not_after`.
+
+use std::collections::BTreeMap;
 
 use jiff::Timestamp;
-use seedling_protocol::names::AppName;
 
-use super::{TlsCertOrigin, state};
-use crate::runtime::{db::Db, faults};
+use super::{
+    TlsCertOrigin,
+    state::{self, ManagedIngress},
+};
+use crate::runtime::{
+    db::Db,
+    faults::{self, FaultKey, FaultMeta, FaultScope},
+};
 
 /// Window before `not_after` where the runtime starts surfacing the
 /// fault. Matches the spec's fourteen-day promise.
@@ -26,96 +25,39 @@ pub const EXPIRY_WINDOW_SECS: i64 = 14 * 24 * 60 * 60;
 
 const FAULT_KIND: &str = "cert_expiring_soon";
 
-/// One TLS-terminating ingress declared by an app, plus the hostname it
-/// claims. The sweep takes a slice of these so callers (notably the
-/// reconciler) can build the list once from the apps snapshot they
-/// already have, rather than re-walking the registry.
-#[derive(Debug, Clone)]
-pub struct IngressTarget {
-    pub app: AppName,
-    pub ingress_name: String,
-    pub hostname: String,
-}
-
-/// Walk `targets` and reconcile `cert_expiring_soon` faults against them.
-/// Pure DB work; safe to call from inside a `DbHandle::call` closure.
+/// Walk `managed`, which is every ingress the runtime manages a certificate
+/// for, and reconcile `cert_expiring_soon` faults against it.
 // spec: TLS#expiring-certificates
-pub fn sweep(db: &Db, targets: &[IngressTarget]) -> rusqlite::Result<()> {
+// spec: FLT#certificate-faults
+pub fn sweep(db: &Db, managed: &[ManagedIngress]) -> rusqlite::Result<()> {
     // Only what is stored matters here: the sweep reads each hostname's
     // active certificate and files on its origin and expiry, and acts on no
     // chain decision.
     let snap = state::Snapshot::load(db, state::ChainEnv::none())?;
     let now = Timestamp::now().as_second();
-
-    // Compute the set of (app, ingress, hostname, description) tuples
-    // that should currently carry a fault.
-    let mut desired: Vec<DesiredFault> = Vec::new();
-    for t in targets {
-        if let Some(d) = compute_desired(&snap, t, now) {
-            desired.push(d);
+    let mut desired = BTreeMap::new();
+    for ingress in managed {
+        if let Some(description) = expiring(&snap, &ingress.hostname, now) {
+            let (app, resource, name) = ingress.fault_resource();
+            desired.insert(
+                FaultKey::new(&app, FAULT_KIND, name),
+                (FaultMeta::resource(resource, name), description),
+            );
         }
     }
-
-    // Reconcile against currently-active cert_expiring_soon faults.
-    let active = faults::list_active_faults(db, None)?;
-    let active: Vec<&faults::FaultRecord> =
-        active.iter().filter(|f| f.kind == FAULT_KIND).collect();
-
-    // Clear faults whose target no longer needs one.
-    for f in &active {
-        let still_wanted = desired.iter().any(|d| d.matches(f));
-        if !still_wanted {
-            faults::clear_fault(db, &f.id, &f.app)?;
-        }
-    }
-
-    // File faults that aren't yet present.
-    for d in &desired {
-        let already = active.iter().any(|f| d.matches(f));
-        if already {
-            continue;
-        }
-        faults::file_fault(
-            db,
-            &d.app,
-            Some("ingress"),
-            Some(&d.ingress_name),
-            None,
-            FAULT_KIND,
-            &d.description,
-        )?;
-    }
-
+    faults::sync_faults(db, &FaultScope::Kind(FAULT_KIND.to_owned()), &desired)?;
     Ok(())
 }
 
-#[derive(Debug)]
-struct DesiredFault {
-    app: AppName,
-    ingress_name: String,
-    description: String,
-}
-
-impl DesiredFault {
-    fn matches(&self, record: &faults::FaultRecord) -> bool {
-        record.kind == FAULT_KIND
-            && record.app == self.app
-            && record.resource_name.as_deref() == Some(self.ingress_name.as_str())
-    }
-}
-
-fn compute_desired(
-    snap: &state::Snapshot,
-    target: &IngressTarget,
-    now: i64,
-) -> Option<DesiredFault> {
-    let st = state::compute_state(snap, &target.hostname);
+/// What to say of the certificate selected for `hostname`, where it is one the
+/// runtime cannot renew and it expires soon.
+fn expiring(snap: &state::Snapshot, hostname: &str, now: i64) -> Option<String> {
+    let st = state::compute_state(snap, hostname);
     let cert = st.active_cert?;
-    // Only manual / CSR-derived certs warrant the fault. ACME-DNS and
-    // Canopy certs are renewed by the runtime's own chain, and a chain that
-    // cannot replace one is reported by its own fault; the operator has
+    // A certificate from the runtime's own chain is renewed by it, and a chain
+    // that cannot replace one is reported by its own fault; the operator has
     // nothing to upload.
-    let strategy = match cert.origin {
+    let origin = match cert.origin {
         TlsCertOrigin::Manual => "manual",
         TlsCertOrigin::Csr => "csr",
         TlsCertOrigin::AcmeDns | TlsCertOrigin::Tailscale | TlsCertOrigin::Canopy => return None,
@@ -125,25 +67,26 @@ fn compute_desired(
         return None;
     }
     // spec: TLS#certificate-signing-requests
-    let description = format!(
-        "certificate {} for {} (strategy: {strategy}) expires at unix={not_after}; \
-         the runtime cannot autonomously renew this cert — renew it with \
+    Some(format!(
+        "certificate {} for {hostname} (origin: {origin}) expires at unix={not_after}; \
+         the runtime cannot renew it by itself: renew it with \
          `seedling-ctl tls certs csr renew {}` or upload a replacement",
-        cert.id, target.hostname, cert.id
-    );
-    Some(DesiredFault {
-        app: target.app.clone(),
-        ingress_name: target.ingress_name.clone(),
-        description,
-    })
+        cert.id, cert.id
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::secrets::Cipher;
-    use crate::runtime::tls::store::{self, CertMetadata};
-    use crate::runtime::tls::{KeyType, TlsCertState};
+    use crate::runtime::{
+        secrets::Cipher,
+        tls::{
+            KeyType, TlsCertState,
+            state::Declarer,
+            store::{self, CertMetadata},
+        },
+    };
+    use seedling_protocol::names::{AppName, SiteIngressName};
 
     fn fresh_db() -> (Db, Cipher) {
         let db = Db::open_in_memory().unwrap();
@@ -181,10 +124,12 @@ mod tests {
         super::super::test_support::self_signed_pem(&[host])
     }
 
-    fn target(app: &str, hostname: &str) -> IngressTarget {
-        IngressTarget {
-            app: AppName::new(app).unwrap(),
-            ingress_name: format!("{app}-ingress"),
+    fn target(app: &str, hostname: &str) -> ManagedIngress {
+        ManagedIngress {
+            declarer: Declarer::Ingress {
+                app: AppName::new(app).unwrap(),
+                name: format!("{app}-ingress"),
+            },
             hostname: hostname.to_owned(),
         }
     }
@@ -338,6 +283,42 @@ mod tests {
         sweep(&db, std::slice::from_ref(&t)).unwrap();
         sweep(&db, std::slice::from_ref(&t)).unwrap();
         sweep(&db, std::slice::from_ref(&t)).unwrap();
+        assert_eq!(active_count(&db, FAULT_KIND), 1);
+    }
+
+    // spec: TLS#expiring-certificates
+    // spec: FLT#certificate-faults
+    #[test]
+    fn a_site_ingresses_fault_is_the_systems() {
+        let (db, _) = fresh_db();
+        let now = Timestamp::now().as_second();
+        insert_cert(
+            &db,
+            "foo.example.com",
+            TlsCertOrigin::Manual,
+            now + 7 * 86400,
+        );
+        let site = ManagedIngress {
+            declarer: Declarer::SiteIngress(SiteIngressName::new("front").unwrap()),
+            hostname: "foo.example.com".to_owned(),
+        };
+
+        sweep(&db, &[target("alpha", "foo.example.com"), site]).unwrap();
+        let mut filed: Vec<_> = faults::list_active_faults(&db, None)
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.app.to_string(), f.resource_type.unwrap(), f.subject))
+            .collect();
+        filed.sort();
+        assert_eq!(
+            filed,
+            [
+                ("_system".into(), "site_ingress".into(), "front".into()),
+                ("alpha".into(), "ingress".into(), "alpha-ingress".into()),
+            ]
+        );
+
+        sweep(&db, &[target("alpha", "foo.example.com")]).unwrap();
         assert_eq!(active_count(&db, FAULT_KIND), 1);
     }
 }

@@ -774,6 +774,7 @@ mod tests {
                 .map(|h| DnsName {
                     hostname: (*h).to_owned(),
                     apps: vec![],
+                    site_ingresses: vec![],
                     state: DnsNameState::Published,
                     held: *h != "other.example.com",
                     accepted: (*h != "other.example.com").then(|| DnsAccepted {

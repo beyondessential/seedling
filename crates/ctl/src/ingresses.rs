@@ -4,6 +4,10 @@ use serde_json::{Value, json};
 
 use super::print_result;
 
+/// The TLS provisioning modes a manual site ingress can take.
+// spec: SITE#tls-provisioning-modes
+const TLS_MODES: [&str; 6] = ["auto", "canopy", "acme", "http01", "internal", "none"];
+
 #[derive(Subcommand)]
 pub(super) enum IngressesCommand {
     /// Site ingress management
@@ -32,10 +36,11 @@ pub(super) enum SiteCommand {
         /// Operator-facing description
         #[arg(long)]
         description: Option<String>,
-        /// TLS provisioning mode: `acme` (default), `internal`, or `none`.
-        /// `tailscale` is reserved for discovered Tailscale ingresses and
-        /// is rejected here.
-        #[arg(long, default_value = "acme")]
+        /// TLS provisioning mode. `auto` uses the first of Canopy, ACME over
+        /// DNS-01 and ACME over HTTP-01 that can be used for the hostname.
+        /// `canopy`, `acme` (DNS-01), `http01` and `internal` (the proxy's own
+        /// CA) each use that one alone. `none` serves plaintext.
+        #[arg(long, default_value = "auto", value_parser = TLS_MODES)]
         tls: String,
     },
     /// Delete a manual site ingress (refused on discovered ingresses)
@@ -43,15 +48,15 @@ pub(super) enum SiteCommand {
         /// Site ingress name
         name: String,
     },
-    /// Update the description and/or TLS provider of a manual site ingress
+    /// Update the description and/or TLS provisioning mode of a manual site ingress
     Update {
         /// Site ingress name
         name: String,
         /// New description; omit to leave unchanged, or use --clear-description to clear
         #[arg(long)]
         description: Option<String>,
-        /// New TLS provider: `acme`, `internal`, or `none`
-        #[arg(long)]
+        /// New TLS provisioning mode, one of those `create` takes
+        #[arg(long, value_parser = TLS_MODES)]
         tls: Option<String>,
         /// Clear the description (mutually exclusive with --description)
         #[arg(long, conflicts_with = "description")]

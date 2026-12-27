@@ -436,9 +436,9 @@ fn ask(trigger: AttemptTrigger) -> Ask {
         hostname: "a.example.com".to_owned(),
         app_type: Some("tamanu".to_owned()),
         replacing: Identity::NONE,
-        step: 0,
+        strategy: chain::Strategy::Canopy,
         since: now(),
-        chain_len: 2,
+        chain: vec![chain::Strategy::Canopy, chain::Strategy::Http01],
         canopy_responsible: true,
         trigger,
     }
@@ -648,7 +648,11 @@ async fn a_refusal_moves_a_hostname_with_a_certificate_on_at_once() {
 
     let row = chain_row(&db).unwrap();
     assert_eq!(row.row.identity, renewal.replacing);
-    assert_eq!(row.row.step, 1, "the next strategy is responsible");
+    assert_eq!(
+        row.row.strategy,
+        chain::Strategy::Http01,
+        "the next strategy is responsible"
+    );
     assert!(row.row.retry_not_before.is_some());
     assert_eq!(row.last_error.as_deref(), Some("because name-not-entitled"));
     let log = attempts(&db);
@@ -663,7 +667,11 @@ async fn a_refusal_does_not_move_a_hostname_with_nothing_to_replace() {
     let outcome = engine.ask(ask(AttemptTrigger::OnDemand)).await.unwrap();
     assert!(matches!(outcome, Outcome::Refused(_)));
     let row = chain_row(&db).unwrap();
-    assert_eq!(row.row.step, 0, "new hostnames do not fall back");
+    assert_eq!(
+        row.row.strategy,
+        chain::Strategy::Canopy,
+        "new hostnames do not fall back"
+    );
     assert!(
         row.row.retry_not_before.is_some(),
         "but they are not asked every tick"
@@ -680,7 +688,7 @@ async fn trouble_reaching_canopy_is_retried_and_leaves_no_attempt() {
     let outcome = engine.ask(ask(AttemptTrigger::OnDemand)).await.unwrap();
     assert!(matches!(outcome, Outcome::Failed(_)));
     let row = chain_row(&db).unwrap();
-    assert_eq!(row.row.step, 0);
+    assert_eq!(row.row.strategy, chain::Strategy::Canopy);
     assert_eq!(
         row.row.retry_not_before, None,
         "asked again on the next tick"
@@ -738,7 +746,8 @@ async fn a_revocation_replaces_the_key_and_opens_a_new_order() {
     let row = chain_row(&db).unwrap();
     assert_eq!(row.row.identity.cert_id, Some(old.id));
     assert_eq!(
-        row.row.step, 1,
+        row.row.strategy,
+        chain::Strategy::Http01,
         "the hostname passed to the next strategy at once"
     );
     assert!(row.row.open_order_since.is_some(), "the new order is open");
@@ -914,7 +923,7 @@ async fn an_order_is_one_attempt_even_when_its_position_is_rewritten_under_it() 
             "a.example.com",
             &chain::Row {
                 identity: Identity::NONE,
-                step: 0,
+                strategy: chain::Strategy::Canopy,
                 since: 1,
                 open_order_since: None,
                 retry_not_before: None,
@@ -1008,7 +1017,14 @@ async fn a_retry_while_an_order_is_open_does_not_strand_its_attempt() {
     // open order while one is in fact open.
     db.call(|db| {
         store::set_force_retry(db, "a.example.com").unwrap();
-        store::start_cycle_for_force_retry(db, "a.example.com", Identity::NONE, 10).unwrap();
+        store::start_cycle_for_force_retry(
+            db,
+            "a.example.com",
+            Identity::NONE,
+            chain::Strategy::Canopy,
+            10,
+        )
+        .unwrap();
     });
 
     fake.push(Reply::Fail(status(403, "name-not-entitled")));
@@ -1051,7 +1067,8 @@ async fn a_revocation_leaves_its_replacement_outstanding() {
         "the replacement is still outstanding after a request that reached no one"
     );
     assert_eq!(
-        row.row.step, 1,
+        row.row.strategy,
+        chain::Strategy::Http01,
         "and the hostname serves on the next strategy"
     );
 }
@@ -1240,8 +1257,8 @@ async fn a_flagged_renewal_is_stored_and_the_new_key_asked_about_from_then_on() 
     let renewal_point = renewal_point_for(Some(n - DAY), Some(n + 89 * DAY));
     assert_eq!(row.since, renewal_point);
 
-    // The open order has the hostname asked about now, and nothing after
-    // Canopy is reached sooner than the renewed certificate's renewal point
+    // The open order has the hostname asked about now, and nothing after Canopy
+    // is reached sooner than the renewed certificate's renewal point
     // would have it.
     let serving = chain::Serving {
         identity: row.identity,
@@ -1252,17 +1269,22 @@ async fn a_flagged_renewal_is_stored_and_the_new_key_asked_about_from_then_on() 
         chain: &chain,
         now: n,
         serving: Some(serving),
+        expired_at: None,
         row,
         canopy_not_enrolled: false,
         force: false,
     };
-    let chain::Cycle::Running(running) = chain::resolve(&inputs(Some(&row))) else {
-        panic!("the open order is asked about");
-    };
-    assert!(running.open_order);
-    assert_eq!(running.responsible, chain::Strategy::Canopy);
+    let cycle = chain::resolve(&inputs(Some(&row)));
     assert_eq!(
-        chain::proxy_from(&chain, Some(serving), &chain::Cycle::Running(running)),
+        cycle,
+        chain::Cycle::Idle {
+            next_cycle_at: renewal_point,
+            open_order: true,
+        },
+        "the order is for the cycle that starts when the stored renewal is due"
+    );
+    assert_eq!(
+        chain::proxy_from(&chain, Some(serving), &cycle),
         chain::proxy_from(&chain, Some(serving), &chain::resolve(&inputs(None))),
     );
 }
@@ -1289,7 +1311,11 @@ async fn a_retired_key_is_replaced_and_its_certificate_goes_on_serving() {
     assert_eq!(new.state, TlsCertState::CsrPending);
     let row = chain_row(&db).unwrap().row;
     assert_eq!(row.identity.cert_id, Some(old));
-    assert_eq!(row.step, 0, "nothing moved the hostname on");
+    assert_eq!(
+        row.strategy,
+        chain::Strategy::Canopy,
+        "nothing moved the hostname on"
+    );
     assert_eq!(row.retry_not_before, None);
     assert!(row.open_order_since.is_some());
     assert!(

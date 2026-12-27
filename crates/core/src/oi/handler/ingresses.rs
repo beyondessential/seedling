@@ -5,13 +5,17 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::defs::ingress::check_hostname;
-use crate::oi::{handler::RequestCtx, state::OiState};
+use crate::oi::{
+    handler::{RequestCtx, tls::decisions_have_moved},
+    state::OiState,
+};
 use crate::runtime::site_ingress_attachments::{
     self, AttachmentProtocol, AttachmentTarget, SiteIngressAttachment,
 };
 use crate::runtime::site_ingresses::{
     self, DiscoveryProvider, SiteIngressDef, SiteIngressSource, TlsProvider,
 };
+use crate::runtime::tls::site::PinRefused;
 
 #[cfg(test)]
 mod tests;
@@ -25,6 +29,11 @@ fn no_site_ingress(name: &SiteIngressName) -> OiError {
         ErrorCode::NotFound,
         format!("no site ingress named {:?}", name.as_str()),
     )
+}
+
+// spec: TLS#conflicting-pins
+fn mode_refused(refused: &PinRefused) -> OiError {
+    OiError::new(ErrorCode::RequirementsInvalid, refused.to_string())
 }
 
 /// An attachment's target, as its events report it.
@@ -171,12 +180,13 @@ pub(crate) struct CreateSiteIngressParams {
     pub hostname: String,
     #[serde(default)]
     pub description: Option<String>,
-    #[serde(default = "default_manual_tls_provider")]
+    #[serde(default = "default_tls_provider")]
     pub tls_provider: TlsProvider,
 }
 
-fn default_manual_tls_provider() -> TlsProvider {
-    TlsProvider::Acme
+// spec: INGM#creation
+fn default_tls_provider() -> TlsProvider {
+    TlsProvider::Auto
 }
 
 // spec: INGM#creation
@@ -216,14 +226,18 @@ pub(crate) fn create_site_ingress(
         .db
         .call(move |db| site_ingresses::create_if_absent(db, &def_for_db))
         .map_err(|e| internal("failed to create site ingress", e))?;
-    if !created {
-        return Err(OiError::new(
-            ErrorCode::RequirementsInvalid,
-            format!(
-                "a site ingress named {:?} already exists",
-                params.name.as_str()
-            ),
-        ));
+    match created {
+        site_ingresses::Creation::Created => {}
+        site_ingresses::Creation::NameTaken => {
+            return Err(OiError::new(
+                ErrorCode::RequirementsInvalid,
+                format!(
+                    "a site ingress named {:?} already exists",
+                    params.name.as_str()
+                ),
+            ));
+        }
+        site_ingresses::Creation::Refused(refused) => return Err(mode_refused(&refused)),
     }
 
     // spec: SITE#attachments
@@ -236,7 +250,7 @@ pub(crate) fn create_site_ingress(
         def.description.as_deref(),
     );
 
-    state.tick_notify.notify_one();
+    decisions_have_moved(state);
     Ok(json!({ "created": true }))
 }
 
@@ -286,7 +300,7 @@ pub(crate) fn delete_site_ingress(
     };
     ctx.events.site_ingress_deleted(&def.name, source);
 
-    state.tick_notify.notify_one();
+    decisions_have_moved(state);
     Ok(json!({ "deleted": true }))
 }
 
@@ -297,8 +311,7 @@ pub(crate) struct UpdateSiteIngressParams {
     #[serde(default, deserialize_with = "super::deserialize_optional_field")]
     pub description: Option<Option<String>>,
     /// If `Some`, sets the TLS provider. Tailscale is rejected for manual
-    /// ingresses; manual ingresses can move freely between acme / internal /
-    /// none.
+    /// ingresses.
     #[serde(default)]
     pub tls_provider: Option<TlsProvider>,
 }
@@ -345,6 +358,7 @@ pub(crate) fn update_site_ingress(
                 ),
             ));
         }
+        site_ingresses::Update::Refused(refused) => return Err(mode_refused(&refused)),
         site_ingresses::Update::Unchanged(_) => {}
         site_ingresses::Update::Changed(def) => {
             ctx.events.site_ingress_updated(
@@ -353,7 +367,7 @@ pub(crate) fn update_site_ingress(
                 def.tls_provider.as_str(),
                 def.description.as_deref(),
             );
-            state.tick_notify.notify_one();
+            decisions_have_moved(state);
         }
     }
 
@@ -441,7 +455,7 @@ fn attach(state: &OiState, att: SiteIngressAttachment, ctx: &RequestCtx) -> Resu
             target,
         ),
     }
-    state.tick_notify.notify_one();
+    decisions_have_moved(state);
     Ok(())
 }
 
@@ -555,7 +569,7 @@ pub(crate) fn detach(
         event_target(&removed.target),
     );
 
-    state.tick_notify.notify_one();
+    decisions_have_moved(state);
     Ok(json!({ "detached": true }))
 }
 
