@@ -7,7 +7,7 @@ R10's specs hold most of the behaviour, chiefly in Mesh services (MSVC). This ca
 - **The connection log has a file of its own,** `connections.db`. In `mesh.db`, a damaged log would take the node off its mesh, and leaving or discarding would empty the record that security teams rely on.
 - **The connection log goes into `seedling-logs`,** and the host keeps 7 days of what a successful backup holds. Without a backup it keeps 90 days, up to 1 GiB (Félix). The mark of what is backed up lives with the entries, in the mesh process, which is the one that prunes.
 - **A run goes on without a connection log it cannot read,** since failing would hold back the journal logs until they aged out. Leaving `connections/` out says it was not read; an empty one says there was nothing.
-- **Reading the log says from when it is complete,** as a month's export from a host that keeps a week would otherwise look like a quiet month.
+- **Exports of older entries are pulled from the backups** where backups run, so the console and CLI say nothing of what the host has pruned (Félix).
 - **Traffic goes on, with a fault, while the log cannot be written** (Félix).
 - **`seedling-logs` stays at format 1,** since an added directory does not stop an earlier version reading the rest.
 - **Taking access away closes open connections.** A database connection can stay open for weeks.

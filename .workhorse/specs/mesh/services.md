@@ -206,12 +206,8 @@ Where the log would take more than 1 GiB of storage, the host MUST discard entri
 The host MUST log each time it discards entries that no successful backup holds.
 An entry MUST NOT be discarded because the host left the mesh, stopped exposing the service or stopped trusting the node.
 
-The log is complete from the latest of these: when it was begun, when the host last went without recording a connection, and when the entry that ended last of those it has discarded ended.
-The host MUST record durably when the log is complete from, and MUST tell an operator who reads or exports the log from before then that entries can be missing.
-
 > [!NOTE]
-> A host whose backups run holds about a week of the log, and the backups hold the rest.
-> A partner given an export for a month has to be able to tell a quiet month from one whose entries are no longer on the host.
+> A host whose backups run holds about a week of the log, and an export of older entries is pulled from the backups.
 
 A host MUST go on carrying traffic while it cannot write the log.
 The runtime MUST hold a [`mesh_connection_log_failed`](../runtime/faults.md#mesh-faults) fault for as long as the host cannot read or write it.

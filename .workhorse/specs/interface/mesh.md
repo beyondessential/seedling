@@ -408,7 +408,7 @@ A client MUST show the names and tags as that node's own words.
 
 The server MUST return only entries that meet every condition given.
 It MUST treat a `limit` below 1 as 1, and one above 500 as 500.
-The result is an object with `connections`, an array of the entries below; `more`, whether older entries meet the conditions; and `complete_from`, the time from which the log is [complete](../mesh/services.md#connection-log).
+The result is an object with `connections`, an array of the entries below, and `more`, whether older entries meet the conditions.
 
 | member | type | meaning |
 | --- | --- | --- |
@@ -450,7 +450,6 @@ A client that exports the connection log MUST write it as CSV, as [RFC 4180](htt
 The first line MUST be the names of the members above in the order given there, and each further line one entry, with nothing for a `null`.
 A client MUST write a `description` that begins with `=`, `+`, `-`, `@`, a tab or a carriage return with an apostrophe before it.
 An export MUST hold every entry the log has that meets the conditions, however many there are.
-Where the conditions reach back before `complete_from`, the client MUST tell the operator, apart from the export, that the export can be incomplete before then.
 
 > [!NOTE]
 > A description is another node's own words, and a spreadsheet would run one that looks like a formula.
