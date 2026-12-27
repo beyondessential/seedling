@@ -235,7 +235,7 @@ impl Pretence {
                 && asked.to.is_none_or(|to| entry.opened_at < to)
         };
         let mut wanted = self.connections.iter().rev().filter(is_wanted);
-        let limit = asked.limit.unwrap_or(100).clamp(1, 1_000);
+        let limit = asked.limit.unwrap_or(100).clamp(1, 500);
         let connections = wanted.by_ref().take(limit as usize).cloned().collect();
         ConnectionsResult {
             connections,

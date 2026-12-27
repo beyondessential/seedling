@@ -1,0 +1,6 @@
+connection_id,direction,node_id,mesh_name,description,service,port,protocol,state,reason,count,opened_at,closed_at,bytes_sent,bytes_received
+12,out,7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f,lusab-babad-gutih-tugad.mesh.internal,Central,tamanu-sync,8080,tcp,open,,1,2026-12-28T09:00:00.25Z,,48213004,0
+9,in,7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f,lusab-babad-gutih-tugad.mesh.internal,"'=HYPERLINK(""http://example.test"",""Clinic, north"")",tamanu-sync,8080,tcp,closed,,1,2026-12-28T09:00:00.25Z,2026-12-28T09:04:00Z,1,2
+7,in,7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f,lusab-babad-gutih-tugad.mesh.internal,"'-1
+lines",,53,udp,refused,not_offered,14,2026-12-28T09:00:00.25Z,2026-12-28T09:00:59Z,,
+3,in,7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f,lusab-babad-gutih-tugad.mesh.internal,"The ""old"" clinic",time,8080,tcp,lost,,1,2026-12-28T09:00:00.25Z,,,

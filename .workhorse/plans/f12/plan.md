@@ -145,10 +145,10 @@ Each section leaves clippy, fmt, the tests it touches and both spec checks passi
 
 ### The command line
 
-- [ ] `crates/ctl/src/mesh.rs`: `mesh services list|expose|change|unexpose|offered` and `mesh connections list|export`, with the options and `--yes` rules of the client spec
-- [ ] The CSV export pages through everything, quotes by RFC 4180 and guards descriptions against formulas. Its fixture is shared with the console's
-- [ ] Links in `services` listings show the node's description and mesh name
-- [ ] Tests in `crates/ctl/src/mesh/tests.rs`
+- [x] `crates/ctl/src/mesh.rs`: `mesh services list|expose|change|unexpose|offered` and `mesh connections list|export`, with the options and `--yes` rules of the client spec
+- [x] The CSV export pages through everything, quotes by RFC 4180 and guards descriptions against formulas. Its fixture is shared with the console's
+- [x] Links in `services` listings show the node's description and mesh name
+- [x] Tests in `crates/ctl/src/mesh/tests.rs`
 
 ### The console
 
