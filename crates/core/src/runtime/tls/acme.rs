@@ -33,7 +33,7 @@ use super::{
     dns::{self, DnsProvider, challenge_record_name},
     keypair, parse, store,
 };
-use crate::runtime::{db::DbHandle, secrets::Cipher};
+use crate::runtime::{canopy::tidy, db::DbHandle, secrets::Cipher};
 
 /// Default Let's Encrypt production directory; override via [`IssueParams`].
 pub fn default_directory_url() -> String {
@@ -258,7 +258,7 @@ pub async fn issue(
             Err(e) => {
                 tracing::debug!(
                     %cert_id,
-                    error = %e,
+                    error = %tidy(e.to_string()),
                     "ACME renewal info unavailable; renewal will fall back to fixed-fraction threshold"
                 );
             }
@@ -302,7 +302,7 @@ pub async fn refresh_renewal_info(db: &DbHandle, cipher: &Cipher, poll: &store::
             db.call(move |db| store::update_ari_window(db, cert_id, start, end, now, next))
         }
         Err(e) => {
-            tracing::warn!(%cert_id, error = %e, "ACME renewal info re-fetch failed; keeping the stored window");
+            tracing::warn!(%cert_id, error = %tidy(e.to_string()), "ACME renewal info re-fetch failed; keeping the stored window");
             let next = next_ari_poll(now, None);
             db.call(move |db| store::defer_ari_poll(db, cert_id, next))
         }
@@ -507,7 +507,7 @@ async fn load_or_create_account(
                     tracing::warn!(
                         account_id = row.id,
                         directory = %directory_url,
-                        error = %e,
+                        error = %tidy(e.to_string()),
                         "directory rejected update_contacts; reusing account with prior email"
                     );
                 }
@@ -556,7 +556,7 @@ async fn load_or_create_account(
 async fn cleanup_txt(provider: &dyn DnsProvider, name: &str, values: &[String]) {
     for v in values {
         if let Err(e) = provider.clear_txt(name, v).await {
-            tracing::warn!(name = %name, error = %e, "best-effort TXT cleanup failed");
+            tracing::warn!(name = %name, error = %tidy(e.to_string()), "best-effort TXT cleanup failed");
         }
     }
 }
