@@ -1,11 +1,11 @@
 //! One reconciliation's worth of the chains: recording where each hostname has
 //! got to, and starting what is due.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use super::{
     ChainState, Coordinator,
-    faults::{self, IssueFaults},
+    faults::{self, Standing},
 };
 use crate::runtime::{
     db::Db,
@@ -59,7 +59,7 @@ impl Coordinator {
             return;
         };
         let mut upkeep = Vec::new();
-        let mut held = IssueFaults::default();
+        let mut standings = BTreeMap::new();
         let mut due = Vec::new();
         for hostname in state.hostnames() {
             let st = state::compute_state(&state.snapshot, hostname);
@@ -70,14 +70,14 @@ impl Coordinator {
             if let Some(change) = upkeep_for(&state.snapshot, &st, c, row) {
                 upkeep.push((hostname.to_owned(), row.cloned(), change));
             }
-            note_faults(&mut held, state.snapshot.now, &st, c);
+            standings.insert(hostname.to_owned(), standing(state.snapshot.now, &st, c));
             if c.act == ChainAct::Issue {
                 due.push(hostname.to_owned());
             }
         }
 
         let written = self.db.call(move |db| {
-            faults::sync(db, &held)?;
+            faults::sync(db, &standings)?;
             let mut written = false;
             for (hostname, seen, change) in upkeep {
                 written |= apply(db, &hostname, seen.as_ref(), change)?;
@@ -225,31 +225,25 @@ fn apply(
     })
 }
 
-/// Note what a decision says of the hostname's `cert_issue_failed` fault.
+/// What a decision says of the hostname's `cert_issue_failed` fault.
 // spec: FLT#certificate-faults
-fn note_faults(held: &mut IssueFaults, now: i64, st: &HostnameState<'_>, c: &ChainDecision) {
+fn standing(now: i64, st: &HostnameState<'_>, c: &ChainDecision) -> Standing {
     let hostname = &st.hostname;
-    if c.strategies
-        .iter()
-        .any(|s| matches!(s, Strategy::Acme | Strategy::Tailscale))
-    {
-        held.needing.insert(hostname.clone());
-    }
-    if matches!(c.cycle, Cycle::Idle { .. }) && issued_since_the_last_failure(now, st, c) {
-        held.issued.insert(hostname.clone());
-    }
-    if let Some((earliest, _)) = obtained(now, st, c) {
-        held.obtained.insert(hostname.clone(), earliest);
-    }
-    if matches!(c.dns, DnsCover::Provider(_)) {
-        held.covered.insert(hostname.clone());
-    }
-    if c.strategies == [Strategy::Acme] && c.dns == DnsCover::None {
-        held.held
-            .insert(hostname.clone(), faults::no_zone(hostname));
-    } else if c.act == ChainAct::NoContactEmail {
-        held.held
-            .insert(hostname.clone(), faults::no_contact_email(hostname));
+    Standing {
+        needed: c
+            .strategies
+            .iter()
+            .any(|s| matches!(s, Strategy::Acme | Strategy::Tailscale)),
+        issued: matches!(c.cycle, Cycle::Idle { .. }) && issued_since_the_last_failure(now, st, c),
+        obtained: obtained(now, st, c).map(|(earliest, _)| earliest),
+        covered: matches!(c.dns, DnsCover::Provider(_)),
+        held: if c.strategies == [Strategy::Acme] && c.dns == DnsCover::None {
+            Some(faults::no_zone(hostname))
+        } else if c.act == ChainAct::NoContactEmail {
+            Some(faults::no_contact_email(hostname))
+        } else {
+            None
+        },
     }
 }
 

@@ -55,44 +55,42 @@ pub(super) fn clear_issue_failed(db: &DbHandle, hostname: &str) {
     }
 }
 
-/// What the decisions of one tick say of the faults held for want of a
-/// certificate.
-#[derive(Debug, Default)]
-pub(super) struct IssueFaults {
-    /// The hostnames needing a certificate over ACME DNS-01 or Tailscale.
-    pub needing: BTreeSet<String>,
-    /// Those that have been issued one since the latest attempt that failed.
-    pub issued: BTreeSet<String>,
-    /// When the certificate serving a hostname was obtained, at the earliest.
-    pub obtained: BTreeMap<String, i64>,
-    /// Those a DNS provider they may use holds a zone covering.
-    pub covered: BTreeSet<String>,
-    /// Those that cannot be issued one as things stand, and why.
-    pub held: BTreeMap<String, String>,
+/// What a decision says of the fault held for the hostname's certificate.
+#[derive(Debug)]
+pub(super) struct Standing {
+    /// The hostname needs a certificate over ACME DNS-01 or Tailscale.
+    pub needed: bool,
+    /// It has been issued one since the latest attempt that failed.
+    pub issued: bool,
+    /// When the certificate serving it was obtained, at the earliest.
+    pub obtained: Option<i64>,
+    /// A DNS provider it may use holds a zone covering it.
+    pub covered: bool,
+    /// Why it cannot be issued one as things stand.
+    pub held: Option<String>,
 }
 
-impl IssueFaults {
-    /// Whether a clearing condition of `fault` holds.
-    fn over(&self, fault: &FaultRecord) -> bool {
-        let hostname = &fault.subject;
-        if !self.needing.contains(hostname) {
+impl Standing {
+    /// Whether a clearing condition of `fault`, held for the hostname, holds.
+    fn ends(&self, fault: &FaultRecord) -> bool {
+        if !self.needed {
             return true;
         }
-        if fault.description != no_zone(hostname) {
-            return self.issued.contains(hostname);
+        if fault.description != no_zone(&fault.subject) {
+            return self.issued;
         }
         // A cover that is undetermined ends nothing, and neither does a
         // certificate the hostname already had when it was found to have no cover.
-        self.held.get(hostname) != Some(&fault.description)
-            && (self.covered.contains(hostname)
+        self.held.as_ref() != Some(&fault.description)
+            && (self.covered
                 || self
                     .obtained
-                    .get(hostname)
-                    .is_some_and(|at| *at > fault.timestamp.as_second()))
+                    .is_some_and(|at| at > fault.timestamp.as_second()))
     }
 }
 
-/// Bring the faults into line with the decisions.
+/// Bring the faults into line with what the decisions of one tick say of each
+/// managed hostname.
 ///
 /// A fault for a failed issuance stands until one succeeds or none is needed.
 /// One filed for want of a zone also clears once a provider holds one. A
@@ -100,15 +98,20 @@ impl IssueFaults {
 /// next tick, since one tick neither files nor clears what the other does.
 // spec: FLT#certificate-faults
 // spec: FLT#filing-and-clearing
-pub(super) fn sync(db: &Db, now: &IssueFaults) -> rusqlite::Result<()> {
+pub(super) fn sync(db: &Db, now: &BTreeMap<String, Standing>) -> rusqlite::Result<()> {
     let mut active = faults::list_active_faults(db, Some(&AppName::system()))?;
     active.retain(|f| f.kind == KIND);
-    for fault in active.iter().filter(|f| now.over(f)) {
-        faults::clear_fault_by_key(db, &key(&fault.subject))?;
+    for fault in &active {
+        if now.get(&fault.subject).is_none_or(|s| s.ends(fault)) {
+            faults::clear_fault_by_key(db, &key(&fault.subject))?;
+        }
     }
     let active: BTreeSet<&str> = active.iter().map(|f| f.subject.as_str()).collect();
-    for (hostname, description) in &now.held {
-        if !active.contains(hostname.as_str()) && file(db, hostname, description)? {
+    for (hostname, standing) in now {
+        if let Some(description) = &standing.held
+            && !active.contains(hostname.as_str())
+            && file(db, hostname, description)?
+        {
             tracing::error!(%hostname, "{description}");
         }
     }
