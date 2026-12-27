@@ -19,6 +19,7 @@ The specs hold the behaviour. These notes cover what they leave to the build.
 
 ## Build order
 
+- [x] Canopy DNS names on a page of their own under Network, off the Canopy page
 - [ ] Migration for the four points above
 - [ ] Strategies, admission and the longer default chain in `tls/chain.rs` and `tls/state.rs`, with DNS-01 decided there rather than in `decide_acme_dns`
 - [ ] Position kept when a certificate expires during a cycle, with tests for a cycle under way, a host switched off throughout, and an operator retry after expiry

@@ -68,6 +68,7 @@ Every view of the console other than [signing in](#signing-in) MUST show a sideb
 | Logs | Faults | `/faults` |
 | Network | Services | `/services` |
 | Network | Ingresses | `/ingresses` |
+| Network | DNS names | `/dns-names` |
 | Network | TLS certificates | `/certificates` |
 | Storage | Volumes | `/volumes` |
 | Storage | Backups | `/backups` |
@@ -347,6 +348,19 @@ The DNS providers page MUST let the operator list DNS providers without their cr
 > [!NOTE]
 > The TLS secrets the Operator Interface withholds, and the console therefore never receives, are set by [TLSM](../interface/tls.md#conventions).
 
+## DNS names
+
+The DNS names page MUST show the Canopy [DNS status](../interface/canopy.md#dns-status): whether DNS publishing is on, the DNS addresses with each mismatched one marked, and each hostname with its state, its apps and site ingresses, the addresses Canopy accepted for it, and the reason of its latest request where it has one.
+It MUST show the DNS status whether or not the host is enrolled, MUST say that nothing is registered while the host is not enrolled, with a link to the [Canopy page](#canopy), and MUST say that DNS requests are held while the runtime [cannot read the registration](../runtime/canopy.md#unreadable-registration).
+
+The console MUST let the operator edit the DNS addresses and save them, in the `write` safety mode while DNS publishing is off, and while it is on in the `dangerous` mode, after asking the operator to confirm, saying that the host's [accepted names](../runtime/canopy-dns.md#accepted-name) will move to the new addresses.
+Beside the addresses it MUST offer the [suggested](../interface/canopy.md#dns-address-suggestions) public addresses and local addresses, each as a control that fills the addresses being edited with that suggestion, which the operator then saves or discards.
+The console MUST offer one control for DNS publishing, labelled with the change it makes, which turns publishing on, in the `write` mode, or off, in the `dangerous` mode after asking the operator to confirm.
+The confirmation MUST say that the host's [accepted names](../runtime/canopy-dns.md#accepted-name) will be withdrawn from Canopy, which will stop publishing them, and that they will no longer resolve in public DNS unless something other than Canopy publishes them.
+It MUST name the first five accepted names in hostname order, and how many others there are, or say that no name is accepted when there is none.
+For a hostname waiting after a refusal, the console MUST offer a control, in the `write` mode, that [retries](../interface/canopy.md#retrying-a-dns-name) it.
+The console MUST keep the DNS status current from `CanopyDnsChanged` events, and SHOULD refresh the hostnames' states periodically while the view is open.
+
 ## Canopy
 
 The Canopy page MUST show whether the host is [enrolled](../runtime/canopy.md#enrolled), not enrolled, or holds a registration the runtime [cannot read](../runtime/canopy.md#unreadable-registration), and while it is enrolled, the server identifier, the API address, when it was enrolled, and when Canopy was last contacted.
@@ -364,19 +378,6 @@ The console MUST show an export's passphrase only until the operator leaves the 
 
 > [!NOTE]
 > An export changes nothing on the host, but it hands out the key material Canopy authenticates the host by, so it is guarded as a destructive control is.
-
-### Canopy DNS names
-
-The Canopy page MUST show the [DNS status](../interface/canopy.md#dns-status): whether DNS publishing is on, the DNS addresses with each mismatched one marked, and each hostname with its state, its apps and site ingresses, the addresses Canopy accepted for it, and the reason of its latest request where it has one.
-It MUST show the DNS status whether or not the host is enrolled, MUST say that nothing is registered while the host is not enrolled, and MUST say that DNS requests are held while the runtime [cannot read the registration](../runtime/canopy.md#unreadable-registration).
-
-The console MUST let the operator edit the DNS addresses and save them, in the `write` safety mode while DNS publishing is off, and while it is on in the `dangerous` mode, after asking the operator to confirm, saying that the host's [accepted names](../runtime/canopy-dns.md#accepted-name) will move to the new addresses.
-Beside the addresses it MUST offer the [suggested](../interface/canopy.md#dns-address-suggestions) public addresses and local addresses, each as a control that fills the addresses being edited with that suggestion, which the operator then saves or discards.
-The console MUST offer one control for DNS publishing, labelled with the change it makes, which turns publishing on, in the `write` mode, or off, in the `dangerous` mode after asking the operator to confirm.
-The confirmation MUST say that the host's [accepted names](../runtime/canopy-dns.md#accepted-name) will be withdrawn from Canopy, which will stop publishing them, and that they will no longer resolve in public DNS unless something other than Canopy publishes them.
-It MUST name the first five accepted names in hostname order, and how many others there are, or say that no name is accepted when there is none.
-For a hostname waiting after a refusal, the console MUST offer a control, in the `write` mode, that [retries](../interface/canopy.md#retrying-a-dns-name) it.
-The console MUST keep the DNS status current from `CanopyDnsChanged` events, and SHOULD refresh the hostnames' states periodically while the view is open.
 
 ## Backups
 
