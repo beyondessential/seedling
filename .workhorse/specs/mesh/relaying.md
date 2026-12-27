@@ -91,6 +91,8 @@ While its traffic to a peer uses one path, a node MUST hold the next best path o
 A node MUST notice that a path in use has stopped working, and MUST move the connections on it to the backup without closing them.
 It SHOULD do so within one second.
 A node MUST go on trying a direct path that has failed, and MUST move connections back to it once it works and is again the path of lowest cost.
+Where it can reach the peer directly and the peer cannot [add a direct path](wire.md#connections-over-several-paths) to the connection, the node MUST instead open a direct connection to that peer, and both ends MUST then begin on that connection everything they begin afterwards.
+What is already open MUST go on through the relays until it ends.
 
 A node that moves its traffic to another path because that path now costs less MUST do so only where it costs less by a margin of the node's own choosing, which MUST be wide enough that two paths of nearly equal cost do not trade places as what is measured changes.
 This margin MUST NOT hold back a move off a path that has stopped working.
@@ -98,3 +100,4 @@ This margin MUST NOT hold back a move off a path that has stopped working.
 > [!NOTE]
 > An app sees a pause, not a dropped connection.
 > The margin is each node's own because the node that [opened the connection](wire.md#connections-over-several-paths) chooses the paths for both ends, so no two nodes have to arrive at the same answer.
+> A connection that an app holds open for a long time, such as one to a database, therefore stays on the relays until the app ends it, which is accepted because the alternative is cutting it.

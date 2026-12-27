@@ -23,11 +23,8 @@ Checked on 28 December 2026: upstream issues 904 and 807 are both still open, an
 
 - **A host relays without a limit until an operator sets one,** which R10 confirmed. A default would throttle a site at the moment it has lost its route, with nobody having chosen it. The console and the CLI therefore show the rate against a limit only where there is one, and the methods take and report no limit as null. The 10 Mbit/s in R10's Mesh page mockups is a limit an operator has set, not a default.
 
-## Asked of R10
-
-Assumed as below until R10 answers.
-
-- **Moving back to a direct path that only the acceptor can open.** Only the end that opened a QUIC connection can add a path to it. Assumed: a new direct connection takes everything begun after it, and what was already open finishes over the relay.
+- **A direct connection where the peer cannot add a direct path,** which R10 agreed to. Only the end that opened a QUIC connection can add a path to it, so where the other end is the one that can reach it directly, that end opens a direct connection. Both ends begin everything afterwards on it, in both directions, and the relayed connection closes once nothing on it is in use. What is already open finishes over the relays, so a connection an app holds open for a long time stays there until the app ends it. That cost is accepted because the alternative is cutting it.
+- **Don't build on `noq`'s NAT traversal extension.** It is not a standard and has not been tried. R10 has recorded it as worth looking at for the research card on replacing the mesh process with no connection dropped, which meets the same limit.
 
 ## Shared with F12
 
