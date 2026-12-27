@@ -320,6 +320,7 @@ export function TlsHostnamesTable({
                         <IconActionButton
                           safety="write"
                           tooltip="Renew now"
+                          aria-label={`Renew now ${row.hostname}`}
                           onClick={() => onRetry(row.hostname)}
                         >
                           <RefreshIcon fontSize="small" />

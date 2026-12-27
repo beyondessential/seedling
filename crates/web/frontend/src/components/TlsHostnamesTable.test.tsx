@@ -302,6 +302,15 @@ describe("TlsHostnamesTable", () => {
     expect(renewButton("shop.example.com").disabled).toBe(true);
   });
 
+  it("names each renew button by its hostname", async () => {
+    renderWithSession(<TlsHostnamesTable />, {
+      fixtures: { "/tls/hostnames/list": { hostnames: [acmeRow, canopyRow] } },
+    });
+    await screen.findByText("shop.example.com");
+    expect(screen.getByRole("button", { name: "Renew now shop.example.com" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Renew now portal.example.com" })).toBeTruthy();
+  });
+
   it("issues a retry for an ACME DNS-01 hostname in write mode", async () => {
     const { request } = renderWithSession(<TlsHostnamesTable />, {
       fixtures: { "/tls/hostnames/list": allRows },
