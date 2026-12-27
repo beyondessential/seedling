@@ -169,6 +169,15 @@ The connection survived, and moved back to the direct path with no noticeable pa
 - Apply the same choice at each end. `noq` doesn't copy a path's status to the other end, and in an early run without this the relay path was dropped as well and the connection failed.
 - Try a closed direct path again.
 
+### Turning delay and loss into cost
+
+Every node adds its own link's measured quality to the path costs it is told, so the formula is the same everywhere, Canopy's node included, and goes in the relaying spec. The scale is a host's relay cost of 1: a relay is worth taking when it saves about that much.
+
+- **Delay adds 1 for each 200 ms of round trip,** in proportion, so a relay through a host wins on delay alone when it saves more than 200 ms.
+- **Loss adds 1 for each 2% of packets lost,** in proportion. Under BBR3 a direct link losing 1% ran at 15.0 Mbit/s against 14.3 for a clean path through one relay, so the crossing point is a little above 1%, and loss counts for far more than delay. One point for each 5% would keep a link losing 4% direct, though going by those runs it would carry well under what the relay does. Loss above 2% wasn't measured, so this is a starting point.
+- **Measurements are smoothed, and a path is changed only for a clear gain.** Otherwise two paths of nearly equal cost trade places with every sample, and each change is told to the rest of the mesh.
+- Costs go on the wire in thousandths, and the formula sits in one place in grove, so retuning it after real sites are measured is cheap.
+
 ### Not covered
 
 The tests ran in one process, with no real network, devices, CPU limits or competing traffic. Sharing traffic across several paths wasn't tested properly. An early run that shared a direct link and a relay reached 32 Mbit/s over two 20 Mbit/s routes, which is promising. One of the 162 speed runs moved no data at all (four links, no loss, Cubic, 1 MB queue). It didn't happen again in 40 reruns and wasn't explained.
