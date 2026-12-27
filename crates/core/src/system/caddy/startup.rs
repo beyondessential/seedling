@@ -528,11 +528,18 @@ pub(crate) enum ProxyImageOutcome {
 }
 
 /// What the proxy serves as [`ensure_caddy_running`] hands it over.
+///
+/// This says what the proxy serves and nothing about what the rules in force
+/// may direct to it: those are in the kernel whatever became of the proxy, and
+/// the record is what names the listeners they may send a service's traffic
+/// to.
+// spec: INFRA#what-the-proxy-serves
 #[derive(Debug, Clone)]
 pub(crate) enum ProxyServing {
     /// The proxy was started or replaced, and serves exactly these listeners:
     /// those of the configuration replayed into it, and none where there was
-    /// nothing to replay or the record could not be read.
+    /// nothing to replay, the record could not be read, or the proxy would not
+    /// take it.
     Given(Vec<crate::system::types::ServiceListener>),
     /// The proxy was already running, from a run of the runtime before this
     /// one, and serves whatever that run last gave it.

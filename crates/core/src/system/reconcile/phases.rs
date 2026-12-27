@@ -395,7 +395,10 @@ pub(super) struct ProxyBuildResult {
     /// this is the one the rules follow.
     pub service_ports: BTreeMap<HttpServiceRef, u16>,
     /// The HTTP services there is no way to have the proxy serve. `None`
-    /// unless `coverage` is complete.
+    /// unless `coverage` is complete. A service left unserved for this tick
+    /// alone, for want of an established reach of the data plane in force, is
+    /// not among them: nothing is wrong with it.
+    // spec: FLT#ingress-and-service-faults
     pub unserved_services: Option<Vec<HttpServiceRef>>,
 }
 
@@ -467,7 +470,9 @@ pub(super) fn warm_cert_targets(
 }
 
 /// `app_coverage` says whether `apps` holds every app contributing to the
-/// proxy, or the tick held some back.
+/// proxy, or the tick held some back. `session_ports` holds the proxy's
+/// listener ports the mount translations the data plane holds for live shell
+/// sessions still send traffic to.
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is one of the tick's snapshots the build reads"
@@ -482,6 +487,7 @@ pub(super) fn compute_proxy_config(
     cert_endpoint_url: Option<&str>,
     renewal_ratios: &std::collections::BTreeMap<String, f64>,
     ledger: &Ledger,
+    session_ports: &BTreeSet<u16>,
 ) -> ProxyBuildResult {
     let mut all_ingresses: Vec<site_proxy::AppIngress> = Vec::new();
     let mut wanted_listeners = Vec::new();
@@ -609,13 +615,23 @@ pub(super) fn compute_proxy_config(
     let claimed = site_proxy::claimed_ports(&surviving_app, &surviving_site);
     let mut services: Vec<HttpServiceRef> =
         wanted_listeners.iter().map(|w| w.service.clone()).collect();
-    let assignment = ledger.assign(wanted_listeners, &claimed);
-    services.retain(|service| !assignment.unserved.contains(service));
+    let assignment = ledger.assign(wanted_listeners, &claimed, session_ports);
+    services.retain(|service| {
+        !assignment.unserved.contains(service) && !assignment.waiting.contains(service)
+    });
     if !assignment.held_back.is_empty() {
         tracing::warn!(
             ports = ?assignment.held_back,
-            "the rules in force still send an HTTP service's traffic to a port an ingress \
-             claims; leaving the ingress out of the proxy until they do not"
+            "the data plane in force still directs traffic to a port an ingress claims; \
+             leaving the ingress out of the proxy until it does not"
+        );
+    }
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    if !assignment.waiting.is_empty() {
+        tracing::info!(
+            services = ?assignment.waiting,
+            "what the data plane in force directs to the proxy is not established, so no \
+             listener port is free; serving these services once this run has applied rules"
         );
     }
     let (surviving_app, mut surviving_site) =
@@ -672,7 +688,13 @@ pub(super) fn compute_proxy_config(
         dtls_ingresses: decided.then_some(served.dtls_owners),
         http_services: services,
         service_ports: assignment.ports,
-        unserved_services: decided.then_some(assignment.unserved),
+        // spec: FLT#ingress-and-service-faults
+        // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+        // A service waiting for the reach of the data plane in force to be
+        // established is neither served nor one the runtime cannot serve, so
+        // nothing is concluded about any of them, as for a withheld apply.
+        unserved_services: (decided && assignment.waiting.is_empty())
+            .then_some(assignment.unserved),
     }
 }
 
