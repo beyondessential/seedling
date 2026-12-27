@@ -146,7 +146,7 @@ Before sending a session's datagrams to a client's changed address, the proxy MU
 
 ## HTTP service serving
 
-The proxy MUST serve every [HTTP service](../language/http-service.md#http-service) that an app contributing to [absolute state](reconciliation.md#applying-absolute-state) declares.
+The proxy MUST serve every [HTTP service](../language/http-service.md#http-service) that an app contributing to [absolute state](reconciliation.md#applying-absolute-state) declares, save one the runtime has no port to serve it at, as the [ports the data plane may direct to the proxy](infrastructure.md#ports-the-data-plane-may-direct-to-the-proxy) provide.
 Traffic for an HTTP service reaches the proxy in these ways:
 
 | the traffic arrives | the proxy receives it by |
@@ -429,7 +429,8 @@ On startup, the runtime MUST treat the persisted active instance as authoritativ
 The runtime MUST persist the last configuration it successfully applied to the proxy.
 The persisted configuration MUST be in the runtime's own form, rendered into the proxy's configuration format each time it is applied.
 A persisted configuration that cannot be read MUST NOT be taken for an absent one.
-The runtime MUST apply no configuration to a proxy it starts or replaces where the persisted configuration cannot be read, and MUST then take that proxy to [serve nothing](infrastructure.md#service-translation).
+A failure to read the record MUST NOT be taken for a record that cannot be parsed: the runtime MUST read the record again on a later iteration, while a record it has read and cannot parse is past recovery.
+The runtime MUST apply no configuration to a proxy it starts or replaces where the persisted configuration cannot be read, and MUST then take that proxy to [serve nothing](infrastructure.md#what-the-proxy-serves).
 A configuration persisted by an earlier version of the runtime MUST remain applicable, reproducing the serving behaviour that version configured.
 The runtime SHOULD also apply the persisted configuration to a proxy it starts afresh.
 

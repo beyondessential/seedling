@@ -221,20 +221,41 @@ These rules are [absolute state](reconciliation.md#absolute-state).
 The runtime MUST NOT apply rules that translate traffic to the proxy for an HTTP service until the proxy serves that service.
 An iteration in which the proxy does not come to serve every HTTP service the rules name MUST withhold them, as for an app whose contribution it cannot compute when [applying absolute state](reconciliation.md#applying-absolute-state).
 The runtime MUST leave out of the rules an HTTP service that it [cannot have the proxy serve](proxy.md#http-service-serving), and that service MUST NOT cause the rules to be withheld.
-The runtime MUST keep the proxy serving an HTTP service at every port the rules it last applied may translate its traffic to, whatever else would have it stop serving the service there.
 
-The rules an earlier run of the runtime applied may translate traffic to any listener of the configuration that run last gave the proxy.
-The runtime MUST take a proxy it has started or replaced to serve the configuration it gave that proxy.
-It MUST take a proxy that was already running to serve the configuration [last recorded](proxy.md#proxy-upgrades) for it.
-Where the proxy was already running and that configuration cannot be read, the runtime MUST NOT conclude what the proxy serves: it MUST give the proxy a configuration serving nothing, and MUST then take the proxy to serve nothing.
-While it has not established what the proxy serves, the runtime MUST withhold the rules translating traffic to the proxy and MUST file a [`proxy_failed`](faults.md#host-faults) fault.
+### What the proxy serves
 
-The runtime MUST record each configuration the proxy takes before it applies rules translating traffic to that configuration's listeners.
-It MUST withhold those rules while it cannot record it.
+The runtime MUST take a proxy it has started or replaced to serve the configuration it gave that proxy, and to serve nothing where it gave it none, whichever iteration it did so in.
+It MUST take a proxy that was already running when the run began to serve the configuration [last recorded](proxy.md#proxy-upgrades) for it, and to serve nothing where no configuration has been recorded.
+Where such a proxy's recorded configuration cannot be read at all, the runtime MUST read it again on a later iteration rather than conclude anything from the failure, and MUST withhold both the proxy's configuration and the rules meanwhile.
+Where it has read the configuration and cannot parse it, the runtime MUST NOT conclude what the proxy serves.
+
+While it has not established what the proxy serves, the runtime MUST withhold the rules translating traffic to the proxy, MUST have the proxy serve no HTTP service, and MUST file a [`proxy_failed`](faults.md#host-faults) fault.
+It MUST go on applying the rest of the proxy's configuration, which establishes what the proxy serves and restores the record.
 
 > [!NOTE]
-> The record is all a restarted runtime has to tell which listeners the rules in force may name.
+> Withdrawing the whole configuration to establish what the proxy serves would take every ingress on the host down for as long as anything else holds the configuration back.
+
+The runtime MUST record each configuration the proxy takes before it applies rules translating traffic to that configuration's listeners.
+It MUST withhold those rules while the record does not hold every listener the proxy serves, whether the recording failed in this iteration or in an earlier one.
+
+> [!NOTE]
+> The record is all a restarted runtime has to tell what the proxy it finds running serves.
 > A listener the rules name that the record misses is neither kept nor held back, so an ingress claiming its port would be served there while the rules still send the service's traffic to it.
+
+### Ports the data plane may direct to the proxy
+
+Traffic reaches a listener port of the proxy by the rules in force translating a service's traffic to it, by the mount translations the runtime holds for live [shell sessions](#mount-endpoint-addressing) translating to it, and by [ingress redirection](#ingress-redirection) of that port.
+The rules in force and the session translations the data plane holds outlive the run that applied them, whatever becomes of the proxy.
+
+The runtime MUST keep the proxy serving an HTTP service at every port the data plane in force may direct to the proxy for that service, whatever else would have it stop serving the service there.
+It MUST NOT have the proxy serve an HTTP service at a port the data plane in force may direct to the proxy for anything else.
+The runtime MUST take the data plane in force to be the rules it last applied itself together with the session translations it last wrote.
+
+In an iteration before it has applied rules of its own, the runtime MUST keep the proxy serving every listener of the configuration last recorded, MUST NOT conclude what else the rules in force direct to the proxy, and MUST therefore have the proxy serve an HTTP service only at a port at which the proxy already serves that service.
+An HTTP service left unserved for that reason MUST NOT be reported [unserved](faults.md#ingress-and-service-faults), the rules the iteration applies being what establishes the reach.
+
+> [!NOTE]
+> Ingress redirection outlives the proxy's configuration in the kernel, and an ingress may claim a listener port: a port given to a service while a redirection of it stands would answer the network at the service's listener, as though the request had arrived from the host.
 
 ## Ingress redirection
 
