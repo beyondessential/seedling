@@ -1119,15 +1119,16 @@ impl AppShellHost {
             let mount_registry = DbInstanceRegistry::new(state.db.clone());
             let result: Result<Vec<_>, RegistryError> = service_mounts
                 .iter()
-                .map(|sp| {
+                .map(|mount| {
                     let svc_instance = mount_registry.get_or_create_singleton(
                         &exec_target.app_name,
                         ResourceKind::Service,
-                        Some(sp.service.name().as_str()),
+                        Some(mount.name().as_str()),
                     )?;
                     let svc_ip =
                         mount_registry.service_address(&state.node_prefix, &svc_instance)?;
-                    Ok((sp.port.get(), svc_ip, sp.port.get()))
+                    let port = mount.port().get();
+                    Ok((port, svc_ip, port))
                 })
                 .collect();
             match result {
@@ -1634,7 +1635,7 @@ mod tests {
                     .await;
                 let link = loopback().await;
                 let (mut io, _client_recv) = open_streams(&link).await;
-                let (target, net_name) = target(".mount(db.port(5432))");
+                let (target, net_name) = target(".mount(db)");
 
                 // The stub starts no container, which ends the session.
                 let Err(failed) = host(&state, &StopSignal::new())
@@ -1701,7 +1702,7 @@ mod tests {
             oi.block_on(async {
                 let link = loopback().await;
                 let (mut io, _client_recv) = open_streams(&link).await;
-                let (target, _) = target(".mount(db.port(5432))");
+                let (target, _) = target(".mount(db)");
 
                 let ran = host(&state, &stop).run_job(target, &mut io).await;
                 assert!(matches!(ran, Ok(None)), "the job never runs");
@@ -1729,7 +1730,7 @@ mod tests {
             oi.block_on(async {
                 let link = loopback().await;
                 let (mut io, _client_recv) = open_streams(&link).await;
-                let (target, net_name) = target(".mount(db.port(5432))");
+                let (target, net_name) = target(".mount(db)");
 
                 let Err(failed) = host(&state, &StopSignal::new())
                     .run_job(target, &mut io)
@@ -1790,7 +1791,7 @@ mod tests {
 
             oi.block_on(async {
                 let link = loopback().await;
-                for mounts in ["", ".mount(db.port(5432))"] {
+                for mounts in ["", ".mount(db)"] {
                     let (mut io, _client_recv) = open_streams(&link).await;
                     let (target, _) = target(mounts);
                     let _ = host(&state, &StopSignal::new())

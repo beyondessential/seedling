@@ -32,6 +32,13 @@ In steady state, the desired state of an app that is `Uninstalling` MUST hold ea
 An app that is `NotInstalled` MUST have no desired state.
 The runtime MUST maintain an app's steady-state desired state without direction from an operator, as [autonomous reconciliation](autonomous.md) specifies.
 
+While the current definition of an app that is `Installed` has no successful evaluation, the runtime cannot compute the app's desired state.
+It MUST leave the app's running instances as they are, and MUST treat the app's contributions to [absolute state](#applying-absolute-state) as ones it failed to compute.
+
+> [!NOTE]
+> An evaluation that fails part-way has declared only some of the app, and the last resource it reached may lack its mounts, so acting on it would withdraw services and replace pods with ones missing their volumes.
+> This arises when a stored definition fails as the runtime starts, such as after an upgrade that no longer accepts it. A change made while the runtime is up is refused, or leaves the previous evaluation in force.
+
 While a lifecycle operation other than a [gate run](gates.md) is in progress for an app, the app's desired state MUST consist of the resources the operation's [action closure](operations.md#operation) has [started](../language/rt.md#starting-resources) or [stopped](../language/rt.md#stopping-resources), each in the state the closure last put it in.
 The runtime MUST act only on resources in the desired state, and on the Jobs of the [gate checks](gates.md#checks) it runs.
 A resource outside the desired state MUST be left as it is until the operation names it or completes.

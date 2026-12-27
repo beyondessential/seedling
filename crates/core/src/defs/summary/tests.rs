@@ -90,12 +90,12 @@ fn ingress_summary_captures_http_termination_string() {
         port: 443,
         tls: true,
         dtls: false,
-        http_terminate: Some("http2"),
+        http_terminate: Some("http1"),
         redirect: None,
         description: None,
     };
     let json = serde_json::to_value(&s).unwrap();
-    assert_eq!(json["http_terminate"], "http2");
+    assert_eq!(json["http_terminate"], "http1");
 }
 
 #[test]
@@ -275,9 +275,11 @@ fn service_summary_flags_http_and_export() {
 
     let service = Service {
         name: std::sync::Arc::new("db".to_owned()),
+        port: crate::defs::Port::from_u16(5432),
         def: std::sync::Arc::new(parking_lot::Mutex::new(ServiceDef {
             balance: Default::default(),
             http: None,
+            raw_bound: false,
             exported: Some(ExportOptions {
                 description: Some("database".to_owned()),
             }),

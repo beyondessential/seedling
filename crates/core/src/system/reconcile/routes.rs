@@ -1,13 +1,12 @@
-use std::{collections::HashMap, net::Ipv6Addr};
+use std::net::Ipv6Addr;
 
 use ipnet::Ipv6Net;
 use seedling_protocol::names::{AppName, ExternalServiceName, ServiceRef};
 
-use super::RunningPod;
+use super::services::{AppService, ServicesByApp};
 use crate::{
     defs::{
         app::AppDef,
-        pod::PodDef,
         resource::{Resource, ResourceKind},
     },
     runtime::{
@@ -34,11 +33,11 @@ pub(super) fn build(
     snapshot: &AppDef,
     node_prefix: &Ipv6Net,
     registry: &dyn InstanceRegistry,
-    running_pods: &[RunningPod],
     app_name: &AppName,
-    running_pods_by_app: &HashMap<AppName, Vec<RunningPod>>,
+    services_by_app: &ServicesByApp,
     ext_snapshot: Option<&ExternalServiceSnapshot>,
     resolve_ctx: &ResolveCtx<'_>,
+    proxy: Option<Ipv6Addr>,
 ) -> Result<
     (
         Vec<ServiceRoute>,
@@ -49,32 +48,39 @@ pub(super) fn build(
     let mut observations: Vec<(ResourceInstance, &'static str, serde_json::Value)> = Vec::new();
     let mut routes: Vec<ServiceRoute> = Vec::new();
 
-    for (id, resource) in &snapshot.resources {
+    let service_of = |app: &AppName, name: &str| {
+        services_by_app
+            .get(app)
+            .and_then(|services| services.named(name))
+    };
+    // spec: INFRA#service-translation
+    // An HTTP service is routed by the proxy whether or not a pod backs it:
+    // a blackhole refuses the host's own connections ahead of translation, and
+    // the proxy has an answer for them.
+    let addresses = |service: Option<&AppService>| match service {
+        Some(service) if service.service.is_http() => proxy.into_iter().collect(),
+        Some(service) => service.pod_addresses(),
+        None => Vec::new(),
+    };
+
+    for resource in snapshot.resources.values() {
         let svc_name = match resource {
             Resource::Service(s) => s.name.as_str(),
             _ => continue,
         };
-
-        // Derive the stable /128 service IPv6 from the node prefix and the
-        // service's persisted instance ID. Always uses ResourceKind::Service
-        // regardless of whether the resource entry is Service or HttpService.
-        let _ = id; // name used directly; kind normalised below
+        let service = service_of(app_name, svc_name);
         let svc_instance =
             registry.get_or_create_singleton(app_name, ResourceKind::Service, Some(svc_name))?;
         let service_ip = registry.service_address(node_prefix, &svc_instance)?;
 
-        let backends: Vec<Ipv6Addr> = running_pods
-            .iter()
-            .filter(|pod| pod_backs_service(pod, svc_name))
-            .map(|pod| pod.pod_ip)
-            .collect();
+        let backends = addresses(service);
 
-        // Always install a route, even with no backends — the data plane
+        // Always install a route, even with no backends: the data plane
         // converts an empty backends list to a blackhole /128 so that
         // connections fail fast (RST) rather than timing out.
         routes.push(ServiceRoute {
             service_ip,
-            backends: backends.clone(),
+            backends,
         });
         // spec: OBS#recording
         // A stopped service is recorded as removed, below, and recording it
@@ -89,15 +95,7 @@ pub(super) fn build(
             serde_json::json!({}),
         ));
         // spec: LCY#services
-        // Ready while every port's pool has a backend; a pool that empties
-        // returns the service to Scheduled.
-        let ports = service_ports(snapshot, svc_name);
-        let ready = !backends.is_empty()
-            && ports.iter().all(|port| {
-                running_pods
-                    .iter()
-                    .any(|pod| pod_backs_port(pod, svc_name, *port))
-            });
+        let ready = service.is_some_and(AppService::is_ready);
         observations.push((
             svc_instance.clone(),
             if ready {
@@ -145,15 +143,7 @@ pub(super) fn build(
             Some(ServiceRef::App {
                 app: target_app,
                 service: target_svc,
-            }) => running_pods_by_app
-                .get(target_app)
-                .map(|pods| {
-                    pods.iter()
-                        .filter(|p| pod_backs_service(p, target_svc.as_str()))
-                        .map(|p| p.pod_ip)
-                        .collect()
-                })
-                .unwrap_or_default(),
+            }) => addresses(service_of(target_app, target_svc.as_str())),
             Some(ServiceRef::Site { name: site_name }) => ext_snapshot
                 .site_endpoints
                 .get(site_name)
@@ -178,35 +168,30 @@ pub(super) fn build(
         ));
         routes.push(ServiceRoute {
             service_ip,
-            backends: backends.clone(),
+            backends,
         });
         // spec: LCY#services
-        // Ready while the routing pool of every port the app's pods mount the
-        // external service at has a backend.
-        let ports = external_mount_ports(snapshot, ext_name);
-        let ready = !backends.is_empty()
-            && ports.iter().all(|port| match target {
-                None => false,
-                Some(ServiceRef::App {
-                    app: target_app,
-                    service: target_svc,
-                }) => running_pods_by_app.get(target_app).is_some_and(|pods| {
-                    pods.iter()
-                        .any(|pod| pod_backs_port(pod, target_svc.as_str(), *port))
+        // Ready while the app's service, or an endpoint of the site service
+        // at the external service's port, can answer.
+        let ready = match target {
+            None => false,
+            Some(ServiceRef::App {
+                app: target_app,
+                service: target_svc,
+            }) => service_of(target_app, target_svc.as_str()).is_some_and(AppService::is_ready),
+            Some(ServiceRef::Site { name: site_name }) => ext_snapshot
+                .site_endpoints
+                .get(site_name)
+                .is_some_and(|eps| {
+                    eps.iter().any(|e| {
+                        e.service_port == ext.port.get()
+                            && matches!(
+                                resolve_endpoint(&e.remote_host, resolve_ctx),
+                                ResolveOutcome::Routable(_)
+                            )
+                    })
                 }),
-                Some(ServiceRef::Site { name: site_name }) => ext_snapshot
-                    .site_endpoints
-                    .get(site_name)
-                    .is_some_and(|eps| {
-                        eps.iter().any(|e| {
-                            e.service_port == *port
-                                && matches!(
-                                    resolve_endpoint(&e.remote_host, resolve_ctx),
-                                    ResolveOutcome::Routable(_)
-                                )
-                        })
-                    }),
-            });
+        };
         observations.push((
             svc_instance.clone(),
             if ready {
@@ -247,132 +232,23 @@ pub(super) fn build(
     Ok((routes, observations))
 }
 
-/// Returns `true` if the pod's definition contains any TCP, UDP, or HTTP
-/// binding that references `service_name`.
-fn pod_backs_service(pod: &RunningPod, service_name: &str) -> bool {
-    pod.serves(service_name) && pod_binds_service(&pod.resource, service_name)
-}
-
-fn pod_binds_service(resource: &Resource, service_name: &str) -> bool {
-    match resource {
-        Resource::Deployment(dep) => {
-            let def = dep.def.lock();
-            let pod_def = def.pod.lock();
-            pod_def_backs_service(&pod_def, service_name)
-        }
-        Resource::Job(job) => {
-            let def = job.def.lock();
-            let pod_def = def.pod.lock();
-            pod_def_backs_service(&pod_def, service_name)
-        }
-        _ => false,
-    }
-}
-
-/// The ports of `service_name` that some pod of the app binds.
-// spec: LCY#services
-fn service_ports(snapshot: &AppDef, service_name: &str) -> std::collections::BTreeSet<u16> {
-    let mut ports = std::collections::BTreeSet::new();
-    for resource in snapshot.resources.values() {
-        match resource {
-            Resource::Deployment(dep) => {
-                let def = dep.def.lock();
-                collect_ports(&def.pod.lock(), service_name, &mut ports);
-            }
-            Resource::Job(job) => {
-                let def = job.def.lock();
-                collect_ports(&def.pod.lock(), service_name, &mut ports);
-            }
-            _ => {}
-        }
-    }
-    ports
-}
-
-/// The ports the app's pods mount the external service `name` at.
-// spec: LCY#services
-fn external_mount_ports(snapshot: &AppDef, name: &str) -> std::collections::BTreeSet<u16> {
-    let mut ports = std::collections::BTreeSet::new();
-    let mut collect = |pod: &PodDef| {
-        for sp in &pod.service_mounts {
-            if let crate::defs::service::BoundService::External(ext) = &sp.service
-                && ext.name.as_str() == name
-            {
-                ports.insert(sp.port.get());
-            }
-        }
-    };
-    for resource in snapshot.resources.values() {
-        match resource {
-            Resource::Deployment(dep) => collect(&dep.def.lock().pod.lock()),
-            Resource::Job(job) => collect(&job.def.lock().pod.lock()),
-            _ => {}
-        }
-    }
-    ports
-}
-
-fn collect_ports(pod: &PodDef, service_name: &str, ports: &mut std::collections::BTreeSet<u16>) {
-    for b in pod
-        .tcp_bindings
-        .iter()
-        .chain(pod.udp_bindings.iter())
-        .filter(|b| b.service_port.service.name().as_str() == service_name)
-    {
-        ports.insert(b.service_port.port.get());
-    }
-    for b in pod
-        .http_bindings
-        .iter()
-        .filter(|b| b.route.http.service.name.as_str() == service_name)
-    {
-        ports.insert(b.route.http.port.get());
-    }
-}
-
-/// Whether the running pod is a backend for `port` of `service_name`.
-fn pod_backs_port(pod: &RunningPod, service_name: &str, port: u16) -> bool {
-    let mut ports = std::collections::BTreeSet::new();
-    match &pod.resource {
-        Resource::Deployment(dep) => {
-            collect_ports(&dep.def.lock().pod.lock(), service_name, &mut ports)
-        }
-        Resource::Job(job) => collect_ports(&job.def.lock().pod.lock(), service_name, &mut ports),
-        _ => {}
-    }
-    pod.serves(service_name) && ports.contains(&port)
-}
-
-fn pod_def_backs_service(pod: &PodDef, service_name: &str) -> bool {
-    pod.tcp_bindings
-        .iter()
-        .any(|b| b.service_port.service.name().as_str() == service_name)
-        || pod
-            .udp_bindings
-            .iter()
-            .any(|b| b.service_port.service.name().as_str() == service_name)
-        || pod
-            .http_bindings
-            .iter()
-            .any(|b| b.route.http.service.name.as_str() == service_name)
-}
-
 #[cfg(test)]
 mod tests {
     use seedling_protocol::names::SiteServiceName;
 
     use super::*;
-    use crate::runtime::site_services::{SiteServiceEndpoint, SiteServiceProtocol};
+    use crate::{
+        runtime::site_services::{SiteServiceEndpoint, SiteServiceProtocol},
+        system::reconcile::services::AppServices,
+    };
 
     fn health(endpoint_ports: &[u16]) -> Vec<&'static str> {
         let app_name = AppName::new_unchecked("demo");
         let (app, err) = crate::runtime::apps::evaluate_script(
             &app_name,
             r#"
-            let db = app.external_service("database");
-            app.deployment("web").image("docker.io/library/nginx:1")
-                .mount(db.port(5432))
-                .mount(db.port(6379));
+            let db = app.external_service("database", 5432);
+            app.deployment("web").image("docker.io/library/nginx:1").mount(db);
             "#,
             &std::collections::BTreeMap::new(),
             &crate::ScriptLimits::default(),
@@ -405,15 +281,15 @@ mod tests {
             &app.def.load(),
             &"fd5e:ed11:9000::/48".parse().unwrap(),
             &crate::runtime::EphemeralInstanceRegistry::new(),
-            &[],
             &app_name,
-            &HashMap::new(),
+            &ServicesByApp::new(),
             Some(&snapshot),
             &ResolveCtx {
                 nat64_active: false,
                 has_ipv6_egress: true,
                 resolver: &lookup,
             },
+            None,
         )
         .expect("builds");
         observations
@@ -425,10 +301,48 @@ mod tests {
             .collect()
     }
 
+    // spec: INFRA#service-translation
+    #[test]
+    fn an_http_service_is_routed_by_the_proxy_with_no_pod_to_back_it() {
+        let app_name = AppName::new_unchecked("demo");
+        let app = crate::tests::run_test_script_app(
+            r#"app.service("web", 80).http(); app.service("raw", 80);"#,
+        );
+        let def = app.def.load();
+        let services = ServicesByApp::from([(app_name.clone(), AppServices::collect(&def, &[]))]);
+        let lookup = crate::runtime::site_services::resolve::EmptyLookup;
+        let routed = |proxy: Option<Ipv6Addr>| {
+            let (routes, _) = build(
+                &DesiredState::default(),
+                &def,
+                &"fd5e:ed11:9000::/48".parse().unwrap(),
+                &crate::runtime::EphemeralInstanceRegistry::new(),
+                &app_name,
+                &services,
+                Some(&ExternalServiceSnapshot::default()),
+                &ResolveCtx {
+                    nat64_active: false,
+                    has_ipv6_egress: true,
+                    resolver: &lookup,
+                },
+                proxy,
+            )
+            .expect("builds");
+            assert_eq!(routes.len(), 2);
+            routes
+                .into_iter()
+                .flat_map(|r| r.backends)
+                .collect::<Vec<_>>()
+        };
+        let proxy = "fd5e:ed11:9000:ff00::2".parse().unwrap();
+        assert_eq!(routed(Some(proxy)), [proxy], "and the raw service by none");
+        assert!(routed(None).is_empty());
+    }
+
     // spec: LCY#services
     #[test]
-    fn an_external_service_is_healthy_only_while_every_mounted_port_has_a_backend() {
-        assert_eq!(health(&[5432]), ["backend_lost"]);
-        assert_eq!(health(&[5432, 6379]), ["backend_healthy"]);
+    fn an_external_service_is_healthy_only_while_an_endpoint_has_its_port() {
+        assert_eq!(health(&[6379]), ["backend_lost"]);
+        assert_eq!(health(&[6379, 5432]), ["backend_healthy"]);
     }
 }

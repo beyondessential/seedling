@@ -4,7 +4,7 @@ id: FWD
 
 # Port forwards
 
-Applies to port forwards, through which an operator's client reaches a port of an [app](../overview.md#app)'s service over the [Operator Interface](../overview.md#operator-interface) connection.
+Applies to port forwards, through which an operator's client reaches an [app](../overview.md#app)'s service over the [Operator Interface](../overview.md#operator-interface) connection.
 
 ## Borrowed terms
 
@@ -19,7 +19,7 @@ Applies to port forwards, through which an operator's client reaches a port of a
 
 ### Port forward
 
-A relay the server runs between a client and one port of an app's service, for as long as the request that created it stays open.
+A relay the server runs between a client and an app's service, for as long as the request that created it stays open.
 
 ### Control stream
 
@@ -37,15 +37,14 @@ A client requests a [port forward](#port-forward) by sending `/forwards/start` o
 | --- | --- | --- | --- |
 | `app` | string | yes | the app's name |
 | `service` | string | yes | the name of a service the app's definition declares |
-| `port` | integer, 0 to 65535 | yes | a port of that service, as `service.port()` names it |
 | `proto` | string | yes | `"tcp"` or `"udp"` |
 
-A service port is declared for `tcp` when a pod in the app attaches to it with [`pod.tcp()`](../language/pod.md#port-bindings) or [`pod.http()`](../language/pod.md#port-bindings), and for `udp` when a pod attaches to it with [`pod.udp()`](../language/pod.md#port-bindings).
+A service carries `tcp` when it is an [HTTP service](../language/http-service.md#http-service) or a pod in the app binds it with [`pod.tcp()`](../language/pod.md#port-bindings), and `udp` when a pod binds it with [`pod.udp()`](../language/pod.md#port-bindings).
 
 The server MUST reject a `proto` other than `"tcp"` or `"udp"` with `requirements_invalid`.
 The server MUST reject a request naming an app that is not registered with `not_found`.
 The server MUST reject the request with `not_installed` unless the app's [install phase](../overview.md#install-phase) is `Installed`.
-The server MUST reject a request naming a service the app does not declare, or a port the service does not declare for `proto`, with `not_found`.
+The server MUST reject a request naming a service the app does not declare, or one that does not carry `proto`, with `not_found`.
 For a UDP forward, the server MUST open its relay toward the service before it responds, and MUST reject the request with `internal` if it cannot.
 A rejected request MUST create no forward.
 
@@ -90,7 +89,7 @@ The server MUST report each of the following by a status message:
 ## TCP tunnelling
 
 A client carries each TCP connection through a TCP forward on its own [forward data stream](wire.md#port-forward-data).
-When the server accepts a forward data stream, it MUST open a TCP connection to the service's address at the forward's port and relay bytes between the two.
+When the server accepts a forward data stream, it MUST open a TCP connection to the service's address, at the service's [port](../language/service.md#service-ports), and relay bytes between the two.
 The server MUST deliver to the service every byte that follows the stream's [opening line](wire.md#opening-line).
 The client MUST relay each local connection it accepts to its own forward data stream in the same way, so that both ends of the tunnel behave alike.
 
@@ -109,7 +108,7 @@ If a forward data stream opens while the server's [stream limit](wire.md#stream-
 ## UDP tunnelling
 
 A client carries each UDP datagram through a UDP forward as a [forward datagram](wire.md#port-forward-data), prefixed with the forward's key.
-The server MUST forward each datagram's payload to the service's address at the forward's port, and MUST send each datagram the service returns to the client with the same key prefix.
+The server MUST forward each datagram's payload to the service's address, at the service's [port](../language/service.md#service-ports), and MUST send each datagram the service returns to the client with the same key prefix.
 The server MUST discard a datagram shorter than two bytes, and a datagram whose key no UDP forward on the connection holds.
 
 `max_udp_payload` MUST be the server's maximum datagram size toward the client, less the two bytes of the key, at the time of the request.
@@ -138,11 +137,11 @@ A port forward remains active until one of the following occurs:
 - an operator stops the forward with [`/forwards/stop`](#stopping-a-forward);
 - the connection is lost;
 - the app leaves `Installed`;
-- a new [resource graph](../overview.md#resource-graph) takes effect for the app that no longer declares the forward's service, or its port for the forward's `proto`.
+- a new [resource graph](../overview.md#resource-graph) takes effect for the app in which the forward's service is not declared, does not carry the forward's `proto`, or has a different [port](../language/service.md#service-ports).
 
 When an app leaves `Installed`, the server MUST end every forward of that app.
-When a new resource graph takes effect for an app, the server MUST end every forward of that app whose service or port the graph no longer declares, and MUST leave the app's other forwards active.
-A forward MUST NOT outlive a resource graph change that removes its port, including a change that takes effect while the forward is being established, in which case the request MUST be rejected with `not_found`.
+When a new resource graph takes effect for an app, the server MUST end every forward of that app that the graph ends for one of these reasons, and MUST leave the app's other forwards active.
+A forward MUST NOT outlive such a change of resource graph, including one that takes effect while the forward is being established, in which case the request MUST be rejected with `not_found`.
 
 When a forward ends, the server MUST close all of its tunnelled connections, finish its sending side of the control stream, and stop relaying its datagrams.
 
@@ -167,7 +166,7 @@ Without `app` the server MUST list every active forward on the host.
 | `forward_id` | string | the forward's identifier |
 | `app` | string | the app the forward reaches |
 | `service` | string | the service the forward reaches |
-| `port` | integer | the service port the forward reaches |
+| `port` | integer | the service's [port](../language/service.md#service-ports) |
 | `proto` | string | `"tcp"` or `"udp"` |
 | `opened_at` | string | when the forward was established, as an [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) timestamp |
 | `actor` | object | the [actor](wire.md#actor-attribution) the opening request is attributed to |
@@ -188,4 +187,4 @@ A stopped forward MUST end as [forward lifetime](#forward-lifetime) specifies.
 
 ## Concurrency
 
-The server MUST allow several port forwards to be active at once, including several to the same service port.
+The server MUST allow several port forwards to be active at once, including several to the same service.

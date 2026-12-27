@@ -21,7 +21,7 @@ let static_site = |name, hostname| {
     let conf = app.volume(`${name}-httpd`).tmpfs().readonly()
         .write("/httpd.conf", ".rhai:text/plain\n.toml:text/plain\n.seedignore:text/plain\n");
 
-    let web = app.service(name).http(80);
+    let web = app.service(name, 80).http();
     web.ingress(hostname, 443)
         .tls(Terminate.Https, Output.Http1)
         .redirect();

@@ -242,6 +242,58 @@ fn what_was_recorded_of_a_backup_type_carries_over_to_its_source() {
     assert_eq!(config, store::SourceRecord::default());
 }
 
+// spec: SITE#attachments
+#[test]
+fn an_http2_attachment_becomes_an_http_one_and_the_older_of_two_on_a_port_is_kept() {
+    let db = Db::open_in_memory_before("20261226152338-http2-attachments")
+        .expect("open before the migration");
+    db.conn
+        .execute_batch(
+            "INSERT INTO site_ingresses (name, hostname, source, tls_provider, created_at)
+                 VALUES ('a', 'a.example', 'manual', 'none', '2026-01-01T00:00:00Z');
+             INSERT INTO site_ingress_attachments
+                 (site_ingress, port, protocol, target_kind, target_app, target_service, created_at)
+                 VALUES
+                 ('a', 1, 'http2', 'forward', 'app', 'alone', '2026-01-01T00:00:00Z'),
+                 ('a', 2, 'http', 'forward', 'app', 'newer', '2026-01-02T00:00:00Z'),
+                 ('a', 2, 'http2', 'forward', 'app', 'older', '2026-01-01T00:00:00Z'),
+                 ('a', 3, 'http', 'forward', 'app', 'older', '2026-01-01T00:00:00Z'),
+                 ('a', 3, 'http2', 'forward', 'app', 'newer', '2026-01-02T00:00:00Z'),
+                 ('a', 4, 'http', 'forward', 'app', 'http', '2026-01-01T00:00:00Z'),
+                 ('a', 4, 'http2', 'forward', 'app', 'http2', '2026-01-01T00:00:00Z'),
+                 ('a', 4, 'udp', 'forward', 'app', 'udp', '2026-01-01T00:00:00Z');",
+        )
+        .expect("seed the data");
+    db.finish_migrations().expect("migrate to the latest");
+
+    let mut stmt = db
+        .conn
+        .prepare(
+            "SELECT port, protocol, target_service FROM site_ingress_attachments
+             ORDER BY port, protocol",
+        )
+        .unwrap();
+    let rows: Vec<(u16, String, String)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let rows: Vec<(u16, &str, &str)> = rows
+        .iter()
+        .map(|(port, protocol, service)| (*port, protocol.as_str(), service.as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (1, "http", "alone"),
+            (2, "http", "older"),
+            (3, "http", "older"),
+            (4, "http", "http"),
+            (4, "udp", "udp"),
+        ]
+    );
+}
+
 fn change_seq(db: &Db) -> i64 {
     db.conn
         .query_row("SELECT change_seq FROM backup_config_state", [], |r| {

@@ -54,7 +54,8 @@ mod version;
 mod volume;
 
 pub fn run_test_script(source: &str) -> (Engine, Scope<'static>, defs::app::App, AST) {
-    let (engine, mut scope, app) = setup(&crate::ScriptLimits::default());
+    let (engine, mut scope, mut app) = setup(&crate::ScriptLimits::default());
+    app.allocations = Some(crate::runtime::allocations::Allocations::placeholders().held());
     let ast = run_script(&engine, &mut scope, source).expect("script should run without error");
     (engine, scope, app, ast)
 }
@@ -74,6 +75,7 @@ pub fn run_test_script_in(
     let (engine, mut scope, mut app) =
         crate::setup_language(&crate::ScriptLimits::default(), bundle).expect("the scope builds");
     app.seed = Some(crate::runtime::seeds::AppSeed::for_tests());
+    app.allocations = Some(crate::runtime::allocations::Allocations::placeholders().held());
     let ast = run_script(&engine, &mut scope, source)?;
     Ok((engine, scope, app, ast))
 }
@@ -345,10 +347,10 @@ pub fn run_script(
     let _seed =
         crate::runtime::seeds::AppSeedFrame::enter(&crate::runtime::seeds::AppSeed::for_tests());
     // spec: PGDB#connection-details
-    // A test evaluates with no host to allocate Postgres names from, as a
-    // client checking a definition does.
-    let _names = crate::runtime::postgres::names::NamesFrame::install(std::rc::Rc::new(
-        crate::runtime::postgres::names::Names::placeholders(),
+    // A test evaluates with no host to allocate from, as a client checking a
+    // definition does.
+    let _allocations = crate::runtime::allocations::Frame::install(std::rc::Rc::new(
+        crate::runtime::allocations::Allocations::placeholders(),
     ));
     let ast = crate::defs::compile(engine, source)?;
     engine.run_ast_with_scope(scope, &ast)?;

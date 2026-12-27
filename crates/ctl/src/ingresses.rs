@@ -64,7 +64,7 @@ pub(super) enum SiteCommand {
         /// Listening port
         #[arg(long)]
         port: u16,
-        /// Protocol: `tcp`, `udp`, `http`, or `http2`
+        /// Protocol: `tcp`, `udp`, or `http`
         #[arg(long)]
         protocol: String,
         /// Forward target in `<app>/<service>` form
@@ -78,7 +78,7 @@ pub(super) enum SiteCommand {
         /// Listening port
         #[arg(long)]
         port: u16,
-        /// Protocol: `http` or `http2`
+        /// Protocol: `http`
         #[arg(long)]
         protocol: String,
         /// Redirect destination URL (must start with `http://` or `https://`)

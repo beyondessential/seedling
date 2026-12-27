@@ -566,7 +566,7 @@ pub fn run_operation<W: WorldStateOracle + 'static>(
             ActionClosureGuard::new(action_def, op_id_str.clone(), operation_volume_bindings)
                 .with_active_rt(rt_for_table)
                 .with_operation_seed(&operation_seed, &sensitive)
-                .with_postgres_names(app.postgres.as_ref());
+                .with_allocations(app.allocations.as_ref());
         engine.eval_ast_with_scope::<Dynamic>(scope, &call_ast)
     });
 

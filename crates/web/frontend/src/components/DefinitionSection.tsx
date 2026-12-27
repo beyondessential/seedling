@@ -16,6 +16,7 @@ import type {
   DefinitionActor,
   DefinitionProvenance,
   FaultRecord,
+  UnreadableDefinition,
 } from "../lib/types";
 
 const mono = { fontFamily: "monospace" } as const;
@@ -52,7 +53,7 @@ export function DefinitionSection({
   faults,
 }: {
   appName: string;
-  definition: DefinitionProvenance;
+  definition: DefinitionProvenance | UnreadableDefinition;
   canopyType?: string | null;
   faults: FaultRecord[];
 }) {
@@ -60,6 +61,21 @@ export function DefinitionSection({
   const moved = faults.find((f) => f.kind === "definition_source_moved");
   const recordedReference =
     definition.kind === "fetched" ? definition.reference : null;
+
+  // spec: UI#app-definitions
+  // spec: APPS#unreadable-records
+  // Nothing of a definition that could not be read is known, so the section
+  // says so rather than describing what stands in for it.
+  if (definition.kind === "unreadable") {
+    return (
+      <CollapsibleSection title="Definition">
+        <Alert severity="error">
+          The definition installed for this app could not be read:{" "}
+          {definition.error}
+        </Alert>
+      </CollapsibleSection>
+    );
+  }
 
   return (
     <CollapsibleSection title="Definition">

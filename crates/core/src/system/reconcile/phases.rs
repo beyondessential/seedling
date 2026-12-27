@@ -1,12 +1,15 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    net::Ipv4Addr,
+    net::{Ipv4Addr, Ipv6Addr},
 };
 
 use ipnet::Ipv6Net;
 use seedling_protocol::names::{AppName, SiteServiceName};
 
-use super::{AppSnapshot, Coverage, RunningPod, pods, proxy, routes, rules, site_proxy, volumes};
+use super::{
+    AppSnapshot, Coverage, RunningPod, listeners::Ledger, pods, proxy, routes, rules,
+    services::ServicesByApp, site_proxy, volumes,
+};
 use crate::{
     runtime::{
         AppPhase, InstanceRegistry,
@@ -16,8 +19,11 @@ use crate::{
         site_services::resolve::{ResolveCtx, ResolveOutcome, UnroutableReason, resolve_endpoint},
     },
     system::{
-        System, actuator::Actuator, observer::Observer, translate::proxy::build_proxy_config,
-        types::DataPlaneRules,
+        System,
+        actuator::Actuator,
+        observer::Observer,
+        translate::proxy::build_proxy_config,
+        types::{DataPlaneRules, HttpServiceRef},
     },
 };
 
@@ -92,20 +98,22 @@ pub(super) struct RoutesBuild {
         &'static str,
         serde_json::Value,
     )>,
-    /// `Partial` when an app's routes could not be built, or the site
-    /// services and external service mappings could not be read. Their
-    /// routes are absent from `routes`, which replaces the host's whole route
-    /// set.
+    /// `Partial` when an app's routes could not be built, the site services
+    /// and external service mappings could not be read, or an HTTP service is
+    /// declared while the proxy's address is unknown. Their routes are absent
+    /// from `routes`, or hold no backend, and `routes` replaces the host's
+    /// whole route set.
     pub coverage: Coverage,
 }
 
 pub(super) fn compute_routes(
     apps: &[AppSnapshot],
-    running_pods_by_app: &HashMap<AppName, Vec<RunningPod>>,
+    services_by_app: &ServicesByApp,
     node_prefix: &Ipv6Net,
     registry: &dyn InstanceRegistry,
     ext_snapshot: Option<&ExternalServiceSnapshot>,
     resolve_ctx: &ResolveCtx<'_>,
+    proxy: Option<Ipv6Addr>,
 ) -> RoutesBuild {
     let mut all_routes = Vec::new();
     let mut all_obs = Vec::new();
@@ -114,20 +122,16 @@ pub(super) fn compute_routes(
         if !app.is_served() {
             continue;
         }
-        let running = running_pods_by_app
-            .get(&app.name)
-            .map(|v| v.as_slice())
-            .unwrap_or(&[]);
         let (routes, obs) = match routes::build(
             &app.desired,
             &app.app_def,
             node_prefix,
             registry,
-            running,
             &app.name,
-            running_pods_by_app,
+            services_by_app,
             ext_snapshot,
             resolve_ctx,
+            proxy,
         ) {
             Ok(pair) => pair,
             Err(e) => {
@@ -143,8 +147,31 @@ pub(super) fn compute_routes(
         routes: all_routes,
         observations: all_obs,
         // spec: SITE#unreadable-site-services
-        coverage: Coverage::of(dropped).and(Coverage::of_read(ext_snapshot)),
+        // spec: INFRA#service-translation
+        // An HTTP service's route is the proxy's address and nothing else, so
+        // not knowing that address is not "no backends": applied, the route
+        // blackholes every connection the host makes to the service.
+        coverage: Coverage::of(dropped)
+            .and(Coverage::of_read(ext_snapshot))
+            .and(
+                match proxy.is_none() && declares_http_service(apps, services_by_app) {
+                    true => Coverage::Partial,
+                    false => Coverage::Complete,
+                },
+            ),
     }
+}
+
+/// Whether any app whose contributions are served declares an HTTP service.
+fn declares_http_service(apps: &[AppSnapshot], services_by_app: &ServicesByApp) -> bool {
+    apps.iter()
+        .filter(|app| app.is_served())
+        .filter_map(|app| services_by_app.get(&app.name))
+        .any(|services| {
+            services
+                .iter()
+                .any(|(_, service)| service.service.is_http())
+        })
 }
 
 /// Per-tick classification of every site-service endpoint into the kinds of
@@ -202,12 +229,16 @@ pub(super) fn classify_site_service_endpoints(
     set
 }
 
+/// The services of an app with a pool that fell back to unhealthy backends,
+/// each with the routes or protocols it fell back for.
+pub(super) type DegradedServices = std::collections::BTreeMap<String, Vec<String>>;
+
 /// Output of [`compute_nftables_rules`]: the rule set and the per-app set of
 /// services that fell back to "anything running" because no healthy backend
 /// was available. Callers file `service_degraded` faults from the latter.
 pub(super) struct NftablesBuild {
     pub rules: DataPlaneRules,
-    pub degraded_services_by_app: HashMap<AppName, std::collections::BTreeSet<String>>,
+    pub degraded_services_by_app: HashMap<AppName, DegradedServices>,
     /// The backends `rules` route to, from which shell sessions' mount
     /// translations are built once `rules` are applied.
     pub backends: rules::BackendView,
@@ -225,6 +256,7 @@ pub(super) struct NftablesBuild {
 pub(super) fn compute_nftables_rules(
     apps: &[AppSnapshot],
     running_pods_by_app: &HashMap<AppName, Vec<RunningPod>>,
+    services_by_app: &ServicesByApp,
     caddy_ip: std::net::Ipv6Addr,
     caddy_v4_addr: Ipv4Addr,
     node_prefix: &Ipv6Net,
@@ -233,12 +265,14 @@ pub(super) fn compute_nftables_rules(
     resolve_ctx: &ResolveCtx<'_>,
     proxy_build: &ProxyBuildResult,
 ) -> NftablesBuild {
-    let backends = rules::BackendView::collect(running_pods_by_app, ext_snapshot, resolve_ctx);
+    let targets = rules::ProxyTargets::of(caddy_ip, &proxy_build.service_ports);
+    let backends =
+        rules::BackendView::collect(services_by_app, &targets, ext_snapshot, resolve_ctx);
 
     let mut all_ingress = Vec::new();
     let mut all_mounts = Vec::new();
     let mut all_service_dnat = Vec::new();
-    let mut degraded_by_app: HashMap<AppName, std::collections::BTreeSet<String>> = HashMap::new();
+    let mut degraded_by_app: HashMap<AppName, DegradedServices> = HashMap::new();
     let mut dropped = 0usize;
     for app in apps {
         if !app.is_served() {
@@ -249,14 +283,31 @@ pub(super) fn compute_nftables_rules(
             .map(|v| v.as_slice())
             .unwrap_or(&[]);
         all_mounts.extend(rules::build_mount_rules(running, &app.name, &backends));
-        match rules::build_service_dnat_rules(node_prefix, registry, running, &app.name, &backends)
-        {
-            Ok(dnat) => {
-                all_service_dnat.extend(dnat.rules);
-                if !dnat.degraded_services.is_empty() {
-                    degraded_by_app.insert(app.name.clone(), dnat.degraded_services);
-                }
-            }
+        let Some(services) = services_by_app.get(&app.name) else {
+            continue;
+        };
+        // spec: FLT#ingress-and-service-faults
+        let degraded: DegradedServices = services
+            .iter()
+            .map(|(id, service)| (id, service.degraded()))
+            .filter(|(_, pools)| !pools.is_empty())
+            .map(|(id, pools)| {
+                let pools = pools.iter().map(ToString::to_string).collect();
+                (id.to_string(), pools)
+            })
+            .collect();
+        if !degraded.is_empty() {
+            degraded_by_app.insert(app.name.clone(), degraded);
+        }
+        match rules::build_service_dnat_rules(
+            node_prefix,
+            registry,
+            running,
+            &app.name,
+            services,
+            &backends,
+        ) {
+            Ok(rules) => all_service_dnat.extend(rules),
             Err(e) => {
                 tracing::warn!(app = %app.name, error = %e, "nftables: registry lookup failed for app; skipping");
                 dropped += 1;
@@ -330,6 +381,16 @@ pub(super) struct ProxyBuildResult {
     /// complete: an ingress missing from the build is absent, not removed.
     // spec: PRX#dtls-terminating-ingresses
     pub dtls_ingresses: Option<Vec<(AppName, String)>>,
+    /// Every HTTP service the proxy is given to serve, with the port its
+    /// traffic is to be sent to. A service that has just moved off a port an
+    /// ingress claims is served at both, and this is the one the rules follow.
+    pub service_ports: BTreeMap<HttpServiceRef, u16>,
+    /// The HTTP services there is no way to have the proxy serve. `None`
+    /// unless `coverage` is complete. A service left unserved for this tick
+    /// alone, for want of an established reach of the data plane in force, is
+    /// not among them: nothing is wrong with it.
+    // spec: FLT#ingress-and-service-faults
+    pub unserved_services: Option<Vec<HttpServiceRef>>,
 }
 
 /// The `(instance, hostname)` pairs whose certificates are observed: every
@@ -400,7 +461,9 @@ pub(super) fn warm_cert_targets(
 }
 
 /// `app_coverage` says whether `apps` holds every app contributing to the
-/// proxy, or the tick held some back.
+/// proxy, or the tick held some back. `session_ports` holds the proxy's
+/// listener ports the mount translations the data plane holds for live shell
+/// sessions still send traffic to.
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is one of the tick's snapshots the build reads"
@@ -409,13 +472,16 @@ pub(super) fn compute_proxy_config(
     apps: &[AppSnapshot],
     app_coverage: Coverage,
     site_snapshot: Option<&site_proxy::SiteIngressSnapshot>,
-    running_pods_by_app: &HashMap<AppName, Vec<RunningPod>>,
+    services_by_app: &ServicesByApp,
     node_prefix: &Ipv6Net,
     registry: &dyn InstanceRegistry,
     cert_endpoint_url: Option<&str>,
     renewal_ratios: &std::collections::BTreeMap<String, f64>,
+    ledger: &Ledger,
+    session_ports: &BTreeSet<u16>,
 ) -> ProxyBuildResult {
     let mut all_ingresses: Vec<site_proxy::AppIngress> = Vec::new();
+    let mut wanted_listeners = Vec::new();
     let mut observations = Vec::new();
     let mut ready_observations = Vec::new();
     let mut all_warm: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -424,18 +490,16 @@ pub(super) fn compute_proxy_config(
         if !app.is_served() {
             continue;
         }
-        let empty: Vec<RunningPod> = Vec::new();
-        let app_running_pods: &[RunningPod] = running_pods_by_app
-            .get(&app.name)
-            .map(Vec::as_slice)
-            .unwrap_or(&empty);
+        let Some(services) = services_by_app.get(&app.name) else {
+            continue;
+        };
         let build = match proxy::collect(
             &app.declarations,
             &app.desired,
             node_prefix,
             registry,
             &app.name,
-            app_running_pods,
+            services,
         ) {
             Ok(b) => b,
             Err(e) => {
@@ -444,11 +508,13 @@ pub(super) fn compute_proxy_config(
                 continue;
             }
         };
-        for (def, serve) in build.ingresses {
+        wanted_listeners.extend(proxy::wanted_listeners(&app.name, services));
+        for (def, serve, instance) in build.ingresses {
             all_ingresses.push(site_proxy::AppIngress {
                 app: app.name.clone(),
                 def,
                 serve,
+                instance,
             });
         }
         // spec: ING#certificates
@@ -487,97 +553,165 @@ pub(super) fn compute_proxy_config(
     // Without the site ingresses no conflict can be decided and no attachment
     // resolved, so neither is reported, and the build is partial: the config
     // lacks every site ingress, which applied would withdraw them.
-    let Some(site_snapshot) = site_snapshot else {
-        let served = ServedIngresses::from_app(all_ingresses);
-        return ProxyBuildResult {
-            config: finish_proxy_config(
-                build_proxy_config(&served.http, &[]),
-                served.l4,
-                served.dtls,
-                all_warm,
-                cert_endpoint_url,
-                renewal_ratios,
-            ),
-            coverage: Coverage::Partial,
-            observations,
-            ready_observations,
-            conflicts: None,
-            unresolved_site_attachments: None,
-            dtls_ingresses: None,
-        };
+    let (surviving_app, surviving_site, conflicts, coverage) = match site_snapshot {
+        None => (
+            all_ingresses,
+            site_proxy::SiteProxyData::default(),
+            None,
+            Coverage::Partial,
+        ),
+        Some(site_snapshot) => {
+            // spec: SITE#site-ingresses, SITE#attachments
+            let site_data =
+                site_proxy::collect(site_snapshot, apps, services_by_app, node_prefix, registry);
+
+            // spec: SITE#ingress-conflicts
+            let (site_data, lost_site_claims) = site_proxy::resolve_site_claims(site_data);
+
+            // spec: SITE#ingress-conflicts
+            let mut conflicts = site_proxy::detect_conflicts(&all_ingresses, &site_data);
+            conflicts.app_claims = lost_app_claims;
+            conflicts.site_claims = lost_site_claims;
+            let (surviving_app, surviving_site) =
+                site_proxy::drop_conflicting(all_ingresses, site_data, &conflicts);
+
+            // spec: FLT#filing-and-clearing
+            // spec: RCN#applying-absolute-state
+            // An app held back from the tick, or whose ingresses could not be
+            // built, is absent from the claims rather than claiming nothing:
+            // its own conflicts would read as resolved, another app would win
+            // a port it does not hold, and an attachment forwarding to it
+            // would read as having no target. So nothing is concluded about
+            // those faults, as for a withheld apply.
+            (
+                surviving_app,
+                surviving_site,
+                Some(conflicts),
+                Coverage::of(dropped).and(app_coverage),
+            )
+        }
     };
+    let decided = coverage.is_complete();
 
-    // spec: SITE#site-ingresses, SITE#attachments
-    let site_data = site_proxy::collect(
-        site_snapshot,
-        apps,
-        running_pods_by_app,
-        node_prefix,
-        registry,
+    // spec: PRX#http-service-serving
+    // Which of the ingresses that survived the conflicts this tick serves is
+    // decided here and nowhere else, so the configuration, the readiness
+    // recorded and the DTLS ingresses whose refusals are held cannot disagree
+    // about who is served. One claiming the port of a listener kept for the
+    // rules in force waits, as one that lost its claim does: the server it
+    // would be served by would otherwise answer the traffic the rules still
+    // send to that listener, which for a forwarding ingress is another app's.
+    // The service takes a second port at once, so that this tick's rules move
+    // to it and the next tick has the claimed port to give.
+    let claimed = site_proxy::claimed_ports(&surviving_app, &surviving_site);
+    let assignment = ledger.assign(wanted_listeners, &claimed, session_ports);
+    if !assignment.held_back.is_empty() {
+        tracing::warn!(
+            ports = ?assignment.held_back,
+            "the data plane in force still directs traffic to a port an ingress claims; \
+             leaving the ingress out of the proxy until it does not"
+        );
+    }
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    if !assignment.waiting.is_empty() {
+        tracing::info!(
+            services = ?assignment.waiting,
+            "what the data plane in force directs to the proxy is not established, so no \
+             listener port is free; serving these services once this run has applied rules"
+        );
+    }
+    let (surviving_app, mut surviving_site) =
+        site_proxy::hold_back(surviving_app, surviving_site, &assignment.held_back);
+
+    // Everything below is of the ingresses left, and of nothing else.
+    let mut served = ServedIngresses::default();
+    for mut ingress in surviving_app {
+        if let site_proxy::AppServe::Tcp(route) = &mut ingress.serve
+            && !hand_to_listener(route, &assignment.ports)
+        {
+            continue;
+        }
+        // spec: OBS#recording
+        // An ingress is recorded ready only once a configuration holding it
+        // has been applied, so one left out is not among these.
+        ready_observations.push((ingress.instance, "ingress_ready", serde_json::json!({})));
+        served.push(ingress.app, ingress.def, ingress.serve);
+    }
+    // build_proxy_config wants the (def, upstream) shape — the site ingress
+    // name was only carried along so conflicts could be attributed.
+    served.http.extend(
+        surviving_site
+            .forwards
+            .into_iter()
+            .map(|(_name, def, up)| (def, up)),
     );
-
-    // spec: SITE#ingress-conflicts
-    let (site_data, lost_site_claims) = site_proxy::resolve_site_claims(site_data);
-
-    // spec: SITE#ingress-conflicts
-    let mut conflicts = site_proxy::detect_conflicts(&all_ingresses, &site_data);
-    conflicts.app_claims = lost_app_claims;
-    conflicts.site_claims = lost_site_claims;
-    let (surviving_app, surviving_site_data) =
-        site_proxy::drop_conflicting(all_ingresses, site_data, &conflicts);
-
-    // build_proxy_config wants the (def, upstream) shape — the app name was
-    // only carried along so the conflict report could attribute the apps.
-    let mut served = ServedIngresses::from_app(surviving_app);
-    let site_forward_pairs: Vec<_> = surviving_site_data
-        .forwards
-        .into_iter()
-        .map(|(_name, def, up)| (def, up))
-        .collect();
-    let site_redirect_pairs: Vec<_> = surviving_site_data
+    // spec: SITE#attachments
+    served.l4.extend(
+        surviving_site
+            .l4_routes
+            .into_iter()
+            .map(|entry| entry.route)
+            .filter_map(|mut route| {
+                hand_to_listener(&mut route, &assignment.ports).then_some(route)
+            }),
+    );
+    let site_redirect_pairs: Vec<_> = surviving_site
         .redirects
         .into_iter()
         .map(|(_name, def, target)| (def, target))
         .collect();
 
-    served.http.extend(site_forward_pairs);
-    // spec: SITE#attachments
-    served.l4.extend(
-        surviving_site_data
-            .l4_routes
-            .into_iter()
-            .map(|entry| entry.route),
+    let mut config = finish_proxy_config(
+        build_proxy_config(&served.http, &site_redirect_pairs),
+        served.l4,
+        served.dtls,
+        all_warm,
+        cert_endpoint_url,
+        renewal_ratios,
     );
-
-    // spec: FLT#filing-and-clearing
-    // spec: RCN#applying-absolute-state
-    // An app held back from the tick, or whose ingresses could not be built,
-    // is absent from the claims rather than claiming nothing: its own
-    // conflicts would read as resolved, another app would win a port it does
-    // not hold, and an attachment forwarding to it would read as having no
-    // target. So nothing is concluded about those faults, as for a withheld
-    // apply.
-    let coverage = Coverage::of(dropped).and(app_coverage);
-    let decided = coverage.is_complete();
+    // spec: PRX#http-service-serving
+    config.service_listeners = assignment.listeners;
     ProxyBuildResult {
-        config: finish_proxy_config(
-            build_proxy_config(&served.http, &site_redirect_pairs),
-            served.l4,
-            served.dtls,
-            all_warm,
-            cert_endpoint_url,
-            renewal_ratios,
-        ),
+        config,
         coverage,
         observations,
         ready_observations,
-        conflicts: decided.then_some(conflicts),
-        unresolved_site_attachments: decided.then_some(surviving_site_data.unresolved),
+        conflicts: conflicts.filter(|_| decided),
+        unresolved_site_attachments: decided
+            .then(|| std::mem::take(&mut surviving_site.unresolved)),
         dtls_ingresses: decided.then_some(served.dtls_owners),
+        service_ports: assignment.ports,
+        // spec: FLT#ingress-and-service-faults
+        // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+        // A service waiting for the reach of the data plane in force to be
+        // established is neither served nor one the runtime cannot serve, so
+        // nothing is concluded about any of them, as for a withheld apply.
+        unserved_services: (decided && assignment.waiting.is_empty())
+            .then_some(assignment.unserved),
     }
 }
 
-/// The app ingresses the proxy serves, by what each is served as.
+/// Point a route for an HTTP service at the listener the service's traffic is
+/// sent to. `false` where the proxy does not serve the service, which leaves
+/// the route nowhere to go and it out of the configuration, so that its port is
+/// not redirected either.
+// spec: PRX#http-service-serving
+fn hand_to_listener(
+    route: &mut crate::system::types::L4Route,
+    ports: &BTreeMap<HttpServiceRef, u16>,
+) -> bool {
+    let Some(service) = &route.http_service else {
+        return true;
+    };
+    let Some(port) = ports.get(service) else {
+        return false;
+    };
+    route.upstreams = vec![format!("[::1]:{port}")];
+    true
+}
+
+/// The ingresses the proxy is given to serve, by what each is served as.
+#[derive(Default)]
 struct ServedIngresses {
     http: Vec<(
         crate::defs::ingress::IngressDef,
@@ -586,30 +720,25 @@ struct ServedIngresses {
     l4: Vec<crate::system::types::L4Route>,
     dtls: Vec<crate::system::types::DtlsRoute>,
     /// The app each DTLS route belongs to, with the route's ingress name.
+    // spec: PRX#dtls-terminating-ingresses
     dtls_owners: Vec<(AppName, String)>,
 }
 
 impl ServedIngresses {
-    fn from_app(ingresses: Vec<site_proxy::AppIngress>) -> Self {
-        let mut served = Self {
-            http: Vec::new(),
-            l4: Vec::new(),
-            dtls: Vec::new(),
-            dtls_owners: Vec::new(),
-        };
-        for ingress in ingresses {
-            match ingress.serve {
-                site_proxy::AppServe::Http(upstream) => served.http.push((ingress.def, *upstream)),
-                site_proxy::AppServe::Tcp(route) => served.l4.push(route),
-                site_proxy::AppServe::Dtls(route) => {
-                    served
-                        .dtls_owners
-                        .push((ingress.app.clone(), route.ingress.clone()));
-                    served.dtls.push(route);
-                }
+    fn push(
+        &mut self,
+        app: AppName,
+        def: crate::defs::ingress::IngressDef,
+        serve: site_proxy::AppServe,
+    ) {
+        match serve {
+            site_proxy::AppServe::Http(upstream) => self.http.push((def, *upstream)),
+            site_proxy::AppServe::Tcp(route) => self.l4.push(route),
+            site_proxy::AppServe::Dtls(route) => {
+                self.dtls_owners.push((app, route.ingress.clone()));
+                self.dtls.push(route);
             }
         }
-        served
     }
 }
 

@@ -246,7 +246,42 @@ Query `current_operation` — if a row exists, an operation is in flight and
 the reconciler drives operation-mode desired state instead of steady state.
 Check `action_log` for the operation ID to see what barriers are pending.
 
-### 7. Containers and their user namespaces
+### 7. HTTP services
+
+The proxy answers for every HTTP service, whether the request came through an
+ingress, a pod's mount or the host, so what it answers with says where to
+look:
+
+- **404 with an empty body**: no route of the service matches the path. Check
+  the routes in `apps show`. An HTTPS ingress answers the same.
+- **503**: a route matches, and no pod bound to it is running, or an action
+  has stopped the service. Check the deployment that binds the route.
+- **Connection refused or timed out**: the traffic is not reaching the proxy.
+  Look for `http_service_unserved`, `proxy_failed` and
+  `packet_filter_failed` faults, and for "holding the previous rules" in the
+  log, which means the proxy has not taken the listener the rules need, or
+  what it took could not be recorded. Two other causes:
+  - The proxy has not come up: a `caddy_failed` fault on `_system`. Neither
+    its configuration nor the rules are applied, and if it has not been up
+    since the daemon started while an HTTP service is declared, the routes to
+    service addresses are withheld too, raw services' included, with nothing
+    further filed or logged for them.
+  - An ingress is held back, waiting for the rules to stop sending an HTTP
+    service's traffic to the port it claims. No fault is filed; the log says
+    "leaving the ingress out of the proxy" and names the ports. If it
+    persists, find why the rules are not being applied.
+  - The daemon has just restarted and the service had no port recorded. Until
+    the run has applied rules of its own, no listener port is free to give,
+    because the ingress ports the rules in force redirect are nowhere
+    recorded. No fault is filed; the log says "no listener port is free" and
+    names the services, and the next tick serves them.
+
+To ask a service directly from the host, whatever its ingresses, use
+`seedling-ctl apps forward <app> <service>`. Each service has a listener in
+the proxy; see "HTTP services" in [docs/networking.md](../networking.md) for
+finding it.
+
+### 8. Containers and their user namespaces
 
 Every workload, shell session, proxy and resolver container runs in a user
 namespace of its own: container IDs 0 to 65535 map onto a 64K block of host
@@ -284,7 +319,7 @@ Faults that hold containers back:
   does not map. Set `.user(...)` to an ID within 0 to 65535, or rebuild the
   image with one.
 
-### 8. AppArmor
+### 9. AppArmor
 
 On a host with AppArmor enabled, containers run under the profile
 `seedling-container`. A program that hangs with nothing in its logs may be

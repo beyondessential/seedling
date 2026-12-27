@@ -27,7 +27,7 @@ Applies to how the [runtime](../../overview.md#runtime) obtains, stores, selects
 A hostname declared by either of:
 
 - an ingress that terminates TLS, DTLS or HTTPS, per [ingress termination](../../language/ingress.md#termination), of an [app](../../overview.md#app) whose [install phase](../../overview.md#install-phase) is not `NotInstalled`;
-- a [site ingress](../site-resources.md#site-ingress) that has an `http` or `http2` [attachment](../site-resources.md#attachments), whose [TLS provisioning mode](../site-resources.md#tls-provisioning-modes) is not `none`, and that is not [stale](../site-resources.md#sources).
+- a [site ingress](../site-resources.md#site-ingress) that has an `http` [attachment](../site-resources.md#attachments), whose [TLS provisioning mode](../site-resources.md#tls-provisioning-modes) is not `none`, and that is not [stale](../site-resources.md#sources).
 
 The ingresses and site ingresses that make a hostname a managed hostname are the ones declaring it.
 

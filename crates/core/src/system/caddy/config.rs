@@ -2,10 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use crate::runtime::tls::state::is_caddy_internal;
-use crate::system::types::{
-    HttpRedirect, L4Proto, L4Route, ProxyConfig, ProxyListenerProto, RedirectSegment, RouteBalance,
-    RouteCompress, RouteHeaderOps, RouteRateLimit, VirtualHost,
+use super::service_listener;
+use crate::{
+    runtime::tls::state::is_caddy_internal,
+    system::types::{
+        HttpRedirect, L4Proto, L4Route, ProxyConfig, ProxyListenerProto, ProxyRoute,
+        ProxyRouteHandler, RedirectSegment, RouteBalance, RouteCompress, RouteHeaderOps,
+        RouteRateLimit, VirtualHost,
+    },
 };
 
 /// An address and transport one server of the rendered configuration binds.
@@ -130,14 +134,22 @@ pub(crate) fn render(config: &ProxyConfig) -> Rendered {
     let mut shared_ports: BTreeSet<u16> = BTreeSet::new();
 
     for port in https_listen_ports {
-        let routes: Vec<Value> = config
+        let vhosts: Vec<&VirtualHost> = config
             .virtual_hosts
             .iter()
             .filter(|vh| vh.tls_acme && vh.port == port)
-            .flat_map(proxy_routes_for_vhost)
             .collect();
 
-        if !routes.is_empty() {
+        // spec: PRX#route-selection
+        // A vhost with no routes still has its port's traffic sent to the
+        // proxy, which answers it rather than resetting the connection.
+        if !vhosts.is_empty() {
+            let mut routes: Vec<Value> = vhosts
+                .iter()
+                .copied()
+                .flat_map(proxy_routes_for_vhost)
+                .collect();
+            routes.push(unclaimed_route());
             // spec: ING#termination
             // Both TLS versions are named rather than left to the proxy's
             // defaults, so a change of those cannot narrow what an ingress
@@ -149,12 +161,7 @@ pub(crate) fn render(config: &ProxyConfig) -> Rendered {
             // policy and is refused, rather than being given whatever
             // certificate the proxy would pick for it and then served by
             // the `Host` it sends.
-            let hostnames: BTreeSet<&str> = config
-                .virtual_hosts
-                .iter()
-                .filter(|vh| vh.tls_acme && vh.port == port)
-                .map(|vh| vh.hostname.as_str())
-                .collect();
+            let hostnames: BTreeSet<&str> = vhosts.iter().map(|vh| vh.hostname.as_str()).collect();
             policy["match"] = json!({ "sni": hostnames });
             let mut server = json!({
                 "listen": [format!(":{port}")],
@@ -193,6 +200,8 @@ pub(crate) fn render(config: &ProxyConfig) -> Rendered {
     // --- HTTP servers ---
     for &port in http_ports.iter().collect::<BTreeSet<_>>() {
         let mut routes: Vec<Value> = Vec::new();
+        // Whether any vhost has traffic arriving on the port, routes or not.
+        let mut answers = false;
 
         // spec: PRX#plaintext-ingresses
         // A vhost that terminates no TLS is served here, as plaintext, and is
@@ -204,14 +213,18 @@ pub(crate) fn render(config: &ProxyConfig) -> Rendered {
                 // Answers on the port the redirect names, which is not the
                 // port of the ingress that declared it.
                 if redirect.from_port == port {
+                    answers = true;
                     routes.push(redirect_route(&vh.hostname, redirect));
                 }
             } else if !vh.tls_acme && vh.port == port {
+                answers = true;
                 routes.extend(proxy_routes_for_vhost(vh));
             }
         }
 
-        if !routes.is_empty() {
+        // spec: PRX#route-selection
+        if answers {
+            routes.push(unclaimed_route());
             // spec: PRX#plaintext-ingresses
             // The proxy turns TLS on for any server listening off its HTTP
             // port that matches hostnames, so left to itself it would answer
@@ -231,6 +244,27 @@ pub(crate) fn render(config: &ProxyConfig) -> Rendered {
                 port,
             });
         }
+    }
+
+    // --- HTTP service listeners ---
+    // spec: PRX#http-service-serving
+    for listener in &config.service_listeners {
+        let tls_ports: BTreeSet<u16> = config
+            .l4_routes
+            .iter()
+            .filter(|r| r.terminate_tls && r.http_service.as_ref() == Some(&listener.service))
+            .map(|r| r.port)
+            .collect();
+        let mut routes = proxy_routes(&listener.routes, &Arrival::Service);
+        routes.push(unclaimed_route());
+        servers.insert(
+            format!("seedling_service_{}", listener.port),
+            service_listener::server(listener, &tls_ports, routes),
+        );
+        binds.push(Bind {
+            transport: "tcp",
+            port: listener.port,
+        });
     }
 
     // --- TLS automation ---
@@ -428,7 +462,13 @@ fn l4_route(route: &L4Route) -> Value {
         .iter()
         .map(|u| json!({ "dial": [u] }))
         .collect();
-    let proxy = json!({ "handler": "proxy", "upstreams": upstreams });
+    let mut proxy = json!({ "handler": "proxy", "upstreams": upstreams });
+    // spec: PRX#forwarding-fields
+    // The listener takes the client's address and the port it connected to
+    // from the handover.
+    if route.http_service.is_some() {
+        proxy["proxy_protocol"] = json!("v2");
+    }
     if !route.terminate_tls {
         return json!({ "handle": [proxy] });
     }
@@ -536,18 +576,81 @@ pub(super) fn host_match<'a>(
     matcher
 }
 
+/// The last route of a server, for a request none of the others claims. The
+/// proxy would otherwise answer it with an empty success.
+// spec: PRX#route-selection
+fn unclaimed_route() -> Value {
+    json!({ "handle": [{ "handler": "static_response", "status_code": 404 }] })
+}
+
 fn proxy_routes_for_vhost(vh: &VirtualHost) -> Vec<Value> {
+    let arrival = Arrival::Ingress {
+        hostname: &vh.hostname,
+        port: vh.port,
+    };
+    proxy_routes(&vh.routes, &arrival)
+}
+
+/// How the requests a server's routes answer reached it.
+enum Arrival<'a> {
+    /// At an ingress the proxy terminates HTTP for.
+    Ingress { hostname: &'a str, port: u16 },
+    /// At the listener of the HTTP service the routes are of.
+    Service,
+}
+
+impl Arrival<'_> {
+    /// The route matching requests within `paths`, or every request where none
+    /// are given.
+    fn route<'p>(&self, paths: impl IntoIterator<Item = &'p str>, handle: Vec<Value>) -> Value {
+        let mut route = json!({ "handle": handle, "terminal": true });
+        match self {
+            Self::Ingress { hostname, port } => {
+                route["match"] = json!([host_match(hostname, *port, paths)]);
+            }
+            // Whatever name the request asks for: the listener serves the one
+            // service.
+            Self::Service => {
+                let paths: Vec<&str> = paths.into_iter().collect();
+                if !paths.is_empty() {
+                    route["match"] = json!([{ "path": paths }]);
+                }
+            }
+        }
+        route
+    }
+
+    /// The operations on each request forwarded, with the handlers that go
+    /// ahead of the proxy for them.
+    // spec: PRX#forwarding-fields
+    fn request_operations(&self, ops: &RouteHeaderOps) -> (Vec<Value>, Value) {
+        match self {
+            Self::Ingress { .. } => (forwarding_handlers().to_vec(), header_ops(ops)),
+            Self::Service => service_listener::request_operations(ops),
+        }
+    }
+}
+
+/// How long an upgraded connection may outlast the configuration it was opened
+/// under.
+// spec: PRX#persistent-connections
+const STREAM_CLOSE_DELAY_SECS: f64 = 24.0 * 60.0 * 60.0;
+
+fn proxy_routes(routes: &[ProxyRoute], arrival: &Arrival<'_>) -> Vec<Value> {
     // spec: PRX#route-emission
     // Caddy evaluates routes within a server in order and a `/` matcher
     // matches every request, so longer prefixes must come first or they
     // get shadowed. Sort by prefix length descending; ties (rare) keep
     // their input order.
-    let mut routes = vh.routes.clone();
+    let mut routes = routes.to_vec();
     routes.sort_by_key(|r| std::cmp::Reverse(r.prefix.len()));
     routes
         .iter()
         .map(|route| {
-            let match_expr = match &route.handler {
+            let prefix = redirect_prefix(&route.prefix);
+            let below = format!("{prefix}/*");
+            let starting = format!("{}*", route.prefix);
+            let paths: &[&str] = match &route.handler {
                 // spec: PRX#redirect-routes
                 // Matched on segment boundaries, unlike a proxied prefix. The
                 // tail is spliced into a `Location`, so a request that merely
@@ -555,20 +658,13 @@ fn proxy_routes_for_vhost(vh: &VirtualHost) -> Vec<Value> {
                 // `/v1/login` — would contribute a tail that is not a path at
                 // all, and against an absolute-URL target would name a host
                 // the caller chose rather than the app.
-                crate::system::types::ProxyRouteHandler::RouteRedirect { .. } => {
-                    let prefix = redirect_prefix(&route.prefix);
-                    host_match(&vh.hostname, vh.port, [prefix, &format!("{prefix}/*")])
-                }
-                _ if route.prefix == "/" => host_match(&vh.hostname, vh.port, []),
-                _ => host_match(
-                    &vh.hostname,
-                    vh.port,
-                    [format!("{}*", route.prefix).as_str()],
-                ),
+                ProxyRouteHandler::RouteRedirect { .. } => &[prefix, &below],
+                _ if route.prefix == "/" => &[],
+                _ => &[&starting],
             };
 
             let handle = match &route.handler {
-                crate::system::types::ProxyRouteHandler::ReverseProxy { upstreams, proxy } => {
+                ProxyRouteHandler::ReverseProxy { upstreams, proxy } => {
                     let upstreams: Vec<Value> = upstreams
                         .iter()
                         .map(|u| {
@@ -596,11 +692,7 @@ fn proxy_routes_for_vhost(vh: &VirtualHost) -> Vec<Value> {
                             "handler": "static_response",
                             "status_code": 503,
                         }));
-                        return json!({
-                            "match": [match_expr],
-                            "handle": chain,
-                            "terminal": true,
-                        });
+                        return arrival.route(paths.iter().copied(), chain);
                     }
                     // spec: PRX#rate-limiting
                     // Ahead of compression and the proxy: an over-limit
@@ -618,7 +710,8 @@ fn proxy_routes_for_vhost(vh: &VirtualHost) -> Vec<Value> {
                     if let Some(compress) = &proxy.compress {
                         chain.push(encode_handler(compress));
                     }
-                    chain.extend(forwarding_handlers());
+                    let (forwarding, request) = arrival.request_operations(&proxy.headers.request);
+                    chain.extend(forwarding);
                     // spec: PRX#forwarding-fields
                     // No `trusted_proxies`, here or on the server: Caddy then
                     // trusts no peer, so it overwrites every forwarding field a
@@ -629,6 +722,11 @@ fn proxy_routes_for_vhost(vh: &VirtualHost) -> Vec<Value> {
                         "upstreams": upstreams,
                         // spec: PRX#balancing
                         "load_balancing": load_balancing(&proxy.balance),
+                        // spec: PRX#persistent-connections
+                        // Every apply replaces the whole configuration, and
+                        // the proxy otherwise closes the upgraded connections
+                        // of the one before at once.
+                        "stream_close_delay": secs_to_nanos(STREAM_CLOSE_DELAY_SECS),
                     });
                     // spec: PRX#header-operations
                     // spec: PRX#forwarding-fields
@@ -637,15 +735,14 @@ fn proxy_routes_for_vhost(vh: &VirtualHost) -> Vec<Value> {
                     // forwards, over anything an earlier handler set, and
                     // applies these after, so an app's operation on one of
                     // them prevails.
-                    if !proxy.headers.request.is_empty() {
-                        reverse_proxy["headers"] =
-                            json!({ "request": header_ops(&proxy.headers.request) });
+                    if request.as_object().is_some_and(|ops| !ops.is_empty()) {
+                        reverse_proxy["headers"] = json!({ "request": request });
                     }
                     chain.push(reverse_proxy);
-                    Value::Array(chain)
+                    chain
                 }
                 // spec: PRX#redirect-routes
-                crate::system::types::ProxyRouteHandler::RouteRedirect {
+                ProxyRouteHandler::RouteRedirect {
                     target,
                     code,
                     headers,
@@ -668,10 +765,10 @@ fn proxy_routes_for_vhost(vh: &VirtualHost) -> Vec<Value> {
                         "status_code": code,
                         "headers": { "Location": [location] },
                     }));
-                    Value::Array(chain)
+                    chain
                 }
                 // spec: SITE#attachments
-                crate::system::types::ProxyRouteHandler::Redirect {
+                ProxyRouteHandler::Redirect {
                     url,
                     code,
                     preserve_path,
@@ -686,19 +783,15 @@ fn proxy_routes_for_vhost(vh: &VirtualHost) -> Vec<Value> {
                     } else {
                         url.clone()
                     };
-                    json!([{
+                    vec![json!({
                         "handler": "static_response",
                         "status_code": code,
                         "headers": { "Location": [location] },
-                    }])
+                    })]
                 }
             };
 
-            json!({
-                "match": [match_expr],
-                "handle": handle,
-                "terminal": true,
-            })
+            arrival.route(paths.iter().copied(), handle)
         })
         .collect()
 }
@@ -724,30 +817,13 @@ const FORWARDED_FOR_VAR: &str = "{seedling.forwarded.for}";
 /// app's request operations, which the proxy applies last, still prevail.
 // spec: PRX#forwarding-fields
 fn forwarding_handlers() -> [Value; 2] {
-    let peer = "{http.request.remote.host}";
     [
-        // An IPv6 address is bracketed, and every value quoted, which
-        // RFC 7239 allows of a token as well as requiring it of the rest.
-        json!({
-            "handler": "map",
-            "source": peer,
-            "destinations": [FORWARDED_FOR_VAR],
-            "mappings": [{
-                "input_regexp": "^(.*:.*)$",
-                "outputs": ["\"[${1}]\""],
-            }],
-            "defaults": [format!("\"{peer}\"")],
-        }),
+        forwarded_for_handler(),
         json!({
             "handler": "headers",
             "request": {
                 "set": {
-                    // The authority goes in raw: a proxied route matches only
-                    // its own hostname, which holds no character a quoted
-                    // string would need escaped.
-                    "Forwarded": [format!(
-                        "for={FORWARDED_FOR_VAR};proto=\"{{http.request.scheme}}\";host=\"{{http.request.hostport}}\""
-                    )],
+                    "Forwarded": [forwarded_value("{http.request.scheme}")],
                     // Ingress redirection keeps the port a request was sent
                     // to, so the port it reached the proxy on is the
                     // ingress's.
@@ -759,6 +835,34 @@ fn forwarding_handlers() -> [Value; 2] {
     ]
 }
 
+/// The value of `Forwarded`, with the scheme taken from the placeholder
+/// `scheme`, for handlers after [`forwarded_for_handler`].
+// spec: PRX#forwarding-fields
+pub(super) fn forwarded_value(scheme: &str) -> String {
+    // The authority goes in raw: the proxy refuses a request whose authority
+    // holds a character a quoted string would need escaped, and a route of an
+    // ingress matches only its own hostname besides.
+    format!("for={FORWARDED_FOR_VAR};proto=\"{scheme}\";host=\"{{http.request.hostport}}\"")
+}
+
+/// Define [`FORWARDED_FOR_VAR`] for the handlers after it.
+// spec: PRX#forwarding-fields
+pub(super) fn forwarded_for_handler() -> Value {
+    let peer = "{http.request.remote.host}";
+    // An IPv6 address is bracketed, and every value quoted, which RFC 7239
+    // allows of a token as well as requiring it of the rest.
+    json!({
+        "handler": "map",
+        "source": peer,
+        "destinations": [FORWARDED_FOR_VAR],
+        "mappings": [{
+            "input_regexp": "^(.*:.*)$",
+            "outputs": ["\"[${1}]\""],
+        }],
+        "defaults": [format!("\"{peer}\"")],
+    })
+}
+
 /// One direction's operations in the proxy's own vocabulary.
 ///
 /// `replace` is emitted as the proxy's `set`, which is assignment. The proxy
@@ -766,7 +870,7 @@ fn forwarding_handlers() -> [Value; 2] {
 /// existing value and means something else entirely; emitting it here would
 /// turn every assignment into a search-and-replace that silently does nothing
 /// when the value is not already present.
-fn header_ops(ops: &RouteHeaderOps) -> Value {
+pub(super) fn header_ops(ops: &RouteHeaderOps) -> Value {
     let mut out = serde_json::Map::new();
     if !ops.replace.is_empty() {
         out.insert("set".into(), json!(ops.replace));

@@ -69,7 +69,8 @@ It MUST hold the IPv6 subnet of the [proxy network](../runtime/proxy.md#proxy-ad
 Its subnets MUST be in a stable order across evaluations that see the same host.
 
 > [!NOTE]
-> A script hands `PROXY_SOURCE_SUBNETS` to its software's list of trusted proxies, so that the software takes the [forwarding fields](../runtime/proxy.md#forwarding-fields) from the proxy and the host itself, and from nothing else.
+> A script hands `PROXY_SOURCE_SUBNETS` to its software's list of trusted proxies, so that the software takes the [forwarding fields](../runtime/proxy.md#forwarding-fields) from the proxy and the host itself.
+> The proxy passes on the fields a pod sends when it mounts an HTTP service, so that software also believes every pod that mounts its service.
 > Each subnet converts to the CIDR text such lists take, as [text of a value](ip.md#text-of-a-value) specifies, and those lists hold several entries.
 > It is a list of subnets rather than one subnet or one range because a host whose proxy reached pods over both IPv4 and IPv6 would have no single value: a subnet and a range each hold one family.
 > A second entry is then a value a script already handles, where a change of type would be one it has to be rewritten for.

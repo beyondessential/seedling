@@ -499,7 +499,7 @@ pub(crate) fn attach_redirect(
         return Err(OiError::new(
             ErrorCode::RequirementsInvalid,
             format!(
-                "redirect attachments must use protocol 'http' or 'http2'; got {}",
+                "redirect attachments must use protocol 'http'; got {}",
                 params.protocol
             ),
         ));

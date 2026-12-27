@@ -85,6 +85,7 @@ fn make_entry(name: &str, script_error: Option<&str>) -> AppEntry {
         current_generation: 0,
         install_seq: None,
         seed: crate::runtime::seeds::AppSeed::for_tests(),
+        unreadable: None,
     }
 }
 
@@ -531,7 +532,7 @@ fn replace_definition_installs_bundle_and_source() {
         &bundle,
         &BTreeMap::new(),
         &crate::runtime::seeds::AppSeed::for_tests(),
-        Names::placeholders(),
+        Allocations::placeholders(),
         &crate::ScriptLimits::default(),
     );
     assert!(err.is_none());
@@ -758,7 +759,7 @@ fn failed_reload_keeps_the_previous_definition() {
     let Reevaluated::Done(outcome) = reg.reevaluate(
         &app("myapp"),
         &BTreeMap::from([("mode".to_owned(), "broken".to_owned())]),
-        Names::placeholders(),
+        Allocations::placeholders(),
         &Declarations::new(),
         &crate::ScriptLimits::default(),
     ) else {
@@ -899,7 +900,7 @@ fn reload_of_unknown_app_is_noop() {
     let Reevaluated::Done(outcome) = reg.reevaluate(
         &app("ghost"),
         &BTreeMap::new(),
-        Names::placeholders(),
+        Allocations::placeholders(),
         &Declarations::new(),
         &crate::ScriptLimits::default(),
     ) else {
@@ -1081,7 +1082,7 @@ fn script_error_at(files: &[(&str, &str)]) -> ScriptError {
         &Arc::new(bundle),
         &BTreeMap::new(),
         &crate::runtime::seeds::AppSeed::for_tests(),
-        Names::placeholders(),
+        Allocations::placeholders(),
         &crate::ScriptLimits::default(),
     );
     err.expect("the script throws")
@@ -1153,7 +1154,7 @@ fn an_evaluation_whose_declarations_differ_from_those_recorded_is_handed_back() 
     let evaluated = reg.reevaluate(
         &app("myapp"),
         &BTreeMap::new(),
-        Names::placeholders(),
+        Allocations::placeholders(),
         &Declarations::new(),
         &crate::ScriptLimits::default(),
     );
@@ -1179,25 +1180,28 @@ fn an_evaluation_declaring_what_is_recorded_is_published_at_once() {
     let Reevaluated::Unrecorded(first) = reg.reevaluate(
         &app("myapp"),
         &BTreeMap::new(),
-        Names::placeholders(),
+        Allocations::placeholders(),
         &Declarations::new(),
         &crate::ScriptLimits::default(),
     ) else {
         panic!("declarations nothing recorded are held back for recording");
     };
     let recording = Recording::of(&first.app, true);
-    let names = Names::new(
-        "myapp",
-        recording.proposals.clone(),
-        Default::default(),
-        Default::default(),
-    );
+    let allocations = Allocations {
+        postgres: crate::runtime::postgres::names::Names::new(
+            "myapp",
+            recording.postgres.proposals.clone(),
+            Default::default(),
+            Default::default(),
+        ),
+        ports: Default::default(),
+    };
 
     let evaluated = reg.reevaluate(
         &app("myapp"),
         &BTreeMap::new(),
-        names,
-        &recording.declarations.expect("it declares"),
+        allocations,
+        &recording.postgres.declarations.expect("it declares"),
         &crate::ScriptLimits::default(),
     );
 
@@ -1205,4 +1209,341 @@ fn an_evaluation_declaring_what_is_recorded_is_published_at_once() {
         evaluated,
         Reevaluated::Done(ReloadOutcome::Applied)
     ));
+}
+
+// spec: SVC#assigned-ports
+#[test]
+fn a_port_taken_before_it_is_recorded_is_given_up_for_another() {
+    let db = Db::open_in_memory().expect("open");
+    let cipher = crate::runtime::secrets::Cipher::for_tests();
+    let myapp = app("myapp");
+    let bundle = bundle_of(r#"app.service("web").http();"#);
+    stored(&db, &myapp, &bundle);
+    let mut reg = AppRegistry::new();
+    reg.register(
+        myapp.clone(),
+        bundle,
+        Source::unknown_push(),
+        Arc::new(Notify::new()),
+        &crate::ScriptLimits::default(),
+    )
+    .unwrap();
+    let evaluate = |reg: &mut AppRegistry| {
+        let Reevaluated::Unrecorded(evaluated) = reg.reevaluate(
+            &myapp,
+            &BTreeMap::new(),
+            Allocations::recorded(&db, &cipher, &myapp).unwrap(),
+            &Declarations::new(),
+            &crate::ScriptLimits::default(),
+        ) else {
+            panic!("a proposed port is held back for recording");
+        };
+        let recording = Recording::of(&evaluated.app, true);
+        let port = recording.ports.proposals()["web"];
+        (port, recording, *evaluated)
+    };
+
+    let (first, recording, _) = evaluate(&mut reg);
+    // Another evaluation of the app, by a definition with one more service,
+    // gets there first.
+    db.conn
+        .execute(
+            "INSERT INTO service_ports (app, service, port) VALUES (?1, 'rival', ?2)",
+            rusqlite::params![myapp, first],
+        )
+        .unwrap();
+    assert!(matches!(
+        recording.record_all(&db, &cipher, &myapp),
+        Err(RecordError::Taken { .. })
+    ));
+
+    let (second, recording, evaluated) = evaluate(&mut reg);
+    assert_ne!(second, first);
+    recording.record_all(&db, &cipher, &myapp).unwrap();
+    assert!(matches!(
+        reg.adopt_recorded(&myapp, evaluated),
+        ReloadOutcome::Applied
+    ));
+    assert_eq!(
+        crate::runtime::service_ports::recorded(&db, &myapp).unwrap(),
+        BTreeMap::from([("rival".to_owned(), first), ("web".to_owned(), second)])
+    );
+}
+
+/// Load the registry from `db`, as the daemon does when it starts.
+fn restarted(db: &Db) -> AppRegistry {
+    AppRegistry::load_from_db(
+        db,
+        &crate::runtime::secrets::Cipher::for_tests(),
+        Arc::new(Notify::new()),
+        &crate::ScriptLimits::default(),
+    )
+    .expect("load registry")
+}
+
+/// Register `name` in `db` with `bundle` at its first generation.
+fn stored(db: &Db, name: &AppName, bundle: &Bundle) {
+    db.conn
+        .execute(
+            "INSERT INTO registered_apps (name, installed, uninstalling, current_generation) \
+             VALUES (?1, 1, 0, 0)",
+            [name],
+        )
+        .expect("insert app");
+    let generation =
+        generations::bump_register(db, name, bundle, &Source::built_in()).expect("register");
+    db.conn
+        .execute(
+            "UPDATE registered_apps SET current_generation = ?2 WHERE name = ?1",
+            rusqlite::params![name, generation as i64],
+        )
+        .expect("set current_generation");
+}
+
+fn service_ports_of(registry: &AppRegistry, name: &AppName) -> BTreeMap<String, u16> {
+    registry
+        .get(name.as_str())
+        .expect("registered")
+        .app
+        .def
+        .load()
+        .resources
+        .values()
+        .filter_map(|r| match r {
+            crate::defs::resource::Resource::Service(s) => {
+                Some((s.name.as_str().to_owned(), s.port.get()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+// spec: SVC#assigned-ports
+#[test]
+fn a_restart_keeps_the_ports_assigned_and_records_those_that_were_not() {
+    let db = Db::open_in_memory().expect("open");
+    let name = app("myapp");
+    stored(
+        &db,
+        &name,
+        &bundle_of(r#"app.service("web"); app.service("api");"#),
+    );
+    service_ports::record(&db, &name, &BTreeMap::from([("web".to_owned(), 50000)])).unwrap();
+
+    let first = service_ports_of(&restarted(&db), &name);
+    assert_eq!(first["web"], 50000);
+    assert_eq!(service_ports::recorded(&db, &name).unwrap(), first);
+    assert_eq!(service_ports_of(&restarted(&db), &name), first);
+}
+
+// spec: RCN#applying-absolute-state, APPS#persistence
+#[test]
+fn an_app_whose_assigned_ports_cannot_be_read_is_loaded_as_not_evaluated() {
+    let db = Db::open_in_memory().expect("open");
+    let name = app("myapp");
+    stored(&db, &name, &bundle_of(r#"app.service("web");"#));
+    db.conn
+        .execute(
+            "INSERT INTO service_ports (app, service, port) VALUES (?1, 'web', 'garbled')",
+            [&name],
+        )
+        .expect("insert unreadable port");
+
+    let registry = restarted(&db);
+
+    let entry = registry.get("myapp").expect("registered");
+    let (error, _) = entry.script_error.as_ref().expect("evaluation failed");
+    assert!(error.to_string().contains("ports"), "{error}");
+    assert!(
+        entry.provisional,
+        "what it declares is unknown, not nothing"
+    );
+    assert_eq!(*entry.phase.lock(), AppPhase::Installed);
+    assert_eq!(entry.current_generation, 1);
+}
+
+// spec: RCN#applying-absolute-state, APPS#persistence
+#[test]
+fn an_app_with_a_record_that_cannot_be_read_is_loaded_as_not_evaluated() {
+    let cases = [
+        (
+            "definition",
+            "UPDATE generations SET provenance = 'garbled'",
+        ),
+        ("bundle", "UPDATE definition_bundles SET contents = x'00'"),
+        (
+            "parameters",
+            "INSERT INTO params (app_name, param_name, value) VALUES ('myapp', 'p', x'ff')",
+        ),
+        (
+            "seed",
+            "INSERT INTO app_seeds (app_name, ciphertext) VALUES ('myapp', 'garbled')",
+        ),
+    ];
+    for (what, garble) in cases {
+        let db = Db::open_in_memory().expect("open");
+        let name = app("myapp");
+        stored(&db, &name, &bundle_of(r#"app.service("web");"#));
+        db.conn.execute(garble, []).expect("garble a record");
+
+        let registry = restarted(&db);
+
+        let entry = registry.get("myapp").expect(what);
+        let (error, _) = entry.script_error.as_ref().expect(what);
+        assert!(error.to_string().contains(what), "{what}: {error}");
+        assert!(entry.provisional, "{what}");
+        assert_eq!(*entry.phase.lock(), AppPhase::Installed, "{what}");
+        assert_eq!(entry.current_generation, 1, "{what}");
+        assert!(service_ports::recorded(&db, &name).unwrap().is_empty());
+    }
+}
+
+// spec: RCN#applying-absolute-state
+#[test]
+fn an_app_whose_definition_could_not_be_loaded_stays_unevaluated_on_reload() {
+    let db = Db::open_in_memory().expect("open");
+    let name = app("myapp");
+    stored(&db, &name, &bundle_of(trivial_script()));
+    db.conn
+        .execute("DELETE FROM definition_bundles", [])
+        .expect("lose the bundle");
+    let registry = RwLock::new(restarted(&db));
+    let db = crate::runtime::db::DbHandle::from_db(db);
+
+    let outcome = reload(
+        &registry,
+        &db,
+        &Arc::new(crate::runtime::secrets::Cipher::for_tests()),
+        &name,
+        &BTreeMap::new(),
+        &crate::ScriptLimits::default(),
+    );
+
+    // spec: APPS#unreadable-records
+    // The error is what could not be read, not what evaluating the stand-in
+    // for the definition would report of the stand-in.
+    let ReloadOutcome::KeptPrevious(why) = &outcome else {
+        panic!("{outcome:?}");
+    };
+    assert!(
+        why.to_string().contains("definition could not be read"),
+        "{why}"
+    );
+    let registry = registry.read();
+    let entry = registry.get("myapp").unwrap();
+    assert!(entry.provisional);
+    assert!(entry.declarations_unknown().is_some());
+    assert_eq!(
+        entry.script_error.as_ref().map(|(e, _)| e.to_string()),
+        Some(why.to_string())
+    );
+}
+
+// spec: PGCL#clusters
+#[test]
+fn a_cluster_whose_definition_cannot_be_read_is_not_given_a_new_one() {
+    let db = Db::open_in_memory().expect("open");
+    let record = ClusterRecord::for_tests("main");
+    let name = record.key();
+    crate::runtime::postgres::clusters::insert(&db, &record).unwrap();
+    stored(&db, &name, &bundle_of(trivial_script()));
+    db.conn
+        .execute("UPDATE definition_bundles SET contents = x'00'", [])
+        .expect("garble the bundle");
+
+    let registry = restarted(&db);
+
+    let entry = registry.get(name.as_str()).expect("registered");
+    assert!(entry.script_error.is_some());
+    assert_eq!(entry.current_generation, 1);
+}
+
+// spec: PGCL#clusters
+#[test]
+fn a_cluster_whose_stored_definition_no_longer_evaluates_is_given_a_new_one() {
+    let db = Db::open_in_memory().expect("open");
+    let record = ClusterRecord::for_tests("main");
+    let name = record.key();
+    crate::runtime::postgres::clusters::insert(&db, &record).unwrap();
+    // The form an earlier release wrote.
+    stored(
+        &db,
+        &name,
+        &bundle_of(r#"let postgres = app.service("postgres"); postgres.port(5432);"#),
+    );
+
+    for _ in 0..2 {
+        let registry = restarted(&db);
+        let entry = registry.get(name.as_str()).expect("registered");
+        assert!(entry.script_error.is_none(), "{:?}", entry.script_error);
+        assert_eq!(entry.current_generation, 2, "rebuilt once, not each start");
+        assert_eq!(
+            entry.bundle.hash(),
+            crate::runtime::postgres::definition::bundle(&record).hash()
+        );
+        assert!(!entry.app.def.load().resources.is_empty());
+    }
+}
+
+// spec: RCN#applying-absolute-state
+#[test]
+fn an_operators_definition_that_no_longer_evaluates_is_left_as_it_is() {
+    let db = Db::open_in_memory().expect("open");
+    let name = app("myapp");
+    stored(&db, &name, &bundle_of(r#"app.service("web").port(80);"#));
+    let registry = restarted(&db);
+    let entry = registry.get("myapp").expect("registered");
+    assert!(entry.script_error.is_some());
+    assert_eq!(entry.current_generation, 1);
+}
+
+// spec: PGCL#clusters
+#[test]
+fn a_cluster_whose_rebuilt_definition_cannot_be_recorded_keeps_the_one_it_loaded() {
+    let db = Db::open_in_memory().expect("open");
+    let record = ClusterRecord::for_tests("main");
+    let name = record.key();
+    crate::runtime::postgres::clusters::insert(&db, &record).unwrap();
+    // The form an earlier release wrote, which this one rebuilds.
+    let old = bundle_of(r#"let postgres = app.service("postgres"); postgres.port(5432);"#);
+    stored(&db, &name, &old);
+    db.conn
+        .execute(
+            "CREATE TRIGGER no_new_generations BEFORE INSERT ON generations \
+             BEGIN SELECT RAISE(ABORT, 'the generation cannot be recorded'); END",
+            [],
+        )
+        .expect("refuse new generations");
+
+    let registry = restarted(&db);
+
+    let entry = registry
+        .get(name.as_str())
+        .expect("the daemon starts, with the cluster registered");
+    assert_eq!(entry.current_generation, 1, "no generation was recorded");
+    assert_eq!(entry.bundle.hash(), old.hash());
+    assert!(entry.script_error.is_some());
+}
+
+// spec: APPS#unreadable-records
+#[test]
+fn an_app_whose_allocations_cannot_be_recorded_at_load_declares_nothing_known() {
+    let db = Db::open_in_memory().expect("open");
+    let name = app("myapp");
+    stored(&db, &name, &bundle_of(r#"app.service("web");"#));
+    db.conn
+        .execute_batch(
+            "CREATE TRIGGER refuse_ports BEFORE INSERT ON service_ports \
+             BEGIN SELECT RAISE(ABORT, 'no room'); END",
+        )
+        .expect("refuse the recording");
+
+    let registry = restarted(&db);
+
+    let entry = registry.get("myapp").expect("registered");
+    let why = entry
+        .declarations_unknown()
+        .expect("what it declares is unknown, not nothing");
+    assert!(why.to_string().contains("recorded"), "{why}");
+    assert!(entry.definition_unread().is_none());
 }

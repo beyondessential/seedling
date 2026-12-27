@@ -96,7 +96,7 @@ Every other evaluation, such as of a proposed definition or proposed values, a c
 > An evaluation that is not tracked either answers a request whose caller sees the failure at once, or fails the operation it belongs to, so its cost is not paid again until someone acts.
 
 The definition of an evaluation is the definition bundle of the generation it evaluates.
-Its inputs are the app's [host constants](../language/constants.md#host-constants), its [app seed](secrets.md#app-seed), the running Seedling version and the evaluation time limit in force, together with the inputs below.
+Its inputs are the app's [host constants](../language/constants.md#host-constants), its [app seed](secrets.md#app-seed), the [assigned ports](../language/service.md#assigned-ports) recorded for it, the running Seedling version and the evaluation time limit in force, together with the inputs below.
 
 | thing | inputs |
 | --- | --- |

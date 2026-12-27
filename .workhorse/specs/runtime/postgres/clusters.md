@@ -55,6 +55,12 @@ A cluster created without a major version MUST take the latest major version the
 A new cluster holds no Postgres databases.
 
 The runtime MUST record a cluster's definition with the `"built_in"` [definition provenance](../../interface/definitions.md#provenance-reporting).
+Where a cluster's recorded definition does not evaluate as the runtime starts, the runtime MUST build the definition again from what it records of the cluster, and where that one evaluates, MUST record it as a new [generation](../generation.md) of the cluster's.
+Where recording that generation fails, the runtime MUST keep the cluster on the definition it loaded and MUST start, rather than failing to start, and MUST build the definition again the next time it starts.
+
+> [!NOTE]
+> A cluster's definition is written by the release that created or last changed the cluster, and a later release may no longer accept what that one wrote.
+> No operator can update the definition, so the runtime does.
 
 The runtime MUST keep each cluster running while it exists, restarting it after a failure as it restarts an app's [Deployment](../../language/deployment.md) instance, with the same [crash-loop detection](../autonomous.md#crash-loop-detection).
 The runtime MUST store a cluster's data as a [snapshottable volume](../actuation.md#volume-storage) where the [data directory](../actuation.md#data-directory) is on the host's snapshotting volume store.

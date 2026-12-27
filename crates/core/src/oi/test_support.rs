@@ -404,6 +404,27 @@ impl TestOi {
         oi
     }
 
+    /// Load the registry from the database again, as the daemon does when it
+    /// starts, and run the harness on what it loaded.
+    // spec: APPS#persistence
+    pub fn restart_registry(&self) {
+        let cipher = Arc::clone(&self.state.cipher);
+        let limits = self.state.script_limits.clone();
+        let reloaded = self
+            .state
+            .db
+            .call(move |db| {
+                AppRegistry::load_from_db(
+                    db,
+                    &cipher,
+                    Arc::new(tokio::sync::Notify::new()),
+                    &limits,
+                )
+            })
+            .expect("load the registry");
+        *self.state.registry.write() = reloaded;
+    }
+
     /// Install `name`, leaving it `Installed`.
     pub fn install(&self, name: &str) {
         self.call("/apps/install", json!({ "app": name }))

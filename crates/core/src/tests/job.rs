@@ -33,7 +33,7 @@ fn job_with_deadline() {
 fn job_implements_pod_interface() {
     let app = run_test_script_app(
         r#"
-        let svc = app.service("ctrl");
+        let svc = app.service("ctrl", 9090);
         app.job("setup")
             .image("docker.io/library/tools:1")
             .command("setup")

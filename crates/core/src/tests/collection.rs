@@ -271,12 +271,12 @@ fn select_rejects_unknown_criteria() {
 fn collection_size(source: &str) -> usize {
     use crate::defs::collection::Collection;
 
-    let (engine, mut scope, _app, _ast) = run_test_script(
+    let (engine, mut scope, app, _ast) = run_test_script(
         r#"
-        let web = app.service("web");
+        let web = app.service("web", 80);
         let api = app.service("api");
-        let ext = app.external_service("upstream");
-        let web_http = web.http(80);
+        let ext = app.external_service("upstream", 5432);
+        let web_http = web.http();
     "#,
     );
     let _guard = ActionClosureGuard::new(
@@ -285,7 +285,8 @@ fn collection_size(source: &str) -> usize {
         ))),
         uuid::Uuid::new_v4().to_string(),
         std::collections::HashMap::new(),
-    );
+    )
+    .with_allocations(app.allocations.as_ref());
     let collection: Collection = engine
         .eval_with_scope(&mut scope, source)
         .expect("the collection expression should evaluate");

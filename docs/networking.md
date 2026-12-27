@@ -175,8 +175,11 @@ An `ip -6 route replace` installs a host route for each service:
 
 A service an action has stopped with `rt.stop` has no backends until it is
 started again or the action ends, whatever pods bind it: its route is the
-blackhole, it has no DNAT rule, mounts of it are refused, and its proxied
-HTTP routes answer 503.
+blackhole, it has no DNAT rule, and mounts of it are refused. An HTTP
+service's requests are answered with a 503.
+
+An HTTP service's route always goes via Caddy, whichever pods run, since
+Caddy is what answers for it (see [HTTP services](#http-services)).
 
 These routes provide IP-level reachability and ECMP load balancing at
 the address layer. Before adding new routes each tick, all existing
@@ -189,17 +192,17 @@ address is not translated, and the forwarding policy drops it.
 
 ## Port translation (service DNAT)
 
-The BSL port model distinguishes **service ports** (endpoint-side) from
-**pod ports** (container-side). A deployment binding like
-`.http(3000, traffic.route("/"))` means the container listens on 3000
-but the service exposes port 80.
+A service has one port of its own, given by `app.service("database", 5432)` or
+assigned. The **pod port** a container listens on is another number: a
+binding like `.tcp(15432, db)` means the container listens on 15432 and the
+service is reached at 5432.
 
 The IP routes above only translate addresses, not ports. Port
 translation is handled by nftables DNAT rules in the translation
 table's prerouting chain, for traffic arriving from the proxy network:
 
-    iifname "sdl-proxy" meta nfproto ipv6 ip6 daddr <service_ip> tcp dport 80 \
-      ct mark set ct mark | 0x04000000 dnat ip6 to [<pod_ip>]:3000
+    iifname "sdl-proxy" meta nfproto ipv6 ip6 daddr <service_ip> tcp dport 5432 \
+      ct mark set ct mark | 0x04000000 dnat ip6 to [<pod_ip>]:15432
 
 The output chain carries the same rules without the `iifname` guard,
 for traffic originating on the host. Traffic addressed to a service
@@ -208,17 +211,21 @@ address from anywhere else is not translated.
 For multiple backends, nftables `numgen inc mod N` provides round-robin
 load balancing:
 
-    iifname "sdl-proxy" meta nfproto ipv6 ip6 daddr <svc_ip> tcp dport 80 \
+    iifname "sdl-proxy" meta nfproto ipv6 ip6 daddr <svc_ip> tcp dport 5432 \
       ct mark set ct mark | 0x04000000 \
-      dnat ip6 to numgen inc mod 2 map { 0: <pod1>, 1: <pod2> } : 3000
+      dnat ip6 to numgen inc mod 2 map { 0: <pod1>, 1: <pod2> } : 15432
+
+An HTTP service has one backend, Caddy, at the service's
+[listener](#http-services).
 
 Service DNAT rules are rebuilt from scratch on every reconciliation tick
 alongside the rest of the translation table.
 
 ## Service mounts
 
-A pod can consume another service via `.mount(svc.port(80))`. Inside
-the container, the service is reachable at `localmount:80`.
+A pod can consume another service via `.mount(db)`. Inside the container,
+the service is reachable at `localmount` on the service's port, here
+`localmount:5432`.
 
 The `localmount` hostname resolves to the node-wide mount endpoint
 `fd5e:XXYY:ZZWW:fffe::1` (injected via `--add-host localmount:<addr>` on
@@ -228,13 +235,16 @@ any routing decision and rewrite it to the backing pod, gated on the
 consuming pod's /64 so each mount binding targets only its own
 consumer:
 
-    ip6 saddr <pod_prefix>::/64 ip6 daddr fd5e:XXYY:ZZWW:fffe::1 tcp dport 80 \
+    ip6 saddr <pod_prefix>::/64 ip6 daddr fd5e:XXYY:ZZWW:fffe::1 tcp dport 5432 \
       ct mark set ct mark | 0x04000000 dnat ip6 to [<backend_ip>]:<backend_port>
 
 Mount rules resolve backends at rule-building time using the same
 backend collection as service DNAT rules. This avoids a double-DNAT
 problem: nftables only processes the prerouting chain once per packet,
 so chaining mount DNAT → service DNAT would not work.
+
+A mount of an HTTP service is translated to Caddy, at the service's
+[listener](#http-services), rather than to a pod.
 
 A mount is the only way one pod's traffic reaches another pod: the
 forwarding policy accepts the translated connection because seedling
@@ -388,6 +398,114 @@ backends, and a `site_services_unreadable` fault is held on `_system`
 until a read succeeds. The two site service endpoint faults are left as
 they are meanwhile, and external services keep their lifecycle state.
 
+## HTTP services
+
+A service declared with `.http()` is served by Caddy however its traffic
+arrives, since picking a route takes reading the request:
+
+    pod → localmount:80        → nftables mount DNAT   ┐
+    host → [<service_ip>]:80   → nftables service DNAT ┼→ Caddy listener
+    client → host:8080 → Caddy, plain or TLS ingress   ┘  → pod_ip:pod_port
+
+An HTTPS ingress reaches the same routes without the listener: Caddy picks
+one from the request it has already read.
+
+### Listeners
+
+Each HTTP service has a Caddy server of its own, named
+`seedling_service_<port>`, at a port from 61000 to 65535. That is above the
+range the kernel gives outgoing connections from, of which Caddy makes
+many. A service keeps its port for as long as it has one, and moves only if
+an ingress claims it. With no port left, the service is not served and holds
+an `http_service_unserved` fault.
+
+An ingress claiming a listener's port does not get it at once, as the rules
+in force still send the service's traffic there. The service takes a second
+port, Caddy serves it at both, and the ingress is left out of the proxy until
+rules naming the new port have been applied. No fault is filed for the wait:
+the daemon logs `leaving the ingress out of the proxy`.
+
+A listener:
+
+- answers for its service whatever the `Host`, over HTTP/1.0 and HTTP/1.1;
+- answers 404 for a path no route matches, and 503 where the route it
+  matches has no pod;
+- listens over IPv6 alone (`tcp6/:<port>`). The forwarding policy admits
+  only translated connections to Caddy's IPv6 address, and a pod's NAT64
+  traffic could otherwise arrive at the IPv4 one;
+- takes a PROXY protocol header, from `::1` alone. That is how a plain or
+  TLS-terminating ingress passes its connection on: Caddy dials its own
+  listener over loopback, and the header gives the client's address and the
+  ingress's port.
+
+To see them, with the port each service has:
+
+    sudo curl --unix-socket /opt/seedling/caddy-run/<blue|green>/admin.sock \
+      http://localhost/config/apps/http/servers
+
+The configuration cached in `caddy_proxy_config` in the state database names
+the app and service of each, under `service_listeners`.
+
+### Order of applying
+
+The rules send traffic to a listener that Caddy must already have, so each
+tick applies the Caddy configuration first. The rules are applied only when
+every listener they name is in the configuration Caddy last took; otherwise
+the previous rules stay. A listener is removed only after rules without it
+have been applied. The configuration Caddy takes is cached before the rules
+are applied; while Caddy holds a configuration the cache does not cover, the
+rules stay and a `proxy_failed` fault is held, whether the write failed this
+tick or an earlier one. Caddy has ten seconds to take a configuration, after
+which the apply has failed.
+
+What Caddy serves and what the data plane may still send to a listener port
+are tracked apart. The data plane's reach is the listener each rule in force
+translates a service to, every ingress port those rules redirect to Caddy,
+and the listener ports the mount translations held for live shell sessions
+name. All three sit in the kernel whatever becomes of Caddy, so a port is
+given to a service only once rules of this run that send nothing there have
+been applied: an ingress may be declared within the listener range, and the
+redirection of a removed one stands until the next rules replace it.
+
+The routes to service addresses lead to Caddy for HTTP services, so until
+Caddy has come up once since the daemon started, and while any HTTP service
+is declared, none of those routes are applied, raw services' included. The
+host keeps the routes it already has.
+
+A daemon that starts or replaces Caddy knows what it serves: the cached
+configuration it replayed into it, or nothing where there was none or Caddy
+would not take it. One that finds Caddy already running takes it to serve what
+the cache holds, and Caddy is served the cached listeners again where it was
+replaced and took no replay. Either way the cache is what names the listeners
+the previous run's rules may still send traffic to, so they are kept until
+this run's own rules do not name them.
+
+Until this run has applied rules of its own, no listener port is free: the
+ingress ports the rules in force redirect are nowhere recorded. A service that
+already has a port in the cache keeps it, and one that does not waits for the
+tick's own rules, which is logged and holds no fault.
+
+A cache that cannot be read at all may read later, so nothing is concluded
+from it: neither the Caddy configuration nor the rules are applied, a
+`proxy_failed` fault is held, and each tick tries again. A cache that reads
+but does not parse is past recovery: no HTTP service is served for that tick,
+the `proxy_failed` fault says so, and the configuration the tick applies, with
+every ingress in it as ever, establishes what Caddy serves and rewrites the
+cache. The tick after it serves the services again.
+
+### Forwarding fields
+
+A request that arrived straight at a listener, from a pod or the host, is
+passed on with Caddy's own forwarding fields where it carries none. Where it
+carries any of `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`,
+`X-Forwarded-Port`, `X-Real-IP` or `Forwarded`, exactly those it carried are
+passed on and nothing is added: the pod is forwarding for a client of its
+own. A request an ingress passed on never keeps the client's. The fields
+themselves are under [HTTP ingress](#http-ingress).
+
+Changing the configuration closes no upgraded connection straight away:
+`stream_close_delay` gives WebSockets a day.
+
 ## Ingress
 
 An Ingress exposes a service to external traffic. All ingress traffic
@@ -425,8 +543,7 @@ are those the proxy is given to serve, read from its configuration:
 app ingresses (UDP alone for a DTLS ingress; TCP, and UDP as well, for an
 HTTPS one; TCP otherwise) and their HTTP redirects, and the attachments of
 site ingresses (UDP for a `udp` attachment; otherwise TCP, and UDP as well
-for an `http` or `http2` attachment on a site ingress that terminates
-TLS). An ingress or attachment left out of the configuration (a conflict
+for an `http` attachment on a site ingress that terminates TLS). An ingress or attachment left out of the configuration (a conflict
 loser, an attachment whose target cannot be resolved, a site ingress that
 has lost its source) forwards nothing, so a DTLS ingress that lost its port
 leaves no UDP forwarded to the proxy.
@@ -598,21 +715,17 @@ be, a `packet_filter_failed` fault with the subject `loopback` is held.
 
 ### HTTP ingress
 
-Ingresses with `.http()` or `.http2()` use Caddy's HTTP reverse proxy.
-Caddy matches on the `Host` header and proxies to the service upstream
-over IPv6:
+Ingresses with `.tls(Terminate.Https, Output.Http1)` use Caddy's HTTP
+reverse proxy. Caddy matches on the `Host` header, picks the service's route
+by path, and proxies to the pods bound to it over IPv6:
 
-    client → host:80
+    client → host:443
       → nftables DNAT → Caddy
-      → Caddy matches Host, reverse-proxies to http://[<service_ip>]:80
-      → nftables service DNAT: service_ip:80 → pod_ip:3000
+      → Caddy matches Host and path, reverse-proxies to http://[<pod_ip>]:3000
       → pod receives on :3000
 
-A prefix a pod binds is routed straight to the binding pods. A service no
-pod binds a prefix of is served through a fallback route at `/`, whose
-upstream is the service address at the lowest port the service is viewed on
-with `service.http(port)`, or at the ingress's own port where it is viewed
-on none. An `http` or `http2` site ingress attachment routes the same way.
+A path no route matches is answered with a 404. An `http` site ingress
+attachment to an app's service routes the same way.
 
 A pod sees each proxied connection come from Caddy's own address in the
 proxy network, `fd5e:XXYY:ZZWW:ff00::/64`, which BSL gives scripts as the one
@@ -630,7 +743,8 @@ sent:
 It also deletes any `X-Real-IP`. These are set ahead of the route's own
 request header operations, which ride on `reverse_proxy` itself so that an
 app's operation on one of these fields is the last word. Redirect routes
-and TCP/UDP and DTLS ingresses carry none of them.
+carry none of them, and nor does traffic for a service that is not an HTTP
+service.
 
 Caddy runs one server per ingress port, so an ingress is reachable only on the
 port it was declared on: the same hostname on `:80` and `:8080` reaches two
@@ -651,13 +765,17 @@ addresses an operator sets (see
 
 Ingresses without HTTP termination use Caddy's L4 plugin. Caddy
 listens on the ingress port and proxies raw TCP or UDP streams to the
-service upstream:
+service upstream, at the service's port whatever the ingress's own is:
 
-    client → host:5432
+    client → host:15432
       → nftables DNAT → Caddy
       → Caddy L4 proxies to [<service_ip>]:5432
       → nftables service DNAT: service_ip:5432 → pod_ip:5432
       → pod receives on :5432
+
+Where the service is an HTTP service, Caddy proxies to that service's
+[listener](#http-services) instead, over loopback and with a PROXY protocol
+header.
 
 The L4 config is generated as `layer4.servers` entries in the Caddy
 JSON, separate from the `http.servers` entries used for HTTP ingress.
@@ -712,10 +830,10 @@ pod networks.
 
 ### Caddy admin API
 
-Caddy's configuration is applied via its admin API (`POST /config/`).
-The JSON payload always includes `"admin": {"listen": ":2019"}` to
-preserve the admin listener across full-config replacements. Caddy
-listens on `:2019` on all interfaces inside its container.
+Caddy's configuration is applied via its admin API (`POST /config/`), on a
+Unix socket at `caddy-run/<slot>/admin.sock` in the state directory. The
+JSON payload always includes the socket as the `admin` listener, to keep it
+across full-config replacements.
 
 ## DNS resolver
 
@@ -1118,8 +1236,9 @@ translation, and service translation for traffic from the proxy or the
 host. It matches the translation mark (see [Translated
 connections](#translated-connections)), not `ct status dnat`, which a
 DNAT or redirect by any other software on the host also sets. Caddy may
-reach anything, as its upstreams are service addresses, translated to
-pods. Pods reach CoreDNS at `<node/48>:fd00::53` on port 53 and nothing
+reach anything, as its upstreams are pods, and service addresses translated
+to pods. A pod reaches Caddy only where a mount of an HTTP service was
+translated to it. Pods reach CoreDNS at `<node/48>:fd00::53` on port 53 and nothing
 else on the resolver network.
 
 Everything else addressed to the node prefix is dropped: one pod to
@@ -1251,6 +1370,12 @@ every proxied connection come from its own bridge's gateway. The
 The source is translated to itself. A connection keeps the first source
 translation it meets, so netavark's masquerade never applies, and the pod
 sees Caddy's address within the proxy network's /64.
+
+A second rule does the same the other way, for a mount of an HTTP service,
+so that Caddy sees the mounting pod's own address:
+
+    meta nfproto ipv6 iifname "sdp-*" oifname "sdl-proxy" \
+      ct mark & 0x04000000 == 0x04000000 snat ip6 to ip6 saddr
 
 ### The `host_v4_nat64` set
 
@@ -1463,13 +1588,14 @@ Within each reconciliation tick:
    uninstalled, check whether all pods and systemd units are gone.
 3. **Compute** (sync, in-memory) — build service routes, nftables
    rules, and the Caddy JSON config from the observed state.
-4. **Apply (concurrent)** — another `tokio::join!` writes the three
-   data-plane surfaces in parallel:
+4. **Apply** — another `tokio::join!` writes the three data-plane
+   surfaces, the last two one after the other:
    - `ip -6 route replace` for every service;
-   - the atomic replacement of the translation table (ingress, mount
-     and service DNAT rules, the `host_v4_nat64` set, and loopback
-     masquerade);
-   - the Caddy admin API `POST /config/`.
+   - the Caddy admin API `POST /config/`, and then the atomic replacement
+     of the translation table (ingress, mount and service DNAT rules, the
+     `host_v4_nat64` set, and loopback masquerade), which is held back
+     while it names an [HTTP service listener](#order-of-applying) Caddy
+     does not have.
    Each write's success or failure is recorded as a system fault. Just
    before them, the proxy bridge is set up to take Caddy's replies to
    [loopback connections](#loopback-connections).

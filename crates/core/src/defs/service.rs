@@ -1,6 +1,7 @@
 use std::sync::Weak;
 
 use rhai::{CustomType, Dynamic, EvalAltResult, Map, TypeBuilder};
+use serde::{Deserialize, Serialize};
 
 use crate::runtime::barrier::runtime::is_in_action_closure;
 
@@ -33,6 +34,10 @@ pub struct ServiceDef {
     /// backends, and non-HTTP ingress traffic has one too.
     // spec: HTTP#balancing
     pub balance: BalanceSettings,
+    /// A pod of the current action binds this service with `tcp` or `udp`.
+    /// A static service's bindings are checked once its definition has
+    /// evaluated, and are not recorded here.
+    pub raw_bound: bool,
     pub exported: Option<ExportOptions>,
     // spec: BSL#descriptions
     pub description: Option<String>,
@@ -40,9 +45,34 @@ pub struct ServiceDef {
     pub canopy_type: Option<String>,
 }
 
+/// What tells a service from the others of its app.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ServiceId {
+    Named(ResourceName),
+    Anonymous(InstanceId),
+}
+
+impl ServiceId {
+    pub fn named(name: &str) -> Self {
+        Self::Named(ResourceName::new(name.to_owned()))
+    }
+}
+
+impl std::fmt::Display for ServiceId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Named(name) => f.write_str(name),
+            Self::Anonymous(id) => write!(f, "anonymous service {}", id.to_hex()),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Service {
     pub name: ResourceName,
+    /// The one port clients connect to the service at.
+    // spec: SVC#service-ports
+    pub port: Port,
     pub def: Holder<ServiceDef>,
     /// Weak back-reference to the owning `AppDef` so that `ingress()` can
     /// register the created `Ingress` into `app_def.resources`.
@@ -77,9 +107,10 @@ impl super::app::StaticResource for Service {
 }
 
 impl Service {
-    pub fn new(name: ResourceName) -> Self {
+    pub fn new(name: ResourceName, port: Port) -> Self {
         Self {
             name,
+            port,
             def: Default::default(),
             app_def: None,
             frozen: false,
@@ -87,25 +118,131 @@ impl Service {
         }
     }
 
-    pub fn anonymous(anon_id: InstanceId) -> Self {
+    pub fn anonymous(anon_id: InstanceId, port: Port) -> Self {
         Self {
             anon_id: Some(anon_id),
-            ..Self::new(ResourceName::new(String::new()))
+            ..Self::new(ResourceName::new(String::new()), port)
         }
     }
 
     pub(super) fn new_with_app(
         name: ResourceName,
+        port: Port,
         app_def: Weak<arc_swap::ArcSwap<AppDef>>,
     ) -> Self {
         Self {
-            name,
-            def: Default::default(),
             app_def: Some(app_def),
-            frozen: false,
-            anon_id: None,
+            ..Self::new(name, port)
         }
     }
+
+    pub fn id(&self) -> ServiceId {
+        match self.anon_id {
+            // spec: IDN#anonymous-instances
+            Some(id) => ServiceId::Anonymous(id),
+            None => ServiceId::Named(self.name.clone()),
+        }
+    }
+
+    /// Whether the script made this an HTTP service.
+    // spec: HTTP#declaration
+    pub fn is_http(&self) -> bool {
+        self.def.lock().http.is_some()
+    }
+}
+
+/// The error for a port given to `call`, which takes none. `declared` is the
+/// method that declares the service.
+// spec: SVC#service-ports
+fn port_not_taken<T>(
+    call: &str,
+    declared: &str,
+    service: &str,
+    port: Dynamic,
+) -> Result<T, Box<EvalAltResult>> {
+    let name = if service.is_empty() {
+        String::new()
+    } else {
+        format!("\"{service}\", ")
+    };
+    Err(format!(
+        "{call} takes no port: a service has one port, which its declaration gives, as in \
+         app.{declared}({name}{port})"
+    )
+    .into())
+}
+
+/// Why a pod cannot bind `service` with `call`, which carries raw traffic.
+// spec: HTTP#http-service-traffic
+pub(super) fn raw_binding_refusal(call: &str, service: &Service) -> String {
+    format!(
+        "cannot bind a pod to {} with {call}(): it is an HTTP service, which carries only HTTP, so \
+         bind the pod to one of its routes with http(), or remove the service's http() call",
+        match &service.anon_id {
+            Some(_) => "an anonymous service".to_owned(),
+            None => format!("service '{}'", service.name),
+        }
+    )
+}
+
+/// Check that what each service is declared to carry is what its pods and
+/// ingresses give it, which no single call can tell while a later one may still
+/// make the service an HTTP service.
+// spec: HTTP#http-service-traffic
+// spec: ING#termination
+pub(crate) fn check_http_traffic(def: &AppDef) -> Result<(), String> {
+    let mut wrong: Vec<String> = def
+        .resources
+        .values()
+        .flat_map(|resource| match resource {
+            Resource::Deployment(dep) => {
+                raw_bindings_of_http(&dep.def.lock().pod.lock(), "deployment", &dep.name)
+            }
+            Resource::Job(job) => {
+                raw_bindings_of_http(&job.def.lock().pod.lock(), "job", &job.name)
+            }
+            Resource::Ingress(ingress) => {
+                let (service, terminates) = (&ingress.service, ingress.def.lock());
+                let wrong = match (service.is_http(), terminates.http_terminate) {
+                    (true, _) if terminates.dtls => Some(format!(
+                        "ingress '{}' terminates DTLS for HTTP service '{}', which carries only \
+                         HTTP: declare the ingress on a service that is not an HTTP service, or \
+                         give it another termination",
+                        ingress.name, service.name
+                    )),
+                    (false, Some(_)) => Some(format!(
+                        "ingress '{}' terminates HTTPS for service '{}', which is not an HTTP \
+                         service: call http() on the service, or terminate with Terminate.Tls, \
+                         Output.Tcp",
+                        ingress.name, service.name
+                    )),
+                    _ => None,
+                };
+                wrong.into_iter().collect()
+            }
+            _ => Vec::new(),
+        })
+        .collect();
+    wrong.sort();
+    wrong.into_iter().next().map_or(Ok(()), Err)
+}
+
+fn raw_bindings_of_http(pod: &super::pod::PodDef, kind: &str, name: &str) -> Vec<String> {
+    let refused = |call, bindings: &[super::pod::TcpUdpBinding]| {
+        bindings
+            .iter()
+            .filter(|binding| binding.service.is_http())
+            .map(|binding| {
+                format!(
+                    "{kind} '{name}': {}",
+                    raw_binding_refusal(call, &binding.service)
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut wrong = refused("tcp", &pod.tcp_bindings);
+    wrong.extend(refused("udp", &pod.udp_bindings));
+    wrong
 }
 
 impl CustomType for Service {
@@ -113,51 +250,34 @@ impl CustomType for Service {
         builder
             .with_name("Service")
             // spec: SVC#service-ports
+            .with_fn("port", |this: &mut Self| i64::from(this.port.get()))
             .with_fn(
                 "port",
-                |this: &mut Self, port: i64| -> Result<ServicePort, Box<EvalAltResult>> {
-                    // An instance method: it declares nothing on the service,
-                    // so a frozen static service in the action context offers it.
-                    let port = Port::new(port)?;
-                    Ok(ServicePort {
-                        service: this.clone().into(),
-                        port,
-                    })
+                |this: &mut Self, port: Dynamic| -> Result<i64, Box<EvalAltResult>> {
+                    port_not_taken("service.port()", "service", &this.name, port)
                 },
             )
             // spec: HTTP#declaration
             .with_fn(
                 "http",
                 |this: &mut Self| -> Result<HttpService, Box<EvalAltResult>> {
-                    this.ensure_unfrozen()?;
-                    let port = Port::from_u16(80);
-                    this.def
-                        .lock()
-                        .http
-                        .get_or_insert_default()
-                        .ports
-                        .insert(port.get());
+                    // spec: HTTP#http-service-traffic
+                    if this.def.lock().raw_bound {
+                        return Err("cannot make a service an HTTP service once a pod binds it \
+                                    with tcp() or udp(): call http() first, and bind the pod \
+                                    with http()"
+                            .into());
+                    }
+                    this.with_http_def(|_| ())?;
                     Ok(HttpService {
                         service: this.clone(),
-                        port,
                     })
                 },
             )
             .with_fn(
                 "http",
-                |this: &mut Self, port: i64| -> Result<HttpService, Box<EvalAltResult>> {
-                    this.ensure_unfrozen()?;
-                    let port = Port::new(port)?;
-                    this.def
-                        .lock()
-                        .http
-                        .get_or_insert_default()
-                        .ports
-                        .insert(port.get());
-                    Ok(HttpService {
-                        service: this.clone(),
-                        port,
-                    })
+                |this: &mut Self, port: Dynamic| -> Result<HttpService, Box<EvalAltResult>> {
+                    port_not_taken("service.http()", "service", &this.name, port)
                 },
             )
             // spec: HTTP#balancing
@@ -278,7 +398,7 @@ pub(crate) fn declare_ingress(
     Ok(ingress)
 }
 
-// Reference-to-a-service carried by a Service Port. It's either an app's own
+// Reference to a service a pod mounts. It's either an app's own
 // `Service` (declared in the same script) or an `ExternalService` slot whose
 // concrete target is supplied by the operator at runtime via
 // `external_service_mappings`. Downstream consumers should normally go
@@ -295,6 +415,15 @@ impl BoundService {
         match self {
             Self::App(s) => &s.name,
             Self::External(e) => &e.name,
+        }
+    }
+
+    /// The port the service is reached at.
+    // spec: SVC#service-ports
+    pub fn port(&self) -> Port {
+        match self {
+            Self::App(s) => s.port,
+            Self::External(e) => e.port,
         }
     }
 
@@ -388,19 +517,6 @@ impl From<ExternalService> for BoundService {
     }
 }
 
-// spec: SVC#service-ports
-#[derive(Debug, Clone)]
-pub struct ServicePort {
-    pub service: BoundService,
-    pub port: Port,
-}
-
-impl CustomType for ServicePort {
-    fn build(mut builder: TypeBuilder<Self>) {
-        builder.with_name("ServicePort");
-    }
-}
-
 // spec: HTTP#declaration
 #[derive(Debug, Default, Clone)]
 pub struct HttpServiceDef {
@@ -421,9 +537,6 @@ pub struct HttpServiceDef {
     /// registering the prefix is how the service knows which routes exist
     /// without having to walk the pods that bind them.
     pub routes: std::collections::BTreeMap<String, RouteDecl>,
-    /// Every Service Port the service is viewed on as an HTTP service.
-    // spec: PRX#route-emission
-    pub ports: std::collections::BTreeSet<u16>,
 }
 
 /// What one declared prefix is, and what was declared on it.
@@ -532,7 +645,6 @@ impl ServiceDef {
 #[derive(Debug, Clone)]
 pub struct HttpService {
     pub service: Service,
-    pub port: Port,
 }
 
 impl CustomType for HttpService {
@@ -578,14 +690,12 @@ impl CustomType for HttpService {
                     })
                 },
             )
+            // spec: HTTP#declaration
+            .with_fn("port", |this: &mut Self| i64::from(this.service.port.get()))
             .with_fn(
                 "port",
-                |this: &mut Self, port: i64| -> Result<ServicePort, Box<EvalAltResult>> {
-                    let port = Port::new(port)?;
-                    Ok(ServicePort {
-                        service: this.service.clone().into(),
-                        port,
-                    })
+                |this: &mut Self, port: Dynamic| -> Result<i64, Box<EvalAltResult>> {
+                    port_not_taken("httpService.port()", "service", &this.service.name, port)
                 },
             )
             // spec: HTTP#compression
@@ -889,6 +999,9 @@ pub struct ExternalServiceDef {
 #[derive(Debug, Clone)]
 pub struct ExternalService {
     pub name: ResourceName,
+    /// The port the app connects to.
+    // spec: SVC#external-services
+    pub port: Port,
     pub def: Holder<ExternalServiceDef>,
     pub frozen: bool,
 }
@@ -922,17 +1035,16 @@ impl CustomType for ExternalService {
         builder
             .with_name("ExternalService")
             // spec: SVC#external-services
-            // The resulting ServicePort carries `BoundService::External`, so
-            // the reconciler knows to resolve the backend via
-            // `external_service_mappings`.
+            .with_fn("port", |this: &mut Self| i64::from(this.port.get()))
             .with_fn(
                 "port",
-                |this: &mut Self, port: i64| -> Result<ServicePort, Box<EvalAltResult>> {
-                    let port = Port::new(port)?;
-                    Ok(ServicePort {
-                        service: this.clone().into(),
+                |this: &mut Self, port: Dynamic| -> Result<i64, Box<EvalAltResult>> {
+                    port_not_taken(
+                        "externalService.port()",
+                        "external_service",
+                        &this.name,
                         port,
-                    })
+                    )
                 },
             )
             // spec: BSL#descriptions

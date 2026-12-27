@@ -22,7 +22,7 @@ fn script(canopy_type: Option<&str>, hostnames: &[&str]) -> String {
     if let Some(t) = canopy_type {
         s.push_str(&format!("app.canopy_type(\"{t}\");\n"));
     }
-    s.push_str("let web = app.service(\"web\").exported().http(80);\n");
+    s.push_str("let web = app.service(\"web\", 80).exported().http();\n");
     for h in hostnames {
         s.push_str(&format!(
             "web.ingress(\"{h}\", 443).tls(Terminate.Https, Output.Http1);\n"

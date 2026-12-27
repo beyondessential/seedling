@@ -666,7 +666,7 @@ pub(crate) fn create_cluster(
         &bundle,
         &BTreeMap::new(),
         &app_seed,
-        super::apps::postgres_names(state, &key)?,
+        super::apps::allocations(state, &key)?,
         &state.script_limits,
     );
     if let Some(e) = script_error {
@@ -836,7 +836,7 @@ fn rebuild(state: &OiState, next: &ClusterRecord) -> Result<Rebuilt, OiError> {
         &bundle,
         &BTreeMap::new(),
         &seed,
-        super::apps::postgres_names(state, &key)?,
+        super::apps::allocations(state, &key)?,
         &state.script_limits,
     );
     if let Some(e) = script_error {

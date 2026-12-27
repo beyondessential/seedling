@@ -155,11 +155,18 @@ The runtime MUST resolve the hostname `localmount` to the mount endpoint in ever
 > [!NOTE]
 > The mount endpoint is reached through translation, so no network interface needs to carry the address.
 
-The runtime MUST translate traffic from a pod's network prefix to the mount endpoint, at a port the pod mounts, directly to the address and pod-side port of a backend of the mounted service.
+The runtime MUST translate traffic from a pod's network prefix to the mount endpoint, at the port of a service the pod mounts, to the destination below, whether the mounted service is the app's own or one an external service is mapped to:
+
+| the traffic | destination |
+| --- | --- |
+| TCP, to an [HTTP service](../language/http-service.md#http-service) | the [proxy](proxy.md#http-service-serving), which serves that service |
+| any other | the address and pod-side port of a backend of the mounted service |
+
 The translation MUST NOT pass through the service's own address.
 The runtime MUST scope each translation to the mounting pod's network prefix.
 Several pods MAY mount services at the same port, each reaching its own mounted service.
-Where a mounted service has several backends, the runtime MUST distribute new connections across them.
+Where translation is to a backend and the mounted service has several, the runtime MUST distribute new connections across them.
+TCP traffic from a pod to an HTTP service it mounts MUST reach the proxy whether or not the service has a backend.
 
 The runtime MUST translate traffic from a pod to the mount endpoint, at the port of a Postgres database it mounts, to the cluster the database is mapped to, scoped to the mounting pod's network prefix.
 The runtime MUST NOT let a pod reach a cluster other than through such a translation.
@@ -192,16 +199,73 @@ A service's address MUST differ from every address the runtime reserves for its 
 
 ## Service translation
 
-The runtime MUST translate traffic addressed to a service's address and declared service port to the address and pod-side port of one of the service's backends.
+The runtime MUST translate traffic addressed to a service's address and port to the destination below:
+
+| the traffic | destination |
+| --- | --- |
+| TCP, to an [HTTP service](../language/http-service.md#http-service) | the [proxy](proxy.md#http-service-serving), which serves that service |
+| any other | the address and pod-side port of one of the service's backends |
+
 The translation MUST apply to traffic arriving from the [proxy network](proxy.md#proxy-addresses) and to traffic originating on the host.
 The runtime MUST NOT translate traffic addressed to a service's address that arrives from anywhere else.
-Where a service has several backends, the runtime MUST distribute new connections across them.
+Where translation is to a backend and the service has several, the runtime MUST distribute new connections across them.
+TCP traffic from the host to an HTTP service MUST reach the proxy whether or not the service has a backend.
+In an iteration in which an HTTP service is declared and the runtime does not know the [proxy's address](proxy.md#proxy-addresses), to which the host's traffic for that service is to be directed, the runtime MUST NOT apply the host's routes to the address of any service, as for an app whose contribution it cannot compute when [applying absolute state](reconciliation.md#applying-absolute-state).
 
 > [!NOTE]
 > A pod reaches a service through the mount endpoint, never through the service's address.
 
 The runtime MUST apply the service translation, mount translation and [ingress redirection](#ingress-redirection) rules together, as one atomic replacement of the rules it last applied.
 These rules are [absolute state](reconciliation.md#absolute-state).
+
+The runtime MUST NOT apply rules that translate traffic to the proxy for an HTTP service until the proxy serves that service.
+An iteration in which the proxy does not come to serve every HTTP service the rules name MUST withhold them, as for an app whose contribution it cannot compute when [applying absolute state](reconciliation.md#applying-absolute-state).
+The runtime MUST leave out of the rules an HTTP service that it [cannot have the proxy serve](proxy.md#http-service-serving), and that service MUST NOT cause the rules to be withheld.
+
+### What the proxy serves
+
+The runtime MUST take a proxy it has started or replaced to serve the configuration it gave that proxy, and to serve nothing where it gave it none, whichever iteration it did so in.
+It MUST take a proxy that was already running when the run began to serve the configuration [last recorded](proxy.md#proxy-upgrades) for it, and to serve nothing where no configuration has been recorded.
+Where an iteration started a proxy and did not report what came of that, the runtime MUST take that proxy to have been given no configuration rather than to serve the configuration last recorded, and MUST go on doing so, across a restart of the runtime included, until it has applied a configuration to the proxy and recorded it.
+Where such a proxy's recorded configuration cannot be read at all, the runtime MUST read it again on a later iteration rather than conclude anything from the failure, and MUST withhold both the proxy's configuration and the rules meanwhile.
+Where it has read the configuration and cannot parse it, the runtime MUST NOT conclude what the proxy serves.
+
+While it has not established what the proxy serves, the runtime MUST withhold the rules translating traffic to the proxy, MUST have the proxy serve no HTTP service, and MUST file a [`proxy_failed`](faults.md#host-faults) fault.
+It MUST go on applying the rest of the proxy's configuration, which establishes what the proxy serves and restores the record.
+
+> [!NOTE]
+> Withdrawing the whole configuration to establish what the proxy serves would take every ingress on the host down for as long as anything else holds the configuration back.
+
+The runtime MUST record each configuration the proxy takes before it applies rules translating traffic to that configuration's listeners.
+It MUST withhold those rules while the record does not hold every listener the proxy serves, whether the recording failed in this iteration or in an earlier one.
+
+> [!NOTE]
+> The record is all a restarted runtime has to tell what the proxy it finds running serves.
+> A listener the rules name that the record misses is neither kept nor held back, so an ingress claiming its port would be served there while the rules still send the service's traffic to it.
+
+### Ports the data plane may direct to the proxy
+
+Traffic reaches a listener port of the proxy by the rules in force translating a service's traffic to it, by the mount translations the runtime holds for live [shell sessions](#mount-endpoint-addressing) translating to it, and by [ingress redirection](#ingress-redirection) of that port.
+The rules in force and the session translations the data plane holds outlive the run that applied them, whatever becomes of the proxy.
+
+The runtime MUST keep the proxy serving an HTTP service at every port the data plane in force may direct to the proxy for that service, whatever else would have it stop serving the service there.
+It MUST NOT have the proxy serve an HTTP service at a port the data plane in force may direct to the proxy for anything else.
+The runtime MUST take the data plane in force to be the rules it last applied itself together with the session translations it last wrote.
+
+In an iteration before it has applied rules of its own, the runtime MUST keep the proxy serving every listener of the configuration last recorded, MUST NOT conclude what else the rules in force direct to the proxy, and MUST therefore have the proxy serve an HTTP service only at a port at which the proxy already serves that service.
+An HTTP service left unserved for that reason MUST NOT be reported [unserved](faults.md#ingress-and-service-faults), the rules the iteration applies being what establishes the reach.
+Where the configuration last recorded cannot be read in such an iteration, and is not the configuration the runtime gave the proxy itself, the runtime MUST withhold both the proxy's configuration and the rules until a later iteration reads it, whatever it has established of [what the proxy serves](#what-the-proxy-serves).
+
+Where it has read the configuration last recorded and cannot parse it, the runtime MUST NOT conclude which listeners the rules in force may send a service's traffic to.
+Until it has applied rules of its own it MUST then leave out of the proxy's configuration every ingress, redirect and attachment claiming a port within the range it serves HTTP services at, and MUST file a [`proxy_failed`](faults.md#host-faults) fault.
+It MUST file that fault whatever it has established of [what the proxy serves](#what-the-proxy-serves).
+
+> [!NOTE]
+> The rules in force send each service's traffic to a listener port, and only the record names those ports.
+> A proxy the runtime gave nothing because the record did not parse serves nothing, which is established and says nothing about where the rules in force are still sending traffic, so the fault that reports the wait is its own.
+
+> [!NOTE]
+> Ingress redirection outlives the proxy's configuration in the kernel, and an ingress may claim a listener port: a port given to a service while a redirection of it stands would answer the network at the service's listener, as though the request had arrived from the host.
 
 ## Ingress redirection
 
@@ -212,9 +276,16 @@ The ingress ports and their protocols are:
 | --- | --- | --- |
 | an app's [ingress](../language/ingress.md) | the port it declares | UDP for an ingress that terminates DTLS; TCP, and UDP as well, for one that terminates HTTPS; TCP otherwise |
 | an app ingress's [HTTP redirect](../language/ingress.md#redirect-to-https) | the port the redirect names | TCP |
-| a [site ingress attachment](site-resources.md#attachments) | the attachment's port | UDP for a `udp` attachment; otherwise TCP, and UDP as well for an `http` or `http2` attachment on a site ingress that terminates TLS |
+| a [site ingress attachment](site-resources.md#attachments) | the attachment's port | UDP for a `udp` attachment; otherwise TCP, and UDP as well for an `http` attachment on a site ingress that terminates TLS |
 
 The runtime MUST redirect a port for a protocol only where the proxy serves a [claim](proxy.md#shared-ports) on that port and protocol.
+The runtime MUST NOT redirect a port at which the proxy serves an [HTTP service's listener](proxy.md#http-service-serving).
+While it has not established [what the proxy serves](#what-the-proxy-serves), the runtime MUST take the proxy to serve a claim on a port only where the proxy has taken a configuration serving that claim, or where the rules in force already redirect that port.
+An iteration whose rules would redirect a port the proxy is then not taken to serve a claim on MUST withhold them, as for an app whose contribution it cannot compute when [applying absolute state](reconciliation.md#applying-absolute-state).
+
+> [!NOTE]
+> Once what the proxy serves is established, the rule above against redirecting a port the proxy serves a listener at is what keeps traffic from reaching another app's service, and a port the proxy has no claim on is one it answers with nothing.
+> Withholding the whole rule set for such a port would hold every app's service translations and mount translations on the host, and a proxy that went on refusing its configuration would hold them indefinitely.
 An ingress, redirect or site ingress attachment that is left out of the proxy configuration, whether for a [conflict](../language/ingress.md#claims-across-apps), because the ingress is [stopped](../language/ingress.md#stopped-ingresses) or because the attachment's target cannot be resolved, MUST NOT cause its port to be redirected.
 
 The runtime MUST redirect IPv6 traffic to the proxy's IPv6 address.
@@ -254,8 +325,10 @@ The runtime MUST drop forwarded packets addressed to the host prefix, except:
 - TCP and UDP packets from within the host prefix, addressed to the [resolver address](resolver.md#resolver-addresses) at port 53.
 
 The runtime MUST NOT translate the source address of a packet arriving from the proxy network and forwarded to a pod network.
+The runtime MUST NOT translate the source address of a packet arriving from a pod network that mount translation sends to the proxy.
 
 > [!NOTE]
+> The proxy tells the pods that mount a service apart by their source addresses, to [attribute their requests](proxy.md#forwarding-fields).
 > A pod tells the proxy's connections apart from others by their source address, as [`PROXY_SOURCE_SUBNETS`](../language/constants.md#host-constants) gives it.
 
 The runtime MUST NOT forward a packet from one pod network to another unless it belongs to a connection whose destination [mount translation](#mount-endpoint-addressing) rewrote, or is related to one.

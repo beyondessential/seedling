@@ -398,6 +398,7 @@ For a named non-tmpfs volume, the runtime MUST hold its data as a [held volume](
 
 A named non-tmpfs volume of an app is removed, and its data held as [volume removal](#volume-removal) requires, when the volume's name is removed from the app's definition, when the app is uninstalled, and when the volume's storage cannot be changed in place to the [backend of the data directory](#volume-storage).
 If the app still declares a volume under the same name, the runtime MUST create a fresh volume and keep the held one beside it.
+Where an update replaces a definition whose declarations are [unknown](../interface/apps.md#unreadable-records) or [provisional](../language/parameter.md#provisional-declarations), the runtime MUST treat each named volume it has recorded for the app as one that definition declared.
 
 The runtime MUST hold a managed [site volume](site-resources.md#site-volumes)'s data when an operator deletes it.
 Deleting a snapshot site volume deletes its storage, as [SITE](site-resources.md#site-volumes) specifies.

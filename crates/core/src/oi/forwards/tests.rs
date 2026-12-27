@@ -1,8 +1,14 @@
 use std::{net::Ipv6Addr, sync::Arc, time::Duration};
 
 use jiff::Timestamp;
-use seedling_protocol::names::{AppName, ForwardId};
-use tokio::sync::{mpsc, watch};
+use seedling_protocol::{
+    events::EventSenderWithActor,
+    names::{AppName, ForwardId},
+};
+use tokio::{
+    io::AsyncBufReadExt as _,
+    sync::{mpsc, watch},
+};
 
 use super::{ForwardEntry, ForwardProto, end_forwards_of_app, end_undeclared_forwards};
 use crate::oi::test_support::{TestOi, loopback};
@@ -56,25 +62,99 @@ fn every_forward_of_an_app_that_leaves_installed_ends_and_other_apps_keep_theirs
 
 // spec: FWD#forward-lifetime
 #[test]
-fn a_new_resource_graph_ends_only_the_forwards_it_no_longer_declares() {
+fn a_new_resource_graph_ends_only_the_forwards_it_leaves_with_nowhere_to_go() {
     let oi = TestOi::new();
     oi.call(
         "/apps/create",
         serde_json::json!({
             "app": "demo",
             "script": r#"
-                let db = app.service("database");
-                app.deployment("pgdb").image("docker.io/library/postgres:16").tcp(5432, db.port(5432));
+                let db = app.service("database", 5432);
+                app.deployment("pgdb").image("docker.io/library/postgres:16").tcp(5432, db);
+                let dns = app.service("dns", 53);
+                app.deployment("resolver").image("docker.io/library/unbound:1").udp(53, dns);
+                app.service("web", 80).http();
             "#,
         }),
     )
     .unwrap();
-    let (_, declared) = tcp_forward(&oi, "demo", "database", 5432, 0);
-    let (_, undeclared) = tcp_forward(&oi, "demo", "database", 9999, 0);
+    let forward = |service: &str, port| tcp_forward(&oi, "demo", service, port, 0).1;
+    let kept = [forward("database", 5432), forward("web", 80)];
+    let gone = forward("queue", 5432);
+    let moved = forward("database", 9999);
+    let other_protocol = forward("dns", 53);
 
     end_undeclared_forwards(&oi.state, "demo");
-    assert!(!*declared.borrow());
-    assert!(*undeclared.borrow());
+    assert!(kept.iter().all(|stop| !*stop.borrow()));
+    assert!(*gone.borrow(), "the service is not declared");
+    assert!(*moved.borrow(), "the service has another port");
+    assert!(
+        *other_protocol.borrow(),
+        "the service does not carry the protocol"
+    );
+}
+
+// spec: FWD#requesting-a-forward
+#[test]
+fn a_forward_names_a_service_and_takes_its_port() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        serde_json::json!({
+            "app": "demo",
+            "script": r#"
+                app.service("web", 80).http();
+                app.service("unbound", 5432);
+            "#,
+        }),
+    )
+    .unwrap();
+    oi.install("demo");
+    let start = |service: &'static str, proto: &'static str| {
+        let state = Arc::clone(&oi.state);
+        oi.block_on(async move {
+            let link = loopback().await;
+            let (mut client_send, client_recv) = link.client.open_bi().await.unwrap();
+            client_send.write_all(b"x").await.unwrap();
+            let (send, recv) = link.server.accept_bi().await.unwrap();
+            let request = serde_json::json!({
+                "method": "/forwards/start",
+                "params": { "app": "demo", "service": service, "proto": proto },
+            });
+            let events = EventSenderWithActor::new(state.event_tx.clone(), Default::default());
+            let session = tokio::spawn(super::session::forward_port_session(
+                link.server.clone(),
+                send,
+                recv,
+                serde_json::to_vec(&request).unwrap(),
+                Arc::clone(&state),
+                events,
+            ));
+            let mut lines = tokio::io::BufReader::new(client_recv).lines();
+            let answer = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+                .await
+                .expect("an answer")
+                .unwrap()
+                .expect("a line");
+            let ports: Vec<u16> = {
+                let forwards = state.forwards.lock().list(None);
+                forwards.iter().map(|f| f.port).collect()
+            };
+            client_send.finish().unwrap();
+            tokio::time::timeout(Duration::from_secs(5), session)
+                .await
+                .expect("the session ends with its request")
+                .unwrap();
+            let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+            (answer["error"]["code"].as_str().map(str::to_owned), ports)
+        })
+    };
+
+    assert_eq!(start("web", "tcp"), (None, vec![80]));
+    let refused = (Some("not_found".to_owned()), vec![]);
+    assert_eq!(start("web", "udp"), refused);
+    assert_eq!(start("unbound", "tcp"), refused, "no pod binds it");
+    assert_eq!(start("nope", "tcp"), refused);
 }
 
 // spec: FWD#tcp-tunnelling

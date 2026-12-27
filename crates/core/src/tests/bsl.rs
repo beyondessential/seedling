@@ -123,13 +123,13 @@ fn name_rejects_leading_digit() {
 // spec: BSL#ports
 #[test]
 fn port_validation_rejects_zero() {
-    let _ = run_test_script_err(r#"app.service("web").port(0);"#);
+    let _ = run_test_script_err(r#"app.service("web", 0);"#);
 }
 
 // spec: BSL#ports
 #[test]
 fn port_validation_rejects_upper_bound() {
-    let _ = run_test_script_err(r#"app.service("web").port(65536);"#);
+    let _ = run_test_script_err(r#"app.service("web", 65536);"#);
 }
 
 // spec: BSL#ports
@@ -143,10 +143,10 @@ fn port_validation_rejects_negative() {
 fn port_validation_accepts_valid() {
     run_test_script_app(
         r#"
-        app.service("web").port(1);
-        app.service("web2").port(80);
-        app.service("web3").port(65534);
-        app.service("web4").port(65535);
+        app.service("web", 1);
+        app.service("web2", 80);
+        app.service("web3", 65534);
+        app.service("web4", 65535);
     "#,
     );
 }

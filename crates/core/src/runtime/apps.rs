@@ -18,18 +18,20 @@ use crate::{
         regex::Budget,
     },
     runtime::{
+        allocations::{self, Allocations, RecordError, Recording},
         breakers,
         db::{Db, DbHandle},
         definition::Source,
         desired::OperationProgress,
         generations,
         postgres::{
-            databases::Recording,
+            clusters::ClusterRecord,
             declarations::{self, Declarations},
-            names::{Key, Names, NamesFrame},
+            names::Key,
         },
         scaling,
         secrets::Cipher,
+        service_ports,
     },
     setup_language,
 };
@@ -203,11 +205,11 @@ impl ReloadOutcome {
 enum Reevaluated {
     /// The evaluation was published, or dropped, as the outcome says.
     Done(ReloadOutcome),
-    /// The evaluation proposed Postgres names, and waits on their recording.
-    Unrecorded(Unrecorded),
+    /// The evaluation proposed allocations, and waits on their recording.
+    Unrecorded(Box<Unrecorded>),
 }
 
-/// An evaluation waiting on the recording of its Postgres proposals, with
+/// An evaluation waiting on the recording of its proposals, with
 /// what it evaluated, so that publishing it can tell whether another change
 /// replaced that meanwhile.
 // spec: PGDA#allocation
@@ -350,6 +352,35 @@ pub enum AppKind {
     PostgresCluster(PostgresClusterName),
 }
 
+/// A record the app needs could not be read, so its definition was never
+/// evaluated.
+///
+/// The app stays registered, where leaving it out would make it read as
+/// deleted, but nothing of it was evaluated: what it declares is unknown
+/// rather than nothing, and so is the installed definition itself where the
+/// definition is among what could not be read.
+// spec: APPS#unreadable-records
+#[derive(Debug, Clone)]
+pub struct Unreadable {
+    why: ScriptError,
+    definition: bool,
+}
+
+impl Unreadable {
+    /// What could not be read, as the app's evaluation failure.
+    pub fn why(&self) -> &ScriptError {
+        &self.why
+    }
+
+    /// Why the app's definition could not be read, where it is itself among
+    /// what could not be read: the entry's bundle and source then stand in
+    /// for a definition the runtime never had, and say nothing about it.
+    // spec: APPS#unreadable-records
+    pub fn definition(&self) -> Option<&ScriptError> {
+        self.definition.then_some(&self.why)
+    }
+}
+
 pub struct AppEntry {
     pub name: AppName,
     /// Whether this is an operator's app or a cluster's, as recorded.
@@ -393,9 +424,30 @@ pub struct AppEntry {
     /// The seed the app's static and validator contexts derive from.
     // spec: SEC#app-seeds
     pub seed: crate::runtime::seeds::AppSeed,
+    /// Set where a record the app needs could not be read as it was loaded,
+    /// so `app` holds no evaluation at all and what the app declares is
+    /// unknown.
+    // spec: APPS#unreadable-records
+    pub unreadable: Option<Unreadable>,
 }
 
 impl AppEntry {
+    /// Why what the app declares is unknown, where a record it needs could
+    /// not be read: neither its parameters, nor its resources, nor anything
+    /// else it would declare can be told apart from what it does not declare.
+    // spec: APPS#unreadable-records
+    pub fn declarations_unknown(&self) -> Option<&ScriptError> {
+        self.unreadable.as_ref().map(Unreadable::why)
+    }
+
+    /// Why the app's definition could not be read, where it could not be:
+    /// the error to report in its place, rather than one from evaluating
+    /// what stands in for it.
+    // spec: APPS#unreadable-records
+    pub fn definition_unread(&self) -> Option<&ScriptError> {
+        self.unreadable.as_ref().and_then(Unreadable::definition)
+    }
+
     /// Whether the app's desired state is its whole resource graph, which
     /// nothing in flight can change: it is installed, and no operation or shell
     /// session is placing resources of its own.
@@ -455,7 +507,7 @@ impl AppRegistry {
             &bundle,
             &BTreeMap::new(),
             &seed,
-            Names::placeholders(),
+            Allocations::placeholders(),
             limits,
         );
         self.insert_registered(
@@ -515,6 +567,8 @@ impl AppRegistry {
                 current_generation: generation,
                 install_seq: None,
                 seed,
+                // The definition was evaluated to register the app.
+                unreadable: None,
             })
             .into_mut()
     }
@@ -555,7 +609,7 @@ impl AppRegistry {
     /// Reached only through [`reload`], which follows an applied definition
     /// with the secret migration it calls for.
     ///
-    /// An evaluation that proposed Postgres names is not published here but
+    /// An evaluation that proposed allocations is not published here but
     /// handed back, for its proposals to be recorded before anything can
     /// observe it.
     // spec: PGDA#allocation
@@ -564,21 +618,30 @@ impl AppRegistry {
         &mut self,
         name: &AppName,
         params: &BTreeMap<String, String>,
-        names: Names,
+        allocations: Allocations,
         recorded: &Declarations,
         limits: &crate::ScriptLimits,
     ) -> Reevaluated {
         // Checked before evaluating: an unregistered app has no definition to
         // replace, and reporting `Applied` for one would tell a caller the
         // registry reflects values it never stored.
-        let Some((bundle, seed, generation)) = self
-            .entries
-            .get(name.as_str())
-            .map(|e| (Arc::clone(&e.bundle), e.seed.clone(), e.current_generation))
-        else {
+        let Some(entry) = self.entries.get(name.as_str()) else {
             return Reevaluated::Done(ReloadOutcome::NotRegistered);
         };
-        let (app, raw_error) = evaluate(name, &bundle, params, &seed, names, limits);
+        // spec: APPS#unreadable-records
+        // The entry's bundle stands in for a definition that was never read:
+        // evaluating it would report how empty the stand-in is in place of
+        // what could not be read, and send the operator after the wrong
+        // thing.
+        if let Some(why) = entry.definition_unread().cloned() {
+            return Reevaluated::Done(self.keep_previous(name, why));
+        }
+        let (bundle, seed, generation) = (
+            Arc::clone(&entry.bundle),
+            entry.seed.clone(),
+            entry.current_generation,
+        );
+        let (app, raw_error) = evaluate(name, &bundle, params, &seed, allocations, limits);
         let entry = self.entries.get(name.as_str()).expect("checked just above");
         // spec: PGDA#allocation
         // Only an evaluation that would be published has proposals worth
@@ -587,13 +650,13 @@ impl AppRegistry {
         // So is one whose declarations differ from those recorded.
         let published = raw_error.is_none() || entry.provisional;
         if published && Recording::of(&app, raw_error.is_none()).is_needed(recorded) {
-            return Reevaluated::Unrecorded(Unrecorded {
+            return Reevaluated::Unrecorded(Box::new(Unrecorded {
                 app,
                 error: raw_error,
                 bundle,
                 seed,
                 generation,
-            });
+            }));
         }
         Reevaluated::Done(self.publish(name, app, raw_error))
     }
@@ -614,6 +677,9 @@ impl AppRegistry {
                 entry.app = app;
                 entry.provisional = false;
                 entry.script_error = None;
+                // spec: APPS#unreadable-records
+                // What it declares was read, so it is no longer unknown.
+                entry.unreadable = None;
                 ReloadOutcome::Applied
             }
             // spec: APPS#update — `app` here is a partial evaluation: the
@@ -626,6 +692,10 @@ impl AppRegistry {
                 // declarations stand in for one.
                 if entry.provisional {
                     entry.app = app;
+                    // spec: APPS#unreadable-records
+                    // An evaluation ran on the app's own definition, so what
+                    // it declared before it threw is known, if partial.
+                    entry.unreadable = None;
                 }
                 entry.script_error = Some((e.clone(), Timestamp::now()));
                 ReloadOutcome::KeptPrevious(e)
@@ -633,7 +703,7 @@ impl AppRegistry {
         }
     }
 
-    /// Publish an evaluation whose Postgres proposals have been recorded,
+    /// Publish an evaluation whose proposals have been recorded,
     /// unless another change has replaced the definition it evaluated since.
     // spec: PGDA#allocation
     fn adopt_recorded(&mut self, name: &AppName, evaluated: Unrecorded) -> ReloadOutcome {
@@ -678,6 +748,10 @@ impl AppRegistry {
         entry.bundle = bundle;
         entry.source = source;
         entry.app = app;
+        // spec: APPS#unreadable-records
+        // The app runs a definition the request supplied and the runtime
+        // evaluated, so nothing of it is left unread.
+        entry.unreadable = None;
         // spec: PARAM#provisional-declarations
         entry.provisional = script_error.is_some();
         entry.script_error = script_error.map(|e| (e, Timestamp::now()));
@@ -735,10 +809,10 @@ impl AppRegistry {
     ) -> rusqlite::Result<Self> {
         let mut registry = Self::new();
         // spec: PGCL#clusters
-        let clusters: HashMap<AppName, PostgresClusterName> =
+        let clusters: HashMap<AppName, ClusterRecord> =
             crate::runtime::postgres::clusters::list(db)?
                 .into_iter()
-                .map(|c| (c.key(), c.name))
+                .map(|c| (c.key(), c))
                 .collect();
         let mut stmt = db.conn.prepare(
             "SELECT name, installed, uninstalling, current_generation, install_seq \
@@ -763,55 +837,141 @@ impl AppRegistry {
                 tracing::warn!(app = %name, "skipping app with no current generation");
                 continue;
             }
-            let current_generation = current_gen as generations::Generation;
+            let mut current_generation = current_gen as generations::Generation;
 
-            let (hash, source) = match generations::definition_at(db, &name, current_generation) {
-                Ok(d) => d,
+            // spec: RCN#applying-absolute-state
+            // spec: APPS#unreadable-records
+            // A record that cannot be read fails the evaluation: left out of
+            // the registry, the app would read as deleted. An empty bundle
+            // stands in for a definition that cannot be loaded; it declares
+            // nothing and is never evaluated.
+            let (mut source, loaded) =
+                match generations::definition_at(db, &name, current_generation) {
+                    Ok((hash, source)) => (source, generations::load_bundle(db, &hash)),
+                    Err(e) => (Source::unknown_push(), Err(e)),
+                };
+            let (mut bundle, unloaded) = match loaded {
+                Ok(bundle) => (bundle, None),
+                Err(e) => (
+                    Arc::new(Bundle::empty()),
+                    Some(format!("the app's definition could not be read: {e}")),
+                ),
+            };
+            let stored = load_all_params_for_app(db, cipher, &name)
+                .map_err(|e| format!("the app's stored parameters could not be read: {e}"));
+            // spec: SEC#app-seeds
+            let (seed, unseeded) = match seeds::load_app_seed(db, cipher, &name) {
+                Ok(seed) => (seed, None),
                 Err(e) => {
-                    tracing::warn!(app = %name, generation = current_generation, "failed to resolve definition: {e}");
-                    continue;
+                    let why = format!("the app's seed could not be read: {e}");
+                    (
+                        crate::runtime::seeds::AppSeed::Unreadable(why.as_str().into()),
+                        Some(why),
+                    )
                 }
             };
-            let bundle = match generations::load_bundle(db, &hash) {
-                Ok(b) => b,
-                Err(e) => {
-                    tracing::warn!(app = %name, hash = %hash, "failed to load definition bundle: {e}");
-                    continue;
-                }
+            let ports = service_ports::recorded(db, &name)
+                .map_err(|e| format!("the ports assigned to its services could not be read: {e}"));
+            let definition_unread = unloaded.is_some();
+            let inputs = match (unloaded.or(unseeded), stored, ports) {
+                (None, Ok(stored), Ok(ports)) => Ok((stored, ports)),
+                (Some(why), _, _) | (None, Err(why), _) | (None, _, Err(why)) => Err(why),
             };
-            let stored = match load_all_params_for_app(db, cipher, &name) {
-                Ok(stored) => stored,
-                Err(e) => {
-                    tracing::warn!(app = %name, "failed to load stored params: {e}");
-                    continue;
-                }
-            };
-            let seed = match seeds::load_app_seed(db, cipher, &name) {
-                Ok(seed) => seed,
-                Err(e) => {
-                    tracing::warn!(app = %name, "failed to load app seed: {e}");
-                    continue;
-                }
-            };
+            // spec: APPS#unreadable-records
+            // Carried on the entry so that what the app declares reads as
+            // unknown, rather than as nothing, for as long as it stands.
+            let unreadable = inputs.as_ref().err().map(|why| Unreadable {
+                why: ScriptError::failed(why.clone()),
+                definition: definition_unread,
+            });
             // spec: APPS#persistence — reload runs no validators: the stored
             // combination was validated when it was written.
-            // spec: LIM#breakers
-            let tracked = DefinitionRun::new(
-                &name,
-                breakers::Run::new(bundle.hash(), &stored, Some(&seed), limits),
-                current_generation,
-                limits,
-            );
-            let (app, raw_error) = match tracked.consult(db, cipher) {
-                Err(refusal) => (App::with_bundle(Arc::clone(&bundle)), Some(refusal)),
-                Ok(standing) => {
-                    let (app, raw_error) = evaluate_recorded_at_load(
-                        db, cipher, &name, &bundle, &stored, &seed, limits,
-                    );
-                    tracked.record(db, cipher, standing, raw_error.as_ref(), &app.def.load());
-                    (app, raw_error)
+            // With the evaluation comes why what the app is allotted could not
+            // be read or recorded, where it could not.
+            let load = |bundle: &Arc<Bundle>, generation| {
+                let (stored, ports) = match &inputs {
+                    Ok(inputs) => inputs,
+                    Err(why) => {
+                        tracing::error!(app = %name, "{why}");
+                        return (
+                            App::with_bundle(Arc::clone(bundle)),
+                            Some(ScriptError::failed(why.clone())),
+                            None,
+                        );
+                    }
+                };
+                // spec: LIM#breakers
+                let tracked = DefinitionRun::new(
+                    &name,
+                    breakers::Run::new(bundle.hash(), stored, Some(&seed), ports, limits),
+                    generation,
+                    limits,
+                );
+                match tracked.consult(db, cipher) {
+                    Err(refusal) => (App::with_bundle(Arc::clone(bundle)), Some(refusal), None),
+                    Ok(standing) => {
+                        let (app, raw_error, unallotted) = match evaluate_recorded_at_load(
+                            db, cipher, &name, bundle, stored, &seed, limits,
+                        ) {
+                            Ok((app, raw_error)) => (app, raw_error, None),
+                            Err(why) => {
+                                tracing::error!(app = %name, "{why}");
+                                let why = ScriptError::failed(why);
+                                (
+                                    App::with_bundle(Arc::clone(bundle)),
+                                    Some(why.clone()),
+                                    Some(why),
+                                )
+                            }
+                        };
+                        tracked.record(db, cipher, standing, raw_error.as_ref(), &app.def.load());
+                        (app, raw_error, unallotted)
+                    }
                 }
             };
+            let (mut app, mut raw_error, unallotted) = load(&bundle, current_generation);
+            // spec: APPS#unreadable-records
+            let unreadable = unreadable.or_else(|| {
+                unallotted.map(|why| Unreadable {
+                    why,
+                    definition: false,
+                })
+            });
+            // spec: PGCL#clusters
+            // The runtime wrote this definition, so one an earlier release
+            // wrote that this one does not accept is the runtime's to replace.
+            if let Some(e) = &raw_error
+                && inputs.is_ok()
+                && let Some(record) = clusters.get(&name)
+            {
+                let rebuilt = crate::runtime::postgres::definition::bundle(record);
+                if rebuilt.hash() != bundle.hash() {
+                    tracing::info!(app = %name, "rebuilding the cluster's definition, which this release does not evaluate: {e}");
+                    let (next, error, _) = load(&rebuilt, current_generation);
+                    if error.is_none() {
+                        let built_in = Source::built_in();
+                        // spec: PGCL#clusters
+                        // A generation that cannot be recorded keeps the
+                        // cluster on the definition this load read, for the
+                        // next start to rebuild again: one failed write on
+                        // infrastructure no operator can edit must not stop
+                        // the daemon, as no other per-app failure here does.
+                        match generations::bump_script_update(db, &name, &rebuilt, &built_in, None)
+                        {
+                            Ok(generation) => {
+                                source = built_in;
+                                current_generation = generation;
+                                bundle = rebuilt;
+                                app = next;
+                                raw_error = None;
+                            }
+                            Err(e) => {
+                                tracing::error!(app = %name, "the cluster's rebuilt definition could not be recorded, so it keeps the definition it was loaded with: {e}");
+                            }
+                        }
+                    }
+                }
+            }
             // spec: SEC#migration — after the script declares which params are secret,
             // migrate any plaintext rows that should now be encrypted.
             migrate_param_storage(db, cipher, &name, &app, raw_error.is_none());
@@ -828,7 +988,7 @@ impl AppRegistry {
                 (e, Timestamp::now())
             });
             let kind = match clusters.get(&name) {
-                Some(cluster) => AppKind::PostgresCluster(cluster.clone()),
+                Some(cluster) => AppKind::PostgresCluster(cluster.name.clone()),
                 None => AppKind::Operator,
             };
             registry.entries.insert(
@@ -849,6 +1009,7 @@ impl AppRegistry {
                     current_generation,
                     install_seq,
                     seed,
+                    unreadable,
                 },
             );
         }
@@ -900,13 +1061,13 @@ impl AppRegistry {
 }
 
 /// Evaluate `name`'s current definition as the registry loads it, recording
-/// what the evaluation proposes of its Postgres names before the entry that
+/// what the evaluation proposes of its allocations before the entry that
 /// holds it exists.
 ///
-/// A name taken between the proposal and its recording evaluates the
-/// definition again with fresh proposals. Where the names cannot be read or
-/// recorded, the evaluation fails, declaring nothing, rather than leaving
-/// the app holding names no record backs.
+/// A name or port taken between the proposal and its recording evaluates the
+/// definition again with fresh proposals. Where they cannot be read or
+/// recorded, there is no evaluation, only why, rather than the app holding
+/// values no record backs.
 // spec: PGDA#allocation
 fn evaluate_recorded_at_load(
     db: &Db,
@@ -916,38 +1077,26 @@ fn evaluate_recorded_at_load(
     stored: &BTreeMap<String, String>,
     seed: &crate::runtime::seeds::AppSeed,
     limits: &crate::ScriptLimits,
-) -> (App, Option<ScriptError>) {
-    use crate::runtime::postgres::databases::{self, RecordError, Recording};
-
-    let failed = |why: String| {
-        tracing::error!(app = %name, "{why}");
-        (
-            App::with_bundle(Arc::clone(bundle)),
-            Some(ScriptError::failed(why)),
-        )
-    };
+) -> Result<(App, Option<ScriptError>), String> {
     for _ in 0..PROPOSAL_ATTEMPTS {
-        let names = match databases::names(db, cipher, name) {
-            Ok(names) => names,
-            Err(e) => return failed(format!("the app's Postgres names could not be read: {e}")),
+        let allocations = match Allocations::recorded(db, cipher, name) {
+            Ok(allocations) => allocations,
+            Err(e) => return Err(format!("what the app is allotted could not be read: {e}")),
         };
-        let (app, raw_error) = evaluate(name, bundle, stored, seed, names, limits);
+        let (app, raw_error) = evaluate(name, bundle, stored, seed, allocations, limits);
         match Recording::of(&app, raw_error.is_none()).record_all(db, cipher, name) {
-            Ok(()) => return (app, raw_error),
-            Err(RecordError::NameTaken { name: taken }) => {
-                tracing::info!(app = %name, taken = %taken, "a proposed Postgres name was taken meanwhile; evaluating again");
+            Ok(()) => return Ok((app, raw_error)),
+            Err(e @ RecordError::Taken { .. }) => {
+                tracing::info!(app = %name, "{e}; evaluating again");
             }
             Err(RecordError::Failed(e)) => {
-                return failed(format!(
-                    "the app's Postgres names could not be recorded: {e}"
+                return Err(format!(
+                    "what the app is allotted could not be recorded: {e}"
                 ));
             }
         }
     }
-    failed(
-        "the Postgres names the definition proposed kept being taken before they could be recorded"
-            .to_owned(),
-    )
+    Err("what the definition proposed kept being taken before it could be recorded".to_owned())
 }
 
 /// Retrieve the definition active at a specific generation — its bundle and
@@ -1073,6 +1222,15 @@ pub fn sensitive_values(
     for value in &earlier {
         values.insert(value);
     }
+    // spec: APPS#unreadable-records
+    // A value held in secret storage is a secret parameter's whatever `def`
+    // says, as it may say nothing for want of having been read.
+    for value in secret_params::load_secret_params_for_app(db, cipher, app_name)
+        .map_err(generations::Error::Db)?
+        .values()
+    {
+        values.insert(value);
+    }
     // spec: SEC#matching
     // A password handed to a workload stays sensitive after the definition
     // stops declaring its role.
@@ -1132,6 +1290,17 @@ pub fn reload(
     params: &BTreeMap<String, String>,
     limits: &crate::ScriptLimits,
 ) -> ReloadOutcome {
+    // spec: APPS#unreadable-records
+    // Nothing of a reload runs on a definition that was never read: not the
+    // evaluation, and not the breaker record that would report the run as
+    // one the runtime made.
+    let unread = registry
+        .read()
+        .get(name.as_str())
+        .and_then(|e| e.definition_unread().cloned());
+    if let Some(why) = unread {
+        return registry.write().keep_previous(name, why);
+    }
     // spec: LIM#breakers
     let Some((bundle, seed, generation)) = registry
         .read()
@@ -1140,9 +1309,23 @@ pub fn reload(
     else {
         return ReloadOutcome::NotRegistered;
     };
+    let ports = {
+        let name = name.clone();
+        db.call(move |db| service_ports::recorded(db, &name))
+    };
+    let ports = match ports {
+        Ok(ports) => ports,
+        Err(e) => {
+            let why = format!("the ports assigned to the app's services could not be read: {e}");
+            tracing::error!(app = %name, "{why}");
+            return registry
+                .write()
+                .keep_previous(name, ScriptError::failed(why));
+        }
+    };
     let tracked = Arc::new(DefinitionRun::new(
         name,
-        breakers::Run::new(bundle.hash(), params, Some(&seed), limits),
+        breakers::Run::new(bundle.hash(), params, Some(&seed), &ports, limits),
         generation,
         limits,
     ));
@@ -1189,10 +1372,10 @@ pub fn reload(
 }
 
 /// Evaluate `name`'s definition again with `params`, recording what it
-/// proposes of its Postgres names before publishing it.
+/// proposes of its allocations before publishing it.
 ///
-/// A name taken between the proposal and its recording leaves the
-/// definition as it was and evaluates it again, the taken name now among
+/// A name or port taken between the proposal and its recording leaves the
+/// definition as it was and evaluates it again, what was taken now among
 /// those the fresh proposals avoid.
 // spec: PGDA#allocation
 fn reevaluate_recorded(
@@ -1204,14 +1387,14 @@ fn reevaluate_recorded(
     limits: &crate::ScriptLimits,
 ) -> ReloadOutcome {
     for _ in 0..PROPOSAL_ATTEMPTS {
-        let names = {
+        let allocations = {
             let (name, cipher) = (name.clone(), Arc::clone(cipher));
-            db.call(move |db| crate::runtime::postgres::databases::names(db, &cipher, &name))
+            db.call(move |db| Allocations::recorded(db, &cipher, &name))
         };
-        let names = match names {
-            Ok(names) => names,
+        let allocations = match allocations {
+            Ok(allocations) => allocations,
             Err(e) => {
-                let why = format!("the app's Postgres names could not be read: {e}");
+                let why = format!("what the app is allotted could not be read: {e}");
                 tracing::error!(app = %name, "{why}");
                 return registry
                     .write()
@@ -1232,13 +1415,14 @@ fn reevaluate_recorded(
                     .keep_previous(name, ScriptError::failed(why));
             }
         };
-        let evaluated = match registry
-            .write()
-            .reevaluate(name, params, names, &declared, limits)
-        {
-            Reevaluated::Done(outcome) => return outcome,
-            Reevaluated::Unrecorded(evaluated) => evaluated,
-        };
+        let evaluated =
+            match registry
+                .write()
+                .reevaluate(name, params, allocations, &declared, limits)
+            {
+                Reevaluated::Done(outcome) => return outcome,
+                Reevaluated::Unrecorded(evaluated) => *evaluated,
+            };
         let recorded = {
             let (name, cipher) = (name.clone(), Arc::clone(cipher));
             let recording = Recording::of(&evaluated.app, evaluated.error.is_none());
@@ -1246,11 +1430,11 @@ fn reevaluate_recorded(
         };
         match recorded {
             Ok(()) => return registry.write().adopt_recorded(name, evaluated),
-            Err(crate::runtime::postgres::databases::RecordError::NameTaken { name: taken }) => {
-                tracing::info!(app = %name, taken = %taken, "a proposed Postgres name was taken meanwhile; evaluating again");
+            Err(e @ RecordError::Taken { .. }) => {
+                tracing::info!(app = %name, "{e}; evaluating again");
             }
-            Err(crate::runtime::postgres::databases::RecordError::Failed(e)) => {
-                let why = format!("the app's Postgres names could not be recorded: {e}");
+            Err(RecordError::Failed(e)) => {
+                let why = format!("what the app is allotted could not be recorded: {e}");
                 tracing::error!(app = %name, "{why}");
                 return registry
                     .write()
@@ -1258,8 +1442,7 @@ fn reevaluate_recorded(
             }
         }
     }
-    let why =
-        "the Postgres names the definition proposed kept being taken before they could be recorded";
+    let why = "what the definition proposed kept being taken before it could be recorded";
     tracing::error!(app = %name, "{why}");
     registry
         .write()
@@ -1441,10 +1624,10 @@ pub fn evaluate(
     bundle: &Arc<Bundle>,
     params: &BTreeMap<String, String>,
     seed: &crate::runtime::seeds::AppSeed,
-    names: Names,
+    allocations: Allocations,
     limits: &crate::ScriptLimits,
 ) -> (App, Option<ScriptError>) {
-    let (app, validation) = run_definition(name, bundle, params, seed, names, None, limits);
+    let (app, validation) = run_definition(name, bundle, params, seed, allocations, None, limits);
     (app, validation.failure)
 }
 
@@ -1461,10 +1644,18 @@ pub fn evaluate_validated(
     params: &BTreeMap<String, String>,
     proposed: &BTreeMap<String, SuppliedValue>,
     seed: &crate::runtime::seeds::AppSeed,
-    names: Names,
+    allocations: Allocations,
     limits: &crate::ScriptLimits,
 ) -> (App, Validation) {
-    run_definition(name, bundle, params, seed, names, Some(proposed), limits)
+    run_definition(
+        name,
+        bundle,
+        params,
+        seed,
+        allocations,
+        Some(proposed),
+        limits,
+    )
 }
 
 /// Evaluate a lone script, as a one-file bundle.
@@ -1480,14 +1671,14 @@ pub fn evaluate_script(
         &Arc::new(Bundle::from_stored_script(script)),
         params,
         &crate::runtime::seeds::AppSeed::for_tests(),
-        Names::placeholders(),
+        Allocations::placeholders(),
         limits,
     )
 }
 
-/// Evaluate a definition against `seed` and `names`, recording on its
+/// Evaluate a definition against `seed` and `allocations`, recording on its
 /// definition what the evaluation derived from the seed, and on the app what
-/// it held of `names`.
+/// it held of `allocations`.
 // spec: RND#seeds
 // spec: PGDA#allocation
 fn run_definition(
@@ -1495,15 +1686,15 @@ fn run_definition(
     bundle: &Arc<Bundle>,
     params: &BTreeMap<String, String>,
     seed: &crate::runtime::seeds::AppSeed,
-    names: Names,
+    allocations: Allocations,
     validate: Option<&BTreeMap<String, SuppliedValue>>,
     limits: &crate::ScriptLimits,
 ) -> (App, Validation) {
     let frame = crate::runtime::seeds::AppSeedFrame::enter(seed);
-    let names = std::rc::Rc::new(names);
-    let names_frame = NamesFrame::install(std::rc::Rc::clone(&names));
+    let allocations = std::rc::Rc::new(allocations);
+    let allocations_frame = allocations::Frame::install(std::rc::Rc::clone(&allocations));
     let (mut app, mut result) = run_seeded_definition(name, bundle, params, validate, limits);
-    drop(names_frame);
+    drop(allocations_frame);
     // spec: PGDA#allocation
     // A database or role the script declared without reading its connection
     // details is given its proposal too, so the commit adopting this graph
@@ -1524,7 +1715,7 @@ fn run_definition(
                 // evaluation: it is a database the app asked for and has
                 // not got, and its workloads would be configured to reach
                 // a name belonging to nothing.
-                if let Err(e) = names.get(&key)
+                if let Err(e) = allocations.postgres.get(&key)
                     && result.failure.is_none()
                 {
                     result = Validation::failed(ScriptError::failed(e.to_string()));
@@ -1533,7 +1724,7 @@ fn run_definition(
         }
     }
     app.seed = Some(seed.clone());
-    app.postgres = Some(names.held());
+    app.allocations = Some(allocations.held());
     // spec: SEC#redaction
     // A parameter's secret flag is settled only once the script has run, so
     // the helper results computed from parameter values are withheld now.

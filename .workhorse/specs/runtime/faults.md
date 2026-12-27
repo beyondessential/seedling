@@ -203,16 +203,18 @@ The runtime MUST file and clear the faults below against the app owning the ingr
 | kind | subject | filed when | clears when | shape |
 | --- | --- | --- | --- | --- |
 | `ingress_conflict` | the app ingress or the site ingress | an app ingress and a site ingress attachment make [conflicting claims](proxy.md#shared-ports) on a port, or a site ingress attachment is left out because another site ingress's attachment makes a conflicting claim, as [SITE](site-resources.md#ingress-conflicts) specifies, or an app ingress is left out because another app's ingress makes [a conflicting claim](../language/ingress.md#claims-across-apps) | the claims no longer conflict | condition |
-| `proxy_apply_failed` | the app ingress or the site ingress | applying a proxy configuration that includes the ingress fails | a later proxy configuration is applied | condition |
+| `proxy_apply_failed` | the app ingress, the site ingress or the service | applying a proxy configuration that includes the ingress, or that serves the [HTTP service](../language/http-service.md#http-service), fails | a later proxy configuration is applied | condition |
 | `dtls_session_refused` | the app ingress | the proxy has refused a session of the DTLS-terminating ingress for want of a flow to its Service, as [PRX](proxy.md#dtls-terminating-ingresses) specifies, within the last five minutes | no session of the ingress has been refused for five minutes, or the ingress is [stopped](../language/ingress.md#stopped-ingresses) or no longer exists | condition |
-| `site_ingress_target_missing` | the site ingress attachment | a site ingress attachment forwards to an app service that does not exist, or that no pod of its app binds | the attachment's target exists, or the attachment is removed | condition |
-| `service_degraded` | the service | the service's routing pool has [fallen back](lifecycle.md#routing-pool) to backends that are running but unhealthy | a backend in the pool is healthy, or the service is unscheduled | condition |
+| `site_ingress_target_missing` | the site ingress attachment | a site ingress attachment forwards to an app service that does not exist, or that no pod of its app binds and that declares no [redirect route](../language/http-service.md#route-redirects), or an `http` attachment forwards to a service that is not an [HTTP service](../language/http-service.md#http-service), or a `udp` attachment forwards to one that is | none of these holds, or the attachment is removed | condition |
+| `service_degraded` | the service | one of the service's routing pools has [fallen back](lifecycle.md#routing-pool) to backends that are running but unhealthy | none of the service's routing pools is falling back, or the service is unscheduled | condition |
+| `http_service_unserved` | the service | the runtime cannot have the proxy [serve](proxy.md#http-service-serving) the HTTP service, other than for an iteration in which it has yet to establish the [reach of the data plane in force](infrastructure.md#ports-the-data-plane-may-direct-to-the-proxy) | the proxy serves the service, or the service no longer exists or is no longer an HTTP service | condition |
 | `site_service_endpoint_unresolvable` | the site service | an endpoint of the site service is [unresolvable](site-resources.md#endpoint-addressing) | no endpoint of the site service is unresolvable | condition |
 | `site_service_endpoint_unroutable` | the site service | an endpoint of the site service is [unroutable](site-resources.md#endpoint-addressing) | no endpoint of the site service is unroutable | condition |
 | `canopy_dns_failed` | the hostname | Canopy has given only errors other than refusals, failures to make contact aside, to the host's requests about the hostname for a day, as [CDNS](canopy-dns.md#failure-fault) specifies | Canopy accepts or refuses a request about the hostname, a [deregistration](canopy.md#deregistration), or the runtime has no request left to make about the hostname | condition |
 
 An `ingress_conflict` fault MUST identify the other party, the port and transport, and each claim's hostname where it has one.
 A `proxy_apply_failed` fault MUST carry the most recent apply error.
+A `service_degraded` fault MUST name each route, or each of TCP and UDP, whose pool has fallen back.
 A withheld apply, as [RCN](reconciliation.md#applying-absolute-state) specifies, MUST neither file nor clear `proxy_apply_failed`.
 The runtime MUST file `canopy_dns_failed` against each app that makes the hostname a [candidate](canopy-dns.md#candidate), and against `_system` while no app does, and MUST clear it from an app, or from `_system`, once that no longer holds.
 A site service fault MUST name the failing endpoints, and an unroutable one MUST state whether each needs NAT64 or IPv6 egress.
@@ -266,7 +268,7 @@ The runtime MUST file and clear the faults below against `_system`, with an empt
 | `packet_filter_failed` | applying the host's packet-filtering rules fails | the rules are next applied | condition |
 | `metadata_endpoint_failed` | the runtime cannot serve the [metadata endpoint](infrastructure.md#metadata-endpoint-addressing) | the runtime next serves it | condition |
 | `runtime_endpoint_unreachable` | three consecutive [checks](infrastructure.md#runtime-endpoint-checks) of a [runtime endpoint](infrastructure.md#runtime-endpoint) fail; the subject is the endpoint | a check of the endpoint succeeds, or the endpoint is no longer in use | condition |
-| `proxy_failed` | applying the proxy configuration fails | a proxy configuration is next applied | condition |
+| `proxy_failed` | applying the proxy configuration fails or does not finish in time, the configuration the proxy took cannot be recorded, or [what an already running proxy serves](infrastructure.md#what-the-proxy-serves) cannot be established | a proxy configuration is next applied and recorded | condition |
 | `tailscale_unreachable` | the Tailscale discovery provider has failed 5 consecutive polls | a poll succeeds | condition |
 | `postgres_catalog_fetch_failed` | 5 consecutive fetches of the published [image catalog](postgres/clusters.md#host-catalog) fail | a fetch succeeds | condition |
 | `reconciler_panic` | an iteration of the reconciliation loop panics | an operator clears it | event |
@@ -277,6 +279,7 @@ The runtime MUST file `app_priorities_unreadable` and `scaling_decisions_unreada
 > The runtime holds back the affected apps while either fault is active, as [unreadable priorities](priority.md#unreadable-priorities) and [unreadable scale](autonomous.md#unreadable-scale) specify.
 
 A withheld apply MUST neither file nor clear `routes_failed`, `packet_filter_failed` or `proxy_failed`.
+A `proxy_failed` fault filed because the configuration the proxy took could not be recorded therefore stands until a configuration is applied and recorded.
 
 When installing the rules that keep pod networks apart and limit who reaches the runtime endpoints, as [pod network sources](infrastructure.md#pod-network-sources), the [forwarding policy](infrastructure.md#forwarding-policy), [pod traffic to the host](infrastructure.md#pod-traffic-to-the-host) and [access to runtime endpoints](infrastructure.md#access-to-runtime-endpoints) set out, fails, the runtime MUST file `packet_filter_failed` with the subject `isolation`, and MUST clear it once those rules are installed.
 Such a fault MUST state that no workloads or shell sessions will start until the rules are installed.
