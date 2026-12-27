@@ -1357,7 +1357,7 @@ fn a_typed_app_on_a_host_not_enrolled_goes_straight_to_the_proxy() {
 }
 
 // spec: TLSM#hostname-view
-// spec: TCAN#canopy-only-policy
+// spec: TCAN#hostnames-pinned-to-canopy
 #[test]
 fn a_hostname_nothing_can_ask_canopy_about_does_not_read_as_in_progress() {
     let oi = TestOi::new();
@@ -1412,7 +1412,7 @@ fn a_hostname_waiting_out_a_refusal_says_when_it_is_asked_again() {
 }
 
 // spec: TLSM#hostname-view
-// spec: TCAN#canopy-only-policy
+// spec: TCAN#hostnames-pinned-to-canopy
 #[test]
 fn a_hostname_pinned_to_canopy_is_waiting_on_it_once_the_host_is_enrolled() {
     let oi = TestOi::enrolled_in_canopy();
@@ -1433,7 +1433,7 @@ fn a_hostname_pinned_to_canopy_is_waiting_on_it_once_the_host_is_enrolled() {
 }
 
 // spec: TLSM#hostname-view
-// spec: TCAN#canopy-only-policy
+// spec: TCAN#hostnames-pinned-to-canopy
 // spec: TLS#certificate-status
 #[test]
 fn a_hostname_pinned_to_canopy_stays_with_it_while_the_host_is_not_enrolled() {

@@ -638,7 +638,7 @@ pub enum Obstacle {
     // spec: TCAN#applicability-and-availability
     CanopyDoesNotApply,
     /// There is no Canopy enrolment to ask under.
-    // spec: TCAN#canopy-only-policy
+    // spec: TCAN#hostnames-pinned-to-canopy
     NotEnrolled,
     /// No DNS provider the hostname may use holds a zone covering it.
     // spec: TLS#dns-providers

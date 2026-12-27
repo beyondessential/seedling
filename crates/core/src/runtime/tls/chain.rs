@@ -864,7 +864,7 @@ mod tests {
         assert!(r.open_order);
     }
 
-    // spec: TCAN#canopy-only-policy
+    // spec: TCAN#hostnames-pinned-to-canopy
     #[test]
     fn a_canopy_only_chain_is_never_skipped_while_not_enrolled() {
         let chain = [Strategy::Canopy];
@@ -874,7 +874,7 @@ mod tests {
         assert_eq!(r.responsible, Strategy::Canopy);
     }
 
-    // spec: TCAN#canopy-only-policy
+    // spec: TCAN#hostnames-pinned-to-canopy
     #[test]
     fn a_canopy_only_chain_has_no_fall_through_point() {
         let chain = [Strategy::Canopy];
@@ -1037,7 +1037,7 @@ mod tests {
     }
 
     // spec: CHAIN#proxy-strategies
-    // spec: TCAN#canopy-only-policy
+    // spec: TCAN#hostnames-pinned-to-canopy
     #[test]
     fn a_canopy_only_chain_never_lets_the_proxy_order() {
         let chain = [Strategy::Canopy];

@@ -577,7 +577,7 @@ fn record_engine_failure(
 /// certificate for, keyed by the ingress, so it clears when the ingress no
 /// longer needs it and never clears another kind of fault.
 // spec: TCAN#faults
-// spec: TCAN#canopy-only-policy
+// spec: TCAN#hostnames-pinned-to-canopy
 fn sync_faults(state: &Arc<OiState>, managed: &[ManagedIngress], snap: &Snapshot) {
     let mut desired: BTreeMap<FaultKey, (FaultMeta, String)> = BTreeMap::new();
     for ingress in managed {
@@ -766,7 +766,7 @@ mod tests {
         });
     }
 
-    // spec: TCAN#canopy-only-policy
+    // spec: TCAN#hostnames-pinned-to-canopy
     // spec: TCAN#faults
     #[test]
     fn a_canopy_only_hostname_nothing_can_ask_about_is_faulted_until_it_can_be() {
@@ -1339,7 +1339,7 @@ mod tests {
         assert!(row.row.open_order_since.is_some());
     }
 
-    // spec: TCAN#canopy-only-policy
+    // spec: TCAN#hostnames-pinned-to-canopy
     // spec: TCAN#faults
     #[test]
     fn the_faults_follow_the_hostname_not_the_report() {

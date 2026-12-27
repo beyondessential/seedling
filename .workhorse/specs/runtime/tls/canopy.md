@@ -215,7 +215,7 @@ Asking again about an open order MUST NOT add an entry.
 The runtime MUST hold a fault of kind `canopy_certificate_failed` against each ingress and site ingress declaring a hostname while any of these holds, unless the hostname is served a usable certificate and its responsible strategy has a fall-through point it has not reached:
 
 - Canopy is the responsible strategy for the hostname and cannot be asked about it;
-- the hostname is [pinned to Canopy](#canopy-only-policy) and Canopy cannot be asked about it;
+- the hostname is [pinned to Canopy](#hostnames-pinned-to-canopy) and Canopy cannot be asked about it;
 - the last answer Canopy gave for the hostname rejected the runtime's CSR;
 - the hostname's chain includes Canopy, a cycle is running, no usable certificate serves the hostname, and a reason is recorded for the responsible strategy's last failure;
 - the hostname's chain includes Canopy and at least one other strategy, and a cycle replacing a certificate has reached the last of them.
@@ -227,7 +227,7 @@ The runtime MUST bring these faults into line on every report tick, whether or n
 > [!NOTE]
 > A hostname excepted from the fault has a chain still working on its certificate.
 
-## Canopy-only policy
+## Hostnames pinned to Canopy
 
 A hostname [pinned](chains.md#pinned-chains) to `canopy`, by a [policy](certificates.md#policies) or by a [site ingress](../site-resources.md#tls-provisioning-modes), has Canopy as the only strategy in its chain.
 

@@ -92,7 +92,7 @@ fn backup_tables_are_dropped_and_their_active_faults_retired() {
 }
 
 // spec: TCAN#applicability-and-availability
-// spec: TCAN#canopy-only-policy
+// spec: TCAN#hostnames-pinned-to-canopy
 // spec: CHAIN#fall-through
 // spec: TLS#certificate-signing-requests
 #[test]
