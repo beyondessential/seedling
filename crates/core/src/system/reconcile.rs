@@ -517,6 +517,22 @@ impl AppSnapshot {
     }
 }
 
+/// What a proxy this run started or replaced was given, which it serves
+/// whatever else becomes of the record.
+///
+/// It is held until the listener ledger has it: a proxy started in one
+/// iteration is found already running in the next, which says nothing about
+/// what it was given.
+// spec: INFRA#what-the-proxy-serves
+struct GivenToProxy {
+    listeners: Vec<crate::system::types::ServiceListener>,
+    /// Whether those listeners are the record's own content. Where they are
+    /// not, the record is still the one thing naming the listeners the rules
+    /// in force may send a service's traffic to.
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    from_record: bool,
+}
+
 /// Single global reconciler that processes all installed apps each tick.
 pub struct Reconciler {
     stats: Arc<crate::runtime::metrics::ReconcileStats>,
@@ -671,6 +687,10 @@ pub struct Reconciler {
     /// The listeners the proxy and the rules last took. `None` until the
     /// configuration last given to the proxy has been read back.
     listener_ledger: Option<listeners::Ledger>,
+    /// What a proxy this run started or replaced was given, where the ledger
+    /// has yet to take it up.
+    // spec: INFRA#what-the-proxy-serves
+    proxy_given: Option<GivenToProxy>,
     /// The proxy's address when it was last up, which the routes of HTTP
     /// services keep while it is not.
     last_proxy_v6: Option<Ipv6Addr>,
@@ -1016,6 +1036,7 @@ impl Reconciler {
             tls_coordinator,
             last_renewal_ratios: Default::default(),
             listener_ledger: None,
+            proxy_given: None,
             last_proxy_v6: None,
             resolver_health_fail_count: std::sync::atomic::AtomicU32::new(0),
             site_resolver,
@@ -2513,51 +2534,94 @@ impl Reconciler {
     // spec: INFRA#what-the-proxy-serves
     // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
     async fn resume_listener_ledger(&mut self, serving: &caddy::ProxyServing) {
-        let given = match serving {
-            caddy::ProxyServing::Given(listeners) => Some(listeners.as_slice()),
-            caddy::ProxyServing::FromBefore => None,
-        };
+        // spec: INFRA#what-the-proxy-serves
+        // A proxy started or replaced is found already running from the next
+        // iteration on, which says nothing about what it was given, so what it
+        // was given is held until the ledger has taken it up.
+        if let caddy::ProxyServing::Given {
+            listeners,
+            from_record,
+        } = serving
+        {
+            self.proxy_given = Some(GivenToProxy {
+                listeners: listeners.clone(),
+                from_record: *from_record,
+            });
+        }
         if let Some(ledger) = self.listener_ledger.as_mut() {
             // spec: INFRA#what-the-proxy-serves
-            if let Some(given) = given {
-                ledger.proxy_restarted(given);
+            if let Some(given) = self.proxy_given.take() {
+                ledger.proxy_restarted(&given.listeners);
             }
             return;
         }
-        let recorded = match caddy::read_cached_proxy_config(&self.data_dir) {
-            Ok(recorded) => recorded,
+        if let Some(ledger) = self.resume_from_record() {
+            self.listener_ledger = Some(ledger);
+            self.proxy_given = None;
+        }
+    }
+
+    /// The ledger to resume from the configuration last recorded for the
+    /// proxy, or `None` where the record could not be read and both planes are
+    /// held until a later iteration reads it.
+    // spec: PRX#proxy-upgrades
+    // spec: INFRA#what-the-proxy-serves
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    fn resume_from_record(&self) -> Option<listeners::Ledger> {
+        let given = self.proxy_given.as_ref();
+        let served = given.map(|given| given.listeners.as_slice());
+        match caddy::read_cached_proxy_config(&self.data_dir) {
+            Ok(recorded) => {
+                // A proxy that was already running with no configuration ever
+                // recorded for it serves nothing, which is not the same as not
+                // knowing.
+                let keep = recorded
+                    .as_ref()
+                    .map(|config| config.service_listeners.as_slice())
+                    .unwrap_or_default();
+                Some(listeners::Ledger::resumed(
+                    keep,
+                    Some(served.unwrap_or(keep)),
+                ))
+            }
             // spec: PRX#proxy-upgrades
             // spec: FLT#host-faults
             // A read that failed is not a record that is gone: it may succeed
             // on a later iteration, and until one does the proxy keeps the
             // configuration it has and the rules stay as they were applied.
             Err(e @ caddy::CachedConfigError::Read { .. }) => {
-                let Some(given) = given else {
-                    error!(
+                // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+                // What a proxy this run started took from the record itself
+                // names the same listeners the record does, so it stands in
+                // for it. What it was given otherwise says only what the proxy
+                // serves: the rules in force may name listeners of their own,
+                // and only the record holds them.
+                if let Some(given) = given.filter(|given| given.from_record) {
+                    warn!(
                         error = %e,
-                        "could not read the configuration last recorded for the proxy; holding \
-                         the proxy's configuration and the packet-filtering rules until a later \
-                         read"
+                        "could not read the configuration last recorded for the proxy; taking \
+                         the one it was given for what the rules in force may name"
                     );
-                    self.file_system_fault(
-                        "proxy_failed",
-                        &format!(
-                            "the configuration last recorded for the proxy could not be read, \
-                             so neither the proxy's configuration nor the packet-filtering \
-                             rules are applied until a later read succeeds. Error: {e}"
-                        ),
-                    );
-                    return;
-                };
-                // What a proxy this run started was given came from the record
-                // itself, so it names the same listeners.
-                warn!(
+                    return Some(listeners::Ledger::resumed(
+                        &given.listeners,
+                        Some(&given.listeners),
+                    ));
+                }
+                error!(
                     error = %e,
-                    "could not read the configuration last recorded for the proxy; taking the \
-                     one it was given for what the rules in force may name"
+                    "could not read the configuration last recorded for the proxy; holding \
+                     the proxy's configuration and the packet-filtering rules until a later \
+                     read"
                 );
-                self.listener_ledger = Some(listeners::Ledger::resumed(given, Some(given)));
-                return;
+                self.file_system_fault(
+                    "proxy_failed",
+                    &format!(
+                        "the configuration last recorded for the proxy could not be read, \
+                         so neither the proxy's configuration nor the packet-filtering \
+                         rules are applied until a later read succeeds. Error: {e}"
+                    ),
+                );
+                None
             }
             // spec: PRX#proxy-upgrades
             // spec: FLT#host-faults
@@ -2580,21 +2644,12 @@ impl Reconciler {
                          rules of its own. Error: {e}"
                     ),
                 );
-                self.listener_ledger =
-                    Some(listeners::Ledger::resumed(given.unwrap_or_default(), given));
-                return;
+                Some(listeners::Ledger::resumed(
+                    served.unwrap_or_default(),
+                    served,
+                ))
             }
-        };
-        // A proxy that was already running with no configuration ever recorded
-        // for it serves nothing, which is not the same as not knowing.
-        let keep = recorded
-            .as_ref()
-            .map(|config| config.service_listeners.as_slice())
-            .unwrap_or_default();
-        self.listener_ledger = Some(listeners::Ledger::resumed(
-            keep,
-            Some(given.unwrap_or(keep)),
-        ));
+        }
     }
 
     /// The site services and external service mappings, or `None` when they
@@ -10699,7 +10754,12 @@ mod tests {
         );
 
         // The proxy crashed and came back with nothing replayed into it.
-        oi.block_on(reconciler.resume_listener_ledger(&caddy::ProxyServing::Given(Vec::new())));
+        oi.block_on(
+            reconciler.resume_listener_ledger(&caddy::ProxyServing::Given {
+                listeners: Vec::new(),
+                from_record: false,
+            }),
+        );
         assert!(
             !reconciler
                 .listener_ledger
@@ -10710,8 +10770,10 @@ mod tests {
         );
 
         oi.block_on(
-            reconciler
-                .resume_listener_ledger(&caddy::ProxyServing::Given(recorded.service_listeners)),
+            reconciler.resume_listener_ledger(&caddy::ProxyServing::Given {
+                listeners: recorded.service_listeners,
+                from_record: true,
+            }),
         );
         assert!(
             reconciler
@@ -10720,6 +10782,64 @@ mod tests {
                 .unwrap()
                 .proxy_serves(&named),
             "and again when a replacement takes the replay"
+        );
+    }
+
+    // spec: INFRA#what-the-proxy-serves
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    // spec: FLT#host-faults
+    // A proxy started or replaced that was given nothing the record holds
+    // serves nothing, and that says nothing about the listeners the rules in
+    // force may still send a service's traffic to: those are the record's, and
+    // while it cannot be read both planes are held. The read that succeeds
+    // later keeps them, and still takes the proxy for what it was given.
+    #[test]
+    fn a_proxy_given_none_of_the_record_waits_for_the_record_to_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let (oi, _planes, mut reconciler) = resuming_reconciler(dir.path());
+        caddy::write_cached_proxy_config(
+            dir.path(),
+            &crate::system::types::ProxyConfig {
+                service_listeners: vec![web_listener(61000)],
+                ..Default::default()
+            },
+        )
+        .expect("record a configuration");
+
+        // A file where the data directory is to be, so the record cannot be
+        // read at all, and a replacement that refused the replay.
+        let unreadable = dir.path().join("file");
+        std::fs::write(&unreadable, "").unwrap();
+        reconciler.data_dir = unreadable;
+        oi.block_on(
+            reconciler.resume_listener_ledger(&caddy::ProxyServing::Given {
+                listeners: Vec::new(),
+                from_record: false,
+            }),
+        );
+        assert!(
+            reconciler.listener_ledger.is_none(),
+            "the listeners the rules in force may name are the record's, which cannot be read"
+        );
+        assert!(
+            active_kinds(&oi, "_system")
+                .iter()
+                .any(|(kind, _)| kind == "proxy_failed")
+        );
+
+        reconciler.data_dir = dir.path().to_path_buf();
+        oi.block_on(reconciler.resume_listener_ledger(&caddy::ProxyServing::FromBefore));
+        let ledger = reconciler.listener_ledger.as_ref().expect("resumed");
+        assert!(
+            !ledger.proxy_serves(&BTreeSet::from([(web_listener(61000).service, 61000)])),
+            "the proxy was given nothing, whatever the record holds"
+        );
+        assert_eq!(
+            ledger
+                .assign(Vec::new(), &BTreeSet::from([61000]), &BTreeSet::new())
+                .held_back,
+            BTreeSet::from([61000]),
+            "and the recorded listener's port is held back from an ingress claiming it"
         );
     }
 

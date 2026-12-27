@@ -253,6 +253,7 @@ The runtime MUST take the data plane in force to be the rules it last applied it
 
 In an iteration before it has applied rules of its own, the runtime MUST keep the proxy serving every listener of the configuration last recorded, MUST NOT conclude what else the rules in force direct to the proxy, and MUST therefore have the proxy serve an HTTP service only at a port at which the proxy already serves that service.
 An HTTP service left unserved for that reason MUST NOT be reported [unserved](faults.md#ingress-and-service-faults), the rules the iteration applies being what establishes the reach.
+Where the configuration last recorded cannot be read in such an iteration, and is not the configuration the runtime gave the proxy itself, the runtime MUST withhold both the proxy's configuration and the rules until a later iteration reads it, whatever it has established of [what the proxy serves](#what-the-proxy-serves).
 
 > [!NOTE]
 > Ingress redirection outlives the proxy's configuration in the kernel, and an ingress may claim a listener port: a port given to a service while a redirection of it stands would answer the network at the service's listener, as though the request had arrived from the host.

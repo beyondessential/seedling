@@ -540,7 +540,15 @@ pub(crate) enum ProxyServing {
     /// those of the configuration replayed into it, and none where there was
     /// nothing to replay, the record could not be read, or the proxy would not
     /// take it.
-    Given(Vec<crate::system::types::ServiceListener>),
+    Given {
+        listeners: Vec<crate::system::types::ServiceListener>,
+        /// Whether those listeners are the record's own content: the record
+        /// was read, and the proxy took what it held. Where they are not, the
+        /// record is still the one thing naming the listeners the rules in
+        /// force may send a service's traffic to, and has to be read for them.
+        // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+        from_record: bool,
+    },
     /// The proxy was already running, from a run of the runtime before this
     /// one, and serves whatever that run last gave it.
     FromBefore,
@@ -556,20 +564,54 @@ pub(crate) struct EnsuredCaddy {
     pub serving: ProxyServing,
 }
 
+/// What a proxy being started or replaced was given.
+// spec: PRX#proxy-upgrades
+enum Replay {
+    /// It took the configuration the record holds, which may hold none.
+    Took(Option<ProxyConfig>),
+    /// It was given nothing, the record being unreadable or what it holds
+    /// refused, so what the proxy serves is not what the record holds.
+    Nothing,
+}
+
+impl Replay {
+    fn config(&self) -> Option<&ProxyConfig> {
+        match self {
+            Self::Took(config) => config.as_ref(),
+            Self::Nothing => None,
+        }
+    }
+
+    /// What the proxy it was replayed into serves.
+    // spec: INFRA#what-the-proxy-serves
+    fn serving(self) -> ProxyServing {
+        match self {
+            Self::Took(config) => ProxyServing::Given {
+                listeners: config.map(|c| c.service_listeners).unwrap_or_default(),
+                from_record: true,
+            },
+            Self::Nothing => ProxyServing::Given {
+                listeners: Vec::new(),
+                from_record: false,
+            },
+        }
+    }
+}
+
 /// The configuration to replay into a proxy being started or replaced, and
 /// nothing where the record cannot be read: the proxy is given no
 /// configuration then, so it serves nothing, which is what is reported.
 // spec: PRX#proxy-upgrades
-fn config_to_replay(data_dir: &Path) -> Option<ProxyConfig> {
+fn config_to_replay(data_dir: &Path) -> Replay {
     match read_cached_proxy_config(data_dir) {
-        Ok(cached) => cached,
+        Ok(cached) => Replay::Took(cached),
         Err(e) => {
             tracing::warn!(
                 error = %e,
                 "the configuration last given to the proxy cannot be read; \
                  the proxy it is replayed into starts serving nothing"
             );
-            None
+            Replay::Nothing
         }
     }
 }
@@ -760,7 +802,7 @@ pub(crate) async fn ensure_caddy_running(
                 // is in whatever format the current daemon emits — not
                 // whatever was cached against the previous Caddy version.
                 let replayed = config_to_replay(data_dir);
-                if let Some(cached) = &replayed {
+                if let Some(cached) = replayed.config() {
                     let caddy_json = build_caddy_config(cached);
                     let proxy =
                         CaddyProxy::new(&new_addrs.admin_socket).context(ClientBuildSnafu)?;
@@ -804,10 +846,8 @@ pub(crate) async fn ensure_caddy_running(
                 return Ok(EnsuredCaddy {
                     addrs: new_addrs,
                     image: ProxyImageOutcome::Replaced,
-                    // spec: INFRA#service-translation
-                    serving: ProxyServing::Given(
-                        replayed.map(|c| c.service_listeners).unwrap_or_default(),
-                    ),
+                    // spec: INFRA#what-the-proxy-serves
+                    serving: replayed.serving(),
                 });
             }
         }
@@ -836,7 +876,7 @@ pub(crate) async fn ensure_caddy_running(
     // rejection here is non-fatal — the next reconciler tick will push the
     // current config — but we still warn so it is visible in logs.
     let mut replayed = config_to_replay(data_dir);
-    if let Some(cached) = &replayed {
+    if let Some(cached) = replayed.config() {
         match CaddyProxy::new(&addrs.admin_socket) {
             Ok(proxy) => {
                 let caddy_json = build_caddy_config(cached);
@@ -845,13 +885,14 @@ pub(crate) async fn ensure_caddy_running(
                         error = %e,
                         "fresh Caddy rejected replayed config; reconciler will push current state"
                     );
-                    // It took none of it, so it serves nothing.
-                    replayed = None;
+                    // It took none of it, so it serves nothing, and what it
+                    // serves is not what the record holds.
+                    replayed = Replay::Nothing;
                 }
             }
             Err(e) => {
                 tracing::warn!(error = %e, "cannot reach the fresh Caddy to replay its config");
-                replayed = None;
+                replayed = Replay::Nothing;
             }
         }
     }
@@ -862,8 +903,8 @@ pub(crate) async fn ensure_caddy_running(
     Ok(EnsuredCaddy {
         addrs,
         image: ProxyImageOutcome::Replaced,
-        // spec: INFRA#service-translation
-        serving: ProxyServing::Given(replayed.map(|c| c.service_listeners).unwrap_or_default()),
+        // spec: INFRA#what-the-proxy-serves
+        serving: replayed.serving(),
     })
 }
 
