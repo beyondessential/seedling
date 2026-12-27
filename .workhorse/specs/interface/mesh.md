@@ -126,6 +126,7 @@ The result is `{}`.
 The result is an [invite entry](#listing-invites) that also has `ticket`, the [ticket's text](../mesh/wire.md#tickets).
 The server MUST NOT return the ticket's text again.
 The server MUST refuse the request with `requirements_invalid` where the ticket would have no address or name in it, and where `days` is outside 1 to 30.
+The `message` of a refusal for want of an address MUST say that the host has no address or name the mesh uses, and that the operator can give one here or have the host announce a DNS name.
 
 > [!NOTE]
 > A host behind address translation that has no peers has not [learned](../mesh/connections.md#learned-addresses) the address others reach it at, so the operator gives it.
