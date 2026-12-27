@@ -57,3 +57,15 @@ All seventeen fixed, as two reworks and a docs pass.
 - Specs, docs and citations (9d066150b, be7699799, ba02575ce, 7b6829141, 39f045562). The bounded apply is now required in PRX and FLT, and the apply that gives the proxy a configuration serving nothing gained a bound it lacked. INFRA names the proxy's address and the host's routes. networking.md and debugging-runtime.md carry the new behaviour. Citations came off internal data again.
 
 Image discovery, which the second rework flagged as another instance, was checked: it returns the evaluation error before it would probe the stand-in, so nothing was needed.
+
+## Round 3, cold
+
+Six fresh reviewers, given the branch with neither the earlier findings nor what was changed for them. Not clean: 3 critical, 10 suggestions, 3 nits. The run ends here at its cap of three rounds; the fixes carry on as the card's own issues.
+
+The three criticals are one root cause, found independently by the security and design lenses: the ledger's applied listeners stand for both what the proxy serves now and which ports the rules in force may still name, and those differ after a rejected replay, an unreadable record, or an ingress removed from a port in the listener range. From it, a listener can take a port the kernel still redirects to the proxy (an outside client then reaches an internal service's listener, with its own forwarding fields passed through), ports are reissued when a replay is rejected, and a narrow unknown is answered by wiping the proxy's whole document, which takes every ingress on the host down with no bounded recovery. That area has now been reworked twice, so this pass separates the two records rather than patching again.
+
+Also found: an unreadable app still answering as declaring nothing in four places the mark is not consulted (gate and registry faults cleared, generation history returning secrets in the clear, an update comparing volumes against nothing, allocations failures not marked at all), the proxy fault cleared and re-filed each tick while the record cannot be written, an L4 route searching for its service's listener, citations back on internal data, and three views of one assignment.
+
+Recorded as needing a card: HTTP-terminating ingresses are still served by a virtual host proxying straight to the pods, so a service's routes and the forwarding fields are emitted twice. Serving them through the service's listener would leave one of each, but that changes behaviour this card settled.
+
+Checkpoint after round 2 was green: clippy, fmt, the three spec scripts, 4219 core tests, 213 linux tests, and the frontend's typecheck and 771 tests.
