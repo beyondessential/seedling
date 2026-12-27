@@ -69,3 +69,13 @@ Also found: an unreadable app still answering as declaring nothing in four place
 Recorded as needing a card: HTTP-terminating ingresses are still served by a virtual host proxying straight to the pods, so a service's routes and the forwarding fields are emitted twice. Serving them through the service's listener would leave one of each, but that changes behaviour this card settled.
 
 Checkpoint after round 2 was green: clippy, fmt, the three spec scripts, 4219 core tests, 213 linux tests, and the frontend's typecheck and 771 tests.
+
+### Round 3 fixes
+
+All sixteen fixed. The run had ended at its cap, so these were handled as the card's own issues.
+
+- A port is reused before the rules have left it (28e87e46e, f28e65199, fdfb8bc50). The invariant now stated in INFRA and held in the code: a listener port belongs to whatever the data plane in force may still direct to it, which is the listener each rule in force translates a service to, the ingress ports those rules redirect, and the listener ports live sessions' mount translations name; it goes to anything else only once rules of this run that direct nothing to it have been applied. What the proxy serves is a separate fact, known from what this run gave it or from the record, each with an unknown state distinct from its empty one. Wiping the proxy's document to establish what it serves is gone: an unparsable record costs the HTTP services one iteration instead, while the rest of the configuration is still applied and restores the record. A read failure is retried rather than read as corruption. A service with no recorded port waits one iteration after a restart rather than risk a redirected port.
+- An unreadable app still answering as declaring nothing (89e3bdca1, fa5f2ca6c, eaa6bcb4e, c736ad905). Gate and registry faults are kept, generation values withheld, the volumes an update compares taken from the recorded instances, with scale, restart, stop and unstop refused, and an allocations failure at load now marks the app.
+- The fault and tidying (b7757685e, 4f12f94b6, 79b325a88, e9abfe563). The proxy fault is filed or cleared in one place, never both in a tick. An ingress is handed the listener the rules follow, and routes for unserved or waiting services are left out. The assignment is carried rather than three views of it, and the citations moved off internal data.
+
+Left alone, said in the reports: a record that will not parse can file and clear the proxy fault in one iteration, but only once; the breaker refusal path marks no unreadable app, which predates this card; showing an unreadable app still returns empty resources, params and actions, which a change would alter on the wire.
