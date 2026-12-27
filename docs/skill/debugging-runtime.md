@@ -270,6 +270,11 @@ look:
     service's traffic to the port it claims. No fault is filed; the log says
     "leaving the ingress out of the proxy" and names the ports. If it
     persists, find why the rules are not being applied.
+  - The daemon has just restarted and the service had no port recorded. Until
+    the run has applied rules of its own, no listener port is free to give,
+    because the ingress ports the rules in force redirect are nowhere
+    recorded. No fault is filed; the log says "no listener port is free" and
+    names the services, and the next tick serves them.
 
 To ask a service directly from the host, whatever its ingresses, use
 `seedling-ctl apps forward <app> <service>`. Each service has a listener in

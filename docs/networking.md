@@ -453,9 +453,19 @@ tick applies the Caddy configuration first. The rules are applied only when
 every listener they name is in the configuration Caddy last took; otherwise
 the previous rules stay. A listener is removed only after rules without it
 have been applied. The configuration Caddy takes is cached before the rules
-are applied; where it cannot be, the rules stay and a `proxy_failed` fault is
-held. Caddy has ten seconds to take a configuration, after which the apply
-has failed.
+are applied; while Caddy holds a configuration the cache does not cover, the
+rules stay and a `proxy_failed` fault is held, whether the write failed this
+tick or an earlier one. Caddy has ten seconds to take a configuration, after
+which the apply has failed.
+
+What Caddy serves and what the data plane may still send to a listener port
+are tracked apart. The data plane's reach is the listener each rule in force
+translates a service to, every ingress port those rules redirect to Caddy,
+and the listener ports the mount translations held for live shell sessions
+name. All three sit in the kernel whatever becomes of Caddy, so a port is
+given to a service only once rules of this run that send nothing there have
+been applied: an ingress may be declared within the listener range, and the
+redirection of a removed one stands until the next rules replace it.
 
 The routes to service addresses lead to Caddy for HTTP services, so until
 Caddy has come up once since the daemon started, and while any HTTP service
@@ -463,13 +473,25 @@ is declared, none of those routes are applied, raw services' included. The
 host keeps the routes it already has.
 
 A daemon that starts or replaces Caddy knows what it serves: the cached
-configuration it replayed into it, or nothing where there was none or it could
-not be read. One that finds Caddy already running reads the listeners back
-from the cache. Where the cache cannot be read, it gives Caddy a configuration
-serving nothing and carries on from there, which leaves ingresses unserved
-until the next apply, normally later in the same tick. If Caddy will not take
-that, a `proxy_failed` fault is held, the Caddy configuration and the rules
-stay as they are, and each tick tries again.
+configuration it replayed into it, or nothing where there was none or Caddy
+would not take it. One that finds Caddy already running takes it to serve what
+the cache holds, and Caddy is served the cached listeners again where it was
+replaced and took no replay. Either way the cache is what names the listeners
+the previous run's rules may still send traffic to, so they are kept until
+this run's own rules do not name them.
+
+Until this run has applied rules of its own, no listener port is free: the
+ingress ports the rules in force redirect are nowhere recorded. A service that
+already has a port in the cache keeps it, and one that does not waits for the
+tick's own rules, which is logged and holds no fault.
+
+A cache that cannot be read at all may read later, so nothing is concluded
+from it: neither the Caddy configuration nor the rules are applied, a
+`proxy_failed` fault is held, and each tick tries again. A cache that reads
+but does not parse is past recovery: no HTTP service is served for that tick,
+the `proxy_failed` fault says so, and the configuration the tick applies, with
+every ingress in it as ever, establishes what Caddy serves and rewrites the
+cache. The tick after it serves the services again.
 
 ### Forwarding fields
 
