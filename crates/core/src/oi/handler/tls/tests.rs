@@ -1946,6 +1946,60 @@ fn the_hostname_view_shows_the_site_ingress_that_declares_and_pins_a_hostname() 
 }
 
 // spec: TLSM#hostname-view
+#[test]
+fn an_apps_hostname_view_names_every_site_ingress_declaring_its_hostnames() {
+    let oi = TestOi::new();
+    tls_app(&oi, UNTYPED_TLS_APP);
+    oi.call(
+        "/apps/create",
+        json!({ "app": "other", "script": UNTYPED_TLS_APP.replace("443", "8443") }),
+    )
+    .unwrap();
+    oi.install("other");
+    for (name, hostname) in [
+        ("front", "shop.example.com"),
+        ("back", "shop.example.com"),
+        ("portal", "portal.example.com"),
+    ] {
+        oi.call(
+            "/ingresses/site/create",
+            json!({ "name": name, "hostname": hostname }),
+        )
+        .unwrap();
+        oi.call(
+            "/ingresses/site/attach/redirect",
+            json!({
+                "name": name,
+                "port": 9443,
+                "protocol": "http",
+                "redirect_url": "https://example.org",
+            }),
+        )
+        .unwrap();
+    }
+
+    let declared = |params| -> Vec<serde_json::Value> {
+        oi.call("/tls/hostnames/list", params).unwrap()["hostnames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| json!([h["hostname"], h["apps"], h["site_ingresses"]]))
+            .collect()
+    };
+    assert_eq!(
+        declared(json!({ "app": "shop" })),
+        [json!(["shop.example.com", ["shop"], ["back", "front"]])]
+    );
+    assert_eq!(
+        declared(json!({})),
+        [
+            json!(["portal.example.com", [], ["portal"]]),
+            json!(["shop.example.com", ["other", "shop"], ["back", "front"]]),
+        ]
+    );
+}
+
+// spec: TLSM#hostname-view
 // spec: TLS#hostname-state
 #[test]
 fn the_rollup_does_not_walk_the_proxys_cache_itself() {

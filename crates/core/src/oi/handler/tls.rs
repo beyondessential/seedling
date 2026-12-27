@@ -1045,7 +1045,7 @@ pub(crate) fn list_hostnames(state: &OiState, params: ListHostnamesParams) -> Ha
     let all_managed = state.managed_ingresses().map_err(db_error)?;
     for managed in &all_managed {
         if let Some(filter) = params.app.as_deref()
-            && managed.app().is_none_or(|app| app.as_str() != filter)
+            && managed.app().is_some_and(|app| app.as_str() != filter)
         {
             continue;
         }
@@ -1054,6 +1054,10 @@ pub(crate) fn list_hostnames(state: &OiState, params: ListHostnamesParams) -> Ha
             Declarer::Ingress { app, .. } => by.apps.insert(app.as_str().to_owned()),
             Declarer::SiteIngress(name) => by.site_ingresses.insert(name.as_str().to_owned()),
         };
+    }
+    // spec: TLSM#hostname-view
+    if params.app.is_some() {
+        declared.retain(|_, by| !by.apps.is_empty());
     }
 
     // The chain depends on what Canopy and the proxy are doing as well as on
