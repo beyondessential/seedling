@@ -82,7 +82,7 @@ Each section leaves clippy, fmt, the tests it touches and both spec checks passi
 ### Before starting
 
 - [ ] Run **Update** on the card for R10's later changes, then read `docs/failure-modes.md` and get clippy, fmt and the spec checks clean
-- [ ] Draft `.workhorse/test-cases/g12/overview.md` for what tests cover, and add manual test cases to the card for what needs three hosts or a real poor link
+- [x] Draft `.workhorse/test-cases/g12/overview.md` for what tests cover, and add manual test cases to the card for what needs three hosts or a real poor link
 
 ## Part one: one path for each connection
 
@@ -188,4 +188,4 @@ Each section leaves clippy, fmt, the tests it touches and both spec checks passi
 - [ ] Cut and restore the direct route during a transfer and a database connection
 - [ ] The same with delay and loss added, for a satellite link and a poor mobile one, comparing BBR3 with Cubic, and on a clean link as well
 - [ ] File those figures on R10, whichever way they come out, so they sit beside the simulated ones in its plan. Where BBR3 costs more than 22% on the clean link, raise that with R10 rather than switching to Cubic here
-- [ ] A link over Tailscale, with IPv4 and with IPv6, which is too small to relay over
+- [ ] A link over Tailscale: IPv4 has just enough room to relay, and IPv6 has not
