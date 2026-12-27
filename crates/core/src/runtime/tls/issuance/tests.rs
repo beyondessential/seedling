@@ -394,6 +394,70 @@ async fn a_renewal_is_recorded_as_one_and_its_position_kept_until_it_succeeds() 
     assert_eq!(bed.row(), None, "the cycle it recorded is over");
 }
 
+// spec: CHAIN#cycles
+// spec: TLS#renewal
+#[tokio::test(flavor = "multi_thread")]
+async fn the_start_recorded_ahead_of_a_cycle_follows_the_renewal_point_until_it_begins() {
+    let bed = Bed::with(Fake::default(), true);
+    bed.read_zones().await;
+    let (from, until) = (now() - 30 * DAY, now() + 60 * DAY);
+    let serving = bed.cert(TlsCertOrigin::AcmeDns, from, until);
+    let identity = Identity {
+        cert_id: Some(serving),
+        not_after: Some(until),
+    };
+    let record = |since| {
+        let row = Row {
+            identity,
+            strategy: Strategy::Canopy,
+            since,
+            open_order_since: Some(from),
+            retry_not_before: None,
+        };
+        bed.db
+            .call(move |db| store::put_chain_row(db, HOST, &row, None).unwrap());
+    };
+    let suggest = |start| {
+        bed.db.call(move |db| {
+            store::update_ari_window(db, serving, start, start + DAY, now(), now() + DAY).unwrap();
+        });
+    };
+    let untouched_by_a_tick = async || {
+        bed.db.call(|db| {
+            db.conn
+                .execute("UPDATE tls_chain_state SET updated_at = 1", [])
+                .unwrap()
+        });
+        bed.tick().await;
+        bed.db
+            .call(|db| store::get_chain_row(db, HOST).unwrap().unwrap().updated_at)
+            == 1
+    };
+
+    let (soon, later) = (now() + 600, now() + 40 * DAY);
+    record(soon);
+    suggest(later);
+    bed.tick().await;
+    let row = bed.row().unwrap();
+    assert_eq!((row.identity, row.since), (identity, later));
+    assert_eq!(row.open_order_since, Some(from), "the order stays open");
+    assert!(untouched_by_a_tick().await);
+
+    let begun = now() - 600;
+    suggest(begun);
+    bed.tick().await;
+    let row = bed.row().unwrap();
+    assert_eq!((row.strategy, row.since), (Strategy::Canopy, begun));
+    assert_eq!(row.open_order_since, Some(from));
+
+    suggest(later);
+    assert!(
+        untouched_by_a_tick().await,
+        "a cycle that has begun is not moved with the renewal point"
+    );
+    assert_eq!(bed.row().unwrap().since, begun);
+}
+
 // spec: CHAIN#fall-through
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cycle_goes_on_past_the_expiry_of_what_it_replaces_after_a_restart() {

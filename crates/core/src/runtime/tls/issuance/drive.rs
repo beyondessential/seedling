@@ -150,11 +150,22 @@ fn upkeep_for(
                 since: at.since,
             })
         }
-        Cycle::Idle { next_cycle_at, .. } => {
+        Cycle::Idle { .. } => {
             let row = row?;
             let serving = c.replacing();
-            if c.serving.is_none() || row.row.identity == serving {
-                return None;
+            let (renewal_point, _) = c.renewal?;
+            let first = *c.strategies.first()?;
+            // spec: CHAIN#cycles
+            // A start left behind by the renewal point would pass for that of a
+            // cycle that has begun, once its time came.
+            if row.row.identity == serving {
+                let stale = !row.row.begun(now)
+                    && (row.row.strategy, row.row.since) != (first, renewal_point);
+                return stale.then_some(Upkeep::Record {
+                    identity: serving,
+                    strategy: first,
+                    since: renewal_point,
+                });
             }
             // spec: TCAN#collection
             // The order goes on being asked about, for the cycle that starts
@@ -162,8 +173,8 @@ fn upkeep_for(
             if order_open {
                 return Some(Upkeep::Record {
                     identity: serving,
-                    strategy: *c.strategies.first()?,
-                    since: *next_cycle_at,
+                    strategy: first,
+                    since: renewal_point,
                 });
             }
             let waiting = row.row.retry_not_before.is_some_and(|until| until > now);

@@ -197,12 +197,22 @@ pub struct Row {
     pub identity: Identity,
     /// The strategy responsible as of `since`.
     pub strategy: Strategy,
-    /// When that strategy became responsible.
+    /// When that strategy became responsible, or becomes so for a cycle that has
+    /// not [begun](Self::begun).
     pub since: i64,
     /// When a Canopy order was opened, if one is open.
     pub open_order_since: Option<i64>,
     /// The earliest Canopy is asked again after a refusal or a failed order.
     pub retry_not_before: Option<i64>,
+}
+
+impl Row {
+    /// Whether the cycle recorded has begun. One that has not is recorded for
+    /// what was learnt ahead of it, and where it starts is the serving
+    /// certificate's to say until it does.
+    pub fn begun(&self, now: i64) -> bool {
+        self.since <= now
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -279,8 +289,9 @@ pub fn resolve(inputs: &Inputs<'_>) -> Cycle {
         // whatever a refusal or the clock had already moved the hostname to.
         let (at, since) = match row {
             _ if force => (0, now),
-            Some(r) => place(chain, r, now),
-            None => (0, serving.renewal_point),
+            Some(r) if r.begun(now) => place(chain, r, now),
+            // spec: CHAIN#cycles
+            _ => (0, serving.renewal_point),
         };
         if since > now {
             return Cycle::Idle {
@@ -788,6 +799,51 @@ mod tests {
         assert_eq!(r.responsible, Strategy::Canopy);
         assert_eq!(r.since, 10 * DAY);
         assert_eq!(r.fall_through_at, Some(50 * DAY));
+    }
+
+    // spec: CHAIN#cycles
+    #[test]
+    fn a_cycle_to_come_starts_at_the_serving_certificates_renewal_point_not_the_recorded_one() {
+        let ahead = Row {
+            open_order_since: Some(5 * DAY),
+            ..row(Strategy::Canopy, 60 * DAY)
+        };
+        let moved = |renewal_point| Serving {
+            renewal_point,
+            ..serving()
+        };
+
+        let sooner = moved(40 * DAY);
+        assert_eq!(
+            resolve(&inputs(&TWO, 39 * DAY, Some(sooner), Some(&ahead))),
+            Cycle::Idle {
+                next_cycle_at: 40 * DAY,
+                open_order: true,
+            }
+        );
+        let r = running_of(resolve(&inputs(&TWO, 41 * DAY, Some(sooner), Some(&ahead))));
+        assert_eq!((r.responsible, r.since), (Strategy::Canopy, 40 * DAY));
+        assert!(r.open_order);
+
+        assert_eq!(
+            resolve(&inputs(&TWO, 59 * DAY, Some(moved(70 * DAY)), Some(&ahead))),
+            Cycle::Idle {
+                next_cycle_at: 70 * DAY,
+                open_order: true,
+            }
+        );
+    }
+
+    // spec: CHAIN#cycles
+    #[test]
+    fn a_cycle_that_has_begun_keeps_its_start_when_the_renewal_point_moves() {
+        let begun = row(Strategy::Http01, 61 * DAY);
+        let later = Serving {
+            renewal_point: 80 * DAY,
+            ..serving()
+        };
+        let r = running_of(resolve(&inputs(&TWO, 62 * DAY, Some(later), Some(&begun))));
+        assert_eq!((r.responsible, r.since), (Strategy::Http01, 61 * DAY));
     }
 
     // spec: CHAIN#cycles

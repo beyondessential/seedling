@@ -225,7 +225,7 @@ fn snapshot(state: &Arc<OiState>, managed: &[ManagedIngress]) -> Option<Snapshot
 
 /// What to say to Canopy for a hostname whose decision is `c`, or `None` when
 /// Canopy is not to be asked about it.
-fn ask_for(hostname: &str, c: &ChainDecision, forced: bool) -> Option<Ask> {
+fn ask_for(hostname: &str, c: &ChainDecision, forced: bool, now: i64) -> Option<Ask> {
     let CanopyStanding::Applies { app_type } = &c.canopy else {
         return None;
     };
@@ -233,25 +233,23 @@ fn ask_for(hostname: &str, c: &ChainDecision, forced: bool) -> Option<Ask> {
         (chain::Cycle::Running(running), _) => {
             (running.identity, running.responsible, running.since, true)
         }
-        // spec: CHAIN#cycles
-        // Nothing known serves the hostname, so where the order was recorded is
-        // where the hostname still stands.
         (
             chain::Cycle::Idle {
                 open_order: true, ..
             },
             Some(row),
-        ) if c.replacing().is_none() => (row.identity, row.strategy, row.since, false),
-        // spec: TCAN#collection
-        // An order open ahead of the cycle it is for, which starts at the
-        // renewal point of what serves the hostname meanwhile.
-        (
-            chain::Cycle::Idle {
-                next_cycle_at,
-                open_order: true,
-            },
-            _,
-        ) => (c.replacing(), *c.strategies.first()?, *next_cycle_at, false),
+        ) => match c.renewal {
+            // spec: TCAN#collection
+            // An order open ahead of the cycle it is for, which starts at the
+            // renewal point of what serves the hostname meanwhile.
+            Some((renewal_point, _)) if row.identity != c.replacing() || !row.begun(now) => {
+                (c.replacing(), *c.strategies.first()?, renewal_point, false)
+            }
+            // spec: CHAIN#cycles
+            // Nothing known serves the hostname, or its cycle has begun, so
+            // where the order was recorded is where the hostname still stands.
+            _ => (row.identity, row.strategy, row.since, false),
+        },
         (chain::Cycle::Idle { .. }, _) => return None,
     };
     let trigger = if forced {
@@ -383,7 +381,7 @@ fn revocation_ask(hostname: &str, c: &ChainDecision, now: i64) -> Option<Ask> {
         return None;
     }
     match &c.cycle {
-        chain::Cycle::Running(_) => ask_for(hostname, c, false),
+        chain::Cycle::Running(_) => ask_for(hostname, c, false, now),
         chain::Cycle::Idle { .. } => {
             let CanopyStanding::Applies { app_type } = &c.canopy else {
                 return None;
@@ -464,7 +462,7 @@ async fn ask_canopy<R: CertificateRelay>(
                     chain::Cycle::Running(running) => Some((running.identity, running.responsible)),
                     chain::Cycle::Idle { .. } => None,
                 },
-                ask_for(hostname, c, false),
+                ask_for(hostname, c, false, snap.now),
             )
         };
         if !due {
@@ -505,7 +503,7 @@ async fn ask_canopy<R: CertificateRelay>(
             let Decision::Chain(c) = &st.decision else {
                 continue;
             };
-            ask_for(hostname, c, true)
+            ask_for(hostname, c, true, snap.now)
         } else {
             unforced
         };
@@ -1288,6 +1286,58 @@ mod tests {
             .call(|db| store::get_chain_row(db, "shop.example.com").unwrap())
             .unwrap();
         assert_eq!(after.row, recorded);
+    }
+
+    // spec: CHAIN#cycles
+    #[test]
+    fn asking_ahead_of_a_cycle_leaves_one_that_has_begun_at_its_recorded_start() {
+        let oi = TestOi::new();
+        register(&oi, "shop", &script_for("tamanu", "shop.example.com", 443));
+        let now = jiff::Timestamp::now().as_second();
+        let until = now + 89 * 86_400;
+        let cert_id = canopy_cert(&oi, "shop.example.com", now - 86_400, until);
+        let managed = managed_in(&oi);
+        let snap = oi.block_on(async { snapshot(&oi.state, &managed).unwrap() });
+
+        // Idle while a certificate staged ahead of its validity waits.
+        let asked_at = |since| {
+            let mut snap = snap.clone();
+            snap.env.canopy_not_enrolled = false;
+            snap.chain_rows = vec![crate::runtime::tls::TlsChainRow {
+                hostname: "shop.example.com".to_owned(),
+                row: chain::Row {
+                    identity: Identity {
+                        cert_id: Some(cert_id),
+                        not_after: Some(until),
+                    },
+                    strategy: Strategy::Http01,
+                    since,
+                    open_order_since: Some(now),
+                    retry_not_before: None,
+                },
+                last_error: None,
+                csr_rejected: false,
+                updated_at: now,
+            }];
+            let st = state::compute_state(&snap, "shop.example.com");
+            let Decision::Chain(mut c) = st.decision else {
+                panic!("a chain is decided");
+            };
+            c.cycle = chain::Cycle::Idle {
+                next_cycle_at: now + 600,
+                open_order: true,
+            };
+            let ask = ask_for("shop.example.com", &c, false, now).unwrap();
+            (ask.strategy, ask.since)
+        };
+        assert_eq!(asked_at(now - 60), (Strategy::Http01, now - 60));
+        assert_eq!(
+            asked_at(now + 60),
+            (
+                Strategy::Canopy,
+                state::renewal_point_for(Some(now - 86_400), Some(until))
+            )
+        );
     }
 
     // spec: TCAN#requests
