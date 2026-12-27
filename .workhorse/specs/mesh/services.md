@@ -197,9 +197,21 @@ An operator MUST be able to read and export it.
 A host MUST record a connection as it opens, and MUST add when it closed and its volume once it has.
 Where the mesh process stopped before a connection closed, the host MUST record the connection as lost, and MUST NOT give a time at which it closed.
 
-A host MUST keep each entry for 90 days after the connection closed.
-Where the log would take more than 1 GiB of storage, the host MUST discard the oldest entries before then.
+An entry ends when its connection closes, when the host records its connection as lost, or, for refusals, once no more can be counted in it.
+An entry that has ended MUST NOT change.
+
+The runtime MUST [back up](../runtime/backups.md#connection-log-files) the connection log.
+A host MUST keep each entry for 90 days after it ended, or for 7 days where a successful backup holds it.
+Where the log would take more than 1 GiB of storage, the host MUST discard entries that have ended before then, first those that a successful backup holds and then the others, the oldest of each first.
+The host MUST log each time it discards entries that no successful backup holds.
 An entry MUST NOT be discarded because the host left the mesh, stopped exposing the service or stopped trusting the node.
+
+The log is complete from the latest of these: when it was begun, when the host last went without recording a connection, and when the entry that ended last of those it has discarded ended.
+The host MUST record durably when the log is complete from, and MUST tell an operator who reads or exports the log from before then that entries can be missing.
+
+> [!NOTE]
+> A host whose backups run holds about a week of the log, and the backups hold the rest.
+> A partner given an export for a month has to be able to tell a quiet month from one whose entries are no longer on the host.
 
 A host MUST go on carrying traffic while it cannot write the log.
 The runtime MUST hold a [`mesh_connection_log_failed`](../runtime/faults.md#mesh-faults) fault for as long as the host cannot read or write it.

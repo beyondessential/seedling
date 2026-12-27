@@ -87,6 +87,10 @@ It MUST bring the file up to date under the rules for [mesh state migrations](#m
 While it cannot read or write the log, the mesh process MUST try again at least every 5 minutes, and MUST tell the runtime why it cannot.
 Discarding the mesh state, or leaving the mesh, MUST NOT discard the connection log.
 
+The mesh process MUST give the runtime, when asked, the entries that have [ended](services.md#connection-log) and that it has not marked as backed up, and MUST mark those the runtime then tells it a successful backup holds.
+It MUST NOT mark an entry of one log for being told of an entry of another, as where a new log was begun between.
+It MUST tell the runtime of each time it discards entries for want of space that are not marked, with the times at which the oldest and newest of them opened, and MUST keep that until the runtime has taken it.
+
 > [!NOTE]
 > A damaged log costs the host its record of connections and not its place in the mesh.
 > An operator who moves the damaged file away has the log begin again, with the old one kept.

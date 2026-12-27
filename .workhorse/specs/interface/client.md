@@ -437,7 +437,8 @@ Given `--yes`, it MUST also be given `--review <review>`, the `review` value tha
 A `<target>` is `_site/<name>` for a site service and `<app>/<service>` for an app's exported service.
 For `mesh services change`, `--allow` and `--disallow` MUST add to and take from the nodes the service lists, and `--allow` MUST be refused for a service that every node or every host node can use.
 `mesh services expose` MUST say, on success, that no node can use the service yet where that is so.
-`mesh connections export` MUST write the [export](mesh.md#connection-log-export) to standard output.
+`mesh connections export` MUST write the [export](mesh.md#connection-log-export) to standard output, and what it says of an incomplete one to standard error.
+`mesh connections list` MUST say from when the log is complete where the conditions given reach back before then.
 
 `mesh leave` and `mesh identities give-up` MUST show the peers [told of the departure](mesh.md#leaving), or that none was.
 `mesh end-former-secrets` MUST report, with or without `--yes`, every node not known to hold the current secret and what [ending them](mesh.md#rotating-the-stealth-secret) means for it.

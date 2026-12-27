@@ -5,6 +5,11 @@ R10's specs hold most of the behaviour, chiefly in Mesh services (MSVC). This ca
 ## Decisions from drafting the specs
 
 - **The connection log has a file of its own,** `connections.db`. In `mesh.db`, a damaged log would take the node off its mesh, and leaving or discarding would empty the record that security teams rely on.
+- **The connection log goes into `seedling-logs`,** and the host keeps 7 days of what a successful backup holds. Without a backup it keeps 90 days, up to 1 GiB (Félix). The mark of what is backed up lives with the entries, in the mesh process, which is the one that prunes.
+- **A run goes on without a connection log it cannot read,** since failing would hold back the journal logs until they aged out. Leaving `connections/` out says it was not read; an empty one says there was nothing.
+- **Reading the log says from when it is complete,** as a month's export from a host that keeps a week would otherwise look like a quiet month.
+- **Traffic goes on, with a fault, while the log cannot be written** (Félix).
+- **`seedling-logs` stays at format 1,** since an added directory does not stop an earlier version reading the rest.
 - **Taking access away closes open connections.** A database connection can stay open for weeks.
 - **A refusal doesn't say whether the service exists.** The linking host gets a fault that names both possibilities. While it holds the fault, it asks the peer for its services every 5 minutes, so the fault also clears when no app is trying.
 - **A link is refused by the peer over the mesh, and blocked by the firewall on the host,** which need different fixes. The firewall check therefore uses an address that the mesh process answers by itself, and needs no peer.
@@ -29,4 +34,5 @@ R10's specs hold most of the behaviour, chiefly in Mesh services (MSVC). This ca
 - [ ] `docs/threat-model.md`: services in the mesh sections, which now say they are not covered
 - [ ] `docs/deploying.md`: the new firewall rule, exposing and linking a service, and repointing links and access when a server is replaced
 - [ ] The guide to linking Tamanu says to pick its plain HTTP port, since HTTPS cannot be compressed
+- [ ] `docs/deploying.md` and `docs/runtime-overview.md`: `seedling-logs` holds the connection log, how long the host keeps it, and how to read older entries from the backup
 - [ ] `docs/networking.md`: links, delivery to exposed services, and the filter on mesh addresses
