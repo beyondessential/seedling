@@ -15,6 +15,7 @@ pub mod id;
 pub mod key;
 pub mod node;
 pub mod secret;
+pub mod service;
 pub mod state;
 pub mod statement;
 pub mod ticket;
