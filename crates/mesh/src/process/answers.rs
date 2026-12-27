@@ -11,7 +11,10 @@ use grove::{
     ticket::Ticket,
     trust,
 };
-use seedling_core::runtime::mesh::control::{HELLO, Hello, REVISION, Request, TELL, WATCH};
+use seedling_core::runtime::mesh::control::{
+    CONNECTIONS_MARK, CONNECTIONS_UNMARKED, HELLO, Hello, RESOLVE, REVISION, Request,
+    ResolveParams, Resolved, TELL, WATCH,
+};
 use seedling_protocol::{
     error::{ErrorCode, OiError, read_params, to_answer},
     mesh::{
@@ -20,6 +23,7 @@ use seedling_protocol::{
         IssueInviteParams, IssuedInvite, JoinOutcome, JoinParams, JoinResult, LeaveResult,
         MeshState, NamesParams, NodeSummary, RemovalParams, RemoveParams, Removed, Review, Route,
         StatusResult, TicketText,
+        services::{ConnectionsParams, OfferedParams, OfferedService},
     },
 };
 use serde::de::DeserializeOwned;
@@ -30,7 +34,7 @@ use tracing::warn;
 use super::{
     Live, Process, State,
     refusals::{
-        busy, cannot_listen, of_change, of_invite, of_join, of_node, of_review, of_store,
+        busy, cannot_listen, of_change, of_invite, of_join, of_log, of_node, of_review, of_store,
         unreadable_ticket,
     },
 };
@@ -43,6 +47,10 @@ use crate::{
 /// How long a change that takes a moment is waited for by one that has to be
 /// alone.
 const TO_BE_ALONE: Duration = Duration::from_secs(1);
+
+/// How long a peer has to say what it offers.
+// spec: MSHM#services-a-peer-offers
+const TO_OFFER: Duration = Duration::from_secs(10);
 
 type Answer<T = Value> = Result<T, OiError>;
 
@@ -81,17 +89,33 @@ impl Process {
                     .ok()
                     .map(Vec::from_iter),
             }),
-            TELL => {
+            TELL => to_answer(
                 self.tell(read_params(params)?)
                     .await
-                    .map_err(OiError::internal)?;
-                Ok(json!({}))
-            }
+                    .map_err(OiError::internal)?,
+            ),
             WATCH => to_answer(
                 self.watch(read_params(params)?)
                     .await
                     .map_err(OiError::internal)?,
             ),
+            CONNECTIONS_UNMARKED => {
+                let entries = self.log.unmarked(read_params(params)?).await;
+                to_answer(entries.map_err(of_log)?)
+            }
+            CONNECTIONS_MARK => {
+                let marked = self.log.mark(read_params(params)?).await;
+                marked.map_err(of_log)?;
+                Ok(json!({}))
+            }
+            RESOLVE => to_answer(self.resolve(read_params(params)?)?),
+            "/mesh/connections/list" => {
+                let asked: ConnectionsParams = read_params(params)?;
+                // The host need not know of the node any more.
+                let node = asked.node.as_deref().map(forms::named).transpose()?;
+                to_answer(self.log.list(node, asked).await.map_err(of_log)?)
+            }
+            "/mesh/services/offered" => to_answer(self.offered(read_params(params)?).await?),
             "/mesh/status" => to_answer(self.status()?),
             "/mesh/nodes/list" => to_answer(self.nodes()?),
             "/mesh/describe" => to_answer(self.check_description(read_params(params)?)?),
@@ -205,6 +229,62 @@ impl Process {
         tokio::time::timeout(TO_BE_ALONE, self.changing.write())
             .await
             .map_err(|_| busy())
+    }
+
+    /// Say which node each of several texts names.
+    // spec: MSHM#shared-forms
+    fn resolve(&self, params: ResolveParams) -> Answer<Vec<Resolved>> {
+        let live = self.live()?;
+        let own = live.node.identities();
+        let resolved = params.nodes.iter().map(|text| {
+            let found = known(&live.node, text);
+            // One that is given in full can be told of whether or not it is
+            // trusted.
+            let node = found
+                .as_ref()
+                .ok()
+                .copied()
+                .or_else(|| match forms::named(text) {
+                    Ok(Named::Id(node)) => Some(node),
+                    Ok(Named::Name(_)) | Err(_) => None,
+                });
+            Resolved {
+                node: node.map(|node| summary(&live.node, node)),
+                own: node.is_some_and(|node| own.contains(&node)),
+                problem: found.err(),
+            }
+        });
+        Ok(resolved.collect())
+    }
+
+    // spec: MSHM#services-a-peer-offers
+    async fn offered(&self, params: OfferedParams) -> Answer<Vec<OfferedService>> {
+        let live = self.live()?;
+        let node = known(&live.node, &params.node)?;
+        if live.node.identities().contains(&node) {
+            return Err(OiError::invalid(format!(
+                "{} is this server itself",
+                summary(&live.node, node).called()
+            )));
+        }
+        let answered = tokio::time::timeout(TO_OFFER, live.node.services_of(node)).await;
+        let Ok(Some(mut offered)) = answered else {
+            return Err(OiError::new(
+                ErrorCode::MeshUnreachable,
+                format!(
+                    "{} did not say what it offers",
+                    summary(&live.node, node).called()
+                ),
+            ));
+        };
+        offered.sort();
+        let offered = offered.into_iter().map(|service| OfferedService {
+            name: service.name.to_string(),
+            port: service.port,
+            protocol: forms::protocol_name(service.protocol),
+            tags: service.tags.iter().map(ToString::to_string).collect(),
+        });
+        Ok(offered.collect())
     }
 
     // spec: MSHM#status

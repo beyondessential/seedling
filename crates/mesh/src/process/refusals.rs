@@ -7,7 +7,7 @@ use grove::{
 };
 use seedling_protocol::error::{ErrorCode, OiError};
 
-use crate::{forms::summary, store::StoreError};
+use crate::{connections::LogError, forms::summary, store::StoreError};
 
 fn refused(message: impl Into<String>) -> OiError {
     OiError::new(ErrorCode::MeshRefused, message)
@@ -29,6 +29,11 @@ pub(super) fn cannot_listen(error: std::io::Error) -> OiError {
 
 pub(super) fn of_store(error: StoreError) -> OiError {
     OiError::internal(format!("the state of the mesh could not be saved: {error}"))
+}
+
+// spec: MSHM#listing-connections
+pub(super) fn of_log(error: LogError) -> OiError {
+    OiError::internal(format!("the connection log cannot be used: {error}"))
 }
 
 pub(super) fn of_node(error: NodeError) -> OiError {

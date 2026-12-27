@@ -2,7 +2,7 @@
 //! the runtime is told of it.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io,
     net::SocketAddr,
     sync::{Arc, Mutex},
@@ -17,21 +17,28 @@ use grove::{
 };
 use ipnet::IpNet;
 use jiff::Timestamp;
-use seedling_core::runtime::{mesh::control::Told, retry::Backoff};
-use tokio::sync::{RwLock, watch};
+use seedling_core::runtime::{
+    mesh::control::{Told, ToldResult},
+    retry::Backoff,
+};
+use tokio::sync::{RwLock, mpsc, watch};
 use tracing::{debug, error, info, warn};
 
 use crate::{
+    connections::ConnectionLog,
     files::{Directory, Fault, Kept},
     forms,
+    link::{Arrived, Link},
     networks::Held,
     port::Port,
-    store::Unlocked,
+    store::{LinkTo, Unlocked},
+    targets::Turns,
 };
 
 mod answers;
 mod blocked;
 mod refusals;
+mod services;
 mod watching;
 
 /// How long to wait before looking again at files that couldn't be read, or
@@ -94,6 +101,12 @@ pub struct Process {
     telling: tokio::sync::Mutex<()>,
     /// How much is under way that needs the port open.
     listening: Mutex<usize>,
+    link: Link,
+    log: ConnectionLog,
+    turns: Turns,
+    /// The links that their peers refuse.
+    // spec: MSVC#links
+    refused: Mutex<BTreeSet<LinkTo>>,
 }
 
 /// Keeps the port open for as long as it lasts.
@@ -109,12 +122,14 @@ impl Drop for Listening<'_> {
 impl Process {
     /// Take up the node in a directory. `held` follows the host's addresses,
     /// leaving out interfaces on the networks that this hands to
-    /// `own_networks`.
+    /// `own_networks`. Containers' traffic comes and goes by `link`.
     pub fn new(
         directory: Directory,
         port: Port,
         held: watch::Receiver<Option<Held>>,
         own_networks: watch::Sender<Vec<IpNet>>,
+        link: Link,
+        log: ConnectionLog,
     ) -> Arc<Self> {
         Arc::new(Self {
             started_at: Timestamp::now(),
@@ -130,17 +145,25 @@ impl Process {
             starting: tokio::sync::Mutex::new(()),
             telling: tokio::sync::Mutex::new(()),
             listening: Mutex::default(),
+            link,
+            log,
+            turns: Turns::default(),
+            refused: Mutex::default(),
         })
     }
 
-    /// Run until the program ends, answering nothing by itself.
-    pub async fn run(self: Arc<Self>) {
+    /// Run until the program ends, answering nothing by itself. `clients` are
+    /// those that arrive over the link.
+    pub async fn run(self: Arc<Self>, clients: mpsc::Receiver<Arrived>) {
         self.look().await;
         tokio::join!(
             self.keep_port(),
             self.follow_networks(),
             self.look_again(),
             self.watch_for_blocks(),
+            self.take_clients(clients),
+            self.ask_again(),
+            self.follow_traffic(),
         );
     }
 
@@ -149,6 +172,8 @@ impl Process {
         if let State::Running(live) = self.state() {
             close(&live.node).await;
         }
+        self.link.finish().await;
+        self.log.finish().await;
     }
 
     fn stir(&self) {
@@ -253,6 +278,7 @@ impl Process {
             changed
         });
         *self.told.lock().unwrap() = Some(told);
+        self.lead();
     }
 
     fn run_node(
@@ -260,6 +286,7 @@ impl Process {
         store: Arc<Unlocked>,
         keys: Vec<IdentityKey>,
     ) -> Result<(), Fault> {
+        *self.refused.lock().unwrap() = store.store.refused_links().map_err(Fault::of_state)?;
         let config = Config {
             identities: keys,
             announces: self.announces(),
@@ -273,6 +300,7 @@ impl Process {
         node.try_also(self.given());
         info!(node = %node.identities()[0], alone = node.is_alone(), "in a mesh");
         let live = Arc::new(Live { store, node });
+        self.offer(&live);
         self.become_(State::Running(live.clone()));
         tokio::spawn(self.clone().follow(live.clone(), events));
         tokio::spawn(self.clone().see_through(live));
@@ -321,8 +349,10 @@ impl Process {
                     Some(Event::Connected(connection)) => {
                         debug!(peer = %connection.peer(), "connected");
                     }
-                    // Nothing is offered yet.
-                    Some(Event::Requested(_) | Event::TurnedAway(_)) => {}
+                    Some(Event::Requested(request)) => {
+                        tokio::spawn(self.clone().serve(live.clone(), request));
+                    }
+                    Some(Event::TurnedAway(turned_away)) => self.turned_away(&live, turned_away),
                     None => return,
                 },
                 Ok(()) = changes.changed() => self.stir(),
@@ -394,19 +424,19 @@ impl Process {
     }
 
     // spec: MPRC#direction
-    async fn tell(self: &Arc<Self>, told: Told) -> Result<(), String> {
+    async fn tell(self: &Arc<Self>, told: Told) -> Result<ToldResult, String> {
         let _telling = self.telling.lock().await;
         let live = match self.state() {
             State::Running(live) => live,
             State::Waiting | State::Stopped(_) => {
                 *self.told.lock().unwrap() = Some(told);
                 self.look().await;
-                return Ok(());
+                return Ok(ToldResult::default());
             }
         };
         let before = self.told();
         if before.as_ref() == Some(&told) {
-            return Ok(());
+            return Ok(ToldResult::default());
         }
         let sealed = told.sealed;
         if before.is_none_or(|before| before.sealed != sealed) {
@@ -422,10 +452,13 @@ impl Process {
         let held = live.store.store.hold_told(&told);
         held.map_err(|error| error.to_string())?;
         self.hold(told);
+        self.forget_links(&live);
+        let closed = self.offer(&live);
         live.node.try_also(self.given());
         let announced = live.node.announce(self.announces());
         self.stir();
-        announced.map_err(|error| error.to_string())
+        announced.map_err(|error| error.to_string())?;
+        Ok(ToldResult { closed })
     }
 
     /// What this host says of itself.

@@ -42,6 +42,9 @@ migration name: (_migration "crates/core/src/runtime/db/migrations" name)
 # Create an empty migration of the mesh process's database
 mesh-migration name: (_migration "crates/mesh/src/store/migrations" name)
 
+# Create an empty migration of the connection log's database
+connections-migration name: (_migration "crates/mesh/src/connections/migrations" name)
+
 _migration dir name:
     #!/usr/bin/env bash
     set -euo pipefail

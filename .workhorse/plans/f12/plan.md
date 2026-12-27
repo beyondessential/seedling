@@ -108,24 +108,24 @@ Each section leaves clippy, fmt, the tests it touches and both spec checks passi
 
 ### The mesh process: traffic
 
-- [ ] `crates/mesh/src/link.rs`: attach to the device, and keep trying where it isn't there yet, as after a reboot before the daemon has started. Run `smoltcp` on a thread of its own, so that bulk traffic doesn't hold up beacons and statements
-- [ ] `link/tcp.rs`: hold the SYN of a connection to a link's node and port, ask with `connect_service`, then complete it or reset it. Reset at once for an address or port that is no link
-- [ ] `link/udp.rs`: packets by client address and port, with IPv6 fragments put together within a bounded amount of memory and time, and split on the way out
-- [ ] The link endpoint, `fd6d:6573:6800::1` port 7895, which accepts and closes at once
-- [ ] `crates/mesh/src/targets.rs`: connect to an app service from the client's mesh address over the device, and to a service outside the host with an ordinary socket, round-robin over its addresses. 10 seconds to answer, and refused told from unreachable
-- [ ] `process.rs`: take `Told`'s new members, hand the services to grove, and keep going by them while the daemon is away. Unknown access or protocol is an error and never an open service
-- [ ] `process/watching.rs`: conditions for links a peer refuses, the device or stack not working, and the connection log. While a link is refused, ask the peer every 5 minutes
-- [ ] Tests in `tests/two_processes.rs` in network namespaces, with a real device at each end: TCP, UDP small and large, a refusal, a daemon that restarts mid-connection, and a mesh process that restarts
+- [x] `crates/mesh/src/link.rs`: attach to the device, and keep trying where it isn't there yet, as after a reboot before the daemon has started. Run `smoltcp` on a thread of its own, so that bulk traffic doesn't hold up beacons and statements
+- [x] `link/tcp.rs`: hold the SYN of a connection to a link's node and port, ask with `connect_service`, then complete it or reset it. Reset at once for an address or port that is no link
+- [x] `link/udp.rs`: packets by client address and port, with IPv6 fragments put together within a bounded amount of memory and time, and split on the way out
+- [x] The link endpoint, `fd6d:6573:6800::1` port 7895, which accepts and closes at once
+- [x] `crates/mesh/src/targets.rs`: connect to an app service from the client's mesh address over the device, and to a service outside the host with an ordinary socket, round-robin over its addresses. 10 seconds to answer, and refused told from unreachable
+- [x] `process.rs`: take `Told`'s new members, hand the services to grove, and keep going by them while the daemon is away. Unknown access or protocol is an error and never an open service
+- [x] `process/watching.rs`: conditions for links a peer refuses, the device or stack not working, and the connection log. While a link is refused, ask the peer every 5 minutes
+- [x] Tests in `tests/two_processes.rs` in network namespaces, with a real device at each end: TCP, UDP small and large, a refusal, a daemon that restarts mid-connection, and a mesh process that restarts
 
 ### The mesh process: connection log
 
-- [ ] `crates/mesh/build.rs` and `justfile`: collect a second directory of migrations, `src/connections/migrations`, with a recipe `connections-migration`. `check-migration-order.sh` covers it
-- [ ] `crates/mesh/src/connections.rs` with its first migration: entries with an ID that is never used again, a log ID so that marks can't cross to another log, indexes for the listing's conditions, and discards that wait to be reported
-- [ ] Write on a thread of its own: a row as a connection opens, its end and volume when it closes, `lost` for whatever is open at start, and refusals of one node, service and reason counted together within a minute
-- [ ] While the file can't be read or written: carry on, keep open connections and those that closed meanwhile in memory within a limit, try every 5 minutes, and catch up. A damaged file stays where it is
-- [ ] Discarding by age (90 days, or 7 where marked) and by size (1 GiB, in MSVC's order), with the file's size going down after it
-- [ ] Control requests to list with conditions, read the unmarked ended entries by page, and mark them
-- [ ] Tests with a clock that is given, for each rule on keeping, marking across two logs, a full disk and a damaged file
+- [x] `crates/mesh/build.rs` and `justfile`: collect a second directory of migrations, `src/connections/migrations`, with a recipe `connections-migration`. `check-migration-order.sh` covers it
+- [x] `crates/mesh/src/connections.rs` with its first migration: entries with an ID that is never used again, a log ID so that marks can't cross to another log, indexes for the listing's conditions, and discards that wait to be reported
+- [x] Write on a thread of its own: a row as a connection opens, its end and volume when it closes, `lost` for whatever is open at start, and refusals of one node, service and reason counted together within a minute
+- [x] While the file can't be read or written: carry on, keep open connections and those that closed meanwhile in memory within a limit, try every 5 minutes, and catch up. A damaged file stays where it is
+- [x] Discarding by age (90 days, or 7 where marked) and by size (1 GiB, in MSVC's order), with the file's size going down after it
+- [x] Control requests to list with conditions, read the unmarked ended entries by page, and mark them
+- [x] Tests with a clock that is given, for each rule on keeping, marking across two logs, a full disk and a damaged file
 
 ### The daemon
 

@@ -287,6 +287,7 @@ impl Mesh {
     async fn converse(&self, hello: Hello, reached: &mut bool) -> Result<Infallible, String> {
         let mut watching = WatchParams {
             taken: self.records(store::taken)?,
+            discards_taken: None,
             seen: None,
         };
         let directing = hello.started_at;
@@ -386,6 +387,8 @@ impl Mesh {
             sealed: self.sealed,
             begun,
             own_networks: self.own_networks.clone(),
+            services: Vec::new(),
+            links: Vec::new(),
         };
         if told.as_ref() == Some(&tell) {
             return Ok(());

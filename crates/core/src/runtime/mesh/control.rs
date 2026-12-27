@@ -4,7 +4,7 @@
 //! can answer by itself goes to it as it is, and its answer comes back the same
 //! way. The methods here are the ones the two have between themselves.
 
-use std::{collections::BTreeMap, io};
+use std::{collections::BTreeMap, io, net::SocketAddr};
 
 use ipnet::IpNet;
 use jiff::Timestamp;
@@ -12,7 +12,10 @@ use seedling_protocol::{
     actor::Actor,
     error::OiError,
     events::mesh::MeshChange,
-    mesh::{NodeSummary, Removal},
+    mesh::{
+        NodeSummary, Removal,
+        services::{Access, LoggedConnection, Protocol},
+    },
 };
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_json::Value;
@@ -23,7 +26,7 @@ use strum::VariantNames;
 /// the earlier form could not take, since members that one end doesn't know are
 /// ignored.
 // spec: MPRC#versions
-pub const REVISION: u32 = 1;
+pub const REVISION: u32 = 2;
 
 /// Whether this runtime can direct a mesh process of a revision.
 // spec: MPRC#versions
@@ -38,6 +41,8 @@ pub const DIRECTORY: &str = "mesh";
 pub const SOCKET: &str = "mesh.sock";
 /// The database it keeps its state in, within that directory.
 pub const STATE: &str = "mesh.db";
+/// The database it keeps the connection log in, within that directory.
+pub const CONNECTIONS: &str = "connections.db";
 
 /// Ask the mesh process what it is. Every version answers this one.
 pub const HELLO: &str = "/process/hello";
@@ -45,6 +50,15 @@ pub const HELLO: &str = "/process/hello";
 pub const TELL: &str = "/process/tell";
 /// Take reports, and wait for something to change.
 pub const WATCH: &str = "/process/watch";
+
+/// Take entries of the connection log that no backup holds.
+// spec: MPRC#connection-log-storage
+pub const CONNECTIONS_UNMARKED: &str = "/process/connections/unmarked";
+/// Tell which entries of the connection log a successful backup holds.
+pub const CONNECTIONS_MARK: &str = "/process/connections/mark";
+
+/// Say which nodes an operator means.
+pub const RESOLVE: &str = "/process/nodes/resolve";
 
 /// How long the mesh process holds back its answer to [`WATCH`] while there is
 /// nothing to say.
@@ -105,6 +119,49 @@ pub struct Told {
     /// an address in one of them is the runtime's own.
     #[serde(default)]
     pub own_networks: Vec<IpNet>,
+    #[serde(default)]
+    pub services: Vec<ToldService>,
+    #[serde(default)]
+    pub links: Vec<ToldLink>,
+}
+
+/// A service to expose to the host's peers.
+// spec: MPRC#direction
+// spec: MSVC#exposed-services
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToldService {
+    pub name: String,
+    pub port: u16,
+    pub protocol: Protocol,
+    pub tags: Vec<String>,
+    pub access: Access,
+    /// The node IDs listed, where the access is by node.
+    pub nodes: Vec<String>,
+    pub compression: bool,
+    /// Where its traffic goes, or nothing where there is nowhere for it to go.
+    pub to: Vec<SocketAddr>,
+    /// Whether that is outside the host, and so has no way back to a mesh
+    /// address.
+    pub outside: bool,
+}
+
+/// A peer's service that something on this host is linked to.
+// spec: MPRC#direction
+// spec: MSVC#links
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ToldLink {
+    pub node: String,
+    pub port: u16,
+    pub protocol: Protocol,
+}
+
+/// The answer to [`TELL`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToldResult {
+    /// How many connections it closed to each service, by the service's name.
+    // spec: MSVC#access
+    #[serde(default)]
+    pub closed: BTreeMap<String, usize>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +170,11 @@ pub struct WatchParams {
     // spec: MPRC#reports
     #[serde(default)]
     pub taken: Option<Taken>,
+    /// The last of the discards from the connection log that the runtime has
+    /// recorded, in the log that it says.
+    // spec: MPRC#connection-log-storage
+    #[serde(default)]
+    pub discards_taken: Option<Taken>,
     /// The `seen` of the last answer, for the next to wait until something is
     /// different.
     #[serde(default)]
@@ -138,6 +200,26 @@ pub struct Watched {
     pub series: u64,
     /// The earliest first.
     pub reports: Vec<Report>,
+    #[serde(default)]
+    pub discards: Option<Discards>,
+}
+
+/// What the connection log has lost for want of space that no backup held.
+// spec: MPRC#connection-log-storage
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Discards {
+    /// Which log this is of.
+    pub series: u64,
+    /// The earliest first.
+    pub discarded: Vec<Discarded>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Discarded {
+    pub number: u64,
+    /// When the oldest and newest of the connections were opened.
+    pub oldest: Timestamp,
+    pub newest: Timestamp,
 }
 
 /// How the mesh process is getting on.
@@ -179,6 +261,26 @@ pub struct Conditions {
     pub mixed: Vec<NodeSummary>,
     #[serde(default)]
     pub blocked: Vec<Blocked>,
+    // spec: MSVC#links
+    #[serde(default)]
+    pub refused: Vec<RefusedLink>,
+    /// Why containers' traffic cannot get to the mesh process.
+    // spec: INFRA#mesh-link-endpoint
+    #[serde(default)]
+    pub no_device: Option<String>,
+    /// Why the connection log can't be read or written.
+    // spec: MPRC#connection-log-storage
+    #[serde(default)]
+    pub log_failed: Option<String>,
+}
+
+/// A link whose peer exposes no such service to this host.
+// spec: MSVC#links
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefusedLink {
+    pub node: NodeSummary,
+    pub port: u16,
+    pub protocol: Protocol,
 }
 
 /// A peer whose host answers while its mesh port does not.
@@ -212,6 +314,52 @@ pub fn read_change<'de, D: Deserializer<'de>>(from: D) -> Result<Option<MeshChan
         Err(_) if what.is_null() || what["type"].as_str().is_some_and(is_new) => Ok(None),
         read => read.map(Some).map_err(D::Error::custom),
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolveParams {
+    /// Node IDs and mesh names.
+    pub nodes: Vec<String>,
+}
+
+/// What was found for each node asked about, in the same order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resolved {
+    /// Nothing where there is no telling which node is meant.
+    pub node: Option<NodeSummary>,
+    /// Whether it is an identity of this host.
+    pub own: bool,
+    /// Why it can't be told, or that the host does not trust the node.
+    pub problem: Option<OiError>,
+}
+
+/// Which entries of the connection log to take.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnmarkedParams {
+    /// Only those numbered above this.
+    #[serde(default)]
+    pub after: i64,
+    pub limit: usize,
+}
+
+/// Entries that have ended and that no backup is known to hold.
+// spec: MPRC#connection-log-storage
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unmarked {
+    /// Which log they are of.
+    pub series: u64,
+    /// The earliest first.
+    pub connections: Vec<LoggedConnection>,
+    pub more: bool,
+}
+
+/// Entries that a successful backup holds.
+// spec: MPRC#connection-log-storage
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkParams {
+    pub series: u64,
+    /// The first and last of each run of numbers.
+    pub held: Vec<(i64, i64)>,
 }
 
 #[cfg(test)]

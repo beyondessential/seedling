@@ -3,8 +3,15 @@ use std::{path::PathBuf, process::ExitCode};
 use clap::Parser;
 use lloggs::LoggingArgs;
 use seedling_core::runtime::mesh::control::DIRECTORY;
-use seedling_linux::{mesh_control, tpm::Tpm};
-use seedling_mesh::{files::Directory, networks, port::Port, process::Process};
+use seedling_linux::{mesh_control, mesh_link, tpm::Tpm};
+use seedling_mesh::{
+    connections::{ConnectionLog, system_clock},
+    files::Directory,
+    link::Link,
+    networks,
+    port::Port,
+    process::Process,
+};
 use tokio::{
     signal::unix::{SignalKind, signal},
     sync::watch,
@@ -91,7 +98,10 @@ async fn run(args: Args) -> std::io::Result<()> {
     let listener = mesh_control::listen(&directory.socket()).await?;
     let (own, own_follows) = watch::channel(Vec::new());
     let (held, held_follows) = watch::channel(None);
-    let process = Process::new(directory, Port::new(args.port), held_follows, own);
+    let (link, clients) = Link::start(mesh_link::attach)?;
+    let log = ConnectionLog::start(directory.connection_log(), system_clock())?;
+    let port = Port::new(args.port);
+    let process = Process::new(directory, port, held_follows, own, link, log);
     info!(
         version = env!("CARGO_PKG_VERSION"),
         "the mesh process is up"
@@ -101,7 +111,7 @@ async fn run(args: Args) -> std::io::Result<()> {
     let serve = mesh_control::serve(listener, move |request| answers.clone().answer(request));
     tokio::select! {
         () = serve => {}
-        () = process.clone().run() => {}
+        () = process.clone().run(clients) => {}
         () = networks::follow(own_follows, held) => {}
         _ = stopped.recv() => {}
         _ = interrupted.recv() => {}

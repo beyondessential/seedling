@@ -253,6 +253,7 @@ impl StubMesh {
             conditions: so.conditions,
             series: so.series,
             reports: so.reports,
+            discards: None,
         }
     }
 

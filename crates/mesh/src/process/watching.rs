@@ -8,6 +8,7 @@ use seedling_core::runtime::mesh::control::{
 };
 use sha2::{Digest, Sha256};
 use tokio::time::{Instant, sleep_until};
+use tracing::warn;
 
 use super::{Live, Process, State};
 use crate::{files::Fault, forms, store::StoreError};
@@ -22,6 +23,12 @@ impl Process {
     pub(super) async fn watch(&self, params: WatchParams) -> Result<Watched, StoreError> {
         if let (Some(taken), State::Running(live)) = (params.taken, self.state()) {
             live.store.store.take_reports(taken)?;
+        }
+        // One that fails is told of again.
+        if let Some(taken) = params.discards_taken
+            && let Err(error) = self.log.take_discards(taken).await
+        {
+            warn!("cannot forget what the connection log discarded: {error}");
         }
         let until = Instant::now() + WATCH_FOR;
         let mut stirred = self.stirred.subscribe();
@@ -45,6 +52,7 @@ impl Process {
             conditions: Conditions::default(),
             series: 0,
             reports: Vec::new(),
+            discards: None,
         };
         match self.state() {
             State::Waiting => {}
@@ -61,6 +69,13 @@ impl Process {
                 watched.reports = live.store.store.reports(REPORTS)?;
             }
         }
+        // The log is there whether or not the node is.
+        // spec: MPRC#connection-log-storage
+        let log = self.log.standing().borrow().clone();
+        watched.conditions.log_failed = log.problem;
+        watched.discards = log.discards;
+        // spec: INFRA#mesh-link-endpoint
+        watched.conditions.no_device = self.link.problem().borrow().clone();
         // It stands for what is said, so that a later process says something
         // new only where there is something new to say.
         let said = serde_json::to_vec(&watched).unwrap_or_default();
@@ -93,6 +108,7 @@ impl Process {
         if given.values().collect::<BTreeSet<_>>().len() > 1 {
             conditions.mixed = given.keys().map(|of| forms::summary(node, *of)).collect();
         }
+        conditions.refused = self.refused_links(live);
         conditions.blocked = self
             .blocked
             .lock()
