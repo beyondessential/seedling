@@ -79,3 +79,13 @@ All sixteen fixed. The run had ended at its cap, so these were handled as the ca
 - The fault and tidying (b7757685e, 4f12f94b6, 79b325a88, e9abfe563). The proxy fault is filed or cleared in one place, never both in a tick. An ingress is handed the listener the rules follow, and routes for unserved or waiting services are left out. The assignment is carried rather than three views of it, and the citations moved off internal data.
 
 Left alone, said in the reports: a record that will not parse can file and clear the proxy fault in one iteration, but only once; the breaker refusal path marks no unreadable app, which predates this card; showing an unreadable app still returns empty resources, params and actions, which a change would alter on the wire.
+
+## After the run: two verification passes
+
+The run ended at its cap with round 3 not clean, so its fixes went in as the card's own issues. Because nobody had read that code, a single reviewer checked each fix pass. That is not a round: one lens, over the new commits only.
+
+**First pass**, over the round 3 fixes: two criticals. A proxy given nothing because the record could not be read was taken to serve nothing, so the rules could name listeners the ledger never kept. And ingress redirection could be applied for a port the proxy still served a listener at, after a failed apply, reaching a removed service from the network as though from the host. Both fixed (fdf4cfaa3, 70e45483f), with the proxy fault moved to the settling, a fallback to a service's other kept listener, a record of a proxy started without its outcome, and the citations moved (eeb8277c9, 4c0f40e57, 0a51d7b01, b233bd910).
+
+**Second pass**, over those fixes: no criticals, both confirmed closed, and the reviewer could not get a listener port handed to anything while the rules or session mounts still named it. Five smaller findings, all fixed: the new check froze every app's rules after a restart where the proxy refused, which was a regression this work introduced (db07342cb); the started-unreported record was cleared before its outcome was used (c9cd95f3f); redirection was compared by port alone (c3f7e9c6b); and two in older code, an unparsable record keeping nothing back from a claiming ingress, now with a fault (60d1070eb), and an upgrade switching to an empty proxy with nothing to replay (a872a4da8).
+
+The last of those fixes has not itself been read by anyone else.
