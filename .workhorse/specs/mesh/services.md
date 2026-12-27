@@ -210,4 +210,5 @@ An entry MUST NOT be discarded because the host left the mesh, stopped exposing 
 > A host whose backups run holds about a week of the log, and an export of older entries is pulled from the backups.
 
 A host MUST go on carrying traffic while it cannot write the log.
+Once it can write it again, the host MUST record each connection then open that the log does not have, and MUST complete the entry of each connection that closed meanwhile.
 The runtime MUST hold a [`mesh_connection_log_failed`](../runtime/faults.md#mesh-faults) fault for as long as the host cannot read or write it.
