@@ -309,6 +309,7 @@ export default function DnsNames() {
                               <OutlinedActionButton
                                 safety="write"
                                 size="small"
+                                aria-label={`Retry ${n.hostname}`}
                                 disabled={retrier.loading}
                                 onClick={() => void retry(n.hostname)}
                               >

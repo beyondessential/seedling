@@ -125,7 +125,7 @@ describe("Canopy DNS names", () => {
     const refused = screen.getByText("reports.example.net").closest("tr")!;
     expect(within(refused).getByText("refused")).toBeTruthy();
     expect(within(refused).getByText("not within a domain of the group")).toBeTruthy();
-    expect(within(refused).getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(within(refused).getByRole("button", { name: "Retry reports.example.net" })).toBeTruthy();
     const pending = screen.getByText("fhir.example.org").closest("tr")!;
     expect(within(pending).getAllByText("none")).toHaveLength(2);
     const published = screen.getByText("a.example.org").closest("tr")!;
@@ -283,7 +283,7 @@ describe("Canopy DNS names", () => {
   it("retries a hostname waiting after a refusal", async () => {
     const { request } = render({ safetyMode: "write" });
     await screen.findByText("Addresses");
-    fireEvent.click(button("Retry"));
+    fireEvent.click(button("Retry reports.example.net"));
     await waitFor(() =>
       expect(request).toHaveBeenCalledWith("/canopy/dns/retry", {
         hostname: "reports.example.net",
