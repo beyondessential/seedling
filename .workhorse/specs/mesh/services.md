@@ -57,6 +57,7 @@ The target of an exposed service is missing while:
 The runtime MUST refuse to expose a service whose target is missing.
 The runtime MUST reject the deletion of a site service while it is the target of an exposed service.
 The runtime MUST refuse to expose a site service that has a [link](#links) among its endpoints, and MUST refuse to add a link to a site service that is exposed.
+A change to a service's target MUST apply to the connections opened after it.
 A name and tags are what the exposing node says of itself, and a node MUST NOT take them as proof of what a service is.
 
 The runtime MUST keep an exposed service whose target goes missing, and MUST refuse connections to it meanwhile.
