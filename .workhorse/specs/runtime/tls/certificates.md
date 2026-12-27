@@ -159,6 +159,7 @@ The runtime MUST read the zones each provider holds when the provider is added o
 It SHOULD also read them every hour.
 The runtime MUST store the zones it read durably.
 A provider holds a zone covering a hostname when the hostname equals the zone's name or ends in `.` followed by it.
+A zone that does not answer public queries, such as a private zone, MUST NOT count as one the provider holds.
 When a read fails, the runtime MUST read again within five minutes, and MUST go on doing so until a read succeeds.
 Meanwhile it MUST go on using the zones it last read under the provider's current credentials.
 While it has read none under those credentials, whether the provider covers a hostname is undetermined, and so is the [admission](chains.md#strategy-admission) of `acme` for a hostname no other provider covers.

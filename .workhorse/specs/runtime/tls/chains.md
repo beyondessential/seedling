@@ -63,6 +63,10 @@ A hostname for which an [operator](../../overview.md#operator) has chosen one st
 The admission of a strategy is undetermined while the runtime cannot read what it rests on.
 The runtime MUST NOT treat an undetermined admission as the strategy not admitting the hostname.
 The runtime MUST NOT ask a strategy about a hostname while the strategy's admission is undetermined.
+An app whose definition the runtime cannot read declares nothing for this purpose, and MUST NOT make an admission undetermined.
+
+> [!NOTE]
+> Which hostnames such an app declares is not known, so counting it would leave every public name on the host waiting for it.
 
 > [!NOTE]
 > The [runtime](../../overview.md#runtime) cannot tell beforehand whether an HTTP-01 challenge would reach the host, so `http01` admits every public name and comes last.

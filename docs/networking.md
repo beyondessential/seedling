@@ -755,7 +755,7 @@ routing, and HTTP/HTTPS redirects. Where a certificate comes from Canopy or
 another source Seedling manages, Seedling hands it to Caddy at handshake time
 through a local endpoint, and Caddy's own ACME ordering is held back from a
 hostname until the strategies ahead of it have run out of time (see
-[Deploying](deploying.md#certificates-from-canopy)).
+[Deploying](deploying.md#certificates)).
 
 Seedling can also have Canopy publish ingress hostnames in public DNS at
 addresses an operator sets (see
