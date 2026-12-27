@@ -60,6 +60,9 @@ The runtime MUST refuse to expose a site service that has a [link](#links) among
 A change to a service's target MUST apply to the connections opened after it.
 A name and tags are what the exposing node says of itself, and a node MUST NOT take them as proof of what a service is.
 
+> [!NOTE]
+> A node that passed on a peer's service would hide from that peer who was using it, and so get around its access.
+
 The runtime MUST keep an exposed service whose target goes missing, and MUST refuse connections to it meanwhile.
 It MUST then hold a [`mesh_service_target_missing`](../runtime/faults.md#mesh-faults) fault.
 
@@ -78,9 +81,6 @@ An exposing node MUST likewise close every connection from a node that it stops 
 
 > [!NOTE]
 > A connection can stay open for weeks, so one left to finish could outlast the decision to end it.
-
-> [!NOTE]
-> A node that passed on a peer's service would hide from that peer who was using it, and so get around its access.
 
 ## Links
 
@@ -149,7 +149,7 @@ A node reporting what it found MUST also name the nodes that it could not ask, a
 
 > [!NOTE]
 > Asking signers first avoids waking every phone in the mesh for a search.
-> Links do not use discovery, since each names its node.
+> An app's connection never waits on discovery, since a link names its node.
 
 ## Built-in services
 
