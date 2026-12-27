@@ -52,7 +52,7 @@ Measured on 28 December 2026 with `noq` 1.7.0, by adding a case to R10's nested 
 | --- | --- | --- | --- |
 | 1,472 bytes | 1,414 | 1,162 | about 40 ms |
 | 1,300 bytes | 1,262 | 1,162 | 1.4 s |
-| 1,252 bytes, as over Tailscale | 1,214 | 1,162 | still too little after 4 s, when it was refused as too large |
+| 1,252 bytes, as over a VPN with an MTU of 1,280 | 1,214 | 1,162 | still too little after 4 s, when it was refused as too large |
 
 The other connection kept all of its room, and 50 of 50 packets of 1,209 bytes arrived over it each time. While the direct path worked, no datagram went over the backup.
 
@@ -188,4 +188,3 @@ Each section leaves clippy, fmt, the tests it touches and both spec checks passi
 - [ ] Cut and restore the direct route during a transfer and a database connection
 - [ ] The same with delay and loss added, for a satellite link and a poor mobile one, comparing BBR3 with Cubic, and on a clean link as well
 - [ ] File those figures on R10, whichever way they come out, so they sit beside the simulated ones in its plan. Where BBR3 costs more than 22% on the clean link, raise that with R10 rather than switching to Cubic here
-- [ ] A link over Tailscale: IPv4 has just enough room to relay, and IPv6 has not
