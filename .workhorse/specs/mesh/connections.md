@@ -152,7 +152,7 @@ It MUST hold at most 8 learned addresses, and MUST discard first those it was to
 ### Beacons
 
 A node MUST listen for beacons on its local networks, and MUST answer one from its own mesh.
-A node MUST send beacons when it starts, when its network changes, and while it cannot reach a peer it expects to reach, and MUST NOT send them otherwise.
+A node MUST send beacons when it starts, when its network changes, and while it cannot reach directly a peer it expects to reach, and MUST NOT send them otherwise.
 The peers a node expects to reach are the trusted host nodes that are not [dormant](trust.md#dormant-node) and that it last reached at an address on one of its local networks, or every trusted host node while it is connected to none of them.
 A device node MUST expect to reach a peer only while it is trying to [open a connection](#open-connections).
 A node in a [mesh of one](joining.md#mesh-of-one) MUST NOT send beacons or answer them.
