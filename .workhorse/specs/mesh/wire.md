@@ -774,7 +774,7 @@ A route is a CBOR array of:
 
 A node MUST send its route of lowest cost to each node it trusts, including one it has no connection open with but takes to be [within reach](connections.md#open-connections).
 It MUST leave out a route to the receiver or through it, and MUST send a [device node](overview.md#host-node-and-device-node) only the routes that lead to host nodes.
-A node MUST send a route again when its relays change, and when its cost has changed by more than a tenth since it was last sent.
+A node MUST send a route again when its relays change, and when its cost has changed since it was last sent by more than a tenth and by more than 100.
 It MUST send word of a route it no longer has as soon as it knows, and MAY gather other changes for up to one second.
 A node whose relaying is turned off MUST withdraw every route it has sent.
 
@@ -788,6 +788,7 @@ A node MUST refuse the rest of a stream that it cannot decode or on which one ma
 
 > [!NOTE]
 > A route to a node that has just joined can arrive before the admission of that node does, and would not be sent again.
+> A change in cost of less than a tenth of a host's relay cost makes no difference to which path is chosen, and on a local network the delay varies by that much all the time.
 > Naming the relays keeps a route from ever going round in a circle, and lets each node check the cost it is told.
 > Routes are not signed statements: each is one node's own word to its neighbour, over a connection that already proves whose word it is, and a signature many times its size would have to be made each time a hop went up or down.
 > A node that lies about its routes gains only traffic it cannot read, and the two ends find out that a path does not work when they try it.
