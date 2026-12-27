@@ -129,8 +129,9 @@ It MUST save each report together with the change it is of, and MUST keep it in 
 The runtime MUST have recorded the event a report asks for before it takes the report.
 An event recorded from a report MUST carry the actor of the request that made the change, and none where no request did.
 
-The mesh process MUST tell the runtime which conditions it finds that the runtime holds a [fault](../runtime/faults.md#mesh-faults) for, as they stand each time the runtime connects to it and whenever they change.
-While the runtime cannot reach the mesh process, it MUST leave every mesh fault other than `mesh_unavailable` as it was.
+The mesh process MUST tell the runtime which conditions it finds that the runtime holds a fault for, whether a [mesh fault](../runtime/faults.md#mesh-faults) or that a [link is refused](services.md#links), as they stand each time the runtime connects to it and whenever they change.
+While the runtime cannot reach the mesh process, it MUST leave each fault for a condition that the mesh process finds as it was.
+It MUST go on filing and clearing those for conditions it finds itself.
 
 > [!NOTE]
 > Another host can redeem a ticket while the daemon is being upgraded, and the audit log is to show it all the same.
