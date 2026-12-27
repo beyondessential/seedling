@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::service_listener;
 use crate::{
-    runtime::tls::state::is_caddy_internal,
+    runtime::tls::names::is_caddy_internal,
     system::types::{
         HttpRedirect, L4Proto, L4Route, ProxyConfig, ProxyListenerProto, ProxyRoute,
         ProxyRouteHandler, RedirectSegment, RouteBalance, RouteCompress, RouteHeaderOps,

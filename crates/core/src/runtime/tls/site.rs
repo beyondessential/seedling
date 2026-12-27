@@ -3,7 +3,7 @@
 
 use seedling_protocol::names::SiteIngressName;
 
-use super::{chain::Strategy, state::is_caddy_internal, store};
+use super::{chain::Strategy, names::is_caddy_internal, store};
 use crate::runtime::{
     db::Db,
     site_ingresses::{DiscoveryProvider, TlsProvider},

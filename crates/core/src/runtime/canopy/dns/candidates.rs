@@ -9,7 +9,7 @@ use crate::{
     defs::resource::Resource,
     runtime::{
         apps::{AppPhase, AppRegistry},
-        tls::{site::SiteTls, state::is_caddy_internal},
+        tls::{names::is_caddy_internal, site::SiteTls},
     },
 };
 

@@ -21,6 +21,7 @@ pub mod env;
 pub mod expiring;
 pub mod issuance;
 pub mod keypair;
+pub mod names;
 pub mod parse;
 pub mod renewal;
 pub mod resolve;
