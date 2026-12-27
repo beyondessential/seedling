@@ -33,6 +33,7 @@ function name(hostname: string, overrides: Partial<CanopyDnsName> = {}): CanopyD
   return {
     hostname,
     apps: ["shop"],
+    site_ingresses: [],
     state: "published",
     held: true,
     accepted: {
@@ -130,6 +131,35 @@ describe("Canopy DNS names", () => {
     const published = screen.getByText("a.example.org").closest("tr")!;
     expect(within(published).getByText("203.0.113.24")).toBeTruthy();
     expect(within(published).getByText("shop")).toBeTruthy();
+  });
+
+  // spec: UI#dns-names
+  it("shows the site ingresses declaring a hostname beside its apps", async () => {
+    render({
+      dns: dnsStatus({
+        names: [
+          name("both.example.org", { site_ingresses: ["shop-alias"] }),
+          name("old.example.org", { apps: [], site_ingresses: ["old-portal"] }),
+          name("gone.example.org", { apps: [], state: "withdrawing" }),
+        ],
+      }),
+    });
+    const both = (await screen.findByText("both.example.org")).closest("tr")!;
+    expect(within(both).getByRole("link", { name: "shop" }).getAttribute("href")).toBe("/apps/shop");
+    expect(
+      within(both).getByRole("link", { name: "site: shop-alias" }).getAttribute("href"),
+    ).toBe("/ingresses");
+    const old = screen.getByText("old.example.org").closest("tr")!;
+    expect(within(old).getByText("site: old-portal")).toBeTruthy();
+    expect(within(old).queryByText("none")).toBeNull();
+    const gone = screen.getByText("gone.example.org").closest("tr")!;
+    expect(within(gone).getByText("none")).toBeTruthy();
+  });
+
+  // spec: UI#dns-names
+  it("says when nothing declares a hostname", async () => {
+    render({ dns: dnsStatus({ names: [] }) });
+    expect(await screen.findByText("Nothing declares a hostname to publish.")).toBeTruthy();
   });
 
   // spec: UI#dns-names

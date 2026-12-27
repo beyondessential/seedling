@@ -42,6 +42,7 @@ import {
 import { OiErrorAlert } from "../components/OiErrorAlert";
 import { useOiAction } from "../hooks/useOiAction";
 import { useOiQuery } from "../hooks/useOi";
+import { MANUAL_TLS_MODES, TLS_MODE_HELP, TLS_MODE_LABEL } from "../lib/strategies";
 import type {
   AppService,
   AttachmentProtocol,
@@ -54,27 +55,39 @@ import type {
 
 const PROTOCOLS: AttachmentProtocol[] = ["tcp", "udp", "http"];
 const HTTP_PROTOCOLS: AttachmentProtocol[] = ["http"];
-const TLS_PROVIDERS: SiteIngressTlsProvider[] = ["acme", "internal", "none"];
 const REDIRECT_CODES = [301, 302, 307, 308] as const;
-
-function tlsLabel(provider: SiteIngressTlsProvider): string {
-  switch (provider) {
-    case "acme":
-      return "ACME";
-    case "tailscale":
-      return "Tailscale";
-    case "internal":
-      return "Internal CA";
-    case "none":
-      return "No TLS";
-  }
-}
 
 function describeAttachment(att: SiteIngressAttachment): string {
   if (att.target_kind === "forward") {
     return `${att.target_app}/${att.target_service}`;
   }
   return `↦ ${att.redirect_url} (${att.redirect_code})`;
+}
+
+// spec: UI#operator-capabilities
+function TlsModeSelect({
+  value,
+  onChange,
+}: {
+  value: SiteIngressTlsProvider;
+  onChange: (mode: SiteIngressTlsProvider) => void;
+}) {
+  return (
+    <TextField
+      select
+      label="TLS"
+      size="small"
+      value={value}
+      onChange={(e) => onChange(e.target.value as SiteIngressTlsProvider)}
+      helperText={TLS_MODE_HELP[value]}
+    >
+      {MANUAL_TLS_MODES.map((mode) => (
+        <MenuItem key={mode} value={mode}>
+          {TLS_MODE_LABEL[mode]}
+        </MenuItem>
+      ))}
+    </TextField>
+  );
 }
 
 function CreateSiteIngressDialog({
@@ -87,7 +100,7 @@ function CreateSiteIngressDialog({
   const [name, setName] = useState("");
   const [hostname, setHostname] = useState("");
   const [description, setDescription] = useState("");
-  const [tlsProvider, setTlsProvider] = useState<SiteIngressTlsProvider>("acme");
+  const [tlsProvider, setTlsProvider] = useState<SiteIngressTlsProvider>("auto");
   const { execute, loading, error } = useOiAction();
   const onSubmit = async () => {
     const params: Record<string, unknown> = {
@@ -129,21 +142,7 @@ function CreateSiteIngressDialog({
             minRows={1}
             maxRows={3}
           />
-          <FormControl size="small">
-            <InputLabel id="tls-provider-label">TLS</InputLabel>
-            <Select
-              labelId="tls-provider-label"
-              label="TLS"
-              value={tlsProvider}
-              onChange={(e) => setTlsProvider(e.target.value as SiteIngressTlsProvider)}
-            >
-              {TLS_PROVIDERS.map((p) => (
-                <MenuItem key={p} value={p}>
-                  {tlsLabel(p)}
-                </MenuItem>
-              ))}
-            </Select>
-          </FormControl>
+          <TlsModeSelect value={tlsProvider} onChange={setTlsProvider} />
           {error && <OiErrorAlert error={error} />}
         </Stack>
       </DialogContent>
@@ -200,21 +199,7 @@ function EditSiteIngressDialog({
             maxRows={3}
             autoFocus
           />
-          <FormControl size="small">
-            <InputLabel id="edit-tls-provider-label">TLS</InputLabel>
-            <Select
-              labelId="edit-tls-provider-label"
-              label="TLS"
-              value={tlsProvider}
-              onChange={(e) => setTlsProvider(e.target.value as SiteIngressTlsProvider)}
-            >
-              {TLS_PROVIDERS.map((p) => (
-                <MenuItem key={p} value={p}>
-                  {tlsLabel(p)}
-                </MenuItem>
-              ))}
-            </Select>
-          </FormControl>
+          <TlsModeSelect value={tlsProvider} onChange={setTlsProvider} />
           {error && <OiErrorAlert error={error} />}
         </Stack>
       </DialogContent>
@@ -520,7 +505,7 @@ function IngressRow({
         </Stack>
       </TableCell>
       <TableCell>
-        <Chip size="small" label={tlsLabel(ingress.tls_provider)} variant="outlined" />
+        <Chip size="small" label={TLS_MODE_LABEL[ingress.tls_provider]} variant="outlined" />
       </TableCell>
       <TableCell>
         {ingress.attachments.length === 0 ? (

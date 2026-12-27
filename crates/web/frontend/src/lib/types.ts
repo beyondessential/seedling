@@ -735,7 +735,8 @@ export interface SiteServiceResolverStatus {
 
 export type AttachmentProtocol = "tcp" | "udp" | "http";
 
-export type SiteIngressTlsProvider = "acme" | "tailscale" | "internal" | "none";
+/** A site ingress's TLS provisioning mode. */
+export type SiteIngressTlsProvider = "auto" | TlsStrategy | "none";
 
 export type SiteIngressSourceKind = "manual" | "discovered";
 
@@ -1002,29 +1003,27 @@ export interface TlsDnsProvider {
   kind: TlsDnsProviderKind;
   created_at: number;
   updated_at: number;
+  /** Null when none has been read under the provider's current credentials. */
+  zones: string[] | null;
 }
 
 export interface TlsDnsProvidersResponse {
   providers: TlsDnsProvider[];
 }
 
-export type TlsStrategy = "acme_dns" | "manual" | "canopy";
+export type TlsStrategy = "tailscale" | "internal" | "canopy" | "acme" | "http01";
 
-export interface TlsPolicyAcmeDns {
+/** The strategies a policy can name. */
+export type TlsPolicyStrategy = Exclude<TlsStrategy, "tailscale">;
+
+export interface TlsPolicy {
+  /** An exact hostname, `*.<suffix>` or `*`. */
   hostname: string;
-  strategy: "acme_dns";
-  dns_provider: string;
+  strategy: TlsPolicyStrategy;
+  /** Present only when an `acme` policy names one. */
+  dns_provider?: string;
   updated_at: number;
 }
-
-/** The Canopy-only policy: Canopy is the hostname's only source. */
-export interface TlsPolicyCanopy {
-  hostname: string;
-  strategy: "canopy";
-  updated_at: number;
-}
-
-export type TlsPolicy = TlsPolicyAcmeDns | TlsPolicyCanopy;
 
 export interface TlsPoliciesResponse {
   policies: TlsPolicy[];
@@ -1119,26 +1118,22 @@ export type TlsHostnameStatus =
   | "blocked"
   | "none";
 
-export type TlsHostnamePolicy =
-  | { strategy: "default" }
-  | {
-    strategy: "acme_dns";
-    dns_provider: string;
-    pattern: string;
-    is_wildcard_match: boolean;
-  }
-  | {
-    strategy: "canopy";
-    pattern: string;
-    is_wildcard_match: boolean;
-  };
-
-/** The strategy responsible for a hostname's certificate within its chain. */
-export type TlsChainStrategy = "canopy" | "acme_http01" | "internal_ca";
+/** What pins a hostname to one strategy. */
+export interface TlsHostnamePin {
+  strategy: TlsPolicyStrategy;
+  source: "policy" | "site_ingress";
+  /** The policy's hostname pattern, present only when `source` is `policy`. */
+  pattern?: string;
+  /** The one DNS provider the hostname may use, when it is held to one. */
+  dns_provider?: string;
+}
 
 /** Where a hostname stands in its strategy chain. */
 export interface TlsHostnameChain {
-  responsible: TlsChainStrategy;
+  /** The strategies in the chain, in order. */
+  strategies: TlsStrategy[];
+  /** The strategy responsible for the hostname's certificate. */
+  responsible: TlsStrategy;
   /** When the next strategy takes over, if there is one and it is known. */
   fall_through_at: number | null;
   /** When the next cycle starts, for a hostname holding a usable certificate. */
@@ -1203,9 +1198,12 @@ export type TlsNextIssuanceSource = "ari" | "fallback" | "immediate" | "debounce
 export interface TlsHostnameView {
   hostname: string;
   apps: string[];
-  policy: TlsHostnamePolicy;
+  site_ingresses: string[];
+  /** Null when nothing pins the hostname. */
+  pin: TlsHostnamePin | null;
   /** Null where the runtime cannot tell. */
   status: TlsHostnameStatus | null;
+  /** Null when it cannot be determined. */
   chain: TlsHostnameChain | null;
   active_cert: TlsHostnameActiveCert | null;
   last_issuance: TlsHostnameLastIssuance | null;
@@ -1331,6 +1329,7 @@ export type CanopyDnsState =
 export interface CanopyDnsName {
   hostname: string;
   apps: string[];
+  site_ingresses: string[];
   state: CanopyDnsState;
   /** An accepted name, or one counting as such while its registration went
    *  unanswered. */

@@ -9,6 +9,7 @@ const provider: TlsDnsProvider = {
   kind: "route53",
   created_at: 1_780_000_000,
   updated_at: 1_780_000_600,
+  zones: ["example.com", "example.net"],
 };
 const fixtures = { "/tls/dns-providers/list": { providers: [provider] } };
 
@@ -32,12 +33,31 @@ describe("DNS providers", () => {
     expect(within(rowFor("r53-main")).getByText("route53")).toBeTruthy();
   });
 
+  it("shows the zones read from each provider", async () => {
+    renderWithSession(<DnsProviders />, {
+      fixtures: {
+        "/tls/dns-providers/list": {
+          providers: [
+            provider,
+            { ...provider, name: "lab-account", zones: null },
+            { ...provider, name: "bare-account", zones: [] },
+          ],
+        },
+      },
+    });
+    await screen.findByText("r53-main");
+    expect(within(rowFor("r53-main")).getByText("example.com")).toBeTruthy();
+    expect(within(rowFor("r53-main")).getByText("example.net")).toBeTruthy();
+    expect(within(rowFor("lab-account")).getByText("not read")).toBeTruthy();
+    expect(within(rowFor("bare-account")).getByText("none")).toBeTruthy();
+  });
+
   it("says when there are none", async () => {
     renderWithSession(<DnsProviders />, {
       fixtures: { "/tls/dns-providers/list": { providers: [] } },
     });
     expect(
-      await screen.findByText("No DNS providers configured. Add one to enable ACME-DNS-01."),
+      await screen.findByText("No DNS providers configured. Add one to enable ACME DNS-01."),
     ).toBeTruthy();
   });
 
@@ -59,31 +79,9 @@ describe("DNS providers", () => {
     expect(await screen.findByRole("button", { name: "Add" })).toHaveProperty("disabled", true);
   });
 
-  it("tells the operator that adding the first provider made a policy", async () => {
-    renderWithSession(<DnsProviders />, {
-      fixtures: { ...fixtures, "/tls/dns-providers/upsert": { auto_policy_created: true } },
-      safetyMode: "write",
-    });
-    await addProvider();
-    const link = await screen.findByRole("link", { name: "TLS certificates" });
-    expect(link.getAttribute("href")).toBe("/certificates");
-  });
-
-  it("says nothing of a policy when adding a provider made none", async () => {
-    const { request } = renderWithSession(<DnsProviders />, {
-      fixtures: { ...fixtures, "/tls/dns-providers/upsert": { auto_policy_created: false } },
-      safetyMode: "write",
-    });
-    await addProvider();
-    await waitFor(() =>
-      expect(request.mock.calls.filter(([m]) => m === "/tls/dns-providers/list")).toHaveLength(2),
-    );
-    expect(screen.queryByRole("link", { name: "TLS certificates" })).toBeNull();
-  });
-
   it("adds a Route 53 DNS provider", async () => {
     const { request } = renderWithSession(<DnsProviders />, {
-      fixtures,
+      fixtures: { ...fixtures, "/tls/dns-providers/upsert": {} },
       safetyMode: "write",
     });
 
@@ -100,6 +98,9 @@ describe("DNS providers", () => {
         },
       });
     });
+    await waitFor(() =>
+      expect(request.mock.calls.filter(([m]) => m === "/tls/dns-providers/list")).toHaveLength(2),
+    );
   });
 
   it("deletes a DNS provider after confirmation in dangerous mode", async () => {

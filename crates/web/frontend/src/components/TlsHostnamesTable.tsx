@@ -15,15 +15,16 @@ import {
   Typography,
 } from "@mui/material";
 import { useEffect } from "react";
-import { Link as RouterLink } from "react-router-dom";
 import { IconActionButton } from "./ActionButton";
+import { DeclaredBy } from "./DeclaredBy";
 import { useOiQuery } from "../hooks/useOi";
 import { useOiAction } from "../hooks/useOiAction";
 import { OiErrorAlert } from "./OiErrorAlert";
+import { isProxyStrategy, STRATEGY_LABEL } from "../lib/strategies";
 import type {
-  TlsChainStrategy,
   TlsHostnameChain,
   TlsHostnameLastIssuance,
+  TlsHostnamePin,
   TlsHostnameStatus,
   TlsHostnameView,
   TlsHostnamesResponse,
@@ -32,8 +33,8 @@ import type {
 interface TlsHostnamesTableProps {
   /** Filter to a single app's TLS-terminating domains. */
   app?: string;
-  /** Hide the "Apps" column (useful when filtered to a single app). */
-  hideAppsColumn?: boolean;
+  /** Hide the "Declared by" column (useful when filtered to a single app). */
+  hideDeclaredBy?: boolean;
   /** Override the section title shown above the table. */
   title?: string;
   /** Hide the section title entirely (for callers that render their own). */
@@ -77,39 +78,35 @@ function relative(unix: number, now: number): string {
   return fmt(Math.round(abs / 86400), "d");
 }
 
-function policySummary(view: TlsHostnameView): string {
-  const policy = view.policy;
-  switch (policy.strategy) {
-    case "default": {
-      const proxy = view.active_cert?.proxy_issuer;
-      if (proxy) return `default — ${proxyIssuerLabel(proxy)}`;
-      return "default — Caddy automatic TLS";
-    }
-    case "acme_dns":
-      return policy.is_wildcard_match
-        ? `ACME-DNS via ${policy.dns_provider} (${policy.pattern})`
-        : `ACME-DNS via ${policy.dns_provider}`;
-    case "canopy":
-      return policy.is_wildcard_match
-        ? `Canopy only (${policy.pattern})`
-        : "Canopy only";
-  }
+/** The responsible strategy, and when it falls through to the next. */
+function chainLabel(chain: TlsHostnameChain, now: number): string {
+  const who = STRATEGY_LABEL[chain.responsible];
+  const next = chain.strategies[chain.strategies.indexOf(chain.responsible) + 1];
+  if (chain.fall_through_at == null || next === undefined) return who;
+  return `${who}, then ${STRATEGY_LABEL[next]} ${relative(Math.max(chain.fall_through_at, now), now)}`;
 }
 
-const CHAIN_LABEL: Record<TlsChainStrategy, string> = {
-  canopy: "Canopy",
-  acme_http01: "HTTP-01",
-  internal_ca: "internal CA",
-};
-
-/** The responsible strategy, and when it falls through to the next. */
-function chainLabel(chain: TlsHostnameChain | null, now: number): string | null {
-  if (!chain) return null;
-  const who = CHAIN_LABEL[chain.responsible];
-  if (chain.fall_through_at != null) {
-    return `${who}, falls through ${relative(chain.fall_through_at, now)}`;
-  }
-  return who;
+function PinCaption({ view, pin }: { view: TlsHostnameView; pin: TlsHostnamePin }) {
+  const name =
+    pin.source === "policy"
+      ? pin.pattern
+      : // The view does not say which of several site ingresses pins the hostname.
+        view.site_ingresses.length === 1
+        ? view.site_ingresses[0]
+        : undefined;
+  return (
+    <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
+      Pinned by {pin.source === "policy" ? "policy" : "site ingress"}
+      {name !== undefined && (
+        <>
+          {" "}
+          <Box component="span" sx={{ fontFamily: "monospace" }}>
+            {name}
+          </Box>
+        </>
+      )}
+    </Typography>
+  );
 }
 
 function proxyIssuerLabel(issuer: string): string {
@@ -141,15 +138,13 @@ function lastIssuanceLabel(
     return { primary: proxyIssuerLabel(last.provider), secondary: when };
   }
   const provider = last.provider ?? "unknown provider";
-  return { primary: `ACME-DNS via ${provider}`, secondary: when };
+  return { primary: `${STRATEGY_LABEL.acme} via ${provider}`, secondary: when };
 }
 
 function nextIssuanceLabel(view: TlsHostnameView, now: number): React.ReactNode {
   if (view.next_issuance_source === "immediate") return "queued";
   if (view.next_issuance_at == null) {
-    // No runtime issuance schedule applies — Caddy is the one driving
-    // renewal (default strategy: internal CA or ACME via the proxy).
-    if (view.policy.strategy === "default") return "controlled by Caddy";
+    if (view.chain && isProxyStrategy(view.chain.responsible)) return "controlled by Caddy";
     return "—";
   }
   if (view.next_issuance_source === "debounce") {
@@ -177,7 +172,7 @@ function nextIssuanceLabel(view: TlsHostnameView, now: number): React.ReactNode 
 
 export function TlsHostnamesTable({
   app,
-  hideAppsColumn,
+  hideDeclaredBy,
   title,
   hideTitle,
 }: TlsHostnamesTableProps) {
@@ -222,7 +217,7 @@ export function TlsHostnamesTable({
             <TableHead>
               <TableRow>
                 <TableCell>Domain</TableCell>
-                {!hideAppsColumn && <TableCell>Apps</TableCell>}
+                {!hideDeclaredBy && <TableCell>Declared by</TableCell>}
                 <TableCell>Status</TableCell>
                 <TableCell>Last issued</TableCell>
                 <TableCell>Next issuance</TableCell>
@@ -232,13 +227,10 @@ export function TlsHostnamesTable({
             <TableBody>
               {rows.map((row) => {
                 const last = lastIssuanceLabel(row.last_issuance, now);
-                // A retry starts a new cycle, which matters wherever the runtime
-                // is the one asking: ACME-DNS, and Canopy alone or first.
+                // A retry starts a new cycle, which does nothing where the proxy
+                // carries out every strategy in the chain.
                 const canRetry =
-                  row.policy.strategy === "acme_dns" ||
-                  row.policy.strategy === "canopy" ||
-                  row.chain?.responsible === "canopy";
-                const chainText = chainLabel(row.chain, now);
+                  row.chain === null || !row.chain.strategies.every(isProxyStrategy);
                 const statusTooltip =
                   row.status === "error" && row.last_error
                     ? row.last_error
@@ -256,25 +248,10 @@ export function TlsHostnamesTable({
                     <TableCell sx={{ fontFamily: "monospace" }}>
                       {row.hostname}
                     </TableCell>
-                    {!hideAppsColumn && (
+                    {!hideDeclaredBy && (
                       <TableCell>
-                        <Stack
-                          direction="row"
-                          spacing={0.5}
-                          sx={{ flexWrap: "wrap", rowGap: 0.5 }}
-                        >
-                          {row.apps.map((a) => (
-                            <Chip
-                              key={a}
-                              label={a}
-                              size="small"
-                              variant="outlined"
-                              component={RouterLink}
-                              to={`/apps/${a}`}
-                              clickable
-                            />
-                          ))}
-                        </Stack>
+                        {/* spec: UI#certificates */}
+                        <DeclaredBy apps={row.apps} siteIngresses={row.site_ingresses} />
                       </TableCell>
                     )}
                     <TableCell>
@@ -302,20 +279,16 @@ export function TlsHostnamesTable({
                           />
                         )}
                       </Stack>
-                      <Typography
-                        variant="caption"
-                        sx={{ color: "text.secondary", display: "block" }}
-                      >
-                        {policySummary(row)}
-                      </Typography>
-                      {chainText && (
+                      {/* spec: UI#certificates */}
+                      {row.chain && (
                         <Typography
                           variant="caption"
                           sx={{ color: "text.secondary", display: "block" }}
                         >
-                          {chainText}
+                          {chainLabel(row.chain, now)}
                         </Typography>
                       )}
+                      {row.pin && <PinCaption view={row} pin={row.pin} />}
                     </TableCell>
                     <TableCell>
                       <Typography variant="body2">{last.primary}</Typography>

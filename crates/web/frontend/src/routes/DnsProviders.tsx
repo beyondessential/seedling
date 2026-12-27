@@ -23,7 +23,6 @@ import {
   Typography,
 } from "@mui/material";
 import { useState } from "react";
-import { Link } from "react-router-dom";
 import {
   IconActionButton,
   OutlinedActionButton,
@@ -36,10 +35,6 @@ import { useOiAction } from "../hooks/useOiAction";
 import { formatUnixTime } from "../lib/relative";
 import type { TlsDnsProvidersResponse } from "../lib/types";
 
-interface UpsertResult {
-  auto_policy_created?: boolean;
-}
-
 // spec: UI#certificates
 export default function DnsProviders() {
   const { data, loading, error, refetch } = useOiQuery<TlsDnsProvidersResponse>(
@@ -50,7 +45,6 @@ export default function DnsProviders() {
   const { clearError } = remove;
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
-  const [policyCreated, setPolicyCreated] = useState(false);
 
   const submitRemove = async () => {
     if (!removing) return;
@@ -78,15 +72,9 @@ export default function DnsProviders() {
         </OutlinedActionButton>
       </Box>
       <Typography variant="body2" sx={{ color: "text.secondary", mb: 2 }}>
-        Credentials used by the ACME-DNS-01 strategy. Stored encrypted at
+        Credentials used by the ACME DNS-01 strategy. Stored encrypted at
         rest; never returned by any operator endpoint.
       </Typography>
-      {policyCreated && (
-        <Alert severity="info" sx={{ mb: 2 }} onClose={() => setPolicyCreated(false)}>
-          Every domain without a policy of its own now uses this provider, under a new{" "}
-          <code>*</code> policy on <Link to="/certificates">TLS certificates</Link>.
-        </Alert>
-      )}
       {error && <OiErrorAlert error={error} />}
       {loading && !data && (
         <Box sx={{ display: "flex", justifyContent: "center", mt: 4 }}>
@@ -95,7 +83,7 @@ export default function DnsProviders() {
       )}
       {data && data.providers.length === 0 && (
         <Typography variant="body2" sx={{ color: "text.secondary" }}>
-          No DNS providers configured. Add one to enable ACME-DNS-01.
+          No DNS providers configured. Add one to enable ACME DNS-01.
         </Typography>
       )}
       {data && data.providers.length > 0 && (
@@ -105,6 +93,7 @@ export default function DnsProviders() {
               <TableRow>
                 <TableCell>Name</TableCell>
                 <TableCell>Kind</TableCell>
+                <TableCell>Zones</TableCell>
                 <TableCell>Updated</TableCell>
                 <TableCell align="right" />
               </TableRow>
@@ -115,6 +104,16 @@ export default function DnsProviders() {
                   <TableCell sx={{ fontFamily: "monospace" }}>{p.name}</TableCell>
                   <TableCell>
                     <Chip label={p.kind} size="small" variant="outlined" />
+                  </TableCell>
+                  {/* spec: UI#certificates */}
+                  <TableCell
+                    sx={p.zones?.length ? { fontFamily: "monospace" } : { color: "text.secondary" }}
+                  >
+                    {p.zones === null
+                      ? "not read"
+                      : p.zones.length === 0
+                        ? "none"
+                        : p.zones.map((zone) => <div key={zone}>{zone}</div>)}
                   </TableCell>
                   <TableCell>
                     <Typography variant="caption" sx={{ color: "text.secondary" }}>
@@ -142,9 +141,8 @@ export default function DnsProviders() {
       <UpsertProviderDialog
         open={adding}
         onClose={() => setAdding(false)}
-        onSubmitted={(result) => {
+        onSubmitted={() => {
           setAdding(false);
-          setPolicyCreated(result.auto_policy_created === true);
           refetch();
         }}
       />
@@ -167,7 +165,7 @@ export default function DnsProviders() {
 interface UpsertProviderDialogProps {
   open: boolean;
   onClose: () => void;
-  onSubmitted: (result: UpsertResult) => void;
+  onSubmitted: () => void;
 }
 
 function UpsertProviderDialog({
@@ -213,7 +211,7 @@ function UpsertProviderDialog({
       });
       if (result !== null) {
         reset();
-        onSubmitted(result as UpsertResult);
+        onSubmitted();
       }
     } finally {
       setSubmitting(false);

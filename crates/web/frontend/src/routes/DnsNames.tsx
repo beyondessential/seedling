@@ -25,6 +25,7 @@ import {
   OutlinedActionButton,
   SolidActionButton,
 } from "../components/ActionButton";
+import { DeclaredBy } from "../components/DeclaredBy";
 import { OiErrorAlert } from "../components/OiErrorAlert";
 import { useEventRefresh } from "../hooks/useEventRefresh";
 import { useOiQuery } from "../hooks/useOi";
@@ -257,14 +258,14 @@ export default function DnsNames() {
           <Paper variant="outlined" sx={{ overflowX: "auto" }}>
             {dns.names.length === 0 ? (
               <Typography variant="body2" sx={{ ...mutedSx, p: 2 }}>
-                No app declares a hostname to publish.
+                Nothing declares a hostname to publish.
               </Typography>
             ) : (
               <Table size="small" sx={tableSx}>
                 <TableHead>
                   <TableRow>
                     <TableCell>Hostname</TableCell>
-                    <TableCell>Apps</TableCell>
+                    <TableCell>Declared by</TableCell>
                     <TableCell>State</TableCell>
                     <TableCell>Accepted addresses</TableCell>
                     <TableCell>Last request</TableCell>
@@ -281,24 +282,12 @@ export default function DnsNames() {
                       <TableRow key={n.hostname}>
                         <TableCell sx={monoSx}>{n.hostname}</TableCell>
                         <TableCell>
-                          {n.apps.length === 0 ? (
+                          {n.apps.length === 0 && n.site_ingresses.length === 0 ? (
                             <Box component="span" sx={mutedSx}>
                               none
                             </Box>
                           ) : (
-                            <Stack direction="row" spacing={0.5}>
-                              {n.apps.map((app) => (
-                                <Chip
-                                  key={app}
-                                  size="small"
-                                  variant="outlined"
-                                  label={app}
-                                  component={Link}
-                                  to={`/apps/${app}`}
-                                  clickable
-                                />
-                              ))}
-                            </Stack>
+                            <DeclaredBy apps={n.apps} siteIngresses={n.site_ingresses} />
                           )}
                         </TableCell>
                         <TableCell>

@@ -16,11 +16,12 @@ const provider: TlsDnsProvider = {
   kind: "route53",
   created_at: now - 86400,
   updated_at: now - 3600,
+  zones: ["example.com", "example.net"],
 };
 
 const policy: TlsPolicy = {
   hostname: "*.example.com",
-  strategy: "acme_dns",
+  strategy: "acme",
   dns_provider: "r53-main",
   updated_at: now - 3600,
 };
@@ -131,8 +132,8 @@ describe("Certificates", () => {
     renderWithSession(<Certificates />, { fixtures: baseFixtures() });
 
     expect(await screen.findByText("*.example.com")).toBeTruthy();
-    expect(screen.getByText("provider: r53-main")).toBeTruthy();
-    expect(screen.getByText("acme-dns")).toBeTruthy();
+    expect(within(rowFor("*.example.com")).getByText("r53-main")).toBeTruthy();
+    expect(within(rowFor("*.example.com")).getByText("ACME DNS-01")).toBeTruthy();
 
     // Stored certificates: manual cert with state/origin/self-signed flags,
     // plus the serial from the certificate.
@@ -262,9 +263,7 @@ describe("Certificates", () => {
     });
 
     expect(
-      await screen.findByText(
-        "No operator policies — every TLS-terminating domain follows the default chain.",
-      ),
+      await screen.findByText("No policies."),
     ).toBeTruthy();
     expect(
       screen.getByText("No manual or CSR-derived certificates stored."),
@@ -311,90 +310,129 @@ describe("Certificates", () => {
     }
   });
 
+  /** Opens the bind dialog, types a domain and chooses a strategy. */
+  async function openBind(domain: string, strategy?: string) {
+    fireEvent.click(await screen.findByRole("button", { name: "Bind domain" }));
+    fireEvent.change(await screen.findByLabelText("Domain or wildcard"), {
+      target: { value: domain },
+    });
+    if (strategy) {
+      fireEvent.mouseDown(screen.getByLabelText("Strategy"));
+      fireEvent.click(await screen.findByRole("option", { name: strategy }));
+    }
+  }
+
   // spec: UI#certificates
-  it("binds a domain to ACME-DNS via the policy dialog", async () => {
+  it.each([
+    ["Canopy", "canopy", "No fallback to another strategy"],
+    ["ACME HTTP-01", "http01", "No fallback to another strategy"],
+    ["Internal CA", "internal", "Clients must trust this host's CA"],
+  ])("binds a domain to %s with no DNS provider", async (label, strategy, help) => {
+    const { request } = renderWithSession(<Certificates />, {
+      fixtures: baseFixtures({ "/tls/policies/set": {} }),
+      safetyMode: "write",
+    });
+    await screen.findByText("*.example.com");
+    await openBind(" new.example.com ", label);
+    expect(screen.getByText(help)).toBeTruthy();
+    expect(screen.queryByLabelText("DNS provider")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(request).toHaveBeenCalledWith("/tls/policies/set", {
+        hostname: "new.example.com",
+        strategy,
+      });
+    });
+    await waitFor(() => expect(screen.queryByText("Bind domain", { selector: "h2" })).toBeNull());
+  });
+
+  // spec: UI#certificates
+  it("binds a domain to ACME DNS-01 with any DNS provider", async () => {
     const { request } = renderWithSession(<Certificates />, {
       fixtures: baseFixtures(),
       safetyMode: "write",
     });
-
-    fireEvent.click(await screen.findByRole("button", { name: "Bind domain" }));
-    const host = await screen.findByLabelText("Domain or wildcard");
-    fireEvent.change(host, { target: { value: "api.example.com" } });
+    await screen.findByText("*.example.com");
+    await openBind("api.example.com", "ACME DNS-01");
+    expect(screen.getByText("Any that covers the domain")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => {
-      expect(request).toHaveBeenCalledWith("/tls/policies/set-acme-dns", {
+      expect(request).toHaveBeenCalledWith("/tls/policies/set", {
         hostname: "api.example.com",
+        strategy: "acme",
+      });
+    });
+  });
+
+  // spec: UI#certificates
+  it("binds a domain to ACME DNS-01 with a chosen DNS provider", async () => {
+    const { request } = renderWithSession(<Certificates />, {
+      fixtures: baseFixtures({
+        "/tls/dns-providers/list": {
+          providers: [provider, { ...provider, name: "lab-account", zones: null }],
+        },
+      }),
+      safetyMode: "write",
+    });
+    await screen.findByText("*.example.com");
+    await openBind("api.example.com", "ACME DNS-01");
+    fireEvent.mouseDown(screen.getByLabelText("DNS provider"));
+    const chosen = await screen.findByRole("option", { name: /r53-main \(route53\)/ });
+    expect(within(chosen).getByText("example.com, example.net")).toBeTruthy();
+    expect(
+      within(screen.getByRole("option", { name: /lab-account/ })).getByText("zones not read"),
+    ).toBeTruthy();
+    fireEvent.click(chosen);
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(request).toHaveBeenCalledWith("/tls/policies/set", {
+        hostname: "api.example.com",
+        strategy: "acme",
         dns_provider: "r53-main",
       });
     });
   });
 
   // spec: UI#certificates
-  it("binds a domain to the Canopy-only policy without a DNS provider", async () => {
-    const { request } = renderWithSession(<Certificates />, {
-      fixtures: baseFixtures(),
-      safetyMode: "write",
-    });
-
-    fireEvent.click(await screen.findByRole("button", { name: "Bind domain" }));
-    fireEvent.change(await screen.findByLabelText("Domain or wildcard"), {
-      target: { value: " new.example.com " },
-    });
-    fireEvent.mouseDown(screen.getByLabelText("Strategy"));
-    fireEvent.click(await screen.findByRole("option", { name: "Canopy only" }));
-    expect(screen.queryByLabelText("DNS provider")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-
-    await waitFor(() => {
-      expect(request).toHaveBeenCalledWith("/tls/policies/set-canopy", {
-        hostname: "new.example.com",
-      });
-    });
-  });
-
-  // spec: UI#certificates
-  it("offers the Canopy-only policy when there is no DNS provider to bind", async () => {
-    const { request } = renderWithSession(<Certificates />, {
-      fixtures: baseFixtures({
-        "/tls/dns-providers/list": { providers: [] },
-        "/tls/policies/list": { policies: [] },
-      }),
-      safetyMode: "write",
-    });
-
-    const bind = (await screen.findByRole("button", {
-      name: "Bind domain",
-    })) as HTMLButtonElement;
-    expect(bind.disabled).toBe(false);
-    fireEvent.click(bind);
-    fireEvent.change(await screen.findByLabelText("Domain or wildcard"), {
-      target: { value: "*.example.com" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-
-    await waitFor(() => {
-      expect(request).toHaveBeenCalledWith("/tls/policies/set-canopy", {
-        hostname: "*.example.com",
-      });
-    });
-  });
-
-  // spec: UI#certificates
-  it("lists a Canopy-only policy without a provider", async () => {
+  it("keeps the bind dialog open with the reason when a policy is refused", async () => {
     renderWithSession(<Certificates />, {
       fixtures: baseFixtures({
-        "/tls/policies/list": {
-          policies: [
-            { hostname: "later.example.com", strategy: "canopy", updated_at: now - 60 },
-          ],
+        "/tls/policies/set": {
+          ok: false,
+          error: {
+            code: "requirements_invalid",
+            message: 'site ingress "shop-alias" pins shop.example.net to acme',
+          },
         },
       }),
+      safetyMode: "write",
     });
-    const row = within(await screen.findByText("later.example.com").then((e) => e.closest("tr") as HTMLElement));
-    expect(row.getByText("canopy only")).toBeTruthy();
-    expect(row.queryByText(/provider:/)).toBeNull();
+    await screen.findByText("*.example.com");
+    await openBind("shop.example.net", "Canopy");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const dialog = screen.getByRole("dialog");
+    expect(await within(dialog).findByText(/site ingress "shop-alias" pins/)).toBeTruthy();
+  });
+
+  // spec: UI#certificates
+  it("lists each policy's strategy, with its DNS provider for ACME DNS-01 alone", async () => {
+    const policies: TlsPolicy[] = [
+      { hostname: "later.example.com", strategy: "canopy", updated_at: now - 60 },
+      { hostname: "lab.example.com", strategy: "acme", updated_at: now - 60 },
+      { hostname: "lan.example.com", strategy: "internal", updated_at: now - 60 },
+    ];
+    renderWithSession(<Certificates />, {
+      fixtures: baseFixtures({ "/tls/policies/list": { policies } }),
+    });
+    await screen.findByText("later.example.com");
+    expect(within(rowFor("later.example.com")).getByText("Canopy")).toBeTruthy();
+    expect(within(rowFor("later.example.com")).getByText("—")).toBeTruthy();
+    expect(within(rowFor("lab.example.com")).getByText("ACME DNS-01")).toBeTruthy();
+    expect(within(rowFor("lab.example.com")).getByText("any")).toBeTruthy();
+    expect(within(rowFor("lan.example.com")).getByText("Internal CA")).toBeTruthy();
   });
 
   // spec: UI#certificates
@@ -586,7 +624,8 @@ describe("Certificates", () => {
     const servedBy = (hostname: string, id: number): TlsHostnameView => ({
       hostname,
       apps: ["web"],
-      policy: { strategy: "default" },
+      site_ingresses: [],
+      pin: null,
       status: "active",
       chain: null,
       active_cert: {
