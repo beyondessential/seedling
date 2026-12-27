@@ -179,7 +179,9 @@ It MUST store the account private key encrypted at rest with the secret key.
 All issuance against a directory MUST use that one account, whatever the strategy, hostname or contact email.
 
 The runtime MUST persist one contact email for the host, empty until an operator sets it.
-While the contact email is empty, the runtime MUST NOT start an ACME DNS-01 issuance, and MUST report each issuance it declines for that reason as the `cert_issue_failed` fault of [ACME DNS-01 issuance](#acme-dns-01-issuance).
+While the contact email is empty, the runtime MUST NOT start an ACME DNS-01 issuance.
+The runtime MUST report each issuance that reconciliation would have started, and that it declines for that reason, as the `cert_issue_failed` fault of [ACME DNS-01 issuance](#acme-dns-01-issuance).
+An issuance an operator asks for is instead refused with an error saying that a contact email is needed, as [operator-driven issuance](../../interface/tls.md#operator-driven-issuance) specifies.
 The runtime MUST register a new account with the contact email as a `mailto:` contact.
 
 If the contact email differs from the one recorded for an existing account, the runtime MUST update the account's contacts at the directory, per RFC 8555 §7.3.2, before its next issuance against that directory.
