@@ -379,11 +379,14 @@ mod tests {
                     terminate_tls: false,
                     hostname: None,
                 },
-                // Handed to the service's own listener, with the client.
+                // Handed to the service's own listener, with the client, as
+                // the applied document has it: the route is built with no
+                // upstream and given the listener's address before it is
+                // emitted.
                 L4Route {
                     port: 8000,
                     proto: L4Proto::Tcp,
-                    upstreams: vec![],
+                    upstreams: vec!["[::1]:61000".to_owned()],
                     http_service: Some(web.clone()),
                     terminate_tls: false,
                     hostname: None,
@@ -425,6 +428,63 @@ mod tests {
              docker/caddy/required-modules.txt: {undeclared:?}. The image is \
              checked against that file, so an undeclared module makes the \
              whole configuration unappliable once it is emitted."
+        );
+    }
+
+    /// Every layer 4 `proxy` handler in `config`, by the path it sits at.
+    fn layer4_proxies(config: &serde_json::Value) -> Vec<(String, &serde_json::Value)> {
+        fn walk<'a>(
+            at: String,
+            value: &'a serde_json::Value,
+            found: &mut Vec<(String, &'a serde_json::Value)>,
+        ) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    if map.get("handler") == Some(&serde_json::json!("proxy")) {
+                        found.push((at.clone(), value));
+                    }
+                    for (key, child) in map {
+                        walk(format!("{at}.{key}"), child, found);
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    for (index, child) in items.iter().enumerate() {
+                        walk(format!("{at}[{index}]"), child, found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        walk(String::new(), &config["apps"]["layer4"], &mut found);
+        found
+    }
+
+    // spec: PRX#proxy-image
+    #[test]
+    fn no_emitted_layer4_route_is_left_without_an_upstream() {
+        let config = build_caddy_config(&everything_on());
+        let proxies = layer4_proxies(&config);
+        assert!(!proxies.is_empty(), "fixture emitted no layer 4 proxies");
+
+        let empty: Vec<&String> = proxies
+            .iter()
+            .filter(|(_, proxy)| {
+                proxy["upstreams"]
+                    .as_array()
+                    .is_none_or(|upstreams| upstreams.is_empty())
+            })
+            .map(|(at, _)| at)
+            .collect();
+
+        assert!(
+            empty.is_empty(),
+            "layer 4 proxy handlers emitted with no upstream, at {empty:?}. The \
+             module refuses to provision one, and the proxy rejects the whole \
+             document when any module fails, so a single route left without an \
+             address drops ingress for every vhost on the host. A route for an \
+             HTTP service is built with no upstream and is given its listener's \
+             address, or left out, before the document is emitted."
         );
     }
 
