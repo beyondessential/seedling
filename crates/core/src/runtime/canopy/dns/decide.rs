@@ -36,8 +36,8 @@ pub enum Intent {
 /// Where `hostname` is headed.
 ///
 /// `candidate` is the hostname's entry among the candidates, and `complete`
-/// whether everything that could declare it was
-/// read, so that its absence means it is no candidate.
+/// whether everything that could declare it was read, so that its absence means
+/// it is no candidate.
 // spec: CDNS#publishing
 // spec: CDNS#withdrawing
 pub fn intent(
