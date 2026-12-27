@@ -34,6 +34,7 @@ export const NAVIGATION: NavSection[] = [
     pages: [
       { name: "Services", path: "/services" },
       { name: "Ingresses", path: "/ingresses" },
+      { name: "DNS names", path: "/dns-names" },
       { name: "TLS certificates", path: "/certificates" },
     ],
   },

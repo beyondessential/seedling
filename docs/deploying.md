@@ -724,6 +724,8 @@ seedling-ctl canopy dns enable
 seedling-ctl canopy dns status
 ```
 
+The web interface has the same on its DNS names page, under Network.
+
 The names published are the hostnames of every ingress, whatever its
 termination, declared by an app with a
 [Canopy type](bsl-scripting.md#reporting-to-canopy-appcanopy_type) that is not
@@ -749,7 +751,7 @@ seedling-ctl canopy dns disable --yes   # without --yes, lists the names it woul
 ```
 
 Changing the addresses while publishing is on moves every published name, so it
-needs `--yes` too, and `dangerous` mode on the web page. While Seedling cannot
+needs `--yes` too, and the `dangerous` mode on the web page. While Seedling cannot
 read an app's definition, nothing is withdrawn.
 
 When Canopy refuses a name (it is denied to this server, not declared, outside

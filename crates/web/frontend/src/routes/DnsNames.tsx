@@ -1,7 +1,9 @@
+import RefreshIcon from "@mui/icons-material/Refresh";
 import {
   Box,
   Button,
   Chip,
+  CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
@@ -16,12 +18,18 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { OutlinedActionButton, SolidActionButton } from "./ActionButton";
-import { OiErrorAlert } from "./OiErrorAlert";
+import {
+  IconActionButton,
+  OutlinedActionButton,
+  SolidActionButton,
+} from "../components/ActionButton";
+import { OiErrorAlert } from "../components/OiErrorAlert";
+import { useEventRefresh } from "../hooks/useEventRefresh";
 import { useOiQuery } from "../hooks/useOi";
 import { useOiAction } from "../hooks/useOiAction";
+import { acceptedHostnames } from "../lib/canopyDns";
 import { formatRelative } from "../lib/relative";
 import type {
   CanopyDnsName,
@@ -30,10 +38,13 @@ import type {
   CanopyDnsSuggestions,
   CanopyStatus,
   HostStatus,
+  SeedlingEvent,
 } from "../lib/types";
 
 /** How often the hostnames' states are read again while the view is open. */
 const REFRESH_MS = 30_000;
+
+const DNS_EVENTS = new Set(["CanopyEnrolled", "CanopyUnenrolled", "CanopyDnsChanged"]);
 
 /** How many accepted names the turn-off confirmation names. */
 const NAMED_IN_CONFIRMATION = 5;
@@ -52,15 +63,6 @@ const tableSx = { "& tr:last-child td": { borderBottom: 0 } };
 const monoSx = { fontFamily: "monospace" };
 const mutedSx = { color: "text.secondary" };
 const reasonSx = { fontFamily: "monospace", fontSize: "0.75rem", color: "text.secondary", mt: 0.25 };
-
-/** The hostnames Canopy has accepted a registration of, or may have, in hostname order. */
-// spec: CDNS#records
-export function acceptedHostnames(dns: CanopyDnsStatus | null | undefined): string[] {
-  return (dns?.names ?? [])
-    .filter((n) => n.held)
-    .map((n) => n.hostname)
-    .sort();
-}
 
 function lastRequest(name: CanopyDnsName): string | null {
   const last = name.last_attempt;
@@ -81,18 +83,21 @@ function publicFor(address: string, host: HostStatus | null): string | undefined
   return address.includes(":") ? host?.facts.wanIpv6 : host?.facts.wanIpv4;
 }
 
-// spec: UI#canopy-dns-names
-export function CanopyDnsSection({
-  dns,
-  registration,
-  onChanged,
-  onPoll,
-}: {
-  dns: CanopyDnsStatus;
-  registration: CanopyStatus["state"];
-  onChanged: () => void;
-  onPoll: () => void;
-}) {
+// spec: UI#dns-names
+export default function DnsNames() {
+  const registration = useOiQuery<CanopyStatus>("/canopy/status", {});
+  const { data: dns, loading, error, refetch, refetchInBackground } = useOiQuery<CanopyDnsStatus>(
+    "/canopy/dns/status",
+    {},
+  );
+  const refetchRegistration = registration.refetch;
+  const refresh = useCallback(() => {
+    refetch();
+    refetchRegistration();
+  }, [refetch, refetchRegistration]);
+  const matchDns = useCallback((ev: SeedlingEvent) => DNS_EVENTS.has(ev.type), []);
+  useEventRefresh(refresh, matchDns);
+
   const host = useOiQuery<HostStatus>("/server/host", {});
   const toggle = useOiAction();
   const saver = useOiAction();
@@ -105,17 +110,17 @@ export function CanopyDnsSection({
   const [confirmingMove, setConfirmingMove] = useState(false);
   const [confirmingOff, setConfirmingOff] = useState(false);
 
-  // spec: UI#canopy-dns-names
+  // spec: UI#dns-names
   useEffect(() => {
-    const timer = setInterval(onPoll, REFRESH_MS);
+    const timer = setInterval(refetchInBackground, REFRESH_MS);
     return () => clearInterval(timer);
-  }, [onPoll]);
+  }, [refetchInBackground]);
 
-  const editTier = dns.enabled ? "dangerous" : "write";
+  const editTier = dns?.enabled ? "dangerous" : "write";
   const accepted = acceptedHostnames(dns);
 
   const openEditor = async () => {
-    setDraft(dns.addresses.map((a) => a.address).join("\n"));
+    setDraft((dns?.addresses ?? []).map((a) => a.address).join("\n"));
     saver.clearError();
     setSuggestions(null);
     setEditing(true);
@@ -134,11 +139,11 @@ export function CanopyDnsSection({
     const result = await saver.execute("/canopy/dns/set", { addresses: draftAddresses() });
     if (result === null) return;
     setEditing(false);
-    onChanged();
+    refetch();
   };
 
   const requestSave = () => {
-    if (dns.enabled) {
+    if (dns?.enabled) {
       setConfirmingMove(true);
       return;
     }
@@ -148,23 +153,26 @@ export function CanopyDnsSection({
   const setEnabled = async (enabled: boolean) => {
     setConfirmingOff(false);
     if ((await toggle.execute("/canopy/dns/set", { enabled })) === null) return;
-    onChanged();
+    refetch();
   };
 
   const retry = async (hostname: string) => {
     if ((await retrier.execute("/canopy/dns/retry", { hostname })) === null) return;
-    onChanged();
+    refetch();
   };
 
   const others = accepted.length - NAMED_IN_CONFIRMATION;
 
   return (
-    <Box>
-      <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 1 }}>
-        <Typography variant="subtitle1" sx={{ fontWeight: 600, flexGrow: 1 }}>
+    <Box sx={{ p: 3, maxWidth: 900, mx: "auto" }}>
+      <Box sx={{ display: "flex", alignItems: "center", mb: 2, gap: 1 }}>
+        <Typography variant="h5" sx={{ flexGrow: 1 }}>
           DNS names
         </Typography>
-        {dns.enabled ? (
+        <IconActionButton safety="read" tooltip="Refresh" onClick={refresh} disabled={loading}>
+          <RefreshIcon />
+        </IconActionButton>
+        {dns?.enabled ? (
           <OutlinedActionButton
             safety="dangerous"
             size="small"
@@ -180,7 +188,7 @@ export function CanopyDnsSection({
           <OutlinedActionButton
             safety="write"
             size="small"
-            disabled={toggle.loading || dns.addresses.length === 0}
+            disabled={toggle.loading || !dns || dns.addresses.length === 0}
             onClick={() => void setEnabled(true)}
           >
             Turn on
@@ -188,135 +196,147 @@ export function CanopyDnsSection({
         )}
       </Box>
 
+      {error && <OiErrorAlert error={error} />}
+      {registration.error && <OiErrorAlert error={registration.error} />}
       {toggle.error && !confirmingOff && <OiErrorAlert error={toggle.error} />}
       {retrier.error && <OiErrorAlert error={retrier.error} />}
-      {registration === "not_enrolled" && (
+      {registration.data?.state === "not_enrolled" && (
         <Typography variant="body2" sx={{ ...mutedSx, mb: 1 }}>
-          Nothing is registered while this host is not enrolled.
+          Nothing is registered while this host is not enrolled in <Link to="/canopy">Canopy</Link>.
         </Typography>
       )}
-      {registration === "unreadable" && (
+      {registration.data?.state === "unreadable" && (
         <Typography variant="body2" sx={{ ...mutedSx, mb: 1 }}>
           DNS requests are held while the registration cannot be read.
         </Typography>
       )}
 
-      <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
-        <Box sx={{ display: "flex", alignItems: "flex-start", gap: 2 }}>
-          <Box sx={{ flexGrow: 1 }}>
-            <Typography variant="caption" sx={mutedSx}>
-              Addresses
-            </Typography>
-            {dns.addresses.length === 0 ? (
-              <Typography variant="body2" sx={mutedSx}>
-                None set
+      {loading && !dns && (
+        <Box sx={{ display: "flex", justifyContent: "center", mt: 4 }}>
+          <CircularProgress />
+        </Box>
+      )}
+
+      {dns && (
+        <>
+          <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
+            <Box sx={{ display: "flex", alignItems: "flex-start", gap: 2 }}>
+              <Box sx={{ flexGrow: 1 }}>
+                <Typography variant="caption" sx={mutedSx}>
+                  Addresses
+                </Typography>
+                {dns.addresses.length === 0 ? (
+                  <Typography variant="body2" sx={mutedSx}>
+                    None set
+                  </Typography>
+                ) : (
+                  dns.addresses.map((a) => {
+                    const publicAddress = publicFor(a.address, host.data);
+                    return (
+                      <Box key={a.address} sx={{ ...monoSx, display: "flex", alignItems: "center", gap: 1 }}>
+                        {a.address}
+                        {a.mismatched && (
+                          <Chip
+                            size="small"
+                            variant="outlined"
+                            color="warning"
+                            label={publicAddress ? `public address is ${publicAddress}` : "mismatched"}
+                          />
+                        )}
+                      </Box>
+                    );
+                  })
+                )}
+              </Box>
+              <OutlinedActionButton safety={editTier} size="small" onClick={() => void openEditor()}>
+                Edit
+              </OutlinedActionButton>
+            </Box>
+          </Paper>
+
+          <Paper variant="outlined" sx={{ overflowX: "auto" }}>
+            {dns.names.length === 0 ? (
+              <Typography variant="body2" sx={{ ...mutedSx, p: 2 }}>
+                No app declares a hostname to publish.
               </Typography>
             ) : (
-              dns.addresses.map((a) => {
-                const publicAddress = publicFor(a.address, host.data);
-                return (
-                  <Box key={a.address} sx={{ ...monoSx, display: "flex", alignItems: "center", gap: 1 }}>
-                    {a.address}
-                    {a.mismatched && (
-                      <Chip
-                        size="small"
-                        variant="outlined"
-                        color="warning"
-                        label={publicAddress ? `public address is ${publicAddress}` : "mismatched"}
-                      />
-                    )}
-                  </Box>
-                );
-              })
-            )}
-          </Box>
-          <OutlinedActionButton safety={editTier} size="small" onClick={() => void openEditor()}>
-            Edit
-          </OutlinedActionButton>
-        </Box>
-      </Paper>
-
-      <Paper variant="outlined" sx={{ overflowX: "auto" }}>
-        {dns.names.length === 0 ? (
-          <Typography variant="body2" sx={{ ...mutedSx, p: 2 }}>
-            No app declares a hostname to publish.
-          </Typography>
-        ) : (
-          <Table size="small" sx={tableSx}>
-            <TableHead>
-              <TableRow>
-                <TableCell>Hostname</TableCell>
-                <TableCell>Apps</TableCell>
-                <TableCell>State</TableCell>
-                <TableCell>Accepted addresses</TableCell>
-                <TableCell>Last request</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {dns.names.map((n) => {
-                const last = lastRequest(n);
-                const reason =
-                  n.state === "refused" || n.state === "unavailable"
-                    ? n.last_attempt?.reason
-                    : null;
-                return (
-                  <TableRow key={n.hostname}>
-                    <TableCell sx={monoSx}>{n.hostname}</TableCell>
-                    <TableCell>
-                      {n.apps.length === 0 ? (
-                        <Box component="span" sx={mutedSx}>
-                          none
-                        </Box>
-                      ) : (
-                        <Stack direction="row" spacing={0.5}>
-                          {n.apps.map((app) => (
-                            <Chip
-                              key={app}
-                              size="small"
-                              variant="outlined"
-                              label={app}
-                              component={Link}
-                              to={`/apps/${app}`}
-                              clickable
-                            />
-                          ))}
-                        </Stack>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <Chip size="small" color={STATE_COLOURS[n.state]} label={n.state} />
-                      {reason && <Box sx={reasonSx}>{reason}</Box>}
-                    </TableCell>
-                    <TableCell sx={n.accepted ? monoSx : mutedSx}>
-                      {n.accepted
-                        ? n.accepted.addresses.map((a) => <div key={a}>{a}</div>)
-                        : "none"}
-                    </TableCell>
-                    <TableCell sx={last ? undefined : mutedSx}>
-                      {last ?? "none"}
-                      {n.next_attempt && (
-                        <>
-                          <Typography variant="caption" component="div" sx={mutedSx}>
-                            next after {new Date(n.next_attempt).toLocaleTimeString()}
-                          </Typography>
-                          <OutlinedActionButton
-                            safety="write"
-                            size="small"
-                            disabled={retrier.loading}
-                            onClick={() => void retry(n.hostname)}
-                          >
-                            Retry
-                          </OutlinedActionButton>
-                        </>
-                      )}
-                    </TableCell>
+              <Table size="small" sx={tableSx}>
+                <TableHead>
+                  <TableRow>
+                    <TableCell>Hostname</TableCell>
+                    <TableCell>Apps</TableCell>
+                    <TableCell>State</TableCell>
+                    <TableCell>Accepted addresses</TableCell>
+                    <TableCell>Last request</TableCell>
                   </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
-        )}
-      </Paper>
+                </TableHead>
+                <TableBody>
+                  {dns.names.map((n) => {
+                    const last = lastRequest(n);
+                    const reason =
+                      n.state === "refused" || n.state === "unavailable"
+                        ? n.last_attempt?.reason
+                        : null;
+                    return (
+                      <TableRow key={n.hostname}>
+                        <TableCell sx={monoSx}>{n.hostname}</TableCell>
+                        <TableCell>
+                          {n.apps.length === 0 ? (
+                            <Box component="span" sx={mutedSx}>
+                              none
+                            </Box>
+                          ) : (
+                            <Stack direction="row" spacing={0.5}>
+                              {n.apps.map((app) => (
+                                <Chip
+                                  key={app}
+                                  size="small"
+                                  variant="outlined"
+                                  label={app}
+                                  component={Link}
+                                  to={`/apps/${app}`}
+                                  clickable
+                                />
+                              ))}
+                            </Stack>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <Chip size="small" color={STATE_COLOURS[n.state]} label={n.state} />
+                          {reason && <Box sx={reasonSx}>{reason}</Box>}
+                        </TableCell>
+                        <TableCell sx={n.accepted ? monoSx : mutedSx}>
+                          {n.accepted
+                            ? n.accepted.addresses.map((a) => <div key={a}>{a}</div>)
+                            : "none"}
+                        </TableCell>
+                        <TableCell sx={last ? undefined : mutedSx}>
+                          {last ?? "none"}
+                          {n.next_attempt && (
+                            <>
+                              <Typography variant="caption" component="div" sx={mutedSx}>
+                                next after {new Date(n.next_attempt).toLocaleTimeString()}
+                              </Typography>
+                              <OutlinedActionButton
+                                safety="write"
+                                size="small"
+                                disabled={retrier.loading}
+                                onClick={() => void retry(n.hostname)}
+                              >
+                                Retry
+                              </OutlinedActionButton>
+                            </>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            )}
+          </Paper>
+        </>
+      )}
 
       <Dialog
         open={editing}
