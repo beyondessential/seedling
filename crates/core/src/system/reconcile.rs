@@ -1374,9 +1374,9 @@ impl Reconciler {
     /// How the proxy is to treat the hostnames it serves TLS for.
     ///
     /// When the decisions cannot be made the last ones stand, and `None` when
-    /// none have been: the proxy's configuration is applied whole, so leaving
-    /// them out would tell the proxy it may renew whenever it likes, and from a
-    /// public CA.
+    /// none have been for one of the hostnames: the proxy's configuration is
+    /// applied whole, so leaving them out would tell the proxy it may renew
+    /// whenever it likes, and from a public CA.
     // spec: CHAIN#proxy-strategies
     fn resolve_proxy_directions(&mut self) -> Option<ProxyDirections> {
         // Asked every tick, and answered from the one state the coordinator
@@ -1385,10 +1385,20 @@ impl Reconciler {
         let Some(coordinator) = &self.tls_coordinator else {
             return Some(ProxyDirections::default());
         };
+        // `None` is neither no hostname nor other hostnames.
+        let managed = self.managed_ingresses();
+        if let Some(managed) = &managed {
+            coordinator.follow_hostnames(managed);
+        }
         if let Some(directions) = coordinator.proxy_directions() {
             self.last_proxy_directions = Some(directions);
         }
-        self.last_proxy_directions.clone()
+        self.last_proxy_directions
+            .clone()
+            .filter(|told| match &managed {
+                Some(managed) => managed.iter().all(|m| told.decided.contains(&m.hostname)),
+                None => true,
+            })
     }
 
     /// Every ingress whose certificate the runtime manages, or `None` when the
@@ -9377,6 +9387,101 @@ mod tests {
             assert!(told.is_some());
             reconciler.tls_coordinator = Some(undecided);
             assert_eq!(reconciler.resolve_proxy_directions(), told);
+        });
+    }
+
+    // spec: CHAIN#proxy-strategies
+    #[test]
+    fn a_hostname_is_decided_for_before_the_proxy_is_told_of_it() {
+        use crate::runtime::tls::{
+            chain::Strategy,
+            store,
+            test_support::{attach_redirect, site_ingress},
+        };
+        let oi = crate::oi::test_support::TestOi::new();
+        let mut reconciler = test_reconciler(&oi);
+        let coordinator = Arc::clone(&oi.state.tls_coordinator);
+        reconciler.tls_coordinator = Some(Arc::clone(&coordinator));
+        let manage = |name: &'static str, hostname: &'static str, pin| {
+            oi.state.db.call(move |db| {
+                store::set_policy(db, hostname, pin, None).unwrap();
+                let name = site_ingress(
+                    db,
+                    name,
+                    hostname,
+                    crate::runtime::site_ingresses::TlsProvider::Auto,
+                );
+                attach_redirect(
+                    db,
+                    &name,
+                    crate::runtime::site_ingress_attachments::AttachmentProtocol::Http,
+                );
+            });
+        };
+        oi.block_on(async {
+            reconciler.resolve_proxy_directions().unwrap();
+            manage("inside", "inside.example.com", Strategy::Internal);
+            manage("pinned", "pinned.example.com", Strategy::Canopy);
+
+            let told = reconciler.resolve_proxy_directions().unwrap();
+            assert!(told.internal_ca.contains("inside.example.com"));
+            assert!(
+                coordinator.proxy_standing("pinned.example.com").is_some(),
+                "the endpoint knows the hostname before the proxy can ask about it"
+            );
+        });
+    }
+
+    // spec: CHAIN#proxy-strategies
+    #[test]
+    fn the_proxy_is_told_nothing_while_a_new_hostname_cannot_be_decided_for() {
+        use crate::runtime::tls::test_support::{attach_redirect, site_ingress};
+        let oi = crate::oi::test_support::TestOi::new();
+        let mut reconciler = test_reconciler(&oi);
+        oi.block_on(async {
+            reconciler.tls_coordinator = Some(Arc::clone(&oi.state.tls_coordinator));
+            let told = reconciler.resolve_proxy_directions();
+            assert!(told.is_some());
+
+            // The facts cannot be gathered, while the hostnames still can.
+            oi.state.db.call(|db| {
+                let name = site_ingress(
+                    db,
+                    "portal",
+                    "portal.example.com",
+                    crate::runtime::site_ingresses::TlsProvider::Auto,
+                );
+                attach_redirect(
+                    db,
+                    &name,
+                    crate::runtime::site_ingress_attachments::AttachmentProtocol::Http,
+                );
+                db.conn
+                    .execute("ALTER TABLE tls_policies RENAME TO unreadable", [])
+                    .unwrap();
+            });
+            assert_eq!(reconciler.resolve_proxy_directions(), None);
+            oi.state
+                .db
+                .call(|db| {
+                    db.conn
+                        .execute("ALTER TABLE unreadable RENAME TO tls_policies", [])
+                })
+                .unwrap();
+            assert!(reconciler.resolve_proxy_directions().is_some());
+
+            oi.state
+                .db
+                .call(|db| {
+                    db.conn
+                        .execute("ALTER TABLE site_ingresses RENAME TO unreadable", [])
+                })
+                .unwrap();
+            assert!(reconciler.managed_ingresses().is_none());
+            assert!(
+                reconciler.resolve_proxy_directions().is_some(),
+                "hostnames that cannot be read are neither gone nor changed"
+            );
         });
     }
 

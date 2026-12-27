@@ -255,8 +255,12 @@ struct ChainState {
 impl ChainState {
     /// Every managed hostname, once each.
     fn hostnames(&self) -> BTreeSet<&str> {
-        self.managed.iter().map(|m| m.hostname.as_str()).collect()
+        hostnames(&self.managed)
     }
+}
+
+fn hostnames(managed: &[state::ManagedIngress]) -> BTreeSet<&str> {
+    managed.iter().map(|m| m.hostname.as_str()).collect()
 }
 
 /// How the proxy is to treat the hostnames it serves TLS for, as the chains
@@ -264,6 +268,9 @@ impl ChainState {
 // spec: CHAIN#proxy-strategies
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProxyDirections {
+    /// Every hostname there was a decision for. The rest say nothing of any
+    /// other, which is not the same as having nothing to say.
+    pub decided: BTreeSet<String>,
     /// How much of the certificate it holds may be left before it renews it, for
     /// each hostname it must be held back on.
     pub renewal_ratios: BTreeMap<String, f64>,
@@ -377,6 +384,24 @@ impl Coordinator {
         *self.chain_state.lock() = None;
     }
 
+    /// Have the state chain decisions are made against read again now if it was
+    /// read for other hostnames than those of `managed`, so that one just
+    /// declared is decided for before the proxy is configured with it.
+    ///
+    /// For the reconciler, which knows what is managed. The certificate endpoint
+    /// must not do the same for a name it does not know, since any client can
+    /// send any name. When the read fails, the state already held stays.
+    // spec: CHAIN#proxy-strategies
+    pub fn follow_hostnames(&self, managed: &[state::ManagedIngress]) {
+        let mut cached = self.chain_state.lock();
+        if let Some((_, state)) = cached.as_ref()
+            && state.hostnames() != hostnames(managed)
+            && let Some(state) = self.read_chain_state()
+        {
+            *cached = Some((std::time::Instant::now(), Arc::new(state)));
+        }
+    }
+
     /// How the proxy is to treat each hostname it serves TLS for.
     ///
     /// `None` when the decisions could not be made, which is not the same as
@@ -390,8 +415,9 @@ impl Coordinator {
                 directions.renewal_ratios.insert(hostname.clone(), ratio);
             }
             if c.proxy_issuer() == ProxyIssuer::InternalCa {
-                directions.internal_ca.insert(hostname);
+                directions.internal_ca.insert(hostname.clone());
             }
+            directions.decided.insert(hostname);
         }
         Some(directions)
     }

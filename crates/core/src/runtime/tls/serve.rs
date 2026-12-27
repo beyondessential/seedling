@@ -989,6 +989,20 @@ mod tests {
             2,
             "one state answers the gate and the proxy's directions alike"
         );
+
+        let (managed, _) = counting.1.gather().unwrap();
+        coordinator.follow_hostnames(&managed);
+        assert_eq!(
+            counting.0.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "the hostnames are the same"
+        );
+        coordinator.follow_hostnames(&[]);
+        assert_eq!(
+            counting.0.load(std::sync::atomic::Ordering::SeqCst),
+            3,
+            "they are not"
+        );
     }
 
     // spec: CHAIN#proxy-strategies
