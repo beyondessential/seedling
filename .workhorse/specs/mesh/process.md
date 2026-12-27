@@ -110,7 +110,7 @@ Each time the runtime connects to the mesh process, and whenever any of it chang
 - whether keys are to be kept sealed;
 - whether it has a record of a mesh of one having been [begun](#unreadable-state);
 - which of the host's network interfaces are the runtime's own, made for containers;
-- the [exposed services](services.md#exposed-services), each with the address and port its traffic goes to, or that it has no target;
+- the [exposed services](services.md#exposed-services), each with the addresses and ports its traffic goes to and whether they are outside the host, or that it has no target;
 - the [links](services.md#links), each as a node ID, a port and a protocol.
 
 The mesh process MUST keep what it was last told, and MUST go on by it while the runtime is away.

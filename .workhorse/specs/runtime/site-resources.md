@@ -142,6 +142,7 @@ The runtime MUST route each endpoint as follows:
 
 On a host without IPv6 egress, AAAA records are unusable.
 The runtime MUST route through NAT64 by embedding the IPv4 address in the Well-Known Prefix.
+Traffic to an [exposed](../mesh/services.md#exposed-services) site service MUST go to the same addresses, but goes to an IPv4 address natively, with or without NAT64.
 While the host's [IPv6 egress](nat64.md#ipv6-egress) is undetermined, the runtime MUST route endpoints as for a host without IPv6 egress, as the resolver synthesises for one.
 
 The runtime MUST disregard an address in the [mesh prefix](../mesh/addresses.md#mesh-addresses) that a DNS name resolves to, as though the lookup had not returned it.

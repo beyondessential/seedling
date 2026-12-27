@@ -97,7 +97,7 @@ Where ufw is installed, the package MUST ensure on install and on every upgrade 
 | DNS relay | `sdl-resolver` |
 | metadata endpoint | every interface whose name begins `sdp-` |
 
-The package MUST likewise ensure that ufw has a rule allowing the TCP and UDP traffic of containers that use a [link](../mesh/services.md#links), arriving on every interface whose name begins `sdp-` and addressed to the [mesh prefix](../mesh/addresses.md#mesh-addresses).
+The package MUST likewise ensure that ufw has a rule allowing the TCP and UDP traffic of containers that use a [link](../mesh/services.md#links), arriving on every interface whose name begins `sdp-` and addressed to the [mesh prefix](../mesh/addresses.md#mesh-addresses), and a rule allowing the traffic that arrives on `sdl-mesh` for an [exposed service](../mesh/services.md#exposed-services) and leaves on such an interface.
 The package MUST likewise ensure that ufw has a rule allowing incoming UDP traffic to the [mesh port](../mesh/connections.md#mesh-port), arriving on any interface.
 
 The package MUST add the rules whether or not ufw is enabled, and MUST NOT enable or disable ufw.

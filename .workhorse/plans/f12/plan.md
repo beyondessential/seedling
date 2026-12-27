@@ -23,11 +23,36 @@ R10's specs hold most of the behaviour, chiefly in Mesh services (MSVC). This ca
 - Searching for services across the mesh
 - Paths through relays, and moving connections between them
 
-## To settle when planning the build
+## How containers' traffic reaches the mesh process
 
-- [ ] How the mesh process takes containers' connections. A TCP connection must not complete before the far end answers, which an ordinary listening socket cannot do. The answer decides whether ufw sees the traffic as incoming or as forwarded, and so the form of the package's rule
-- [ ] Whether the BES image's ufw blocks forwarded traffic, tested in the VM rig
-- [ ] How many connections a peer may have open at once
+The daemon makes a persistent TUN device, `sdl-mesh`, owned by the user the mesh process runs as, and routes the mesh prefix to it. The mesh process attaches to it and runs a TCP stack in user space, with `smoltcp`.
+
+- **An ordinary listening socket cannot do this,** since the kernel completes a handshake before the program hears of it, and the client must not be connected until the far end has answered. `smoltcp` can hold its answer to a SYN.
+- **The process most exposed to the network gains no privilege.** Attaching to a persistent device takes none, where transparent sockets or holding packets in a queue would take `CAP_NET_ADMIN`. NAT64 already has a device of this kind, `sdl-nat64`.
+- **The phone apps can use the same stack,** since the VPN interfaces of Android and iOS hand over packets as a TUN device does.
+- **It also gives an app service the client's mesh address as its source,** by connecting from that address over the same device.
+
+A prototype with `smoltcp` 0.14.0, in a network namespace and with an empty capability bounding set, showed all four parts: a handshake held for 1.5 s and then completed, a refusal reaching the client as "connection refused", a connection from another node's address reaching a listener in the kernel, and 6.8 Gbit/s into the process and 4.2 out of it on one thread, with an MTU of 1500 and 64 KiB buffers. Compression and QUIC come on top of that and have not been measured.
+
+What follows from it:
+
+- **Links are forwarded traffic, not incoming traffic,** as far as a host firewall is concerned. ufw needs a `route` rule. The BES image sets ufw's forward policy to accept (checked on `ubuntu-26.04-bes-cloud` 20261210), so nothing is blocked there without the rule. ufw's own default is to drop. ufw takes and lists `ufw route allow in on sdp-+ to fd6d:6573:6800::/64`.
+- **Services outside the host are reached with ordinary sockets.** They see the host's own address whatever the family, path MTU works, and no source translation is needed. Only app services go through the device.
+- **App services are addressed by their service address,** with service translation extended to what arrives on `sdl-mesh`. The daemon then has nothing to tell the mesh process when pods come and go.
+- **`smoltcp` doesn't handle IPv6 fragments,** and a UDP packet over 1,452 bytes crosses the device in fragments, so the mesh process puts them together and splits them itself. UDP doesn't need `smoltcp`'s sockets.
+- **Podman masquerades what leaves a pod network.** Links are exempted as the proxy's traffic is, by translating the source to itself first, so `sdl-mesh` needs no address.
+- **A route that is missing must not leak.** Without the device, a translated packet would follow the default route, so the isolation table drops packets for the mesh prefix that leave by any other interface.
+
+## Other decisions from planning
+
+- **Access, queries and the wire format are grove's,** since phone apps will offer and use services too. The device, targets, the log and the control interface are the mesh process's.
+- **A peer may have 4,096 connections open at once,** as QUIC's limit on streams. The default of 100 would stop a busy app, and a DNS service costs one UDP connection per query for 2 minutes. Each stream may have 1 MiB waiting and each mesh connection 256 MiB, which is what a peer whose target has stalled can make a host hold.
+- **A mesh connection that carries services isn't surplus.** Grove closes the older of two connections between the same hosts after 30 seconds, which would cut every app connection on it. It has to wait until nothing is on it, with new connections going to the newer one.
+- **A request that a mesh connection drops before it is answered** is made again on the next one, within the client's 20 seconds.
+- **The control interface goes to revision 2.** A mesh process of revision 1 ignores exposed services in what it is told, so the daemon would report a service as exposed that isn't. The daemon replaces such a process by itself. No release has had revision 1.
+- **`connections.db` has migrations of its own,** in the form of the other two databases', with `just connections-migration`.
+- **The daemon is told by its reconciler when a target changes,** since app definitions, exports and endpoints all change without an operator touching the exposed service.
+- **Dependencies:** `smoltcp` (0BSD) and `zstd` (BSD-3-Clause, wraps the reference C library, which builds for grove's phone and Windows targets as `aws-lc-rs` does). `smoltcp` is used directly, since holding a handshake is its own `socket-tcp-pause-synack` feature.
 
 ## Documents to change with the build
 
@@ -36,3 +61,116 @@ R10's specs hold most of the behaviour, chiefly in Mesh services (MSVC). This ca
 - [ ] The guide to linking Tamanu says to pick its plain HTTP port, since HTTPS cannot be compressed
 - [ ] `docs/deploying.md` and `docs/runtime-overview.md`: `seedling-logs` holds the connection log, how long the host keeps it, and how to read older entries from the backup
 - [ ] `docs/networking.md`: links, delivery to exposed services, and the filter on mesh addresses
+
+## Checklist
+
+Each section leaves clippy, fmt, the tests it touches and both spec checks passing, and is committed as it goes. Grove comes first, as its simulated network tests most of the behaviour without a host. The data plane only needs the daemon, so it can go beside the mesh process.
+
+### Before starting
+
+- [ ] Run **Update** on the card for R10's later changes, then read `docs/failure-modes.md` and get clippy, fmt and the spec checks clean
+- [ ] Draft `.workhorse/test-cases/f12/overview.md` for what tests cover, and add manual test cases to the card for what needs two hosts, a partner's firewall or a real Tamanu
+
+### Grove: the wire format
+
+- [ ] `crates/grove/src/service.rs`: requests, answers, result codes, service datagrams, large UDP packets and queries, encoded and decoded with `cbor.rs` under MWIR's limits. An unknown result reads as 3, a name that breaks the rules as null, and extra array items are ignored
+- [ ] The rules for an exposed service (name, port, protocol, at most 16 tags, access, compression) as one type there, for a node's own services and for what a peer offers
+- [ ] `crates/grove/src/service/compression.rs`: blocks of at most 65,536 bytes with `zstd`, a 1 MiB window and no dictionary, flushed at every block. A block that doesn't shrink goes as it is and the next compressed one begins a new frame. Back off after several in a row, and try again later in the connection
+- [ ] The decoder there: refuse a larger window, a dictionary, an unknown kind or a bad length, and decompress only as fast as the reader takes it
+- [ ] Known-answer tests for each format, and property tests that any mix of blocks comes back as it was sent
+- [ ] Add the new decoders to `crates/grove/src/fuzzing.rs` and `fuzz/fuzz_targets/decode.rs`
+
+### Grove: carrying connections
+
+- [ ] `transport.rs`: the stream and window limits above, and datagrams on. Check that statements still pass while 200 service streams are stalled
+- [ ] `node/streams.rs`: kinds 6 to 9, on trusted connections only, with 6, 7 and 9 on streams of both directions beside admission
+- [ ] `node/services.rs`: `Node::offer` takes the exposed services whole, as `announce` does, and an `Event` hands each allowed request to the program with a way to answer it. Grove answers 1 by itself, alike for no such service and no access, and applies the rule on device nodes
+- [ ] `Node::connect_service(node, port, protocol)`: opens the stream on the newest connection to that node, tries again on the next where one is lost before the answer, and resets where the caller gives up
+- [ ] TCP: copy each direction by itself, with finish and reset carried separately, compression as agreed, and bytes counted before compression
+- [ ] UDP: numbers by stream ID, a datagram where it fits, kind 8 where it doesn't, the first packet held until the answer, a second between tries after a refusal, and closing after 2 quiet minutes
+- [ ] Echo requests answered in datagrams, with the checksum over both mesh addresses. Other ICMPv6 types dropped
+- [ ] Close a peer's connections when it loses access, when the service goes, and when the node stops trusting it. `offer` returns how many each service had
+- [ ] Queries: answer with what the asking node can use, ask with a time limit, and filter the answer by what was asked however widely the peer answered
+- [ ] `finding.rs`: `needless` leaves out connections that carry services, and looks again once the last has closed
+- [ ] Tests in `node/tests/services.rs` on the simulated network: held handshake, each result, half-close, reset both ways, 20 s and 10 s limits, loss of access mid-stream, two hosts that connected at the same moment, a lost mesh connection, and an older peer that ignores narrowing
+
+### The device and packet rules
+
+- [ ] `crates/linux/src/mesh_link.rs`: make `sdl-mesh` persistent, owned by the daemon's user, MTU 1500, up, with the route for the mesh prefix. The route goes by `rtnetlink`, as in `tayga.rs`, and the device by the kernel's TUN interface, which `rtnetlink` can't make. Leave a right one alone, so that a daemon restart cuts nothing. Attaching to it goes there too, for the mesh process
+- [ ] Have the daemon ensure it at start, after the isolation rules are in, and in each reconciliation with the other routes, so that `routes_failed` covers a device or route that cannot be made
+- [ ] `isolation.rs`, a chain in prerouting and one in output that run after connection tracking and before translation: drop packets to or from the mesh prefix, except those of established connections, from a pod bridge to the link endpoint, and from `sdl-mesh` with a mesh source
+- [ ] `isolation.rs`, forwarding and input: drop packets for the mesh prefix that leave by anything but `sdl-mesh`; from `sdl-mesh`, accept only replies and connections that service translation rewrote; let none in to the host but replies
+- [ ] `isolation.rs`: translate the source of links to itself, beside `proxy_source_rules`
+- [ ] `nft.rs`: `service_dnat_prerouting_stmts` also covers `sdl-mesh`
+- [ ] Tests in `data_plane/tests.rs` for each rule and its order, and a run in a network namespace where a forged mesh source, a pod dialling a mesh address, and the host dialling one are all dropped
+- [ ] `mesh_unit.rs`: `LimitNOFILE` for one socket per connection to a service outside the host. Check that the unit's confinement still lets it open `/dev/net/tun`, with no added capability
+- [ ] `host_addresses.rs` and `mesh_networks.rs`: leave `sdl-mesh` out of the host's addresses and of the networks for beacons
+
+### The mesh process: traffic
+
+- [ ] `crates/mesh/src/link.rs`: attach to the device, and keep trying where it isn't there yet, as after a reboot before the daemon has started. Run `smoltcp` on a thread of its own, so that bulk traffic doesn't hold up beacons and statements
+- [ ] `link/tcp.rs`: hold the SYN of a connection to a link's node and port, ask with `connect_service`, then complete it or reset it. Reset at once for an address or port that is no link
+- [ ] `link/udp.rs`: packets by client address and port, with IPv6 fragments put together within a bounded amount of memory and time, and split on the way out
+- [ ] The link endpoint, `fd6d:6573:6800::1` port 7895, which accepts and closes at once
+- [ ] `crates/mesh/src/targets.rs`: connect to an app service from the client's mesh address over the device, and to a service outside the host with an ordinary socket, round-robin over its addresses. 10 seconds to answer, and refused told from unreachable
+- [ ] `process.rs`: take `Told`'s new members, hand the services to grove, and keep going by them while the daemon is away. Unknown access or protocol is an error and never an open service
+- [ ] `process/watching.rs`: conditions for links a peer refuses, the device or stack not working, and the connection log. While a link is refused, ask the peer every 5 minutes
+- [ ] Tests in `tests/two_processes.rs` in network namespaces, with a real device at each end: TCP, UDP small and large, a refusal, a daemon that restarts mid-connection, and a mesh process that restarts
+
+### The mesh process: connection log
+
+- [ ] `crates/mesh/build.rs` and `justfile`: collect a second directory of migrations, `src/connections/migrations`, with a recipe `connections-migration`. `check-migration-order.sh` covers it
+- [ ] `crates/mesh/src/connections.rs` with its first migration: entries with an ID that is never used again, a log ID so that marks can't cross to another log, indexes for the listing's conditions, and discards that wait to be reported
+- [ ] Write on a thread of its own: a row as a connection opens, its end and volume when it closes, `lost` for whatever is open at start, and refusals of one node, service and reason counted together within a minute
+- [ ] While the file can't be read or written: carry on, keep open connections and those that closed meanwhile in memory within a limit, try every 5 minutes, and catch up. A damaged file stays where it is
+- [ ] Discarding by age (90 days, or 7 where marked) and by size (1 GiB, in MSVC's order), with the file's size going down after it
+- [ ] Control requests to list with conditions, read the unmarked ended entries by page, and mark them
+- [ ] Tests with a clock that is given, for each rule on keeping, marking across two logs, a full disk and a damaged file
+
+### The daemon
+
+- [ ] `just migration mesh-services`: a table of exposed services with access and tags, `node_id` on `site_service_endpoints`, marks waiting for the mesh process, triggers that refuse deleting a site service that is a target, and `change_seq` triggers for the configuration backup
+- [ ] `crates/protocol/src/mesh.rs`: the types for the methods below. `events/mesh.rs`: `MeshServiceExposed`, `MeshServiceChanged`, `MeshServiceUnexposed`
+- [ ] `crates/core/src/runtime/mesh/services.rs`: store the services, check them (names, reserved names, ports, whole node IDs), and tell whether a target is missing, which an unreadable definition doesn't decide
+- [ ] Work out where each goes: an app service's service address, or a site service's A records and literals and, with IPv6 egress, its AAAA ones, from the existing resolver
+- [ ] `mesh/control.rs`: `Told` gains the services and links, `Conditions` the new conditions, `REVISION` goes to 2. While the services can't be read, `tell` sends nothing and `mesh_services_unreadable` is held
+- [ ] `oi/handler/mesh.rs`: list, expose, change, unexpose and offered, and the connection list. A change is answered once the mesh process goes by it. `Mesh::set` only logs a failure to tell it, so these need their own path, which answers with an error that says the change is stored and not yet in force
+- [ ] `oi/handler/services.rs`: a mesh name as `remote_host` looks its node up, is recorded with the whole node ID, and is refused as the services interface spec lists. `delete_unmapped` also refuses for an exposed service, in the same transaction
+- [ ] `site_services/resolve.rs`: a new host kind for mesh names, routed to the recorded node's mesh address and never looked up in DNS, and unroutable where the node isn't trusted
+- [ ] `mesh/faults.rs` and `reconcile/faults.rs`: the four new kinds, filed and cleared as FLT has them, and `logs_culled` from the reported discards
+- [ ] Have the reconciler tell the mesh process when a target's address or a link changes
+- [ ] `system/endpoint_checks.rs`: a fourth endpoint, used by pods that mount a service with a link while the mesh process can be reached. Whether it is listening is asked of the mesh process, since the host's own packets to the mesh prefix are dropped
+- [ ] `backups/config.rs`: exposed services with their access, and `node_id` on endpoints
+- [ ] `backups/logs.rs`, `staging.rs`, `run.rs`: write `connections/<date>.jsonl` by page, leave it out where the log can't be read, save the marks before the run is recorded as successful, and hand them over when the mesh process can take them. Sweep what an interrupted run left
+
+### The command line
+
+- [ ] `crates/ctl/src/mesh.rs`: `mesh services list|expose|change|unexpose|offered` and `mesh connections list|export`, with the options and `--yes` rules of the client spec
+- [ ] The CSV export pages through everything, quotes by RFC 4180 and guards descriptions against formulas. Its fixture is shared with the console's
+- [ ] Links in `services` listings show the node's description and mesh name
+- [ ] Tests in `crates/ctl/src/mesh/tests.rs`
+
+### The console
+
+- [ ] `lib/types.ts`, `lib/events.ts`, `lib/navigation.ts`: the new types, the three events with a kind on the Events page, and `/mesh/connections`
+- [ ] The exposed services panel on `routes/Mesh.tsx`, from its mockup, with confirmation before access is taken away
+- [ ] `components/mesh/ExposeDialog.tsx`, from its mockup, for exposing and changing
+- [ ] `routes/MeshConnections.tsx`, from its mockup: search, paging, export and the state where the log can't be read. It opens while the rest of the Mesh page can't
+- [ ] The endpoint dialog in `routes/Services.tsx`, from its mockup: choose a node and one of its services, or give the port where it doesn't answer. Show links by description and mesh name
+- [ ] Unit tests beside each, and `e2e/tests/mesh.spec.ts` for exposing, linking and searching
+
+### Package and documents
+
+- [ ] `etc/ci/build-deb.sh`: the two `route` rules. `add_firewall_rule`, its removal and the pattern that reads ufw's list all assume `ufw allow`, so each rule carries its own form
+- [ ] `etc/ci/check-deb-firewall.sh`: install, upgrade, an operator's `route deny` left alone, and removal
+- [ ] `docs/deploying.md` also says that a host whose firewall drops forwarded traffic needs both rules
+- [ ] `docs/skill/debugging-runtime.md`: where to look when a link doesn't work, from the fault to the device to the log
+- [ ] Run `crates/licences-gen` for the new dependencies, and check that CI still builds grove for Android, iOS and Windows
+- [ ] The documents listed under [Documents to change with the build](#documents-to-change-with-the-build)
+
+### On real hosts
+
+- [ ] Two VMs of the pinned BES image with the built package: expose Postgres and an HTTP app on one, link both from the other, and check the source address, refusal, throughput, compression and a UDP service
+- [ ] With ufw's forward policy set to drop, check that the rules let both directions through, and that denying one files `runtime_endpoint_unreachable` for `mesh`
+- [ ] Restart and upgrade the daemon during a transfer, and check that it goes on
+- [ ] Reboot both, and check that links work again without anyone doing anything
