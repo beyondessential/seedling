@@ -201,7 +201,7 @@ An operator MUST be able to read and export it.
 
 > [!NOTE]
 > Partners' firewalls cannot see into mesh connections, and this log is what their security teams are given instead.
-> Counting refusals together keeps a peer that tries again and again from pushing everything else out of the log.
+> Counting refusals together, and discarding them before connections that opened, keeps a peer that tries again and again from pushing everything else out of the log.
 
 A host MUST record a connection as it opens, and MUST add when it closed and its volume once it has.
 Where the mesh process stopped before a connection closed, the host MUST record the connection as lost, and MUST NOT give a time at which it closed.
@@ -211,7 +211,7 @@ An entry that has ended MUST NOT change.
 
 The runtime MUST [back up](../runtime/backups.md#connection-log-files) the connection log.
 A host MUST keep each entry for 90 days after it ended, or for 7 days where a successful backup holds it.
-Where the log would take more than 1 GiB of storage, the host MUST discard entries that have ended before then, first those that a successful backup holds and then the others, the oldest of each first.
+Where the log would take more than 1 GiB of storage, the host MUST discard entries that have ended before then, first those that a successful backup holds, then those of connections that never opened, and then the others, the oldest of each first.
 The host MUST log each time it discards entries that no successful backup holds.
 An entry MUST NOT be discarded because the host left the mesh, stopped exposing the service or stopped trusting the node.
 
