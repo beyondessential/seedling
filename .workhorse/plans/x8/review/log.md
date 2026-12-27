@@ -108,3 +108,32 @@ A guard alone would have been the wrong fix for the first: withholding the proxy
 ## Round 3
 
 The last under the cap. All six lenses, with fresh agents, given the ledger, the rejections and round 2's fixes as a diff to break.
+
+| Lens | Model | Found |
+|---|---|---|
+| Bugs and correctness | Sonnet | 1 suggestion (rated critical by the reviewer), and one that predates the branch |
+| Security | Opus | 1 critical |
+| Performance | Sonnet | Clean |
+| Design and architecture | Opus | 2 critical, 1 suggestion |
+| Accessibility | Sonnet | Clean |
+| Repository conventions | Sonnet | 1 nit (rated suggestion) |
+
+**3 critical, 2 suggestions, 1 nit** held, and round 2's fixes stood up to every lens.
+
+| Finding | Severity | Outcome |
+|---|---|---|
+| A staged certificate lets the proxy order from a public CA for a hostname pinned away from it | critical | `4ca95d964`, with CHAIN#proxy-strategies limited to chains the proxy can carry out |
+| While the proxy's cache cannot be located, every hostname it serves counts as having no certificate | critical | `a230f53c9` |
+| With a Canopy order open, the renewal date stays where it was first recorded | critical | `a99c890fe` |
+| The hostname list filtered by app never names a site ingress | suggestion | `9809184b1` |
+| A replacement key is not asked about again if its first request goes unanswered | suggestion | `93bdd9073` |
+| The contact email sentence covers a retry | nit | `699116583` |
+| `canopy_certificate_failed` clears when a failed order becomes pending | suggestion | Skipped: Canopy has opened the order again, and one that stays failed keeps the fault |
+
+The second fix reverses a test that chose to issue while the cache could not be found, so that something would be issued. CHAIN#cycles rules that out, and the wait ends once the proxy's volume exists: an empty cache reads as holding nothing.
+
+Known and left: the state the decisions rest on is up to 30 seconds old, so a renewal point that moves later in the last half minute before the old date can still start its cycle at the old date.
+
+## Where it stands
+
+The cap of three rounds is reached without a clean round: criticals went 4, 3, 3. Performance, accessibility and bugs have each come back with no critical at least once, and conventions in rounds 2 and 3. Security and design found a critical in every round, in narrower states each time. The last round's fixes have been read by someone other than their maker, and have not had a review round of their own.
