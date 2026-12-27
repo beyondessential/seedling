@@ -32,6 +32,13 @@ An operator, or the holder of a device, MAY turn relaying off on their own node.
 A device node MUST NOT relay over a mobile data connection unless its holder has turned that on.
 
 Each node MAY limit the rate at which it relays, and MUST enforce its own limit.
+The limit MUST count the [relayed packets](wire.md#relayed-packets) that the node passes on, each of them once, and MUST NOT count the node's own traffic to its peers.
+A node at its limit MUST share it evenly between the pairs of nodes that have something to send through it, and MUST give what one pair leaves unused to the others.
+
+> [!NOTE]
+> One large transfer then cannot starve a facility's sync.
+> A relay cannot see what it carries, so it has nothing but the pair to share by.
+> A pair that holds a path only as a backup sends next to nothing, and so takes nothing from the others.
 
 ### Relay activity
 

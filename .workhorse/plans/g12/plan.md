@@ -26,17 +26,10 @@ Checked on 28 December 2026: upstream issues 904 and 807 are both still open, an
 - **A direct connection where the peer cannot add a direct path,** which R10 agreed to. Only the end that opened a QUIC connection can add a path to it, so where the other end is the one that can reach it directly, that end opens a direct connection. Both ends begin everything afterwards on it, in both directions, and the relayed connection closes once nothing on it is in use. What is already open finishes over the relays, so a connection an app holds open for a long time stays there until the app ends it. That cost is accepted because the alternative is cutting it.
 - **Two connections between the same nodes are settled by one rule on both ends:** a direct path first, then the lower opener's node ID, then the newest. grove now closes the older after 30 seconds whether or not it is in use, which would cut live connections once there are relays, so `needless` in `crates/grove/src/node/finding.rs` has to change.
 - **A backup path is held only while an app is connected,** which R10 settled. It is there so that an app sees a pause and not a dropped connection, and statements can wait for whatever path comes next. If every pair of hosts always held one, a mesh of 20 hosts would have up to 190, most of them through one relay. It is kept for 5 minutes after the last app's connection, as a phone's connection is, so that short requests don't open and close one each time.
+- **A limit is shared evenly between pairs,** which R10 settled. Weighting by node type, or a share for each node, can wait until a real site shows a need.
 - **An open path is measured from end to end,** and one that is not open goes by the sum of what each node was told. A relay at its limit drops packets between two hops, where only the ends can notice.
 - **A route to a node not trusted yet is held and judged again,** since it is sent once and can arrive before the admission does.
 - **Don't build on `noq`'s NAT traversal extension.** It is not a standard and has not been tried. R10 has recorded it as worth looking at for the research card on replacing the mesh process with no connection dropped, which meets the same limit.
-
-## Asked of R10
-
-Assumed as below until R10 answers.
-
-- **How a limit is shared between pairs.** Assumed: evenly between those that have something to send, with what one does not use going to the others.
-
-Also raised there: beacons stop once a local peer is reached through a relay, which is Mesh connections' to change.
 
 ## Shared with F12
 
