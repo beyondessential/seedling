@@ -791,7 +791,7 @@ A node MUST refuse the rest of a stream that it cannot decode or on which one ma
 
 > [!NOTE]
 > A route to a node that has just joined can arrive before the admission of that node does, and would not be sent again.
-> A change in cost of less than a tenth of a host's relay cost makes no difference to which path is chosen, and on a local network the delay varies by that much all the time.
+> On a local network the delay is so short that it can double from one moment to the next, which changes the cost by far too little to alter which path is chosen.
 > Naming the relays keeps a route from ever going round in a circle, and lets each node check the cost it is told.
 > Routes are not signed statements: each is one node's own word to its neighbour, over a connection that already proves whose word it is, and a signature many times its size would have to be made each time a hop went up or down.
 > A node that lies about its routes gains only traffic it cannot read, and the two ends find out that a path does not work when they try it.
@@ -852,7 +852,7 @@ A node MUST drop a packet whose number is not that of a path open on that hop, o
 A relay MUST drop what it cannot send on in time, or within its own [limit](relaying.md#relaying), and MUST NOT tell either end that it has.
 
 > [!NOTE]
-> The two ends see a relay's limit as they see any slow hop, and send no faster than it allows.
+> The two ends see a relay's limit as they see any slow network, and send no faster than it allows.
 > A path that crossed another path would add a layer of encryption at each crossing, and could lead back to itself.
 
 ### Connections over several paths
