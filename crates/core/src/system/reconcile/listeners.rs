@@ -56,7 +56,10 @@ pub(super) struct Ledger {
     /// is the other one, so that the service is not moved back to it.
     serving: BTreeMap<HttpServiceRef, u16>,
     /// The listeners the data plane in force may send a service's traffic to.
-    reaches: BTreeSet<ListenerPort>,
+    /// `None` where that is not established, the record of a proxy that was
+    /// already running not having parsed: the rules in force stand in the
+    /// kernel and name listeners only the record held.
+    reaches: Option<BTreeSet<ListenerPort>>,
     /// What the rules in force redirect to the proxy. `None` before this run
     /// has applied rules of its own, when what the rules in force redirect is
     /// not established.
@@ -90,8 +93,9 @@ impl Ledger {
     ///
     /// `keep` holds the listeners the rules an earlier run applied may still
     /// send a service's traffic to, which the configuration last recorded for
-    /// the proxy names, and `served` the listeners the proxy serves as it is
-    /// handed over, `None` where that is not established.
+    /// the proxy names, and is `None` where the record did not parse and those
+    /// listeners are not known at all. `served` holds the listeners the proxy
+    /// serves as it is handed over, `None` where that is not established.
     ///
     /// Which of two listeners of one service the run before was sending
     /// traffic to is not known, so the higher is taken, which is where a
@@ -100,15 +104,19 @@ impl Ledger {
     /// claiming the one taken moves the service to the other.
     // spec: INFRA#what-the-proxy-serves
     // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
-    pub fn resumed(keep: &[ServiceListener], served: Option<&[ServiceListener]>) -> Self {
-        let known: Vec<ServiceListener> = keep.to_vec();
+    pub fn resumed(keep: Option<&[ServiceListener]>, served: Option<&[ServiceListener]>) -> Self {
+        let known: Vec<ServiceListener> = keep.unwrap_or_default().to_vec();
         // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
         // Every one of them is kept until rules of this run's own do not name
         // it, whatever the proxy is serving now.
-        let reaches: BTreeSet<ListenerPort> =
-            known.iter().map(|l| (l.service.clone(), l.port)).collect();
+        let reaches: Option<BTreeSet<ListenerPort>> = keep.map(|_| {
+            known
+                .iter()
+                .map(|l| (l.service.clone(), l.port))
+                .collect::<BTreeSet<ListenerPort>>()
+        });
         let mut serving: BTreeMap<HttpServiceRef, u16> = BTreeMap::new();
-        for (service, port) in &reaches {
+        for (service, port) in reaches.iter().flatten() {
             let held = serving.entry(service.clone()).or_insert(0);
             *held = (*held).max(*port);
         }
@@ -175,8 +183,17 @@ impl Ledger {
 
     /// The host took rules reaching `reach`.
     pub fn rules_took(&mut self, reach: RulesReach) {
-        self.reaches = reach.listeners;
+        self.reaches = Some(reach.listeners);
         self.redirected = Some(reach.redirected);
+    }
+
+    /// Whether the listeners the data plane in force may send a service's
+    /// traffic to are established. They are not where the record of a proxy
+    /// that was already running could not be parsed, until this run has
+    /// applied rules of its own.
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    pub fn reach_established(&self) -> bool {
+        self.reaches.is_some()
     }
 
     /// Whether the proxy serves every one of `named`.
@@ -252,7 +269,10 @@ impl Ledger {
             .known
             .iter()
             .filter(|l| {
-                self.reaches.contains(&(l.service.clone(), l.port)) || sessions.contains(&l.port)
+                self.reaches
+                    .as_ref()
+                    .is_some_and(|reaches| reaches.contains(&(l.service.clone(), l.port)))
+                    || sessions.contains(&l.port)
             })
             .collect();
 
@@ -343,12 +363,19 @@ impl Ledger {
         // An ingress claiming a port the data plane in force may direct to the
         // proxy waits, whether a listener is kept there or a live session's
         // mounts alone hold it.
-        let held_back: BTreeSet<u16> = listeners
+        let mut held_back: BTreeSet<u16> = listeners
             .iter()
             .map(|l| l.port)
             .chain(sessions.iter().copied())
             .filter(|port| claimed.contains(port))
             .collect();
+        // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+        // Where the listeners the rules in force send a service's traffic to
+        // are not known at all, any port of the range may be one of them, so
+        // every claim within it waits for rules of this run's own.
+        if self.reaches.is_none() {
+            held_back.extend(claimed.iter().copied().filter(|port| PORTS.contains(port)));
+        }
 
         for WantedListener {
             service,
@@ -401,7 +428,7 @@ pub(super) mod tests {
     /// A ledger of a run that has applied rules of its own reaching nothing,
     /// on a host where the proxy serves nothing.
     pub(in crate::system) fn started() -> Ledger {
-        let mut ledger = Ledger::resumed(&[], Some(&[]));
+        let mut ledger = Ledger::resumed(Some(&[]), Some(&[]));
         ledger.rules_took(RulesReach::default());
         ledger
     }
@@ -770,7 +797,7 @@ pub(super) mod tests {
         before.proxy_took(&recorded, &both.ports);
 
         let mut ledger = Ledger::resumed(
-            &recorded.service_listeners,
+            Some(&recorded.service_listeners),
             Some(&recorded.service_listeners),
         );
         assert!(ledger.proxy_serves(&reaching(&both).listeners));
@@ -814,7 +841,7 @@ pub(super) mod tests {
             routes: Vec::new(),
         };
         let recorded = vec![listener(61000), listener(61005)];
-        let ledger = Ledger::resumed(&recorded, Some(&recorded));
+        let ledger = Ledger::resumed(Some(&recorded), Some(&recorded));
 
         let assignment = assign(&ledger, &["web"], &BTreeSet::from([61005]));
         assert_eq!(
@@ -854,7 +881,7 @@ pub(super) mod tests {
         let recorded = config(both.listeners.clone());
         before.proxy_took(&recorded, &both.ports);
 
-        let ledger = Ledger::resumed(&recorded.service_listeners, Some(&[]));
+        let ledger = Ledger::resumed(Some(&recorded.service_listeners), Some(&[]));
         assert!(
             !ledger.proxy_serves(&reaching(&both).listeners),
             "the proxy serves nothing"
@@ -874,7 +901,7 @@ pub(super) mod tests {
     // the rules this tick applies establish both.
     #[test]
     fn a_runtime_with_no_record_to_resume_from_serves_no_http_service() {
-        let mut ledger = Ledger::resumed(&[], None);
+        let mut ledger = Ledger::resumed(Some(&[]), None);
         assert!(ledger.proxy_serves(&BTreeSet::new()));
         assert!(!ledger.proxy_serves(&BTreeSet::from([(service("web"), 61000)])));
         let resumed = assign(&ledger, &["web"], &BTreeSet::new());
@@ -888,6 +915,29 @@ pub(super) mod tests {
             ports(&assign(&ledger, &["web"], &BTreeSet::new())),
             BTreeMap::from([("web".to_owned(), 61000)])
         );
+    }
+
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    // Where the record does not parse, the listeners the rules in force send a
+    // service's traffic to are not known at all, and those rules stand in the
+    // kernel. Any port of the range may be one of them, so an ingress claiming
+    // one waits for rules of this run's own; a port outside the range is
+    // nothing the rules could be sending a service to.
+    #[test]
+    fn a_claim_in_the_listener_range_waits_while_what_the_rules_reach_is_unknown() {
+        let mut ledger = Ledger::resumed(None, Some(&[]));
+        assert!(!ledger.reach_established());
+        let claimed = BTreeSet::from([443, 61000]);
+        assert_eq!(
+            assign(&ledger, &["web"], &claimed).held_back,
+            BTreeSet::from([61000])
+        );
+
+        // The rules of this run's own establish the reach, and the claim is
+        // served from then on.
+        ledger.rules_took(RulesReach::default());
+        assert!(ledger.reach_established());
+        assert!(assign(&ledger, &["web"], &claimed).held_back.is_empty());
     }
 
     // spec: INFRA#what-the-proxy-serves

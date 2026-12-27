@@ -2580,7 +2580,7 @@ impl Reconciler {
                     .map(|config| config.service_listeners.as_slice())
                     .unwrap_or_default();
                 Some(listeners::Ledger::resumed(
-                    keep,
+                    Some(keep),
                     Some(served.unwrap_or(keep)),
                 ))
             }
@@ -2603,7 +2603,7 @@ impl Reconciler {
                          the one it was given for what the rules in force may name"
                     );
                     return Some(listeners::Ledger::resumed(
-                        &given.listeners,
+                        Some(&given.listeners),
                         Some(&given.listeners),
                     ));
                 }
@@ -2626,12 +2626,14 @@ impl Reconciler {
             // spec: PRX#proxy-upgrades
             // spec: FLT#filing-and-clearing
             // Read and not parsed: no later read recovers it, so what a proxy
-            // that was already running serves is not established, and nothing
-            // is kept for the rules in force. The configuration this iteration
-            // applies establishes both and restores the record, and the fault
-            // for serving nothing meanwhile is filed from the settling, where
-            // the iteration that establishes it does not file and clear one
-            // fault in turn.
+            // that was already running serves is not established, and the
+            // listeners the rules in force may send a service's traffic to are
+            // not known at all, which holds back every claim in the listener
+            // range. The configuration and rules of this iteration establish
+            // both and restore the record, and the fault for serving no HTTP
+            // service meanwhile is filed from the settling, where the
+            // iteration that establishes it does not file and clear one fault
+            // in turn.
             Err(e @ caddy::CachedConfigError::Parse { .. }) => {
                 error!(
                     error = %e,
@@ -2639,10 +2641,7 @@ impl Reconciler {
                      HTTP service until this run's own configuration and rules establish what \
                      the proxy serves and what the data plane in force reaches"
                 );
-                Some(listeners::Ledger::resumed(
-                    served.unwrap_or_default(),
-                    served,
-                ))
+                Some(listeners::Ledger::resumed(None, served))
             }
         }
     }
@@ -2764,6 +2763,16 @@ impl Reconciler {
             .listener_ledger
             .as_ref()
             .is_some_and(|ledger| !ledger.serving_established());
+        // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+        // The same unparsable record leaves the listeners the rules in force
+        // send a service's traffic to unknown, which holds every HTTP service
+        // on the host off a port and every claim in the listener range back.
+        // A proxy this run gave nothing is in that state with what it serves
+        // perfectly well established, so it is filed on its own account.
+        let reach_unknown = self
+            .listener_ledger
+            .as_ref()
+            .is_some_and(|ledger| !ledger.reach_established());
         match (applied, cached) {
             // An apply that failed is the fault's live reason.
             (Some(Err(e)), _) => {
@@ -2790,6 +2799,13 @@ impl Reconciler {
                  it not having parsed, so no HTTP service is served and the packet-filtering \
                  rules sending traffic to the proxy are held until a configuration of this \
                  run's own has been applied",
+            ),
+            _ if reach_unknown => self.file_system_fault(
+                "proxy_failed",
+                "the configuration last recorded for the proxy did not parse, so the listeners \
+                 the rules in force may still send a service's traffic to are not known; no \
+                 HTTP service is served, and an ingress claiming a port one of those listeners \
+                 could be at waits, until rules of this run's own have been applied",
             ),
             (Some(Ok(())), _) => self.clear_system_fault("proxy_failed"),
             (None, _) => {}
@@ -10222,7 +10238,7 @@ mod tests {
         )];
         // What the data plane in force reaches is not established, so no port
         // is free to serve `web` at.
-        let build = proxy_config_for(&app, &listeners::Ledger::resumed(&[], Some(&[])));
+        let build = proxy_config_for(&app, &listeners::Ledger::resumed(Some(&[]), Some(&[])));
         assert!(build.service_ports.is_empty());
         assert!(
             build.config.l4_routes.is_empty(),
@@ -10614,7 +10630,7 @@ mod tests {
         };
         // The run before served both apps and recorded what it gave the proxy.
         let recorded = vec![listener("shop", 61000), listener("warehouse", 61001)];
-        let mut ledger = listeners::Ledger::resumed(&recorded, Some(&recorded));
+        let mut ledger = listeners::Ledger::resumed(Some(&recorded), Some(&recorded));
 
         let apps = [
             snapshot_with_priorities(
@@ -10974,6 +10990,77 @@ mod tests {
                 .collect::<Vec<_>>(),
             [61000],
             "and the next iteration serves the service"
+        );
+    }
+
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    // spec: FLT#host-faults
+    // A record that does not parse leaves nothing known of the listeners the
+    // rules in force send a service's traffic to, and those rules stand in the
+    // kernel whatever became of the proxy. An ingress claiming a port in the
+    // listener range would otherwise be served there at once, taking the
+    // traffic of whatever service the rules still send to that port. The claim
+    // waits for rules of this run's own, and the host carries a fault while
+    // every HTTP service waits with it.
+    #[test]
+    fn a_record_that_does_not_parse_holds_back_a_claim_in_the_listener_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let (oi, _planes, mut reconciler) = resuming_reconciler(dir.path());
+        rusqlite::Connection::open(dir.path().join("seedling.db"))
+            .unwrap()
+            .execute(
+                "INSERT INTO caddy_proxy_config (singleton, config_json) VALUES (1, 'nonsense')
+                 ON CONFLICT(singleton) DO UPDATE SET config_json = excluded.config_json",
+                [],
+            )
+            .expect("record nonsense");
+
+        // The proxy was replaced and given nothing, the record it would have
+        // been replayed from not parsing, so what it serves is established and
+        // what the rules in force reach is not.
+        oi.block_on(
+            reconciler.resume_listener_ledger(&caddy::ProxyServing::Given {
+                listeners: Vec::new(),
+                from_record: false,
+            }),
+        );
+        let ledger = reconciler.listener_ledger.take().expect("resumed");
+        assert!(ledger.serving_established(), "it was given nothing");
+
+        let apps = [snapshot_with_priorities(
+            "shop",
+            AppPriority::default(),
+            r#"let raw = app.service("raw", 5432);
+               raw.ingress("shop.example.com", 61000);
+               let other = app.service("other", 5433);
+               other.ingress("other.example.com", 8443);"#,
+        )];
+        let build = proxy_config_for(&apps, &ledger);
+        let served_ports: Vec<u16> = build.config.l4_routes.iter().map(|r| r.port).collect();
+        assert_eq!(
+            served_ports,
+            [8443],
+            "the claim in the listener range waits, the one outside it does not"
+        );
+
+        // The fault says why every HTTP service on the host is waiting.
+        reconciler.listener_ledger = Some(ledger);
+        reconciler.settle_proxy_fault(Some(&Ok(())), Some(&Ok(())));
+        assert!(
+            active_kinds(&oi, "_system")
+                .iter()
+                .any(|(kind, _)| kind == "proxy_failed")
+        );
+
+        // The rules this iteration applies establish the reach, and the fault
+        // clears with it.
+        let ledger = reconciler.listener_ledger.as_mut().expect("resumed");
+        ledger.rules_took(listeners::RulesReach::default());
+        reconciler.settle_proxy_fault(Some(&Ok(())), Some(&Ok(())));
+        assert!(
+            !active_kinds(&oi, "_system")
+                .iter()
+                .any(|(kind, _)| kind == "proxy_failed")
         );
     }
 

@@ -255,6 +255,14 @@ In an iteration before it has applied rules of its own, the runtime MUST keep th
 An HTTP service left unserved for that reason MUST NOT be reported [unserved](faults.md#ingress-and-service-faults), the rules the iteration applies being what establishes the reach.
 Where the configuration last recorded cannot be read in such an iteration, and is not the configuration the runtime gave the proxy itself, the runtime MUST withhold both the proxy's configuration and the rules until a later iteration reads it, whatever it has established of [what the proxy serves](#what-the-proxy-serves).
 
+Where it has read the configuration last recorded and cannot parse it, the runtime MUST NOT conclude which listeners the rules in force may send a service's traffic to.
+Until it has applied rules of its own it MUST then leave out of the proxy's configuration every ingress, redirect and attachment claiming a port within the range it serves HTTP services at, and MUST file a [`proxy_failed`](faults.md#host-faults) fault.
+It MUST file that fault whatever it has established of [what the proxy serves](#what-the-proxy-serves).
+
+> [!NOTE]
+> The rules in force send each service's traffic to a listener port, and only the record names those ports.
+> A proxy the runtime gave nothing because the record did not parse serves nothing, which is established and says nothing about where the rules in force are still sending traffic, so the fault that reports the wait is its own.
+
 > [!NOTE]
 > Ingress redirection outlives the proxy's configuration in the kernel, and an ingress may claim a listener port: a port given to a service while a redirection of it stands would answer the network at the service's listener, as though the request had arrived from the host.
 
