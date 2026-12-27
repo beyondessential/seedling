@@ -747,7 +747,8 @@ being used. A new hostname waits while the only provider that might cover it has
 never been read.
 
 `cert_issue_failed` is held for a hostname whose DNS-01 or Tailscale issuance
-failed, and for one pinned to `acme` that no provider covers.
+failed, for one pinned to `acme` that no provider covers, and for one that needs
+DNS-01 issuance while no contact email is set.
 
 #### Certificates from Canopy
 
