@@ -690,8 +690,6 @@ fn trouble(snap: &Snapshot, st: &HostnameState<'_>, c: &ChainDecision) -> Option
 
 /// Why the strategy responsible for a hostname last failed, where that is known
 /// and it has not succeeded since: nothing is, of an attempt the proxy makes.
-///
-/// An attempt still running, or one of another strategy, says nothing of it.
 // spec: TCAN#faults
 fn last_failure_of<'a>(
     responsible: Strategy,
@@ -702,13 +700,8 @@ fn last_failure_of<'a>(
     match responsible {
         Strategy::Canopy => c.last_error.as_deref(),
         Strategy::Acme | Strategy::Tailscale => snap
-            .attempts
-            .iter()
-            .find(|a| {
-                a.hostname == hostname
-                    && a.strategy == Some(responsible)
-                    && a.outcome != AttemptOutcome::Pending
-            })
+            .finished_attempts(hostname)
+            .find(|a| a.strategy == Some(responsible))
             .filter(|a| a.outcome == AttemptOutcome::Failure)
             .and_then(|a| a.error.as_deref()),
         Strategy::Internal | Strategy::Http01 => None,

@@ -395,6 +395,14 @@ impl Snapshot {
         facts
     }
 
+    /// The attempts for `hostname` that have ended, newest first. One still
+    /// running says nothing of whether those before it failed.
+    pub fn finished_attempts(&self, hostname: &str) -> impl Iterator<Item = &TlsCertAttempt> {
+        self.attempts
+            .iter()
+            .filter(move |a| a.hostname == hostname && a.outcome != AttemptOutcome::Pending)
+    }
+
     /// The certificate with id `id`, if the snapshot holds it.
     ///
     /// `certificates` is public, so the position is checked against the id

@@ -70,7 +70,7 @@ impl Coordinator {
             if let Some(change) = upkeep_for(&state.snapshot, &st, c, row) {
                 upkeep.push((hostname.to_owned(), row.cloned(), change));
             }
-            standings.insert(hostname.to_owned(), standing(state.snapshot.now, &st, c));
+            standings.insert(hostname.to_owned(), standing(&state.snapshot, &st, c));
             if c.act == ChainAct::Issue {
                 due.push(hostname.to_owned());
             }
@@ -227,15 +227,15 @@ fn apply(
 
 /// What a decision says of the hostname's `cert_issue_failed` fault.
 // spec: FLT#certificate-faults
-fn standing(now: i64, st: &HostnameState<'_>, c: &ChainDecision) -> Standing {
+fn standing(snap: &Snapshot, st: &HostnameState<'_>, c: &ChainDecision) -> Standing {
     let hostname = &st.hostname;
     Standing {
         needed: c
             .strategies
             .iter()
             .any(|s| matches!(s, Strategy::Acme | Strategy::Tailscale)),
-        issued: matches!(c.cycle, Cycle::Idle { .. }) && issued_since_the_last_failure(now, st, c),
-        obtained: obtained(now, st, c).map(|(earliest, _)| earliest),
+        issued: matches!(c.cycle, Cycle::Idle { .. }) && issued_since_the_last_failure(snap, st, c),
+        obtained: obtained(snap.now, st, c).map(|(earliest, _)| earliest),
         covered: matches!(c.dns, DnsCover::Provider(_)),
         held: if c.strategies == [Strategy::Acme] && c.dns == DnsCover::None {
             Some(faults::no_zone(hostname))
@@ -263,12 +263,17 @@ fn obtained(now: i64, st: &HostnameState<'_>, c: &ChainDecision) -> Option<(i64,
 
 /// Whether the certificate serving the hostname came after its latest failed
 /// attempt.
-fn issued_since_the_last_failure(now: i64, st: &HostnameState<'_>, c: &ChainDecision) -> bool {
-    let failed = st
-        .last_attempt
+fn issued_since_the_last_failure(
+    snap: &Snapshot,
+    st: &HostnameState<'_>,
+    c: &ChainDecision,
+) -> bool {
+    let failed = snap
+        .finished_attempts(&st.hostname)
+        .next()
         .filter(|a| a.outcome == AttemptOutcome::Failure)
         .map(|a| a.started_at);
-    match (obtained(now, st, c), failed) {
+    match (obtained(snap.now, st, c), failed) {
         (Some((_, latest)), Some(failed)) => latest > failed,
         (Some(_), None) => true,
         (None, _) => false,

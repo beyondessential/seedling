@@ -471,6 +471,45 @@ async fn a_failed_issuance_is_faulted_and_not_repeated_until_the_interval_ends()
     assert!(bed.faults("cert_issue_failed").is_empty());
 }
 
+// spec: FLT#certificate-faults
+// spec: FLT#filing-and-clearing
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fault_for_a_failed_issuance_stands_while_another_runs() {
+    let gate = Arc::new(Notify::new());
+    let bed = Bed::with(
+        Fake {
+            gate: Some(Arc::clone(&gate)),
+            ..Fake::default()
+        },
+        false,
+    );
+    bed.read_zones().await;
+    bed.cert(TlsCertOrigin::AcmeDns, now() - DAY, now() + 89 * DAY);
+    bed.fake.failures.lock().push("the challenge timed out");
+    gate.notify_one();
+    assert!(bed.coordinator.issue_now(HOST).await.is_err());
+    let filed = bed.faults("cert_issue_failed");
+    assert_eq!(filed.len(), 1);
+
+    let again = tokio::spawn({
+        let coordinator = Arc::clone(&bed.coordinator);
+        async move { coordinator.issue_now(HOST).await }
+    });
+    while bed.fake.asked.lock().len() < 2 {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert_eq!(bed.attempts()[0].outcome, AttemptOutcome::Pending);
+    bed.coordinator.forget_chain_state();
+    bed.coordinator.drive();
+    let standing = bed.faults("cert_issue_failed");
+    assert_eq!(standing.len(), 1, "one that runs has issued nothing yet");
+    assert_eq!(standing[0].id, filed[0].id);
+
+    gate.notify_one();
+    again.await.unwrap().unwrap();
+    assert!(bed.faults("cert_issue_failed").is_empty());
+}
+
 // spec: TLS#attempt-log
 // spec: FLT#certificate-faults
 #[tokio::test(flavor = "multi_thread")]
