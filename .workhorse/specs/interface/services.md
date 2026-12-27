@@ -180,6 +180,7 @@ The result of `/services/exported/list` MUST hold only exported services.
 | `service_name` | string | the service's name |
 | `http` | boolean | whether the service is an [HTTP service](../language/http-service.md#http-service) |
 | `exported` | boolean | whether the service is exported; present in `/services/app/list` only |
+| `ports` | array | each port of the service that a pod of its app [binds](../language/pod.md#port-bindings), as an object with `port`, an integer, and `protocol`, `"tcp"` or `"udp"`, a port bound for HTTP being `"tcp"`; ordered by port and then by protocol |
 | `description` | string | the service's export description; absent where the service is not exported or was exported with none |
 
 Neither method emits an event or records an audit entry.

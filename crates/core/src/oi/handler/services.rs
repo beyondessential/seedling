@@ -5,7 +5,9 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::definition::block_on;
+use crate::defs::resource::Resource;
 use crate::oi::{handler::RequestCtx, state::OiState};
+use crate::runtime::mesh::targets::bound_ports;
 use crate::runtime::site_services::{
     self, EndpointChange, SiteServiceDef, SiteServiceEndpoint, SiteServiceProtocol,
 };
@@ -28,49 +30,22 @@ fn require_registered(state: &OiState, app: &AppName) -> Result<(), OiError> {
 
 /// List services that apps have marked with `service.exported()`.
 pub(crate) fn list_exported(state: &OiState) -> HandlerResult {
-    let registry = state.registry.read();
-    let mut exported = Vec::new();
-
-    for app_name in registry.names() {
-        let Some(entry) = registry.get(app_name.as_str()) else {
-            continue;
-        };
-        let def = entry.app.def.load();
-        for (id, resource) in &def.resources {
-            if let crate::defs::resource::Resource::Service(svc) = resource {
-                let svc_def = svc.def.lock();
-                if let Some(export_opts) = &svc_def.exported {
-                    let mut item = json!({
-                        "app": app_name,
-                        "service_name": id.name.as_str(),
-                        "http": svc_def.http.is_some(),
-                    });
-                    if let Some(desc) = &export_opts.description {
-                        item["description"] = json!(desc);
-                    }
-                    exported.push(item);
-                }
-            }
-        }
-    }
-
-    sort_by_app_then_service(&mut exported);
-    Ok(json!(exported))
-}
-
-/// Order records by `app`, then `service_name`, each in ascending byte order.
-fn sort_by_app_then_service(records: &mut [serde_json::Value]) {
-    records.sort_by_key(|v| {
-        (
-            v["app"].as_str().unwrap_or_default().to_owned(),
-            v["service_name"].as_str().unwrap_or_default().to_owned(),
-        )
+    let mut exported = app_services(state);
+    exported.retain_mut(|service| {
+        let members = service.as_object_mut().expect("each is an object");
+        members.remove("exported") == Some(json!(true))
     });
+    Ok(json!(exported))
 }
 
 /// Every named app service, whether or not it is exported. Mirrors
 /// `volumes::list_app_volumes` for the service side.
 pub(crate) fn list_app_services(state: &OiState) -> HandlerResult {
+    Ok(json!(app_services(state)))
+}
+
+// spec: SVCM#app-service-listing
+fn app_services(state: &OiState) -> Vec<serde_json::Value> {
     let registry = state.registry.read();
     let mut services = Vec::new();
 
@@ -80,13 +55,18 @@ pub(crate) fn list_app_services(state: &OiState) -> HandlerResult {
         };
         let def = entry.app.def.load();
         for (id, resource) in &def.resources {
-            if let crate::defs::resource::Resource::Service(svc) = resource {
+            if let Resource::Service(svc) = resource {
+                let ports: Vec<_> = bound_ports(id.name.as_str(), def.resources.values())
+                    .into_iter()
+                    .map(|(port, protocol)| json!({ "port": port, "protocol": protocol }))
+                    .collect();
                 let svc_def = svc.def.lock();
                 let mut item = json!({
                     "app": app_name,
                     "service_name": id.name.as_str(),
                     "http": svc_def.http.is_some(),
                     "exported": svc_def.exported.is_some(),
+                    "ports": ports,
                 });
                 if let Some(desc) = svc_def
                     .exported
@@ -100,8 +80,13 @@ pub(crate) fn list_app_services(state: &OiState) -> HandlerResult {
         }
     }
 
-    sort_by_app_then_service(&mut services);
-    Ok(json!(services))
+    services.sort_by_key(|v| {
+        (
+            v["app"].as_str().unwrap_or_default().to_owned(),
+            v["service_name"].as_str().unwrap_or_default().to_owned(),
+        )
+    });
+    services
 }
 
 #[derive(Deserialize)]
@@ -1126,8 +1111,13 @@ mod tests {
             "svc-app",
             r#"
             let api = app.service("api").exported(#{ description: "main API" });
-            api.http(8080);
+            let over_http = api.http(8080);
             let metrics = app.service("metrics");
+            app.deployment("web")
+                .image("docker.io/library/nginx:1.29")
+                .http(80, over_http.route("/"))
+                .udp(53, metrics)
+                .tcp(5353, metrics.port(53));
             "#,
         );
 
@@ -1141,12 +1131,16 @@ mod tests {
         let metrics = all.iter().find(|s| s["service_name"] == "metrics").unwrap();
         assert_eq!(metrics["exported"], false);
         assert_eq!(metrics["http"], false);
+        let port = |port: u16, protocol: &str| json!({ "port": port, "protocol": protocol });
+        assert_eq!(api["ports"], json!([port(8080, "tcp")]));
+        assert_eq!(metrics["ports"], json!([port(53, "tcp"), port(53, "udp")]));
 
         let exported = oi.call("/services/exported/list", json!({})).unwrap();
         let exported = exported.as_array().unwrap();
         assert_eq!(exported.len(), 1);
         assert_eq!(exported[0]["service_name"], "api");
         assert_eq!(exported[0]["app"], "svc-app");
+        assert_eq!(exported[0].get("exported"), None);
     }
 
     // spec: SITE#external-mappings

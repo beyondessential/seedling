@@ -175,13 +175,8 @@ fn missing_from_app<'a>(
     if declared.def.lock().exported.is_none() {
         return Some(format!("app {app} does not export its service {of}"));
     }
-    let binds = |pod: &PodDef| binds(pod, of.as_str(), service.target_port, service.protocol);
-    let bound = resources.into_iter().any(|resource| match resource {
-        Resource::Deployment(deployment) => binds(&deployment.def.lock().pod.lock()),
-        Resource::Job(job) => binds(&job.def.lock().pod.lock()),
-        _ => false,
-    });
-    (!bound).then(|| {
+    let bound = bound_ports(of.as_str(), resources);
+    (!bound.contains(&(service.target_port, service.protocol))).then(|| {
         format!(
             "no pod of app {app} binds {} port {} of its service {of}",
             service.protocol, service.target_port
@@ -189,17 +184,39 @@ fn missing_from_app<'a>(
     })
 }
 
-fn binds(pod: &PodDef, service: &str, port: u16, protocol: Protocol) -> bool {
-    let bindings = match protocol {
-        Protocol::Tcp => &pod.tcp_bindings,
-        Protocol::Udp => &pod.udp_bindings,
-    };
-    let bound = bindings.iter().any(|binding| {
-        binding.service_port.service.name().as_str() == service
-            && binding.service_port.port.get() == port
+/// The ports of a service that the pods of its app bind.
+// spec: SVCM#app-service-listing
+pub fn bound_ports<'a>(
+    service: &str,
+    resources: impl IntoIterator<Item = &'a Resource>,
+) -> BTreeSet<(u16, Protocol)> {
+    let mut ports = BTreeSet::new();
+    for resource in resources {
+        match resource {
+            Resource::Deployment(deployment) => {
+                ports.extend(ports_in(&deployment.def.lock().pod.lock(), service));
+            }
+            Resource::Job(job) => ports.extend(ports_in(&job.def.lock().pod.lock(), service)),
+            _ => {}
+        }
+    }
+    ports
+}
+
+fn ports_in(pod: &PodDef, service: &str) -> Vec<(u16, Protocol)> {
+    let listed = [
+        (&pod.tcp_bindings, Protocol::Tcp),
+        (&pod.udp_bindings, Protocol::Udp),
+    ];
+    let bound = listed.into_iter().flat_map(|(bindings, protocol)| {
+        let of_service = bindings
+            .iter()
+            .filter(|binding| binding.service_port.service.name().as_str() == service);
+        of_service.map(move |binding| (binding.service_port.port.get(), protocol))
     });
-    let over_http = pod.http_bindings.iter().any(|binding| {
-        binding.route.http.service.name.as_str() == service && binding.route.http.port.get() == port
-    });
-    bound || (protocol == Protocol::Tcp && over_http)
+    let over_http = pod.http_bindings.iter().map(|binding| &binding.route.http);
+    let over_http = over_http.filter(|http| http.service.name.as_str() == service);
+    bound
+        .chain(over_http.map(|http| (http.port.get(), Protocol::Tcp)))
+        .collect()
 }
