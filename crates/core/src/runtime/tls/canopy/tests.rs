@@ -1339,7 +1339,7 @@ async fn a_new_keys_order_is_open_though_its_first_request_goes_unanswered() {
                 fake.push(reply);
                 engine.ask(again).await.unwrap();
             }
-            End::Deregistration => db.call(|db| store::discard_canopy_orders(db)).unwrap(),
+            End::Deregistration => db.call(store::discard_canopy_orders).unwrap(),
         }
         assert_eq!(chain_row(&db).unwrap().row.open_order_since, None);
         let attempts = attempts(&db);
