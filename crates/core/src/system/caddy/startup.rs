@@ -266,7 +266,7 @@ pub(crate) enum CachedConfigError {
 /// another refuses it, the record would say both that the proxy serves nothing
 /// and that what it serves is unknown.
 // spec: PRX#proxy-upgrades
-// spec: INFRA#service-translation
+// spec: INFRA#what-the-proxy-serves
 pub(crate) fn read_cached_proxy_config(
     data_dir: &std::path::Path,
 ) -> Result<Option<ProxyConfig>, CachedConfigError> {
@@ -1120,7 +1120,7 @@ mod addr_tests {
 #[cfg(test)]
 mod db_tests {
     // spec: PRX#proxy-upgrades
-    // spec: INFRA#service-translation
+    // spec: INFRA#what-the-proxy-serves
     // The configuration last given to the proxy is what a restarted runtime
     // knows it serves. The record has one reading: a document it cannot read
     // is not "no configuration", which would say both that the proxy serves
