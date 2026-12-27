@@ -720,11 +720,12 @@ The peer MUST ignore an entry of the map that it does not know.
 It MUST answer with a CBOR array holding, for each service that the asking node can use, an array of the service's name as a text string, its port as an unsigned integer, its protocol number, and its tags as an array of text strings.
 The peer MUST then finish the stream.
 
-The asking node MUST leave out a service whose name or a tag of which breaks the rules for [exposed services](services.md#exposed-services).
+The asking node MUST leave out of what it reports a service whose name or a tag of which breaks the rules for [exposed services](services.md#exposed-services), and one that does not meet what the query asked for.
+It MUST take a peer that answered more widely than it asked to have answered, and MUST NOT report it as one it could not ask.
 A node MUST refuse the rest of a query longer than 65,536 bytes, and of an answer longer than 1,048,576 bytes.
 
 > [!NOTE]
-> A peer that does not know how to narrow a query answers with more than was asked for, and never with less.
+> A peer that does not know how to narrow a query answers with more than was asked for, and never with less, so the asking node is the one that decides what matches.
 
 ## Tickets
 

@@ -84,6 +84,7 @@ A host node MUST NOT open a connection to a peer's service other than for a link
 
 When a peer refuses a link's connection because it exposes no such service to the host, the runtime MUST hold a [`site_service_endpoint_refused`](../runtime/faults.md#ingress-and-service-faults) fault for the site service.
 While it holds the fault, the runtime MUST ask the peer which services it [offers](#discovery) at least every 5 minutes while it can reach it, and MUST take the link to be refused no longer once the peer offers the service or accepts a connection to it.
+This MUST hold whatever the query asks for, and whether or not the peer narrowed its answer to it.
 
 > [!NOTE]
 > The peer does not say whether it has no such service or keeps it from this host, since it answers only for services the host can use.
