@@ -637,7 +637,7 @@ The exposing node MUST answer on the same stream with a CBOR array of:
 | 2 | the target refused the connection |
 | 3 | the target could not be reached, or the service has no target |
 
-The exposing node MUST answer 1 both where it has no such service and where the service's [access](services.md#access) leaves the client's node out, and MUST NOT otherwise let the two be told apart.
+The exposing node MUST answer 1 both where it has no such service and where the service's [access](services.md#access) leaves the client's node out or [node types](overview.md#node-types) do not allow it, and MUST NOT otherwise let the two be told apart.
 It MUST answer 0 to a request for a TCP connection only once the target has accepted a connection.
 It MUST finish the stream after any other answer.
 A client's node that stops waiting for the answer, because its client has gone away or the [time allowed](services.md#traffic) has passed, MUST reset the stream.
@@ -691,6 +691,7 @@ Either end MUST close the connection by finishing its direction of the stream or
 The other end MUST then do the same.
 
 A client's node MUST hold at least the first packet its client sends until it has the answer.
+Where the answer is not 0, it MUST drop the packets it holds, and MUST wait at least one second before it asks again for the same address and port of a client.
 A node MUST carry each packet, in either direction, in one of these:
 
 | packet | carried in |
