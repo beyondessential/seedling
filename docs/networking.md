@@ -935,7 +935,7 @@ In outline:
         type nat hook prerouting priority dstnat; policy accept;
         # ingress DNAT (IPv6, IPv4, and pod NAT64 to @host_v4_nat64)
         # mount DNAT (running pods)
-        # service DNAT (from sdl-proxy only)
+        # service DNAT (from sdl-proxy and sdl-mesh only)
       }
       chain output {
         type nat hook output priority dstnat; policy accept;
@@ -954,6 +954,10 @@ In outline:
       chain to_host       { type filter hook input priority filter; policy accept; }
       chain nat64_drops   { type filter hook postrouting priority filter; policy accept; }
       chain nat64_sources { type nat hook postrouting priority srcnat; policy accept; }
+      chain proxy_sources { type nat hook postrouting priority srcnat - 1; policy accept; }
+      chain mesh_arriving  { type filter hook prerouting priority mangle; policy accept; }
+      chain mesh_from_host { type filter hook output priority mangle; policy accept; }
+      chain mesh_leaving   { type filter hook postrouting priority filter; policy accept; }
     }
 
     table inet seedling_sessions {
@@ -981,8 +985,8 @@ under one lock.
 
 `seedling_isolation` holds the rules that keep pods apart from one
 another and from the host. Every rule in it depends only on the node
-prefix, the fixed bridge and device names, the translator addresses and
-the NAT64 prefix, never on any app, so it is built from the node prefix
+prefix, the fixed bridge and device names, the translator addresses, and
+the NAT64 and mesh prefixes, never on any app, so it is built from the node prefix
 alone. It is replaced in one batch
 (create, flush, then its chains and rules), which the kernel applies
 atomically, so the rules never lapse during a replace.
@@ -1012,7 +1016,10 @@ back, as at startup.
 | `to_host`       | input, 0 (filter)         | drops pod traffic to the host's own addresses                     |
 | `nat64_drops`   | postrouting, 0 (filter)   | drops translated pod traffic routed towards the proxy, resolver or back into the translator |
 | `nat64_sources` | postrouting, 100 (srcnat) | translates pod traffic for the translator to the pod or mount source, and masquerades what the translator sends off the host |
-| `proxy_sources` | postrouting, 99 (srcnat - 1) | keeps Caddy's source on its traffic into a pod network |
+| `proxy_sources` | postrouting, 99 (srcnat - 1) | keeps Caddy's source on its traffic into a pod network, and a pod's or the proxy's on traffic to the mesh |
+| `mesh_arriving` | prerouting, -150 (mangle) | drops what arrives addressed to the mesh, or claiming to be from it |
+| `mesh_from_host` | output, -150 (mangle)    | drops what the host itself sends to the mesh prefix               |
+| `mesh_leaving`  | postrouting, 0 (filter)   | drops traffic to the mesh prefix that would leave by any device but `sdl-mesh` |
 
 #### Pod sources
 
@@ -1050,6 +1057,7 @@ translations above all, relies on it.
     ip6 daddr { 64:ff9b::7f00:0/104, 64:ff9b::a9fe:0/112 } drop
     ct state { established, related } accept
     ct mark & 0x04000000 == 0x04000000 accept
+    iifname "sdl-mesh" drop
     iifname "sdl-proxy" accept
     ip6 saddr <node/48> ip6 daddr <resolver_addr> tcp dport 53 accept
     ip6 saddr <node/48> ip6 daddr <resolver_addr> udp dport 53 accept
@@ -1060,8 +1068,9 @@ NAT64 form, from reaching the translator: link-local holds cloud
 instance metadata services. The third rule accepts every connection
 seedling translated, because
 each of its translations is a grant: ingress redirection, mount
-translation, and service translation for traffic from the proxy or the
-host. It matches the translation mark (see [Translated
+translation, and service translation for traffic from the proxy, the
+[mesh device](#mesh-addresses) or the host. The fourth leaves the mesh
+device nothing else. The third matches the translation mark (see [Translated
 connections](#translated-connections)), not `ct status dnat`, which a
 DNAT or redirect by any other software on the host also sets. Caddy may
 reach anything, as its upstreams are service addresses, translated to
@@ -1081,6 +1090,8 @@ having already met the pod sources chain.
     iifname != { "sdl-resolver", "lo" } ip6 daddr <prefix>:fd00::1 tcp dport 53 drop
     iifname != { "sdl-resolver", "lo" } ip6 daddr <prefix>:fd00::1 udp dport 53 drop
     iifname != "sdp-*" ip6 daddr <metadata endpoint> drop
+    iifname "sdl-mesh" ct state { established, related } accept
+    iifname "sdl-mesh" drop
     iifname "sdp-*" ct state { established, related } accept
     iifname "sdp-*" ct mark & 0x04000000 == 0x04000000 accept
     iifname "sdp-*" icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept
@@ -1120,6 +1131,38 @@ The last rule catches a pod's NAT64 traffic translated to one of the
 host's IPv4 addresses: it arrives from the translator with the pod
 source. Traffic of a mount arrives with the mount source, and is let
 through; see below.
+
+#### Mesh addresses
+
+Every node of a [mesh](#the-mesh-process) has an address in `fd6d:6573:6800::/64`,
+the same in every mesh, and that prefix is routed to the device `sdl-mesh`. The
+rules here apply whether or not the host is in a mesh.
+
+    # mesh_arriving
+    ct state { established, related } accept
+    iifname "sdp-*" ip6 daddr fd6d:6573:6800::1 tcp dport 7895 accept
+    iifname "sdl-mesh" meta nfproto ipv6 ip6 saddr != fd6d:6573:6800::/64 drop
+    iifname != "sdl-mesh" ip6 saddr fd6d:6573:6800::/64 drop
+    ip6 daddr fd6d:6573:6800::/64 drop
+
+    # mesh_from_host
+    ct state { established, related } accept
+    ip6 saddr fd6d:6573:6800::/64 drop
+    ip6 daddr fd6d:6573:6800::/64 drop
+
+    # mesh_leaving
+    oifname != "sdl-mesh" ip6 daddr fd6d:6573:6800::/64 drop
+
+The first two chains run once conntrack knows the connection and before any DNAT. A
+pod that uses a link sends to its mount, and translation rewrites that to the mesh
+address afterwards, so a packet that is already addressed to the mesh when it gets
+here did not come through a mount. A pod gains nothing by knowing a mesh address. The
+exception is the [mesh link endpoint](#endpoint-checks), which holds nothing.
+
+A packet from the network that claims a mesh address is forged. So is one from
+`sdl-mesh` that claims any other. What arrives from `sdl-mesh` reaches the services
+that [service translation](#translated-connections) rewrites it to, and is dropped by
+the `forwarding` and `to_host` chains otherwise.
 
 #### Translated connections
 
@@ -1197,6 +1240,10 @@ every proxied connection come from its own bridge's gateway. The
 The source is translated to itself. A connection keeps the first source
 translation it meets, so netavark's masquerade never applies, and the pod
 sees Caddy's address within the proxy network's /64.
+
+A second rule does the same for whatever leaves on `sdl-mesh`. The device has no
+address of the host's for a masquerade to give, and the mesh process tells who sent
+a packet by its source.
 
 ### The `host_v4_nat64` set
 
@@ -1304,7 +1351,9 @@ A withheld apply neither files nor clears the empty-subject fault.
 ### Endpoint checks
 
 Containers connect to the runtime at three addresses on the host: the
-certificate endpoint, the DNS forwarder and the metadata endpoint. A host
+certificate endpoint, the DNS forwarder and the metadata endpoint. They
+connect to the [mesh process](#the-mesh-process) through a fourth, the
+mesh link endpoint, on TCP port 7895 of `fd6d:6573:6800::1`. A host
 firewall can drop these connections whatever the isolation table accepts,
 so the runtime checks each of them every 20 seconds
 (`system/endpoint_checks.rs`).
@@ -1318,16 +1367,22 @@ it, creates the sockets there, and uses them from its own.
 - TCP is a connection, closed as soon as it opens. No request is sent.
 - UDP, for the DNS forwarder alone, is a short datagram that comes back.
 - An endpoint is checked only while something uses it: a running proxy; a
-  running resolver, unless `--dns-upstreams` is given; or a running
-  workload container while the metadata endpoint is served.
+  running resolver, unless `--dns-upstreams` is given; a running
+  workload container while the metadata endpoint is served; or a running
+  pod that uses a link, for the mesh link endpoint. That one is checked
+  from a pod that uses a link.
+- The mesh link endpoint accepts a connection and closes it. It is checked
+  in place of the peer's service, since a connection to that cannot tell
+  this host's firewall from a peer that is away.
 - A check that cannot be carried out, such as one whose container
   restarts meanwhile, counts neither way.
 
 Three failures in a row file `runtime_endpoint_unreachable` on `_system`,
-with the subject `certificates`, `dns` or `metadata`. One success, or the
-endpoint going out of use, clears it. For the first two, the runtime also
-connects from the host, to say whether it is listening there at all. If it
-is, the host's firewall is the likely cause. The fault holds back no
+with the subject `certificates`, `dns`, `metadata` or `mesh`. One success, or
+the endpoint going out of use, clears it. For the first two, the runtime also
+connects from the host, to say whether it is listening there at all, and for
+the last it asks the mesh process. If it is, the host's firewall is the likely
+cause. The fault holds back no
 workload.
 
 ## The mesh process
@@ -1336,9 +1391,9 @@ workload.
 `seedling-mesh.service`, a unit file the daemon writes so that it starts with the
 host, whether or not the daemon does. It listens on UDP 6374 on every address of
 the host, IPv4 and IPv6, and does nothing on Seedling's own container interfaces,
-which the daemon names to it. It holds no nftables rule of its own: the
-[isolation table](#the-isolation-table) keeps pods from sending to mesh addresses,
-and the host's firewall has to [let the port in](deploying.md#host-firewall).
+which the daemon names to it. It writes no nftables rule: the
+[isolation table](#mesh-addresses) keeps pods from sending to mesh addresses other
+than through a mount, and the host's firewall has to [let the port in](deploying.md#host-firewall).
 
 - **To other hosts**: QUIC, under keys that need the mesh's stealth secret. A
   packet that is not under one gets no answer of any kind, so a scan of the port
@@ -1346,6 +1401,8 @@ and the host's firewall has to [let the port in](deploying.md#host-firewall).
 - **On the local network**: a beacon to the multicast and broadcast addresses of
   each interface that is not Seedling's own, sent while some peer is out of reach.
   A node of the same mesh answers with its address.
+- **To containers**: packets, through the device `sdl-mesh`. See
+  [Services over the mesh](#services-over-the-mesh).
 - **To the daemon**: JSON over the socket `mesh/mesh.sock` in the data directory,
   open to the daemon's user only. The daemon tells it the host's description,
   names and interfaces each time it connects, and takes the changes it reports.
@@ -1353,6 +1410,51 @@ and the host's firewall has to [let the port in](deploying.md#host-firewall).
 The process goes on by what it was last told while the daemon is away. When the
 host's addresses change it keeps the connections that still work and makes the
 others again.
+
+### Services over the mesh
+
+A server exposes a service to its peers, and a peer links to it with a site service
+endpoint that names the node and port. The two ends look like this, with the client on
+the left:
+
+```mermaid
+flowchart LR
+  pod["Pod"] -->|"mount address"| dnat["Mount translation"]
+  dnat -->|"mesh address of the peer"| dev1["sdl-mesh"]
+  dev1 --> m1["Mesh process"]
+  m1 -->|"QUIC, UDP 6374"| m2["Peer's mesh process"]
+  m2 --> dev2["sdl-mesh"]
+  dev2 -->|"service address"| svc["Service translation"]
+  svc --> target["Pod of the exported service"]
+```
+
+`sdl-mesh` is a TUN device with an MTU of 1500. The daemon makes it, gives it to the
+user that the mesh process runs as, and routes the mesh prefix to it. The mesh process
+attaches to it, so it needs no privilege over the network. The device is persistent,
+and stays while neither process runs.
+
+- **The link's side.** A link is an endpoint of a site service like any other, so a
+  mount or service address is translated to it, and it is the peer's mesh address. The
+  mesh process runs a TCP stack of its own (`smoltcp`) on what arrives. A socket of the
+  kernel's would complete the handshake before the mesh process heard of it. The mesh
+  process holds the client's SYN until the far end says that the target has accepted,
+  and refuses it if the target does or if nothing has been settled in 20 seconds.
+- **The exposing side.** The mesh process checks who is asking, and then connects to
+  the target. For an app's service it does so through `sdl-mesh`, from the mesh address
+  of the node that asked, to the service's address, where service translation picks a
+  pod as it does for the proxy. The pod sees who connected. For a site service it is an
+  ordinary connection from the host, as a machine elsewhere could not reply to a mesh
+  address.
+- **UDP** goes as QUIC datagrams, and as a stream where a packet is too large for one.
+  The packets between one client port and one service are one connection until none has
+  passed for 2 minutes.
+- **ICMP** is answered for echo requests between nodes' mesh addresses. A pod cannot
+  send one.
+
+Traffic goes on while the daemon restarts or is upgraded, as the daemon carries none of
+it. It stops when the mesh process does. An upgrade leaves the old mesh process
+running, and the daemon replaces it when an operator asks, or when it cannot direct the
+old one.
 
 ## Host service interactions
 

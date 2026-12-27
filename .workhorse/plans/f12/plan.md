@@ -56,11 +56,11 @@ What follows from it:
 
 ## Documents to change with the build
 
-- [ ] `docs/threat-model.md`: services in the mesh sections, which now say they are not covered
-- [ ] `docs/deploying.md`: the new firewall rule, exposing and linking a service, and repointing links and access when a server is replaced
-- [ ] The guide to linking Tamanu says to pick its plain HTTP port, since HTTPS cannot be compressed
-- [ ] `docs/deploying.md` and `docs/runtime-overview.md`: `seedling-logs` holds the connection log, how long the host keeps it, and how to read older entries from the backup
-- [ ] `docs/networking.md`: links, delivery to exposed services, and the filter on mesh addresses
+- [x] `docs/threat-model.md`: services in the mesh sections, which now say they are not covered
+- [x] `docs/deploying.md`: the new firewall rule, exposing and linking a service, and repointing links and access when a server is replaced
+- [x] The guide to linking Tamanu says to pick its plain HTTP port, since HTTPS cannot be compressed
+- [x] `docs/deploying.md` and `docs/runtime-overview.md`: `seedling-logs` holds the connection log, how long the host keeps it, and how to read older entries from the backup
+- [x] `docs/networking.md`: links, delivery to exposed services, and the filter on mesh addresses
 
 ## Checklist
 
@@ -161,12 +161,12 @@ Each section leaves clippy, fmt, the tests it touches and both spec checks passi
 
 ### Package and documents
 
-- [ ] `etc/ci/build-deb.sh`: the two `route` rules. `add_firewall_rule`, its removal and the pattern that reads ufw's list all assume `ufw allow`, so each rule carries its own form
-- [ ] `etc/ci/check-deb-firewall.sh`: install, upgrade, an operator's `route deny` left alone, and removal
-- [ ] `docs/deploying.md` also says that a host whose firewall drops forwarded traffic needs both rules
-- [ ] `docs/skill/debugging-runtime.md`: where to look when a link doesn't work, from the fault to the device to the log
-- [ ] Run `crates/licences-gen` for the new dependencies, and check that CI still builds grove for Android, iOS and Windows
-- [ ] The documents listed under [Documents to change with the build](#documents-to-change-with-the-build)
+- [x] `etc/ci/build-deb.sh`: the two `route` rules. `add_firewall_rule`, its removal and the pattern that reads ufw's list all assume `ufw allow`, so each rule carries its own form
+- [x] `etc/ci/check-deb-firewall.sh`: install, upgrade, an operator's `route deny` left alone, and removal
+- [x] `docs/deploying.md` also says that a host whose firewall drops forwarded traffic needs both rules
+- [x] `docs/skill/debugging-runtime.md`: where to look when a link doesn't work, from the fault to the device to the log
+- [x] Run `crates/licences-gen` for the new dependencies, and check that CI still builds grove for Android, iOS and Windows
+- [x] The documents listed under [Documents to change with the build](#documents-to-change-with-the-build)
 
 ### On real hosts
 

@@ -62,7 +62,7 @@ running beside Seedling — see [bestool's daemon](#bestools-daemon).
   authorised with the daemon (see [Host tooling](#host-tooling-bestool)).
 - A drop-in, `/usr/lib/systemd/system/bestool-alertd.service.d/seedling.conf`,
   that stops bestool's daemon starting (see [bestool's daemon](#bestools-daemon)).
-- Four ufw rules, where ufw is installed (see [Host firewall](#host-firewall)).
+- Six ufw rules, where ufw is installed (see [Host firewall](#host-firewall)).
 - Licences: `/usr/share/doc/seedling/copyright`, with the licence of Seedling and
   of every third-party package in it, and the licences of the software it runs
   in its own containers.
@@ -104,7 +104,9 @@ as `duplicate column name`. The answer is the same.
 ### Host firewall
 
 Seedling's own containers connect to the daemon on the host, so a firewall that
-denies incoming traffic has to let them in. Where ufw is installed, the package
+denies incoming traffic has to let them in. Traffic between containers and
+[other servers](#using-a-service-on-another-server) is forwarded by the host, so a
+firewall that denies forwarded traffic has to let that through as well. Where ufw is installed, the package
 adds these rules on install and on every upgrade, whether or not ufw is enabled:
 
 | Rule | For | Without it |
@@ -112,6 +114,8 @@ adds these rules on install and on every upgrade, whether or not ufw is enabled:
 | `ufw allow in on sdl-proxy to any port 7892 proto tcp` | certificates for the proxy | apps do not answer over HTTPS unless the proxy already holds their certificate |
 | `ufw allow in on sdl-resolver to any port 53` | DNS for the resolver | containers cannot resolve names outside the host |
 | `ufw allow in on sdp-+ to any port 80 proto tcp` | the metadata endpoint for pods | apps cannot use the metadata endpoint |
+| `ufw route allow in on sdp-+ to fd6d:6573:6800::/64` | services of other servers of the mesh | containers cannot reach a service that is linked from another server |
+| `ufw route allow in on sdl-mesh out on sdp-+` | services exposed to the mesh | other servers cannot reach an app's service that this one exposes |
 | `ufw allow 6374/udp` | other servers of [the mesh](#the-mesh) | other servers cannot connect to this one |
 
 Each carries a comment beginning `Seedling:`, which `ufw status` shows. Removing
@@ -124,12 +128,14 @@ the package deletes them.
   same traffic, such as `ufw deny in on sdl-resolver to any port 53`. The package
   adds nothing where ufw has a rule for the same traffic, but adds back a rule
   that is only deleted.
-- **With another firewall**, add the equivalent rules to it. The first three are
-  for IPv6 addresses, and the mesh's is for both IPv4 and IPv6.
+- **With another firewall**, add the equivalent rules to it. A firewall that drops
+  forwarded traffic needs both of the `route` rules, whichever way services are
+  used, and needs to let replies back. All but the last are for IPv6 addresses,
+  and the last is for both IPv4 and IPv6.
 - **With `IPV6=no` in `/etc/default/ufw`**, ufw drops all IPv6 but loopback, and
-  the first three rules have no effect. Set it to `yes`.
+  all but the last have no effect. Set it to `yes`.
 
-The first three rules do not open those ports to anyone else. Seedling's own
+None of these but the last opens anything to the network. Seedling's own
 packet rules drop connections to them from any other interface, with or without a
 firewall on the host.
 
@@ -143,8 +149,8 @@ package cannot know its port. For one on port 5432, that is
 `ufw allow in on sdp-+ to any port 5432 proto tcp`, or `in on sdl-nat64` where
 the site service's endpoint is one of the host's IPv4 addresses.
 
-The daemon checks the three paths for containers from inside a container's network, three times
-a minute. When one fails three times in a row, it files a
+The daemon checks the first four paths from inside a container's network, three times
+a minute, and the one for links only while an app uses one. When one fails three times in a row, it files a
 `runtime_endpoint_unreachable` fault that says which path it is and whether the
 daemon is listening. The fault clears once the path works. Dropped packets show
 as `[UFW BLOCK]` in the kernel log (`journalctl -k`).
@@ -198,6 +204,11 @@ follow. The server is cut off here at once, and at each other server once its ow
 operator confirms. Choose `--retired` for a server that was replaced or returned,
 and `--revoked` for one that was lost or stolen, since whoever has it could have
 let others in.
+
+Once the new server has joined, repoint what used the old one. On each server that
+linked to it, add an endpoint for the new server's service and remove the old one's.
+On each server that exposed a service to it by name, let the new server use the
+service and take the old one off the list.
 
 **Backups and rebuilt servers.** The server's identity in the mesh is a key under
 `/var/lib/seedling/mesh`, sealed to the TPM where the [secret key](#secret-key)
@@ -267,6 +278,65 @@ Never start it on another machine, or while the new node is in use. To return to
 old node once you have a version that can use it, stop both services and put the copy
 back in place of `/var/lib/seedling/mesh`. Do that only if the old node has not been
 removed, and have the new one leave the mesh first.
+
+#### Using a service on another server
+
+Servers of a mesh can use each other's services, such as a facility's Tamanu reaching
+the one at central. One server exposes a service, the other links to it, and the app
+is mapped to the link as it would be to any other service outside the host. The app
+does not know that the mesh is there.
+
+On the server that has the service, choose Expose on the console's Mesh page, or run:
+
+```bash
+seedling-ctl mesh services expose tamanu-sync 80/tcp tamanu/sync --allow <node>
+```
+
+- The target is a service that an app exports, as `<app>/<service>`, or a site
+  service, as `_site/<name>`. `--target-port` names its port where that is not the
+  same one.
+- Nobody can use the service until you say who. `--allow` names one server or device
+  and can be repeated, `--allow-hosts` lets every server of the mesh in, and
+  `--allow-all` lets in phones and laptops too.
+- TCP traffic is compressed unless you give `--no-compression`. Traffic that is already encrypted does
+  not compress, so **for Tamanu, expose its plain HTTP port and not HTTPS**. The mesh
+  encrypts everything it carries.
+- An app sees the mesh address of the server that connected. A service outside the
+  host, reached through a site service, sees this host's own address.
+
+On the server that uses it, create a site service, add the other server's service as an
+endpoint of it, and map the app's external service to it. The console's Services page
+offers the other servers, and what each lets this one use. Or run:
+
+```bash
+seedling-ctl mesh services offered <node>
+seedling-ctl services site create central
+seedling-ctl services site add-port central 80 tcp <mesh name>:80
+seedling-ctl services external map <app> <external service> _site/central
+```
+
+Taking a service away from a server, or no longer exposing it, closes the connections it
+has open at once. A link that the other server refuses files a
+`site_service_endpoint_refused` fault here, which clears when it lets this one in. An
+exposed service whose target is gone files `mesh_service_target_missing`, and comes back
+by itself when the target does.
+
+**The connection log.** Each server records the connections to the services it exposes
+and to those it uses on others, with the other server, the service, when it opened and
+closed, and how many bytes went each way. It never records what was sent. Connections
+that were refused are in it too, with why. The firewalls between the servers cannot see
+inside the mesh, so this is what to give a security team that asks what crossed it.
+Read it from the console's Mesh page, which exports it as CSV, or run:
+
+```bash
+seedling-ctl mesh connections list --node <node> --from 2026-12-01T00:00:00Z
+seedling-ctl mesh connections export > connections.csv
+```
+
+The host keeps the log for 90 days, in at most 1 GiB. Where `seedling-logs` is
+[backed up](#backing-up-seedlings-own-state), it keeps only the last 7 days, and the
+backup has the rest. Traffic goes on while the log cannot be written, with a
+`mesh_connection_log_failed` fault.
 
 A `mesh_port_blocked` fault names a server that can be reached but whose mesh port
 does not answer, which is nearly always a firewall. The other mesh faults say what
@@ -742,11 +812,13 @@ when the report that ends them is put together. Unenrolling clears both.
 Once the host is enrolled in a Canopy group whose backup configuration is ready, Seedling backs up its own state to the group's repository, as two backup types that Canopy schedules like any other. Install `kopia`, which the package recommends but does not require, since backups only run while the host is enrolled.
 
 - `seedling-config` is what you asked of the host: each app's definition with where it came from, its parameter values, secret ones included, its seed, its priority, scale, stopped resources, schedules and image pins; and the host's templates, site volumes, services and ingresses, TLS policies, DNS providers with their credentials, ACME settings, the certificates you supplied with their keys, the registry allowlist, the authorised and revoked keys, the crash-loop settings, and whether Canopy publishes DNS names with the addresses it publishes them at. It is backed up five minutes after the last change to it, and whenever Canopy asks.
-- `seedling-logs` is the audit log and the files a rotation made of it, under `audit/`: those named like `audit.log.1`, `audit.log.2.gz` or `audit.log-20261203`. Other files in the audit log's directory are not backed up. Beside them, under `journal/`, are the journal logs of the apps, the proxy, the resolver, the daemon and the web interface, one file per source per UTC day in the journal export format. It is backed up when Canopy asks, which is on the schedule you set for it in Canopy.
+- `seedling-logs` is the audit log and the files a rotation made of it, under `audit/`: those named like `audit.log.1`, `audit.log.2.gz` or `audit.log-20261203`. Other files in the audit log's directory are not backed up. Beside them, under `journal/`, are the journal logs of the apps, the proxy, the resolver, the daemon and the web interface, one file per source per UTC day in the journal export format. Under `connections/` is the [connection log](#using-a-service-on-another-server) of the mesh, one file per UTC day with an entry on each line as JSON. It is backed up when Canopy asks, which is on the schedule you set for it in Canopy.
 
 The journal logs are copied out of the journal as they are written, into `/var/lib/seedling/journal-staging`, whether or not the host is enrolled, so they survive the journal's own rotation, which on many hosts keeps only a few days. Each `seedling-logs` snapshot carries what has been copied since the last one that succeeded, and once it succeeds that copy is removed from the host. While backups are not succeeding, the copy is kept for 3 days on a host that is not enrolled and 30 days on one that is. When the filesystem holding it has less than 10% free, the oldest is removed first, though never anything less than 7 days old. Removing entries no backup holds yet is logged; when disk space forced it, or the journal had already dropped entries before they were copied, a `logs_culled` fault says what was lost, until you clear it. While the journal cannot be read or the copy cannot be written, a `log_staging_failed` fault is held.
 
 Because each snapshot holds only what is new since the last, a retention policy for `seedling-logs` in Canopy that thins out snapshots (keeping one a day, say) loses log entries. Keep every snapshot for as long as you want the logs, and read a day's logs by joining that day's file from each snapshot that has one. To read one with the usual journal tools, convert it with `systemd-journal-remote --output=day.journal day.export`, then use `journalctl --file day.journal`.
+
+Connections older than the host keeps are read the same way: restore each snapshot from the days in question and join that day's file from each that has one. An entry is in the file for the day its connection opened, in the first snapshot after it closed, and can be in more than one, with the same `connection_id`.
 
 Secret values and seeds are in the repository in plain form, protected by the repository's own encryption, so the host's secret key never leaves the host. Canopy decides which types a machine runs, and on what schedule, so enable each type for the machine there. The runtime's state and the Canopy registration are not backed up.
 
