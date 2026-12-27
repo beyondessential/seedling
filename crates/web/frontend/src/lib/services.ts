@@ -6,6 +6,11 @@ export function formatServiceTarget(t: ServiceRef): string {
   return t.kind === "site" ? `_site/${t.name}` : `${t.app}/${t.service}`;
 }
 
+/// A service target by its own name, where what it is of is plain to see.
+export function nameServiceTarget(t: ServiceRef): string {
+  return t.kind === "site" ? t.name : `${t.app}/${t.service}`;
+}
+
 /// Best-effort client-side check that `s` is an IPv6 literal.
 export function looksLikeIpv6Literal(s: string): boolean {
   if (s.length === 0) return false;

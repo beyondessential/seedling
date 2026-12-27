@@ -77,6 +77,19 @@ describe("eventSummary", () => {
     [ev("PostgresCatalogChanged", { kind: "base", major: 18 }), "Postgres 18 base removed"],
     [ev("BackupEnded", { backup_type: "postgres", instance: "main", outcome: "failure" }), "postgres main: failure"],
     [ev("EventsDropped", { skipped: 7 }), "7 events missed"],
+    [
+      ev("MeshServiceExposed", {
+        name: "sync",
+        port: 80,
+        protocol: "tcp",
+        target: { kind: "app", app: "tamanu", service: "web" },
+        target_port: 8080,
+        access: "nodes",
+        nodes: ["a", "b"],
+      }),
+      "sync 80/tcp → tamanu/web:8080, for 2 nodes",
+    ],
+    [ev("MeshServiceUnexposed", { name: "sync" }), "sync"],
     [ev("EventsDropped"), "events missed"],
   ])("summarises %o", (event, summary) => {
     expect(eventSummary(event)).toBe(summary);

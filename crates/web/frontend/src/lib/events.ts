@@ -86,6 +86,9 @@ export const EVENT_KINDS = {
     "MeshFormerSecretsEnded",
     "MeshPrimaryIdentityChanged",
     "MeshIdentityGivenUp",
+    "MeshServiceExposed",
+    "MeshServiceChanged",
+    "MeshServiceUnexposed",
     "MeshProcessReplaced",
   ],
   Sessions: [
@@ -204,6 +207,17 @@ function attachment(ev: SeedlingEvent): string {
   const target =
     ev.target_kind === "redirect" ? ev.redirect_url : `${ev.target_app}/${ev.target_service}`;
   return `${ev.name}:${ev.port}/${ev.protocol} → ${target}`;
+}
+
+function exposed(ev: SeedlingEvent): string {
+  const listed = ev.nodes?.length ?? 0;
+  const users = {
+    all: "every node",
+    hosts: "every server",
+    nodes: listed === 0 ? "no node" : listed === 1 ? "1 node" : `${listed} nodes`,
+  };
+  const to = `${targetLabel(ev.target)}:${ev.target_port}`;
+  return `${ev.name} ${ev.port}/${ev.protocol} → ${to}, for ${users[ev.access ?? "nodes"]}`;
 }
 
 function resource(ev: SeedlingEvent): string {
@@ -345,6 +359,11 @@ export function eventSummary(ev: SeedlingEvent): string {
       return `${ev.database} on cluster ${ev.cluster}, held as ${ev.held_database_id}`;
     case "PostgresHeldDatabaseDropped":
       return `held database ${ev.held_database_id} dropped`;
+    case "MeshServiceExposed":
+    case "MeshServiceChanged":
+      return exposed(ev);
+    case "MeshServiceUnexposed":
+      return ev.name ?? "";
     case "ServerBusy":
       return ev.reason ?? "";
     case GAP:

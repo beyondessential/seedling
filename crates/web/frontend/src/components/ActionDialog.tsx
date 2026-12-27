@@ -6,7 +6,7 @@ import type { SafetyTier } from "./SafetyModeProvider";
 import { OiErrorAlert } from "./OiErrorAlert";
 
 interface Props {
-  title: string;
+  title: ReactNode;
   children: ReactNode;
   submitLabel: string;
   /** The tier the submit control needs, so it disables itself outside it. */

@@ -1,6 +1,8 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { takenFrom } from "../components/mesh/ExposeDialog";
 import type {
+  MeshExposedService,
   MeshInvite,
   MeshNode,
   MeshNodeSummary,
@@ -524,5 +526,275 @@ describe("The host's own settings", () => {
     type("Ticket", " ticket\n");
     fireEvent.click(add);
     await sent("/mesh/identities/add", { ticket: "ticket" });
+  });
+});
+
+const exposed = (members: Partial<MeshExposedService> = {}): MeshExposedService => ({
+  name: "sync",
+  port: 80,
+  protocol: "tcp",
+  tags: [],
+  target: { kind: "app", app: "tamanu", service: "web" },
+  target_port: 80,
+  access: "nodes",
+  nodes: [facility, backup],
+  compression: true,
+  target_missing: false,
+  ...members,
+});
+const TARGETS = {
+  "/services/exported/list": [
+    {
+      app: "tamanu",
+      service_name: "web",
+      http: true,
+      ports: [{ port: 80, protocol: "tcp" }],
+    },
+    { app: "tamanu", service_name: "unbound", http: false, ports: [] },
+  ],
+  "/services/site/list": [
+    {
+      name: "clocks",
+      created_at: ago(1),
+      endpoints: [
+        { service_port: 123, protocol: "udp", remote_host: "192.0.2.4", remote_port: 123 },
+        { service_port: 80, protocol: "http", remote_host: "192.0.2.4", remote_port: 80 },
+      ],
+    },
+    {
+      name: "central",
+      created_at: ago(1),
+      endpoints: [
+        {
+          service_port: 80,
+          protocol: "tcp",
+          remote_host: "backup.mesh.internal",
+          remote_port: 80,
+          node_id: "backup",
+        },
+      ],
+    },
+  ],
+};
+const pick = async (field: string, option: string) => {
+  fireEvent.mouseDown(await dialog().findByRole("combobox", { name: field }));
+  fireEvent.click(await screen.findByRole("option", { name: option }));
+};
+
+// spec: UI#mesh
+describe("Exposed services", () => {
+  it("lists each with who can use it, and marks one whose target is missing", async () => {
+    show(
+      {},
+      {
+        "/mesh/services/list": [
+          exposed(),
+          exposed({
+            name: "clock",
+            port: 123,
+            protocol: "udp",
+            target: { kind: "site", name: "clocks" },
+            target_port: 1123,
+            access: "hosts",
+            nodes: [],
+            compression: null,
+            target_missing: true,
+          }),
+          exposed({ name: "quiet", nodes: [], compression: false }),
+        ],
+      },
+    );
+    const cells = async (name: string) =>
+      within(await rowOf(name))
+        .getAllByRole("cell")
+        .slice(0, 5)
+        .map((cell) => cell.textContent);
+    expect(await cells("sync")).toEqual([
+      "sync",
+      "80/tcp",
+      "tamanu/web",
+      "Facility C, Backup central",
+      "Yes",
+    ]);
+    expect(await cells("clock")).toEqual([
+      "clock",
+      "123/udp",
+      "clocks:1123not found",
+      "Every server",
+      "",
+    ]);
+    expect((await cells("quiet")).slice(3)).toEqual(["No node", "No"]);
+  });
+
+  it("leads to the connection log, even where the node cannot be read", async () => {
+    show({ ...alone, state: "unreadable", problem: "it is damaged" });
+    const link = await screen.findByRole("link", { name: "Connection log" });
+    expect(link.getAttribute("href")).toBe("/mesh/connections");
+  });
+
+  it("does not take a list it could not read for there being no services", async () => {
+    show(
+      {},
+      { "/mesh/services/list": { ok: false, error: { code: "internal", message: "broken" } } },
+    );
+    expect(await screen.findByText(/broken/)).toBeTruthy();
+    expect(screen.queryByText("No exposed services.")).toBeNull();
+    expect(screen.getByRole("link", { name: "Connection log" })).toBeTruthy();
+  });
+
+  it("exposes a service to nobody but who is chosen, compressed", async () => {
+    const { sent } = show({}, { ...TARGETS, "/mesh/services/list": [], "/mesh/services/expose": {} });
+    expect(await screen.findByText("No exposed services.")).toBeTruthy();
+    fireEvent.click(button("Expose"));
+    await pick("Target", "tamanu/web");
+    type("Name", "tamanu-sync");
+    type("Tags", "sync, tamanu");
+    for (const box of dialog().getAllByRole("checkbox", { name: /mesh.internal/ })) {
+      expect((box as HTMLInputElement).checked).toBe(false);
+    }
+    fireEvent.click(dialog().getByRole("checkbox", { name: /Facility C/ }));
+    press("Expose");
+    await sent("/mesh/services/expose", {
+      name: "tamanu-sync",
+      port: 80,
+      protocol: "tcp",
+      target: { kind: "app", app: "tamanu", service: "web" },
+      target_port: 80,
+      tags: ["sync", "tamanu"],
+      access: "nodes",
+      nodes: ["facility"],
+      compression: true,
+    });
+    await closed();
+  });
+
+  it("offers only targets that can be exposed, and no compression for udp", async () => {
+    const { sent } = show({}, { ...TARGETS, "/mesh/services/list": [], "/mesh/services/expose": {} });
+    await screen.findByText("No exposed services.");
+    fireEvent.click(button("Expose"));
+    fireEvent.mouseDown(await dialog().findByRole("combobox", { name: "Target" }));
+    await screen.findByRole("option", { name: "tamanu/web" });
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "tamanu/web",
+      "clocks",
+    ]);
+    fireEvent.click(screen.getByRole("option", { name: "clocks" }));
+    await pick("Target port", "123/udp");
+    expect(dialog().queryByRole("checkbox", { name: "Compress traffic" })).toBeNull();
+    type("Name", "clock");
+    type("Port", "1123");
+    fireEvent.click(dialog().getByRole("radio", { name: /^Every node/ }));
+    press("Expose");
+    await sent("/mesh/services/expose", {
+      name: "clock",
+      port: 1123,
+      protocol: "udp",
+      target: { kind: "site", name: "clocks" },
+      target_port: 123,
+      tags: [],
+      access: "all",
+      nodes: [],
+    });
+  });
+
+  it("gives more nodes a service without asking, and asks before it takes one away", async () => {
+    const { request, sent } = show(
+      {},
+      { ...TARGETS, "/mesh/services/list": [exposed()], "/mesh/services/change": {} },
+    );
+    const settings = {
+      name: "sync",
+      target: { kind: "app", app: "tamanu", service: "web" },
+      target_port: 80,
+      tags: [],
+      access: "nodes",
+      compression: true,
+    };
+    await rowOf("sync");
+    fireEvent.click(button("Edit sync"));
+    fireEvent.click(dialog().getByRole("checkbox", { name: /Front desk phone/ }));
+    press("Save");
+    await sent("/mesh/services/change", { ...settings, nodes: ["facility", "backup", "phone"] });
+    await closed();
+
+    request.mockClear();
+    fireEvent.click(button("Edit sync"));
+    fireEvent.click(dialog().getByRole("checkbox", { name: /Facility C/ }));
+    press("Save");
+    expect(dialog().getByText("Take sync away from Facility C?")).toBeTruthy();
+    expect(dialog().getByText("Open connections close at once.")).toBeTruthy();
+    expect(request).not.toHaveBeenCalledWith("/mesh/services/change", expect.anything());
+    press("Take away");
+    await sent("/mesh/services/change", { ...settings, nodes: ["backup"] });
+  });
+
+  it("does not take a service away in write mode", async () => {
+    show({}, { ...TARGETS, "/mesh/services/list": [exposed()] }, "write");
+    await rowOf("sync");
+    fireEvent.click(button("Edit sync"));
+    const save = () => dialog().getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    expect(save().disabled).toBe(false);
+    fireEvent.click(dialog().getByRole("checkbox", { name: /Facility C/ }));
+    expect(save().disabled).toBe(true);
+  });
+
+  it("keeps a target that is missing and a node that is trusted no longer", async () => {
+    const { sent } = show(
+      {},
+      {
+        "/services/exported/list": [],
+        "/services/site/list": [],
+        "/mesh/services/list": [exposed({ nodes: [tablet], target_missing: true })],
+        "/mesh/services/change": {},
+      },
+    );
+    await rowOf("sync");
+    fireEvent.click(button("Edit sync"));
+    expect(
+      (dialog().getByRole("checkbox", { name: /Ward tablet/ }) as HTMLInputElement).checked,
+    ).toBe(true);
+    type("Tags", "old");
+    press("Save");
+    await sent("/mesh/services/change", {
+      name: "sync",
+      target: { kind: "app", app: "tamanu", service: "web" },
+      target_port: 80,
+      tags: ["old"],
+      access: "nodes",
+      nodes: ["tablet"],
+      compression: true,
+    });
+  });
+
+  it("stops exposing a service once that is confirmed", async () => {
+    const { confirms } = show(
+      {},
+      { "/mesh/services/list": [exposed()], "/mesh/services/unexpose": { closed: 2 } },
+    );
+    await rowOf("sync");
+    await confirms(
+      ["Stop exposing sync", /close at once/, "Stop exposing"],
+      "/mesh/services/unexpose",
+      { name: "sync" },
+    );
+  });
+});
+
+// spec: UI#mesh
+describe("takenFrom", () => {
+  const nodes = [facility, phone];
+  const some = new Set(["facility"]);
+  it.each([
+    ["nodes", "all", some, null],
+    ["nodes", "hosts", some, "Front desk phone"],
+    ["nodes", "nodes", some, "Front desk phone"],
+    ["nodes", "nodes", new Set(["facility", "phone", "backup"]), null],
+    ["hosts", "all", some, null],
+    ["hosts", "hosts", some, null],
+    ["hosts", "nodes", some, "every server but those chosen"],
+    ["all", "hosts", some, "phones and laptops"],
+    ["all", "nodes", new Set<string>(), "every node"],
+  ] as const)("from %s to %s", (before, after, chosen, lost) => {
+    expect(takenFrom({ access: before, nodes: [...nodes] }, after, chosen)).toBe(lost);
   });
 });

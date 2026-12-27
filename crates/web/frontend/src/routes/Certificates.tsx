@@ -35,6 +35,7 @@ import { TlsHostnamesTable } from "../components/TlsHostnamesTable";
 import type { OiQueryError } from "../hooks/useOi";
 import { useOiQuery } from "../hooks/useOi";
 import { useOiAction } from "../hooks/useOiAction";
+import { saveAs } from "../lib/download";
 import { formatUnixTime } from "../lib/relative";
 import type {
   TlsCertificate,
@@ -1121,17 +1122,8 @@ function CsrShowDialog({ open, csrId, csrPem, onClose }: CsrShowDialogProps) {
       // ignore
     }
   };
-  const download = () => {
-    const blob = new Blob([csrPem], { type: "application/pem-certificate-chain" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `csr-${csrId ?? "unknown"}.pem`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  };
+  const download = () =>
+    saveAs([csrPem], "application/pem-certificate-chain", `csr-${csrId ?? "unknown"}.pem`);
   return (
     <Dialog open={open} onClose={onClose} fullWidth maxWidth="md">
       <DialogTitle>
