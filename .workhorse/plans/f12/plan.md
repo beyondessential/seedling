@@ -69,7 +69,7 @@ Each section leaves clippy, fmt, the tests it touches and both spec checks passi
 ### Before starting
 
 - [ ] Run **Update** on the card for R10's later changes, then read `docs/failure-modes.md` and get clippy, fmt and the spec checks clean
-- [ ] Draft `.workhorse/test-cases/f12/overview.md` for what tests cover, and add manual test cases to the card for what needs two hosts, a partner's firewall or a real Tamanu
+- [x] Draft `.workhorse/test-cases/f12/overview.md` for what tests cover, and add manual test cases to the card for what needs two hosts, a partner's firewall or a real Tamanu
 
 ### Grove: the wire format
 

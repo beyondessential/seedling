@@ -382,25 +382,28 @@ impl Process {
     pub(super) async fn ask_again(&self) {
         loop {
             sleep(ASK_EVERY).await;
-            let State::Running(live) = self.state() else {
-                continue;
-            };
-            let refused = self.refused.lock().unwrap().clone();
-            let mut by_node: BTreeMap<NodeId, Vec<LinkTo>> = BTreeMap::new();
-            for link in refused {
-                by_node.entry(link.node).or_default().push(link);
+            if let State::Running(live) = self.state() {
+                self.ask_refusing(&live).await;
             }
-            for (node, links) in by_node {
-                let offered = timeout(TO_ANSWER, live.node.services_of(node)).await;
-                // A peer that can't be asked has not said anything.
-                let Ok(Some(offered)) = offered else { continue };
-                for link in links {
-                    let is_offered = offered.iter().any(|service| {
-                        service.port == link.port && service.protocol == link.protocol
-                    });
-                    if is_offered {
-                        self.note_link(&live, link, false);
-                    }
+        }
+    }
+
+    pub(super) async fn ask_refusing(&self, live: &Live) {
+        let refused = self.refused.lock().unwrap().clone();
+        let mut by_node: BTreeMap<NodeId, Vec<LinkTo>> = BTreeMap::new();
+        for link in refused {
+            by_node.entry(link.node).or_default().push(link);
+        }
+        for (node, links) in by_node {
+            let offered = timeout(TO_ANSWER, live.node.services_of(node)).await;
+            // A peer that can't be asked has not said anything.
+            let Ok(Some(offered)) = offered else { continue };
+            for link in links {
+                let is_offered = offered
+                    .iter()
+                    .any(|service| service.port == link.port && service.protocol == link.protocol);
+                if is_offered {
+                    self.note_link(live, link, false);
                 }
             }
         }

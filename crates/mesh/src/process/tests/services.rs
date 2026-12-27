@@ -175,6 +175,18 @@ async fn an_app_reaches_a_service_outside_a_peer() {
     two.connect(to).await.unwrap();
     assert!(two.watched().await.conditions.refused.is_empty());
 
+    // With no app trying, the peer is asked.
+    one.told(json!([]), json!([])).await;
+    assert!(two.connect(to).await.is_err());
+    let State::Running(live) = two.process.state() else {
+        panic!("the node is not running");
+    };
+    two.process.ask_refusing(&live).await;
+    assert_eq!(two.watched().await.conditions.refused.len(), 1);
+    one.told(json!([service]), json!([])).await;
+    two.process.ask_refusing(&live).await;
+    assert!(two.watched().await.conditions.refused.is_empty());
+
     // Whatever the peer refused is of no matter without the link.
     one.told(json!([]), json!([])).await;
     assert!(two.connect(to).await.is_err());
