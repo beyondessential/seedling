@@ -38,17 +38,22 @@ Dropped in triage, both filed and skipped so they become rejections:
 
 Recorded as needing a card: `Identity`'s three states in two `Option`s. No reviewer traced a defect to it, and reshaping a type the whole chain rests on is more risk than this round should take.
 
-### Round 1 fixes: NOT STARTED
+### Corrections to round 1, made on resuming
 
-Three fixers were briefed and launched, then stopped before any of them made an edit, for a client restart. **No edits were made and no commits lost; the tree is clean.** Relaunch them as briefed:
+The round was reported as 3 critical, 8 suggestions and 6 nits. That was wrong in four ways:
 
-1. **Fixer A (opus)** owns `runtime/tls/issuance.rs` and `runtime/tls/issuance/`. Themes "The cert_issue_failed fault sync" (3 issues, rework `sync` and `note_faults` together so each hostname's state is decided once), "Asking for work that is already backing off" (1), and the error-tidying half of "Pins and text outside the chain's own state" (`issuance.rs:642`, `zones.rs:195`, through the Canopy path's `tidy`).
-2. **Fixer C (sonnet)** owns `crates/web/frontend/src/` and `crates/ctl/src/`: the three console accessibility issues and the CLI's duplicated strategy and mode literals. It may not edit `crates/core/`, so a core change it needs comes back as a report line.
-3. **Fixer D (sonnet)** owns `system/reconcile/faults.rs`: restore the `update_description` branch the base had.
+- "A site ingress mode on a tailnet name is accepted and then overridden" does not hold, and I had filed it as confirmed. `mode_refused` ends in `site_conflict`, which finds the discovered ingress and refuses. Skipped as wrong.
+- Two reviewer findings had not been filed at all: `plan()` reading the whole state for each issuance (skipped: issuances run one at a time beside network work that dwarfs it), and `is_caddy_internal` making `state` and `site` import each other (to fix).
+- The proxy gate finding was filed as a suggestion. It is a bug, and wider than filed: the same window also leaves a new public name pinned to `internal` out of the proxy's directions.
+- Two issue ids were swapped between themes in the triage.
 
-Then, **after Fixer A has committed** (it shares `issuance.rs`), a second wave in `runtime/tls/serve.rs`, `site.rs`, `chain.rs` and `.workhorse/specs/runtime/tls/canopy.md`: the proxy gate's pin check, the tailnet refusal in `mode_refused`, the two `chain.rs` nits, and the spec heading rename with its anchors and citations.
+Corrected, the round stands at 4 critical, 8 suggestions, 6 nits. Recognising the no-zone fault by its text was then skipped, since the next issuance clears one a reworded release leaves behind.
 
-Each fixer writes the failing test first, commits per finding, and owns only its own paths.
+### Round 1 fixes
+
+- Fixer A (Opus), `crates/core/`: the fault sync, the zone reader's back-off, the pin window, foreign error text, the stale fault description.
+- Fixer B (Sonnet), `crates/web/frontend/src/`: the three accessibility findings.
+- Fixer C (Sonnet), after A: the CLI's lists, `ProxyFrom`, the chain order, `is_caddy_internal`, the spec heading.
 
 ### Containment, for the report
 
