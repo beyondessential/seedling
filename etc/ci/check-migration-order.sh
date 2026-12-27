@@ -13,20 +13,27 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 base="${1:-origin/main}"
-dir=crates/core/src/runtime/db/migrations
 
-# A base that cannot be read must not pass for one with no migrations.
-listing="$(git ls-tree --name-only "$base" "$dir/")"
-SEEDLING_BASE_MIGRATIONS="$(sed -nE 's|.*/([0-9]{14}-[a-z0-9-]+)\.sql$|\1|p' <<<"$listing")"
-export SEEDLING_BASE_MIGRATIONS
+# Compare the migrations in directory $1 by the test $2.
+check() {
+    local dir="$1" test="$2" listing output
+    # A base that cannot be read must not pass for one with no migrations.
+    listing="$(git ls-tree --name-only "$base" "$dir/")"
+    SEEDLING_BASE_MIGRATIONS="$(sed -nE 's|.*/([0-9]{14}-[a-z0-9-]+)\.sql$|\1|p' <<<"$listing")"
+    export SEEDLING_BASE_MIGRATIONS
 
-test=runtime::db::migrate::order::migrations_leave_one_schema_in_either_order
-# The whole workspace, so that this reuses what `cargo test` built.
-output="$(cargo test --workspace --lib --locked -- --ignored --exact "$test" 2>&1)" || {
-    printf '%s\n' "$output" >&2
-    exit 1
+    # The whole workspace, so that this reuses what `cargo test` built.
+    output="$(cargo test --workspace --lib --locked -- --ignored --exact "$test" 2>&1)" || {
+        printf '%s\n' "$output" >&2
+        exit 1
+    }
+    if ! grep -q "^test $test ... ok$" <<<"$output"; then
+        echo "error: $test did not run" >&2
+        exit 1
+    fi
 }
-if ! grep -q "^test $test ... ok$" <<<"$output"; then
-    echo "error: $test did not run" >&2
-    exit 1
-fi
+
+check crates/core/src/runtime/db/migrations \
+    runtime::db::migrate::order::migrations_leave_one_schema_in_either_order
+check crates/mesh/src/store/migrations \
+    store::migrate::order::migrations_leave_one_schema_in_either_order

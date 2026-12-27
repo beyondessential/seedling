@@ -12,7 +12,8 @@ use grove::{
     state::{Asker, State, StateError},
 };
 use seedling_core::runtime::{
-    mesh::control::SOCKET,
+    db::migrate::{MigrateError, RUNNING},
+    mesh::control::{SOCKET, STATE},
     private_files,
     secrets::{
         self,
@@ -25,7 +26,6 @@ use tracing::{info, warn};
 use crate::store::{Store, StoreError, Unlocked};
 
 // spec: MPRC#mesh-directory-contents
-const STATE: &str = "mesh.db";
 const STATE_KEY: &str = "mesh.db.key";
 
 /// What SQLite puts beside a database.
@@ -42,11 +42,15 @@ pub struct Kept {
     pub keys: Vec<IdentityKey>,
 }
 
-/// A file that is missing or can't be read.
+/// Why a node can't be taken up.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Fault {
-    pub file: String,
-    pub problem: String,
+pub enum Fault {
+    /// A file is missing or can't be read.
+    // spec: MPRC#unreadable-state
+    Unreadable { file: String, problem: String },
+    /// The state is undamaged, and this version can't use it.
+    // spec: MPRC#mesh-state-migrations
+    Unusable { problem: String },
 }
 
 #[derive(Debug, Snafu)]
@@ -131,7 +135,7 @@ impl Directory {
             };
         }
 
-        let store = Store::open(&self.state()).map_err(Fault::of_state)?;
+        let store = Store::open(&self.state()).map_err(Fault::of_opening)?;
         self.sweep(&store);
         if !store.has_identity().map_err(Fault::of_state)? {
             // The process stopped as it was beginning, before anything was
@@ -164,7 +168,7 @@ impl Directory {
             let key = identity(&self.load(&files, sealed)?);
             match key.node_id() == *node {
                 true => Ok(key),
-                false => Err(Fault {
+                false => Err(Fault::Unreadable {
                     file: name_of(files.at_fault()),
                     problem: "it holds the key of another node".into(),
                 }),
@@ -174,7 +178,7 @@ impl Directory {
     }
 
     fn load(&self, files: &KeyFiles, sealed: bool) -> Result<Key, Fault> {
-        let fault = |problem: String| Fault {
+        let fault = |problem: String| Fault::Unreadable {
             file: name_of(files.at_fault()),
             problem,
         };
@@ -282,17 +286,59 @@ fn name_of(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// Whether an error says that the database itself is damaged.
+fn is_damage(error: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    matches!(
+        error.sqlite_error_code(),
+        Some(DatabaseCorrupt | NotADatabase)
+    )
+}
+
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.file, self.problem)
+        let (file, problem) = match self {
+            Self::Unreadable { file, problem } => (file.as_str(), problem),
+            Self::Unusable { problem } => (STATE, problem),
+        };
+        write!(f, "{file}: {problem}")
     }
 }
 
 impl Fault {
     pub fn of_state(problem: impl fmt::Display) -> Self {
-        Self {
+        Self::Unreadable {
             file: STATE.into(),
             problem: problem.to_string(),
+        }
+    }
+
+    /// Tell a state that this version cannot use, and another can, from one
+    /// that is damaged.
+    // spec: MPRC#mesh-state-migrations
+    // spec: FLT#mesh-faults
+    fn of_opening(error: StoreError) -> Self {
+        let StoreError::Migrate { source } = &error else {
+            return Self::of_state(error);
+        };
+        let problem = match source {
+            MigrateError::Unknown { .. } => {
+                format!("{source}; install the version that applied them, or a later one")
+            }
+            MigrateError::Failed { source: cause, .. } if !is_damage(cause) => format!(
+                "{source}; this is Seedling {RUNNING}, and the version that ran before it can \
+                 still use the database"
+            ),
+            _ => return Self::of_state(error),
+        };
+        Self::Unusable { problem }
+    }
+
+    /// Why a node could not be begun.
+    pub fn of_beginning(error: FilesError) -> Self {
+        match error {
+            FilesError::Store { source } => Self::of_opening(source),
+            other => Self::of_state(other),
         }
     }
 

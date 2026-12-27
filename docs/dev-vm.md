@@ -64,8 +64,14 @@ which ones and starts anyway. If the branch then trips over a table the other
 one changed, rebase it, or start with an empty database: stop the daemon and
 move `seedling.db*` in its data directory aside. Its apps have to be installed again.
 
-A migration runs once per database, so do the same after editing one your
-database has already received.
+The mesh process has a database of its own, `mesh/mesh.db` in the data
+directory, and goes on from another branch's in the same way. To start again
+with an empty one, stop the mesh process, move `mesh.db*` out of `mesh/`, start
+the process again and run `seedling-ctl mesh discard --yes`. It begins as a new
+node, in a mesh of its own.
+
+A migration runs once per database, so start again with an empty one after
+editing one your database has already received.
 
 ## Installing the build as the package
 

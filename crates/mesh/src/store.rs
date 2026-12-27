@@ -28,21 +28,20 @@ use rusqlite::{
     params,
 };
 use seedling_core::runtime::{
+    db::migrate::MigrateError,
     mesh::control::{Report, Taken, Told, read_change},
     private_files,
     secrets::{Cipher, key_file::Key},
 };
 use serde_json::Value;
-use snafu::{ResultExt, Snafu, ensure};
+use snafu::{ResultExt, Snafu};
 use tokio::sync::watch;
 use tracing::error;
 use zeroize::Zeroizing;
 
 use crate::forms;
 
-/// Each step from an empty database to the tables this version uses. One that
-/// has been released is never changed, and another comes after it instead.
-const MIGRATIONS: &[&str] = &[include_str!("store/v1.sql")];
+mod migrate;
 
 #[derive(Debug, Snafu)]
 pub enum StoreError {
@@ -50,8 +49,8 @@ pub enum StoreError {
     Database { source: rusqlite::Error },
     #[snafu(display("it could not be opened: {source}"))]
     File { source: std::io::Error },
-    #[snafu(display("a later version of Seedling wrote it"))]
-    TooNew,
+    #[snafu(display("{source}"), context(false))]
+    Migrate { source: MigrateError },
     #[snafu(display("what it holds cannot be decrypted"))]
     Sealed,
     #[snafu(display("its {what} cannot be read"))]
@@ -80,7 +79,7 @@ impl Store {
     /// Open the database, making it if it isn't there.
     pub fn open(path: &Path) -> Result<Self> {
         private_files::prepare_private_database(path).context(FileSnafu)?;
-        let mut connection = Connection::open(path)?;
+        let connection = Connection::open(path)?;
         // The journal goes to the disk before a change is said to be saved.
         // spec: MPRC#mesh-directory-contents
         connection.execute_batch(
@@ -89,7 +88,7 @@ impl Store {
              PRAGMA synchronous = FULL;
              PRAGMA secure_delete = ON;",
         )?;
-        migrate(&mut connection)?;
+        migrate::migrate(&connection)?;
         Ok(Self {
             connection: Mutex::new(connection),
             reported: watch::Sender::new(()),
@@ -283,21 +282,6 @@ fn rows<T, C: FromIterator<T>>(
 ) -> Result<C> {
     let mut statement = connection.prepare(query)?;
     statement.query_and_then(params, read)?.collect()
-}
-
-fn migrate(connection: &mut Connection) -> Result<()> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let version: usize = transaction
-        .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?
-        .try_into()
-        .map_err(|_| StoreError::Range)?;
-    ensure!(version <= MIGRATIONS.len(), TooNewSnafu);
-    for step in &MIGRATIONS[version..] {
-        transaction.execute_batch(step)?;
-    }
-    transaction.pragma_update(None, "user_version", number(MIGRATIONS.len() as u64)?)?;
-    transaction.commit()?;
-    Ok(())
 }
 
 impl Unlocked {

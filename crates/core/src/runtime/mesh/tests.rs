@@ -338,6 +338,55 @@ async fn what_cannot_be_read_is_named_and_says_nothing_of_the_rest() {
     until("both clear", || held(&db).is_empty()).await;
 }
 
+// spec: MPRC#mesh-state-migrations
+// spec: FLT#mesh-faults
+#[tokio::test(start_paused = true)]
+async fn an_unusable_state_has_a_fault_of_its_own() {
+    let (db, process) = (db(), Arc::new(StubMesh::default()));
+    let daemon = Daemon::start(&db, &process);
+    let kinds = |db: &DbHandle| -> Vec<(String, String)> {
+        let mut kinds: Vec<_> = held(db).into_iter().map(|f| (f.0, f.1)).collect();
+        kinds.sort();
+        kinds
+    };
+    let unreadable = |file: &str| Standing::Unreadable {
+        file: file.into(),
+        problem: "it is damaged".into(),
+    };
+    let unusable = || Standing::Unusable {
+        problem: "a later version wrote it".into(),
+    };
+    let of_state = ("mesh_identity_unreadable".to_owned(), "mesh.db".to_owned());
+    let of_key = ("mesh_identity_unreadable".to_owned(), "a.key".to_owned());
+    let of_use = ("mesh_state_unusable".to_owned(), String::new());
+
+    process.change(|so| so.standing = unreadable("mesh.db"));
+    until("the state is unreadable", || {
+        kinds(&db) == [of_state.clone()]
+    })
+    .await;
+    process.change(|so| so.standing = unusable());
+    until("it is unusable", || kinds(&db) == [of_use.clone()]).await;
+    let (_, _, description) = held(&db).remove(0);
+    assert!(
+        description.contains("a later version wrote it"),
+        "{description}"
+    );
+    assert!(!description.contains("discard"), "{description}");
+    assert_eq!(daemon.mesh.status().await.unwrap()["state"], "unusable");
+
+    process.change(|so| so.standing = unreadable("a.key"));
+    until("a key is unreadable", || kinds(&db) == [of_key.clone()]).await;
+    // Nothing has been found out about the key since.
+    process.change(|so| so.standing = unusable());
+    until("both are held", || {
+        kinds(&db) == [of_key.clone(), of_use.clone()]
+    })
+    .await;
+    process.change(|so| so.standing = Standing::Running);
+    until("both clear", || held(&db).is_empty()).await;
+}
+
 /// A process an operator or the package manager put in the place of another
 /// answers on its own socket, so nothing breaks to say the first one has gone.
 // spec: MPRC#versions

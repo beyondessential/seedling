@@ -7,7 +7,7 @@ use rusqlite::{Connection, Result as SqlResult, types::Type};
 use seedling_protocol::names::{ActionName, AppName};
 use serde::{Serialize, de::DeserializeOwned};
 
-mod migrate;
+pub mod migrate;
 mod numbered;
 
 pub use migrate::MigrateError;

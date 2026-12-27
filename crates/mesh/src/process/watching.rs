@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use tokio::time::{Instant, sleep_until};
 
 use super::{Live, Process, State};
-use crate::{forms, store::StoreError};
+use crate::{files::Fault, forms, store::StoreError};
 
 /// How many reports to hand over at once.
 const REPORTS: usize = 100;
@@ -48,11 +48,11 @@ impl Process {
         };
         match self.state() {
             State::Waiting => {}
-            State::Unreadable(fault) => {
-                watched.standing = Standing::Unreadable {
-                    file: fault.file,
-                    problem: fault.problem,
-                };
+            State::Stopped(Fault::Unreadable { file, problem }) => {
+                watched.standing = Standing::Unreadable { file, problem };
+            }
+            State::Stopped(Fault::Unusable { problem }) => {
+                watched.standing = Standing::Unusable { problem };
             }
             State::Running(live) => {
                 watched.standing = Standing::Running;

@@ -8,7 +8,7 @@ use seedling_protocol::{
 };
 use tracing::error;
 
-use super::control::{Blocked, Conditions, Standing};
+use super::control::{Blocked, Conditions, STATE, Standing};
 use crate::runtime::{
     db::Db,
     faults::{self, FaultKey, FaultMeta, FaultScope},
@@ -16,6 +16,7 @@ use crate::runtime::{
 
 pub const UNAVAILABLE: &str = "mesh_unavailable";
 pub const IDENTITY_UNREADABLE: &str = "mesh_identity_unreadable";
+pub const STATE_UNUSABLE: &str = "mesh_state_unusable";
 pub const IDENTITY_SHARED: &str = "mesh_identity_shared";
 pub const REMOVAL_PENDING: &str = "mesh_removal_pending";
 pub const REMOVED: &str = "mesh_removed";
@@ -80,13 +81,33 @@ pub fn settle(db: &Db, standing: &Standing, so: &Conditions) -> rusqlite::Result
                  mesh until the file can be read, or until an operator discards its identity and \
                  joins again as a new node"
             );
+            // An unusable state is found out before any file is.
+            sync(db, STATE_UNUSABLE, BTreeMap::new())?;
             return sync(
                 db,
                 IDENTITY_UNREADABLE,
                 BTreeMap::from([(file.clone(), description)]),
             );
         }
-        Standing::Running => sync(db, IDENTITY_UNREADABLE, BTreeMap::new())?,
+        // spec: MPRC#mesh-state-migrations
+        Standing::Unusable { problem } => {
+            let description = format!(
+                "the mesh process cannot use its state, which is not damaged: {problem}; this \
+                 server is out of its mesh until then"
+            );
+            // The state has been read, and nothing is known of the keys.
+            let system = AppName::new_unchecked("_system");
+            faults::clear_fault_by_key(db, &FaultKey::new(&system, IDENTITY_UNREADABLE, STATE))?;
+            return sync(
+                db,
+                STATE_UNUSABLE,
+                BTreeMap::from([(String::new(), description)]),
+            );
+        }
+        Standing::Running => {
+            sync(db, IDENTITY_UNREADABLE, BTreeMap::new())?;
+            sync(db, STATE_UNUSABLE, BTreeMap::new())?;
+        }
     }
 
     let shared = so.shared.iter().map(|node| {

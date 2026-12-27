@@ -30,21 +30,9 @@ fn connect(path: &Path) -> Connection {
 /// A database past the numbered migrations that has received `migrations`.
 fn database(migrations: &[Migration]) -> Connection {
     let conn = Connection::open_in_memory().unwrap();
-    begin(&conn);
+    begin_record(&conn).unwrap();
     apply(&conn, migrations, OnUnknown::Refuse).unwrap();
     conn
-}
-
-/// Give an empty database its record of migrations, with nothing in it.
-fn begin(conn: &Connection) {
-    conn.execute_batch(
-        "CREATE TABLE migrations (
-             name       TEXT PRIMARY KEY NOT NULL,
-             applied_at TEXT NOT NULL,
-             applied_by TEXT NOT NULL
-         );",
-    )
-    .unwrap();
 }
 
 /// The names recorded, in the order they were applied.
@@ -154,10 +142,8 @@ fn a_failure_undoes_every_migration_of_the_run_and_is_named() {
     let before = contents(&conn);
     let error = apply(&conn, &[EXISTING, FIRST, BROKEN], OnUnknown::Refuse).unwrap_err();
     assert!(error.to_string().contains(BROKEN.name), "{error}");
-    assert!(
-        error.to_string().contains("no such table: nowhere"),
-        "{error}"
-    );
+    let said = error.to_string();
+    assert!(said.ends_with(": no such table: nowhere"), "{said}");
     assert_eq!(contents(&conn), before);
 }
 

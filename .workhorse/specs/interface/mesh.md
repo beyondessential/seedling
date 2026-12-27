@@ -32,7 +32,7 @@ A node summary is an object with these members, which every object below that de
 ## Refusals
 
 The server MUST answer every method here, other than `/mesh/status` and `/mesh/process/replace`, with `mesh_unavailable` while the runtime cannot reach the [mesh process](../mesh/overview.md#mesh-process).
-While the mesh process [cannot read its keys or state](../mesh/process.md#unreadable-state), the server MUST do the same for every method but `/mesh/status`, `/mesh/discard` and `/mesh/process/replace`.
+While the mesh process [cannot read its keys or state](../mesh/process.md#unreadable-state), or the state is [unusable](../mesh/process.md#mesh-state-migrations), the server MUST do the same for every method but `/mesh/status`, `/mesh/discard` and `/mesh/process/replace`.
 The server MUST refuse with `mesh_refused` a request for what the [node type](../mesh/overview.md#node-types) of the host's [primary identity](../mesh/identity.md#primary-identity) does not allow.
 Wherever this spec speaks of a host signer or a host member, it is by the primary identity's type.
 It MUST refuse with `not_found` a node, removal, invite or identity that the host does not hold.
@@ -44,8 +44,8 @@ While the host is [leaving its mesh](../mesh/joining.md#leaving), it MUST refuse
 
 | member | type | meaning |
 | --- | --- | --- |
-| `state` | string | `running`, `unreadable` while the mesh process cannot read its keys or state, or `unavailable` while the runtime cannot reach it |
-| `problem` | string or null | what is wrong, naming the file where one is at fault, `null` while `state` is `running` |
+| `state` | string | `running`, `unreadable` while the mesh process cannot read its keys or state, `unusable` while the mesh state is [intact but unusable](../mesh/process.md#mesh-state-migrations) by the version running, or `unavailable` while the runtime cannot reach it |
+| `problem` | string or null | what is wrong, naming the file where one is at fault and the [migration](../mesh/process.md#mesh-state-migration) where the state is unusable, `null` while `state` is `running` |
 | `alone` | boolean or null | whether the host is in a [mesh of one](../mesh/joining.md#mesh-of-one), trusting no other node |
 | `description` | string or null | the host's description |
 | `node_type` | string or null | the node type of the host's primary identity |

@@ -340,29 +340,3 @@ fn what_the_runtime_said_is_kept() {
         assert_eq!(store.told().unwrap(), Some(told));
     }
 }
-
-#[test]
-fn a_database_from_a_later_version_is_left_alone() {
-    let files = Files::new();
-    let store = files.open().store;
-    store
-        .connection
-        .lock()
-        .unwrap()
-        .pragma_update(None, "user_version", 1000)
-        .unwrap();
-    drop(store);
-    let refused = Store::open(&files.dir.path().join("mesh.db"));
-    assert!(matches!(refused.err(), Some(StoreError::TooNew)));
-}
-
-/// Nothing that has been released is ever edited.
-#[test]
-fn migrations_are_as_they_were() {
-    use sha2::{Digest, Sha256};
-    let hashes: Vec<_> = MIGRATIONS
-        .iter()
-        .map(|step| u64::from_be_bytes(*Sha256::digest(step).first_chunk().unwrap()))
-        .collect();
-    assert_eq!(hashes, [0x6462a319ad99d60d]);
-}

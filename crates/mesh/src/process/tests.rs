@@ -194,6 +194,90 @@ async fn a_mesh_is_begun_only_where_none_was() {
     assert_eq!(host.refuses("/mesh/discard", Value::Null).await, invalid);
 }
 
+/// A host whose state is that of a node, with no record of the migrations that
+/// made it, so that they run again and fail. Gives what puts it right too.
+fn unusable() -> (TempDir, String, &'static str) {
+    let directory = TempDir::new().unwrap();
+    let begun = files(&directory).begin(false).unwrap();
+    let id = begun.keys[0].node_id().to_string();
+    drop(begun);
+    change(&directory, "ALTER TABLE migrations RENAME TO aside;");
+    let right = "DROP TABLE IF EXISTS migrations; ALTER TABLE aside RENAME TO migrations;";
+    (directory, id, right)
+}
+
+fn change(directory: &TempDir, sql: &str) {
+    let state = directory.path().join("mesh/mesh.db");
+    let connection = rusqlite::Connection::open(state).unwrap();
+    connection.busy_timeout(Duration::from_secs(20)).unwrap();
+    connection.execute_batch(sql).unwrap();
+}
+
+fn kept(directory: &TempDir) -> Vec<(String, Vec<u8>)> {
+    let entries = std::fs::read_dir(directory.path().join("mesh")).unwrap();
+    let files = entries.map(|entry| {
+        let entry = entry.unwrap();
+        let name = entry.file_name().into_string().unwrap();
+        (name, std::fs::read(entry.path()).unwrap())
+    });
+    let mut files: Vec<_> = files
+        .filter(|(name, _)| !name.starts_with("mesh.db-"))
+        .collect();
+    files.sort();
+    files
+}
+
+// spec: MPRC#mesh-state-migrations
+#[tokio::test]
+async fn an_unusable_state_is_kept_until_it_can_be_used() {
+    let (directory, id, right) = unusable();
+    let before = kept(&directory);
+    let host = Host::on(directory);
+    host.tell(json!({"sealed": false, "begun": true})).await;
+
+    let Standing::Unusable { problem } = host.watched().await.standing else {
+        panic!("took an unusable state for something else");
+    };
+    let failed = "mesh-state failed, and the database was left as it was";
+    assert!(problem.contains(failed), "{problem}");
+    let status = host.status().await;
+    assert_eq!(status.state, mesh::MeshState::Unusable);
+    assert_eq!(status.problem.unwrap(), format!("mesh.db: {problem}"));
+    let refused = host.try_to::<Value>("/mesh/nodes/list", Value::Null).await;
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::MeshUnavailable);
+    let said = "the mesh process cannot use mesh.db: ";
+    assert!(refused.message.starts_with(said), "{}", refused.message);
+    assert!(!host.process.port.is_open());
+
+    // spec: MSHM#discarding-an-unreadable-node
+    let invalid = ErrorCode::RequirementsInvalid;
+    assert_eq!(host.refuses("/mesh/discard", Value::Null).await, invalid);
+    assert_eq!(kept(&host.directory), before);
+
+    change(&host.directory, right);
+    // It looks again of itself too, only later.
+    host.tell(json!({"sealed": false, "begun": true})).await;
+    assert_eq!(host.id().await, id);
+}
+
+// spec: MPRC#mesh-state-migrations
+// spec: MPRC#unreadable-state
+#[tokio::test]
+async fn an_unusable_state_moved_aside_is_missing_and_can_be_discarded() {
+    let (directory, id, _) = unusable();
+    let host = Host::on(directory);
+    host.tell(json!({"sealed": false, "begun": true})).await;
+    assert_eq!(host.status().await.state, mesh::MeshState::Unusable);
+
+    let state = host.directory.path().join("mesh/mesh.db");
+    std::fs::rename(&state, host.directory.path().join("aside")).unwrap();
+    host.tell(json!({"sealed": false, "begun": true})).await;
+    assert_eq!(host.status().await.state, mesh::MeshState::Unreadable);
+    host.ask::<Value>("/mesh/discard", Value::Null).await;
+    assert_ne!(host.id().await, id);
+}
+
 // spec: MJN#meshes-of-one
 #[tokio::test]
 async fn a_host_alone_listens_only_while_it_has_an_invite_out() {

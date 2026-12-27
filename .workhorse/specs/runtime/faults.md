@@ -302,12 +302,16 @@ The runtime MUST file and clear the faults below against `_system`.
 | --- | --- | --- | --- | --- |
 | `mesh_unavailable` | none | the runtime cannot start or reach the [mesh process](../mesh/overview.md#mesh-process-lifetime) | the runtime next reaches it | condition |
 | `mesh_identity_unreadable` | the name of the file | the mesh process cannot read or unseal an [identity key](../mesh/identity.md#identity-keys), or the membership statements or stealth secrets it keeps beside one | the file is read, or an operator discards the identity | condition |
+| `mesh_state_unusable` | none | the mesh state is intact but the mesh process [cannot bring it up to date](../mesh/process.md#mesh-state-migrations) | the mesh process brings it up to date, or no longer finds it | condition |
 | `mesh_identity_shared` | the node ID of the host's identity | another machine [shares the identity](../mesh/identity.md#shared-identities) | the host gives the identity up, or no other machine has used it for 24 hours | condition |
 | `mesh_removal_pending` | the node ID of the host node to be removed | another host's [removal of a host node](../mesh/trust.md#removing-a-host-node) awaits confirmation by an operator of this host | an operator confirms or dismisses it, or the host stops trusting that node or the signer of its removal | condition |
 | `mesh_removed` | the node ID of the host's identity | a host that this one trusts has [removed](../mesh/trust.md#removing-a-host-node) the identity | the host gives the identity up, or stops trusting every host that removed it | condition |
 | `mesh_environments_mixed` | none | the host trusts [Canopy nodes](../mesh/joining.md#canopy-nodes) of more than one environment, or its mesh is of another environment than the one Canopy [gives it a ticket for](../mesh/joining.md#bringing-hosts-together) | neither holds, or the host is no longer enrolled and trusts Canopy nodes of one environment at most | condition |
 | `mesh_port_blocked` | the node ID of the peer | the peer's address, or for a [Canopy node](../mesh/joining.md#canopy-nodes) Canopy's API address, can be reached and the peer's [mesh port](../mesh/connections.md#blocked-port) cannot | the peer answers at the mesh port, that address cannot be reached either, the host neither trusts it as a host node nor holds a ticket from it, it is [dormant](../mesh/trust.md#dormant-node) and not a Canopy node, or it is a Canopy node and the host is no longer enrolled | condition |
 
+A `mesh_state_unusable` fault MUST name each migration concerned and the version running.
+Where the mesh process does not carry a migration, the fault MUST name the version that applied it, and MUST say to install that version or a later one.
+Where a migration failed, the fault MUST give the cause, and MUST say that the version last in use before the running one can still use the state.
 A `mesh_identity_shared` fault MUST tell the operator to give one of the machines a new identity.
 A `mesh_removal_pending` fault MUST name the node to be removed, what confirming does, and the node that signed the removal.
 A `mesh_removed` fault MUST name the signer of the removal, and say that the host can return only as a new node.

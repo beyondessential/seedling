@@ -66,7 +66,8 @@ enum State {
     /// There is nothing here, and the runtime has yet to say whether there
     /// ought to be.
     Waiting,
-    Unreadable(Fault),
+    /// There is a node here that can't be taken up.
+    Stopped(Fault),
     Running(Arc<Live>),
 }
 
@@ -187,8 +188,8 @@ impl Process {
     }
 
     fn fail(&self, fault: Fault) {
-        error!(file = fault.file, "cannot go on: {}", fault.problem);
-        self.become_(State::Unreadable(fault));
+        error!("cannot go on: {fault}");
+        self.become_(State::Stopped(fault));
     }
 
     /// Run what is in the directory, or begin what isn't, and say whether there
@@ -205,7 +206,7 @@ impl Process {
             (None, Some(told)) => {
                 let sealed = told.sealed;
                 let begun = self.blocking(move |own| own.directory.begin(sealed)).await;
-                begun.map_err(Fault::of_state)?
+                begun.map_err(Fault::of_beginning)?
             }
         };
         self.start(kept, told).await
@@ -395,7 +396,7 @@ impl Process {
         let _telling = self.telling.lock().await;
         let live = match self.state() {
             State::Running(live) => live,
-            State::Waiting | State::Unreadable(_) => {
+            State::Waiting | State::Stopped(_) => {
                 *self.told.lock().unwrap() = Some(told);
                 self.look().await;
                 return Ok(());
@@ -411,14 +412,9 @@ impl Process {
             let nodes = live.node.identities();
             let changed = self.blocking(move |own| own.directory.change_form(&nodes, sealed));
             changed.await.map_err(|fault| {
-                error!(
-                    file = fault.file,
-                    "could not change how a key is kept: {}", fault.problem
-                );
-                format!(
-                    "could not change how {} is kept: {}",
-                    fault.file, fault.problem
-                )
+                let problem = format!("could not change how a key is kept: {fault}");
+                error!("{problem}");
+                problem
             })?;
         }
         let held = live.store.store.hold_told(&told);
@@ -505,13 +501,13 @@ impl Process {
         }
     }
 
-    /// Go on looking at what couldn't be read, since the key store it is sealed
-    /// with may only have been out of reach.
+    /// Go on looking at what couldn't be taken up, since the key store it is
+    /// sealed with may only have been out of reach, or the disk full.
     async fn look_again(self: &Arc<Self>) {
         let mut state = self.state.subscribe();
         let mut backoff = Backoff::new(AGAIN.0, AGAIN.1);
         loop {
-            if !matches!(&*state.borrow_and_update(), State::Unreadable(_)) {
+            if !matches!(&*state.borrow_and_update(), State::Stopped(_)) {
                 backoff.reset();
                 if state.changed().await.is_err() {
                     return;

@@ -92,6 +92,12 @@ If a change fails while upgrading, the daemon undoes it and does not start. The
 version you upgraded from still works on that database, so go back to it and
 report the error in the log.
 
+The mesh process keeps a database of its own, and going back does not touch it at
+first: the later version's mesh process goes on running until you replace it or
+the host restarts. The earlier version's then takes over, and if the later one had
+changed that database, the server drops out of [its mesh](#the-mesh) with a
+`mesh_state_unusable` fault until the later version is installed again.
+
 Versions that predate this check fail to start with a less helpful error, such
 as `duplicate column name`. The answer is the same.
 
@@ -215,6 +221,49 @@ updated since it started.
 than 30 days while the secret was rotated, or that was restored from a copy made
 before the rotation, cannot reach the others and is shown as unreachable. Join it
 again with a ticket from another server of its mesh. It stays the same node.
+
+**A mesh state this version cannot use.** A `mesh_state_unusable` fault means that
+the server is out of its mesh, and that nothing is damaged:
+
+- Where the fault names a later version, install that version or one after it.
+- Where a change to the database failed, clear up the cause, such as a full disk.
+  The mesh process tries again by itself, at least every 5 minutes. Or go back to
+  the version you upgraded from.
+
+Either way the server comes back as the same node. After installing another
+version, run `seedling-ctl mesh replace-process --yes`.
+
+Only when you can do neither, give up the server's place in the mesh. It begins
+again as a new node, alone, and needs a new ticket to join the others. Run these as
+root:
+
+1. Stop the daemon as well as the mesh process, which the daemon would otherwise
+   start again within seconds. Apps keep running.
+
+       systemctl stop seedling.service seedling-mesh.service
+
+2. Copy the whole directory, since step 4 deletes the keys that its database is no
+   use without:
+
+       cp -a /var/lib/seedling/mesh /root/mesh-copy
+
+3. Move the database out of it, along with `mesh.db-wal` and `mesh.db-shm` where
+   they are there, and start the daemon, which starts the mesh process:
+
+       mkdir /root/mesh-aside
+       mv /var/lib/seedling/mesh/mesh.db /root/mesh-aside/
+       systemctl start seedling.service
+
+4. The Mesh page now says that `mesh.db` is missing. Discard the identity there, or
+   with `seedling-ctl mesh discard --yes`.
+5. Join with a ticket from another server of the mesh. The others still list the old
+   node, so have an operator of one of them remove it as replaced.
+
+The copy holds the server's keys to the mesh, so keep it as secret as they are.
+Never start it on another machine, or while the new node is in use. To return to the
+old node once you have a version that can use it, stop both services and put the copy
+back in place of `/var/lib/seedling/mesh`. Do that only if the old node has not been
+removed, and have the new one leave the mesh first.
 
 A `mesh_port_blocked` fault names a server that can be reached but whose mesh port
 does not answer, which is nearly always a firewall. The other mesh faults say what
