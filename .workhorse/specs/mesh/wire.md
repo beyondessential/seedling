@@ -870,11 +870,19 @@ While a connection has no direct path, whether it lost one or never had one, the
 
 Only the opener of a connection can add a path to it.
 Once a connection has had no direct path for 30 seconds, the acceptor MUST go on trying to open a new connection to the opener directly.
-Both ends MUST then begin everything on the new connection, and MUST close the older one once nothing on it is [in use](connections.md#open-connections).
+
+Two nodes that have several connections with each other MUST begin everything on the same one, which is the first of them by these, in order:
+
+1. one that has a direct path, ahead of one that has none;
+2. one opened by the node whose node ID sorts first byte by byte;
+3. the one opened last.
+
+They MUST close each of the others once it is no longer [in use](connections.md#open-connections).
 
 > [!NOTE]
 > What was sent on a path that has died is sent again only once the path is abandoned, so making it a backup is not enough.
 > Two ends that chose separately could each keep a path that the other had given up.
+> Two hosts that lose their direct path together can each open a connection through relays at the same moment, and both then have to keep the same one.
 > A host behind address translation opens its own connections, so the connections it can move back to a direct path are usually the ones it already has.
 
 ## Tickets
