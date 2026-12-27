@@ -323,6 +323,17 @@ describe("Certificates", () => {
   }
 
   // spec: UI#certificates
+  it("says how deep a wildcard reaches and which match wins", async () => {
+    renderWithSession(<Certificates />, { fixtures: baseFixtures(), safetyMode: "write" });
+    await screen.findByText("*.example.com");
+    fireEvent.click(screen.getByRole("button", { name: "Bind domain" }));
+    await screen.findByLabelText("Domain or wildcard");
+    expect(
+      screen.getByText("A wildcard covers subdomains at any depth; the most specific match wins."),
+    ).toBeTruthy();
+  });
+
+  // spec: UI#certificates
   it.each([
     ["Canopy", "canopy", "No fallback to another strategy"],
     ["ACME HTTP-01", "http01", "No fallback to another strategy"],

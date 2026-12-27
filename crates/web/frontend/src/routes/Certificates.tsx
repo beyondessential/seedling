@@ -651,6 +651,7 @@ function SetPolicyDialog({ providers, onClose, onSubmitted }: SetPolicyDialogPro
             onChange={(e) => setHostname(e.target.value)}
             fullWidth
             slotProps={{ htmlInput: { style: { fontFamily: "monospace" } } }}
+            helperText="A wildcard covers subdomains at any depth; the most specific match wins."
           />
           {/* spec: UI#certificates */}
           <TextField
