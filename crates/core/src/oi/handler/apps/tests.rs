@@ -3843,3 +3843,63 @@ fn lose_the_definition(oi: &TestOi) {
         .expect("lose the stored bundle");
     oi.restart_registry();
 }
+
+// spec: APPS#unreadable-records
+// spec: APPS#generation-history
+// spec: SEC#matching
+#[test]
+fn an_apps_history_and_secrets_stay_withheld_while_its_declarations_are_unknown() {
+    // Recorded in the clear, and declared secret by a later definition.
+    let oi = TestOi::new();
+    let plain = crate::oi::test_support::PARAMS_SCRIPT.replace(r#".kind("password")"#, "");
+    oi.call("/apps/create", json!({ "app": "demo", "script": plain }))
+        .expect("register app");
+    oi.call(
+        "/apps/params/set",
+        json!({ "app": "demo", "params": { "api-key": "Hoiho-Quarry-35" } }),
+    )
+    .expect("set a param");
+    oi.call(
+        "/apps/update",
+        json!({ "app": "demo", "script": crate::oi::test_support::PARAMS_SCRIPT }),
+    )
+    .expect("declare it secret");
+    lose_the_definition(&oi);
+
+    let app = seedling_protocol::names::AppName::new("demo").unwrap();
+    let sensitive = crate::oi::handler::current_sensitive(&oi.state, &app).unwrap();
+    assert!(
+        sensitive.found_in("Hoiho-Quarry-35"),
+        "a value held in secret storage is secret whatever can be read of the definition"
+    );
+
+    // The listing of generations reads each definition's metadata, so the
+    // history is read of an app whose definition is there and whose seed is
+    // not.
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": crate::oi::test_support::PARAMS_SCRIPT }),
+    )
+    .expect("register app");
+    oi.call(
+        "/apps/params/set",
+        json!({ "app": "demo", "params": { "greeting": "Takahe-Ridge-19" } }),
+    )
+    .expect("set a param");
+    oi.state
+        .db
+        .call(|db| {
+            db.conn
+                .execute("UPDATE app_seeds SET ciphertext = 'garbled'", [])
+        })
+        .expect("garble the seed");
+    oi.restart_registry();
+
+    let generations = oi
+        .call("/apps/generations", json!({ "app": "demo" }))
+        .unwrap();
+    let text = generations.to_string();
+    assert!(!text.contains("Takahe-Ridge-19"), "{text}");
+    assert!(text.contains(r#""redacted":true"#), "{text}");
+}

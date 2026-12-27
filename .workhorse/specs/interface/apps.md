@@ -458,6 +458,7 @@ Each entry of `params` has these members.
 | `redacted` | boolean | present, and true, when the values are withheld |
 
 The server MUST withhold both values of an entry whose parameter is secret under the current definition, or either of whose values was [protected](../runtime/secrets.md#storage) when the change was recorded or contains a [sensitive value](../runtime/secrets.md#sensitive-value) of the app.
+While the app has an [unreadable record](#unreadable-records), which parameters are secret under the current definition is unknown, and the server MUST withhold both values of every entry.
 
 ## Reported checks
 

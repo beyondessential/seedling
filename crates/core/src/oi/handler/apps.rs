@@ -1183,12 +1183,15 @@ pub(crate) fn list_generations(state: &OiState, params: ListGenerationsParams) -
         }
     }
 
-    // Snapshot the live param schema once for redaction decisions.
+    // Snapshot the live param schema once for redaction decisions, or `None`
+    // where what the app declares is unknown, so that no parameter can be
+    // told to be anything but secret.
+    // spec: APPS#unreadable-records
     let live_params_schema = {
         let reg = state.registry.read();
         reg.get(name)
+            .filter(|e| e.declarations_unknown().is_none())
             .map(|e| e.app.def.load().params.clone())
-            .unwrap_or_default()
     };
     // spec: SEC#matching
     // An entry is matched against the sensitive values current now, not
@@ -1272,9 +1275,10 @@ pub(crate) fn list_generations(state: &OiState, params: ListGenerationsParams) -
                     .params
                     .into_iter()
                     .map(|p| {
-                        let is_secret = live_params_schema
-                            .get(p.name.as_str())
-                            .is_some_and(|d| d.is_secret());
+                        // spec: APPS#generation-history
+                        let is_secret = live_params_schema.as_ref().is_none_or(|schema| {
+                            schema.get(p.name.as_str()).is_some_and(|d| d.is_secret())
+                        });
                         let mut entry = serde_json::Map::new();
                         entry.insert("name".into(), json!(p.name));
                         let holds_sensitive = [&p.previous_value, &p.new_value]

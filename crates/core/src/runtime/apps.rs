@@ -1208,6 +1208,15 @@ pub fn sensitive_values(
     for value in &earlier {
         values.insert(value);
     }
+    // spec: APPS#unreadable-records
+    // A value held in secret storage is a secret parameter's whatever `def`
+    // says, as it may say nothing for want of having been read.
+    for value in secret_params::load_secret_params_for_app(db, cipher, app_name)
+        .map_err(generations::Error::Db)?
+        .values()
+    {
+        values.insert(value);
+    }
     // spec: SEC#matching
     // A password handed to a workload stays sensitive after the definition
     // stops declaring its role.
