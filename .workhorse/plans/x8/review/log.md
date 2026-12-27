@@ -73,3 +73,34 @@ The reviewers ran in this worktree, so they had whatever its configuration gave 
 ## Round 2
 
 All six lenses again, since each found something in round 1. Fresh agents, given the ledger, the rejections and round 1's fixes as a diff to break.
+
+| Lens | Model | Found |
+|---|---|---|
+| Bugs and correctness | Sonnet | Clean |
+| Security | Opus | 1 critical, 2 suggestions |
+| Performance | Sonnet | 1 nit |
+| Design and architecture | Opus | 5 suggestions, 2 nits |
+| Accessibility | Sonnet | 1 suggestion |
+| Repository conventions | Sonnet | 1 suggestion, 1 nit |
+
+After merging and checking each against the code: **2 critical, 5 suggestions, 5 nits**, and one more critical the fixer noticed beside one it was fixing. Security and design reached the first critical separately, and design had rated it a suggestion.
+
+Workhorse had ended the loop's run by the time this round was reported, so it is recorded here and not on the card.
+
+| Finding | Severity | Outcome |
+|---|---|---|
+| A hostname a running operation still routes has no chain decision, so the proxy could order it from a public CA | critical | `fbf0edd34` |
+| `canopy_certificate_failed` clears and is filed again on every retry | critical | `120940e1d` |
+| `cert_issue_failed` clears while another issuance runs (noticed while fixing the one above) | critical | see below |
+| A zone read that fails before an issuance waits up to an hour | suggestion | `0b9e95959` |
+| The tick remembers which retries it read zones for | suggestion | `e188e185b` |
+| `IssueFaults` in five collections | suggestion | `74a3c85e4` |
+| Renew now buttons share one name | suggestion | `670e83ad9` |
+| A failed order or rejected CSR stops collection for the cycle, as only a refusal should | suggestion | Needs a card: predates the branch, and needs a recorded refusal |
+| An app's Canopy type can move a DNS name a site ingress also declares | suggestion | Skipped: CDNS#withdrawing and CDNS#requests specify it |
+| Managed ingresses read twice a tick | nit | `9578f8181` |
+| Four raw error lines in `acme.rs` | nit | `6a03a69f1` |
+| Contact email in the guide, and in TLS#acme-accounts-and-settings | nit | `22bc307c1`, `5dc9e8334` |
+| Rejected CSR condition omits the chain | nit | `2247ccba4` |
+
+A guard alone would have been the wrong fix for the first: withholding the proxy's configuration for as long as an operation runs would hold back every other app. The managed set now counts what the operation placed, and the guard only covers a definition that changes in the middle of a tick.
