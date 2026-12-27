@@ -10039,6 +10039,76 @@ mod tests {
         );
     }
 
+    const HANDED_TO_WEB: &str = r#"
+        let web = app.service("web", 80).http();
+        web.ingress("plain.example.com", 8443);
+    "#;
+
+    // spec: PRX#http-service-serving
+    // spec: INFRA#service-translation
+    // A service moving off a claimed port has a listener at both, and the
+    // rules follow only the new one.
+    #[test]
+    fn an_ingress_on_a_moving_service_is_handed_to_the_port_the_rules_follow() {
+        let app = |script: &str| {
+            [snapshot_with_priorities(
+                "shop",
+                AppPriority::default(),
+                script,
+            )]
+        };
+        let mut ledger = listeners::tests::started();
+        let first = proxy_config_for(&app(HANDED_TO_WEB), &ledger);
+        let old = first.config.service_listeners[0].port;
+        ledger.proxy_took(&first.config, &first.service_ports);
+        ledger.rules_took(listeners::RulesReach {
+            listeners: first
+                .service_ports
+                .iter()
+                .map(|(service, port)| (service.clone(), *port))
+                .collect(),
+            redirected: BTreeSet::new(),
+        });
+
+        let claiming = format!(r#"{HANDED_TO_WEB} web.ingress("shop.example.com", {old});"#);
+        let moved = proxy_config_for(&app(&claiming), &ledger);
+        let new = *moved.service_ports.values().next().expect("served");
+        assert_ne!(new, old);
+        assert_eq!(moved.config.service_listeners.len(), 2);
+        let json = caddy::build_caddy_config(&moved.config);
+        assert_eq!(
+            json["apps"]["layer4"]["servers"]["l4_tcp_8443"]["routes"][0]["handle"][0]["upstreams"],
+            serde_json::json!([{ "dial": [format!("[::1]:{new}")] }])
+        );
+    }
+
+    // spec: PRX#http-service-serving
+    // spec: INFRA#ingress-redirection
+    // spec: OBS#recording
+    #[test]
+    fn an_ingress_on_an_unserved_service_is_left_out_of_the_configuration() {
+        let app = [snapshot_with_priorities(
+            "shop",
+            AppPriority::default(),
+            HANDED_TO_WEB,
+        )];
+        // What the data plane in force reaches is not established, so no port
+        // is free to serve `web` at.
+        let build = proxy_config_for(&app, &listeners::Ledger::resumed(&[], Some(&[])));
+        assert!(build.service_ports.is_empty());
+        assert!(
+            build.config.l4_routes.is_empty(),
+            "{:?}",
+            build.config.l4_routes
+        );
+        assert!(
+            !build
+                .ready_observations
+                .iter()
+                .any(|(_, kind, _)| *kind == "ingress_ready")
+        );
+    }
+
     // spec: PRX#http-service-serving
     // spec: OBS#recording
     // spec: FLT#ingress-and-service-faults
@@ -10560,7 +10630,7 @@ mod tests {
             "shop",
             AppPriority::default(),
             r#"let web = app.service("web", 80).http();
-               web.ingress("shop.example.com", 8443);"#,
+               web.ingress("shop.example.com", 8443).tls(Terminate.Https, Output.Http1);"#,
         )];
         let build = proxy_config_for(&apps, &ledger);
         assert!(
@@ -10572,7 +10642,7 @@ mod tests {
             "and nothing is concluded about a service there is no port to give"
         );
         assert!(
-            build.config.l4_routes.iter().any(|r| r.port == 8443),
+            build.config.listeners.iter().any(|l| l.port == 8443),
             "while the ingresses are served as ever: {:?}",
             build.config
         );

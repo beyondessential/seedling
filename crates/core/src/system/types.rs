@@ -712,8 +712,9 @@ pub struct ServiceListener {
 pub struct L4Route {
     pub port: u16,
     pub proto: L4Proto,
-    /// Upstream addresses: `"[fd5e:...]:port"` format. None where the route's
-    /// service is an HTTP service.
+    /// Upstream addresses: `"[fd5e:...]:port"` format. Where the route's
+    /// service is an HTTP service, the listener the proxy serves it at, which
+    /// the configuration's build fills in.
     pub upstreams: Vec<String>,
     /// The HTTP service the connection is for, which the proxy hands to that
     /// service's own listener along with the client's address.

@@ -639,7 +639,12 @@ pub(super) fn compute_proxy_config(
 
     // Everything below is of the ingresses left, and of nothing else.
     let mut served = ServedIngresses::default();
-    for ingress in surviving_app {
+    for mut ingress in surviving_app {
+        if let site_proxy::AppServe::Tcp(route) = &mut ingress.serve
+            && !hand_to_listener(route, &assignment.ports)
+        {
+            continue;
+        }
         // spec: OBS#recording
         // An ingress is recorded ready only once a configuration holding it
         // has been applied, so one left out is not among these.
@@ -659,7 +664,10 @@ pub(super) fn compute_proxy_config(
         surviving_site
             .l4_routes
             .into_iter()
-            .map(|entry| entry.route),
+            .map(|entry| entry.route)
+            .filter_map(|mut route| {
+                hand_to_listener(&mut route, &assignment.ports).then_some(route)
+            }),
     );
     let site_redirect_pairs: Vec<_> = surviving_site
         .redirects
@@ -696,6 +704,25 @@ pub(super) fn compute_proxy_config(
         unserved_services: (decided && assignment.waiting.is_empty())
             .then_some(assignment.unserved),
     }
+}
+
+/// Point a route for an HTTP service at the listener the service's traffic is
+/// sent to. `false` where the proxy does not serve the service, which leaves
+/// the route nowhere to go and it out of the configuration, so that its port is
+/// not redirected either.
+// spec: PRX#http-service-serving
+fn hand_to_listener(
+    route: &mut crate::system::types::L4Route,
+    ports: &BTreeMap<HttpServiceRef, u16>,
+) -> bool {
+    let Some(service) = &route.http_service else {
+        return true;
+    };
+    let Some(port) = ports.get(service) else {
+        return false;
+    };
+    route.upstreams = vec![format!("[::1]:{port}")];
+    true
 }
 
 /// The ingresses the proxy is given to serve, by what each is served as.

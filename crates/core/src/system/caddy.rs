@@ -7,6 +7,8 @@ mod startup;
 
 pub(crate) use cert_observation::observe as observe_certs;
 pub(crate) use cert_observation::{CertRead, read_cert_state as read_caddy_cert_state};
+#[cfg(test)]
+pub(crate) use config::build_caddy_config;
 #[expect(unused_imports, reason = "public API surface")]
 pub(crate) use proxy::{CaddyAddrs, CaddyError};
 pub(crate) use proxy::{CaddyProxy, build_client};

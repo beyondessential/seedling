@@ -38,7 +38,7 @@ fn l4(port: u16, hostname: Option<&str>) -> L4Route {
     L4Route {
         port,
         proto: L4Proto::Tcp,
-        upstreams: Vec::new(),
+        upstreams: vec!["[::1]:61000".to_owned()],
         http_service: Some(web()),
         terminate_tls: hostname.is_some(),
         hostname: hostname.map(str::to_owned),
@@ -121,8 +121,7 @@ fn a_listener_answers_for_its_service_alone_whatever_name_is_asked_for() {
 // spec: PRX#forwarding-fields
 #[test]
 fn an_ingress_on_an_http_service_is_handed_to_its_listener_with_the_client() {
-    let mut config = served();
-    let json = build_caddy_config(&config);
+    let json = build_caddy_config(&served());
     let servers = &json["apps"]["layer4"]["servers"];
     let handed = json!({
         "handler": "proxy",
@@ -131,11 +130,6 @@ fn an_ingress_on_an_http_service_is_handed_to_its_listener_with_the_client() {
     });
     assert_eq!(servers["l4_tcp_8080"]["routes"][0]["handle"][0], handed);
     assert_eq!(servers["l4_tcp_8443"]["routes"][0]["handle"][1], handed);
-
-    // With nothing to hand it to, the ingress is not served.
-    config.service_listeners.clear();
-    let json = build_caddy_config(&config);
-    assert!(json["apps"]["layer4"].is_null(), "{json}");
 }
 
 // spec: PRX#http-service-serving

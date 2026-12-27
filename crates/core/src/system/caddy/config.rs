@@ -1,7 +1,4 @@
-use std::{
-    borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
@@ -11,7 +8,7 @@ use crate::{
     system::types::{
         HttpRedirect, L4Proto, L4Route, ProxyConfig, ProxyListenerProto, ProxyRoute,
         ProxyRouteHandler, RedirectSegment, RouteBalance, RouteCompress, RouteHeaderOps,
-        RouteRateLimit, ServiceListener, VirtualHost,
+        RouteRateLimit, VirtualHost,
     },
 };
 
@@ -125,17 +122,13 @@ pub(crate) fn render(config: &ProxyConfig) -> Rendered {
     // spec: PRX#shared-ports
     // TLS the proxy terminates for a connection that is not HTTP, by the name
     // the client sends, per port.
-    let l4_routes: Vec<Layer4<'_>> = config
+    let mut tls_streams: BTreeMap<u16, Vec<&L4Route>> = BTreeMap::new();
+    for route in config
         .l4_routes
         .iter()
-        .filter_map(|route| Layer4::resolve(route, &config.service_listeners))
-        .collect();
-    let mut tls_streams: BTreeMap<u16, Vec<&Layer4<'_>>> = BTreeMap::new();
-    for l4 in l4_routes
-        .iter()
-        .filter(|l4| l4.route.proto == L4Proto::Tcp && l4.route.terminate_tls)
+        .filter(|r| r.proto == L4Proto::Tcp && r.terminate_tls)
     {
-        tls_streams.entry(l4.route.port).or_default().push(l4);
+        tls_streams.entry(route.port).or_default().push(route);
     }
     // Ports where an HTTPS server is emitted, and so also takes the streams.
     let mut shared_ports: BTreeSet<u16> = BTreeSet::new();
@@ -391,7 +384,7 @@ pub(crate) fn render(config: &ProxyConfig) -> Rendered {
     // handed to whichever route came first.
     let mut l4_servers = serde_json::Map::new();
     let mut l4_ports: BTreeSet<(L4Proto, u16)> = BTreeSet::new();
-    for Layer4 { route, .. } in &l4_routes {
+    for route in &config.l4_routes {
         // Served by the HTTPS server of its port.
         if route.proto == L4Proto::Tcp && route.terminate_tls && shared_ports.contains(&route.port)
         {
@@ -404,9 +397,10 @@ pub(crate) fn render(config: &ProxyConfig) -> Rendered {
             L4Proto::Tcp => "tcp",
             L4Proto::Udp => "udp",
         };
-        let routes: Vec<Value> = l4_routes
+        let routes: Vec<Value> = config
+            .l4_routes
             .iter()
-            .filter(|l4| l4.route.proto == proto && l4.route.port == port)
+            .filter(|r| r.proto == proto && r.port == port)
             .map(l4_route)
             .collect();
         l4_servers.insert(
@@ -457,36 +451,17 @@ pub(crate) fn render(config: &ProxyConfig) -> Rendered {
     }
 }
 
-/// A layer 4 route with where its traffic goes: its own upstreams, or the
-/// listener of the HTTP service it is for.
-struct Layer4<'a> {
-    route: &'a L4Route,
-    upstreams: Cow<'a, [String]>,
-}
-
-impl<'a> Layer4<'a> {
-    /// `None` for a route whose HTTP service the proxy does not serve, which
-    /// has nowhere to go.
-    fn resolve(route: &'a L4Route, listeners: &[ServiceListener]) -> Option<Self> {
-        let upstreams = match &route.http_service {
-            None => Cow::Borrowed(route.upstreams.as_slice()),
-            // spec: PRX#http-service-serving
-            Some(service) => {
-                let listener = listeners.iter().find(|l| l.service == *service)?;
-                Cow::Owned(vec![format!("[::1]:{}", listener.port)])
-            }
-        };
-        Some(Self { route, upstreams })
-    }
-}
-
 /// One layer 4 route: the traffic passed through to its upstreams, or, where
 /// it terminates TLS, the plaintext stream inside the session for the name it
 /// is answering to.
 // spec: ING#termination
 // spec: PRX#shared-ports
-fn l4_route(Layer4 { route, upstreams }: &Layer4<'_>) -> Value {
-    let upstreams: Vec<Value> = upstreams.iter().map(|u| json!({ "dial": [u] })).collect();
+fn l4_route(route: &L4Route) -> Value {
+    let upstreams: Vec<Value> = route
+        .upstreams
+        .iter()
+        .map(|u| json!({ "dial": [u] }))
+        .collect();
     let mut proxy = json!({ "handler": "proxy", "upstreams": upstreams });
     // spec: PRX#forwarding-fields
     // The listener takes the client's address and the port it connected to
@@ -513,7 +488,7 @@ fn l4_route(Layer4 { route, upstreams }: &Layer4<'_>) -> Value {
 
 /// Routes for the TLS the proxy terminates ahead of an HTTPS server: one for
 /// each name, and no route for any other, which falls through to the server.
-fn tls_stream_routes(routes: &[&Layer4<'_>]) -> Vec<Value> {
+fn tls_stream_routes(routes: &[&L4Route]) -> Vec<Value> {
     routes.iter().copied().map(l4_route).collect()
 }
 
