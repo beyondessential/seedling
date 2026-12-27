@@ -57,6 +57,10 @@ A value that names a signed statement by what it says.
 
 The direct way between two nodes that have a connection open, with no [relay](relaying.md#relay) on it.
 
+### Hop connection
+
+A second connection between the two ends of a [hop](#hop), which carries [paths](relaying.md#path) between other nodes.
+
 ### Route
 
 What one node tells another of a [path](relaying.md#path) it has to a third.
@@ -757,7 +761,7 @@ For a node it has no connection open with, a node MUST go by what it last measur
 
 ### Routes
 
-A node that relays MUST open one stream of routes on each connection with a node it trusts, once its [connection checks](#connection-checks) have passed, or when its relaying is turned on after that.
+A node that relays MUST open one stream of routes on each connection with a node it trusts, other than a [hop connection](#hop-connections), once its [connection checks](#connection-checks) have passed, or when its relaying is turned on after that.
 After its kind, the stream MUST hold any number of CBOR maps, each a change to what the node has said before on that stream:
 
 | key | field | type |
@@ -787,7 +791,7 @@ What a path through the sender costs the receiver is the hop between them, the s
 
 A node MUST forget the routes a node has sent once it has no connection with that node, unless the last was closed for being [out of use](connections.md#open-connections).
 It MUST keep them then until that node opens another stream of routes, which takes the place of every one before it, or until it fails to reach that node.
-A node MUST refuse the rest of a stream that it cannot decode or on which one map is longer than 1,048,576 bytes, and MUST then forget the routes it had from it.
+A node MUST refuse the rest of a stream that it cannot decode on which one map is longer than 1,048,576 bytes, or whose routes come to more than 16,777,216 bytes together, and MUST then forget the routes it had from it.
 
 > [!NOTE]
 > A route to a node that has just joined can arrive before the admission of that node does, and would not be sent again.
@@ -800,6 +804,7 @@ A node MUST refuse the rest of a stream that it cannot decode or on which one ma
 ### Paths through relays
 
 A node opens a path by opening a stream of kind 10 to the first relay on it, and each relay opens one to the node after it.
+Each of these streams MUST be on a [hop connection](#hop-connections), which the node opening the stream MUST open first where the two nodes have none.
 After the kind, it MUST send a request, which is a CBOR array of:
 
 1. the node ID of the node the path starts at, a byte string;
@@ -837,10 +842,25 @@ A relay MUST close a path when its relaying is turned off, when it loses the hop
 > It goes by that only to refuse a node it has removed and to show an operator [what is relayed](relaying.md#relay-activity).
 > The two ends prove who they are to each other, as they do on any connection.
 
+### Hop connections
+
+A node MUST open a hop connection directly, and where it already has a direct path to the other node, MUST open it to the address that path goes to.
+The opener of a hop connection MUST NOT offer multipath on it, and MUST offer multipath on every other connection.
+A node MUST take a connection on which the opener did not offer multipath to be a hop connection.
+In everything else that this spec requires of the opening of a connection, a hop connection MUST be as any other.
+A node MUST NOT send routes on a hop connection, or carry an app's connection to a [service](services.md) over one.
+Either end MAY open streams of kind 10 on it, whichever of them opened the connection.
+
+> [!NOTE]
+> A QUIC implementation can size every datagram on a connection for the smallest of its paths, those held as a backup included.
+> A path through relays carries smaller packets than a hop does, so a connection that has one can be left with no room for a packet of 1,200 bytes on its way between two other nodes.
+> With one path and no other, a hop connection also cannot send a relayed packet through a further relay.
+> A node behind address translation can be reached at the address of a path it is already using, so either end can open a hop connection.
+
 ### Relayed packets
 
 Every node MUST offer, in its transport parameters, to receive QUIC datagrams.
-A packet between the two ends of a path MUST be carried over each hop as one QUIC datagram, which holds, in order:
+A packet between the two ends of a path MUST be carried over each hop as one QUIC datagram on the hop connection that has the path's stream, which holds, in order:
 
 1. its kind, the CBOR unsigned integer 3;
 2. the path's number on that hop, which is the stream ID of the path's stream there, a CBOR unsigned integer;
@@ -858,7 +878,7 @@ A relay MUST drop what it cannot send on in time, or within its own [limit](rela
 ### Connections over several paths
 
 A connection through relays MUST be an ordinary mesh connection, with everything this spec requires of one, whose packets travel as [relayed packets](#relayed-packets).
-Both ends MUST offer multipath, and MUST allow each other at least 8 paths at a time.
+Both ends of a connection other than a [hop connection](#hop-connections) MUST offer multipath, and MUST allow each other at least 8 paths at a time.
 
 The opener of a connection MUST choose which of its paths are in use and which are backups, and MUST give each path the status that says so.
 The acceptor MUST give each path the status that the opener last gave it, and MUST send only on paths that are in use while any of them works.
@@ -871,7 +891,7 @@ While a connection has no direct path, whether it lost one or never had one, the
 Only the opener of a connection can add a path to it.
 Once a connection has had no direct path for 30 seconds, the acceptor MUST go on trying to open a new connection to the opener directly.
 
-Two nodes that have several connections with each other MUST begin everything on the same one, which is the first of them by these, in order:
+Two nodes that have several connections with each other, hop connections aside, MUST begin everything on the same one, which is the first of them by these, in order:
 
 1. one that has a direct path, ahead of one that has none;
 2. one opened by the node whose node ID sorts first byte by byte;

@@ -4,9 +4,11 @@ R10's specs hold what relaying does, in Mesh relaying (MRLY) and the console's M
 
 ## Blocked on `noq`
 
-Checked on 28 December 2026: upstream issues 904 and 807 are both still open, and 1.7.0 is the newest release. Multipath stays off until both are fixed in a release. Everything up to the paths of one connection can be built before then: routes, opening a path, carrying packets, limits, and what the operator sees.
+Multipath stays off until upstream issue 904 is fixed in a release: a panic when the first path closes before the handshake is confirmed. On 28 December 2026 it was open, and 1.7.0 was the newest release. R10 watches it and says when it is fixed.
 
-- [ ] Check 904 and 807 again before turning multipath on
+Issue 807 doesn't hold this card up, as R10 pointed out. It panics only where a node's own configuration turns ACK frequency on, which grove never does, and nothing the other end sends can reach it (checked in the source of 1.7.0). ACK frequency has to stay off until 807 is fixed as well.
+
+The build is in two parts for that reason. The first uses one path for each connection, and would give a cut-off site its route back. The second adds backups and moving live connections, and waits for the fix.
 
 ## Decisions from drafting the specs
 
@@ -31,23 +33,158 @@ Checked on 28 December 2026: upstream issues 904 and 807 are both still open, an
 - **A route to a node not trusted yet is held and judged again,** since it is sent once and can arrive before the admission does.
 - **Don't build on `noq`'s NAT traversal extension.** It is not a standard and has not been tried. R10 has recorded it as worth looking at for the research card on replacing the mesh process with no connection dropped, which meets the same limit.
 
+## Decisions from planning the build
+
+- **Relayed packets get a direct connection of their own between neighbours,** which MWIR calls a hop connection, with multipath off. `noq` sizes every datagram for the smallest path of a connection, backups included, and a new path starts at 1,200 bytes. A shared connection would therefore have no room for a relayed packet once it held a relayed backup, which is the usual case in a mesh of three. It costs one more handshake between two neighbours, the first time a path goes through them.
+- **Until multipath is on, relayed packets use the connection the neighbours already have,** since it has only one path. The choice of connection sits in one function, so that part two changes it there.
+- **A relayed path has an address of its own inside the process,** which grove's socket turns into the hop and path number. `noq` then needs to know nothing of relays, as in R10's prototype. The addresses never leave the process. They come from the mesh prefix, which is never announced, or from 240.0.0.0/4 where the socket is IPv4 only, since `noq` then refuses an IPv6 address.
+- **A dead path is noticed by its silence, whatever its delay.** While an app is connected, each end sends something every 100 ms on the path in use. Arrivals are then spaced by that interval and not by the round trip, so a satellite link needs no longer wait than a fast one, only an allowance for how unevenly packets arrive. Start from 400 ms and four times that variation, and check it on the simulated links.
+- **BBR3 everywhere,** as an assumption until R10 answers, since it is an open question in its plan. `noq` takes the congestion controller from the configuration as it makes a path and cannot change it afterwards, when the loss is known. R10 measured 7% to 22% slower on a clean nested network, and 2 to 7 times faster on one that loses packets.
+- **A relayed attempt starts a second after the direct one,** and the first to work is taken. A direct attempt can take 30 seconds to fail.
+- **What relaying is allowed goes by the daemon's settings,** like the description, so it survives a rebuilt mesh state and is in the configuration backup.
+- **Sharing traffic across paths comes last and only if it measures faster,** since MRLY allows it and does not require it.
+
+### Room for a relayed packet
+
+Measured on 28 December 2026 with `noq` 1.7.0, by adding a case to R10's nested prototype. A connection with a direct path opened a backup through a relay. A relayed packet needs 1,209 bytes. Another connection between the same two addresses, with multipath off, was open the whole time.
+
+| UDP payload of each link | room before the backup | just after it opens | how long there is too little |
+| --- | --- | --- | --- |
+| 1,472 bytes | 1,414 | 1,162 | about 40 ms |
+| 1,300 bytes | 1,262 | 1,162 | 1.4 s |
+| 1,252 bytes, as over Tailscale | 1,214 | 1,162 | still too little after 4 s, when it was refused as too large |
+
+The other connection kept all of its room, and 50 of 50 packets of 1,209 bytes arrived over it each time. While the direct path worked, no datagram went over the backup.
+
 ## Shared with F12
 
-F12 is being built at the same time and changes the same table of streams. It has stream kinds 6 to 9 and datagram kinds 1 and 2, so this card has stream kinds 10 and 11 and datagram kind 3.
+F12 is being built at the same time and changes the same table of streams. It has stream kinds 6 to 9 and datagram kinds 1 and 2, so this card has stream kinds 10 and 11 and datagram kind 3. R10's order puts F12 first.
+
+- **What has to wait for F12:** backups and quick failover, since both depend on whether an app is connected. Everything in part one can be built without it.
+- **`needless` in `finding.rs`** is changed by both. F12 begins new connections on the newest, where MWIR here puts a direct one first and then goes by node ID. The rule here is the one to end up with.
+- **The control interface's revision.** An older mesh process would ignore being told not to relay, and the console would say it is off while it relays. It has to go up unless F12's step to 2 is still unreleased, in which case both share it.
 
 - [ ] When both are on R10's branch, keep one statement that every node offers to receive QUIC datagrams, and one table of datagram kinds
 - [ ] Merge the two drafts' borrowed terms for QUIC datagrams and stream IDs, which are the same
-
-## To settle when planning the build
-
-- [ ] Whether `noq` can keep relayed packets on the direct path of a connection that has several. If not, neighbours need a second connection for them, with multipath off
-- [ ] How long a path is silent before it is given up. In testing, 400 ms gave a pause of 0.9 s, but a satellite link can take longer than that to answer, so it has to follow the measured delay
-- [ ] BBR3 everywhere, or only on links that lose packets
-- [ ] The nested transfer that stalled in testing and was never explained
-- [ ] Sharing traffic across paths, which was not tested properly
+- [ ] Say in F12's service traffic that it is never on a hop connection, or keep that here alone
 
 ## Documents to change with the build
 
 - [ ] `docs/threat-model.md`: relaying in T10 and in the mesh mitigations, which now say it is not covered. What a relay learns (which two nodes, how much and when), what it can do (drop or delay), and what a node that lies about its routes gains
 - [ ] `docs/deploying.md`: relaying is on by default, limiting it, and what turning it off does
 - [ ] `docs/networking.md`: paths through relays
+- [ ] `docs/skill/debugging-runtime.md`: how to see which way a node is reached, and what to look at when a path does not open
+
+## Checklist
+
+Each section leaves clippy, fmt, the tests it touches and both spec checks passing, and is committed as it goes. Grove comes first, since its simulated network can test nearly all of the behaviour without a host. The daemon, command line and console need only the types in `crates/protocol`, so they can be built beside grove against the stub.
+
+### Before starting
+
+- [ ] Run **Update** on the card for R10's later changes, then read `docs/failure-modes.md` and get clippy, fmt and the spec checks clean
+- [ ] Draft `.workhorse/test-cases/g12/overview.md` for what tests cover, and add manual test cases to the card for what needs three hosts or a real poor link
+
+## Part one: one path for each connection
+
+### Grove: routes
+
+- [ ] `crates/grove/src/relaying/wire.rs`: changes to routes, path requests and answers, a change of use, and the header of a relayed packet, encoded and decoded with `cbor.rs` under MWIR's limits. Known-answer tests for each. Add the decoders to `fuzzing.rs` and `fuzz/fuzz_targets/decode.rs`
+- [ ] `relaying/quality.rs`: the cost of a delay and a loss, in one function, and the smoothing. Take loss from the change in `PathStats`' sent and lost packets, less the MTU probes, which are lost by design. A hop with too few packets to judge keeps its last cost
+- [ ] `relaying/routes.rs`: a table with no input or output of its own. It takes what each neighbour said, this node's hops and which nodes are trusted, and gives the paths to a node in order of cost and what to tell each neighbour. It applies the default relay costs, holds routes that are not trusted yet, and leaves out changes too small to send
+- [ ] Property tests of that table: with random meshes and changes, no route goes in a circle, every node that can be reached is, and the messages stop once nothing changes
+- [ ] `node/streams.rs` and `node/routes.rs`: a stream of kind 11 on each trusted connection, gathering changes for up to a second and withdrawing at once. Refuse one that is over the limits, and forget what it said. Routes stay while a peer is idle, and go when it is out of reach
+- [ ] `node.rs`: `Config` and `Node::set_relaying` take whether to relay, the limit and the node's own relay cost, for Canopy's node and for a phone on mobile data. Turning it off withdraws every route and closes every path
+
+### Grove: carrying packets
+
+- [ ] `transport/relayed.rs`: the addresses that stand for relayed paths, given out as paths open and never used again in the same run
+- [ ] `transport/socket.rs`: send what is for such an address as a relayed packet, splitting what `noq` batches, and hand `noq` what arrives on a path that ends here. Those packets pass the same check for a stealth secret as any other
+- [ ] `transport.rs`: offer datagrams, with a small buffer and BBR3, allow enough streams of both directions for the paths a node relays, and have MTU discovery search in steps of 1 byte near the limit
+- [ ] `node/streams.rs`: `receive_streams` resets every stream of both directions now. Give kind 10 to the relaying code, on trusted connections only
+- [ ] `node/relaying.rs`: open a path as its start, answer one as its end, and join two hops as a relay. Each result, the 10 second wait at the start alone, use passed along, one stream ending the other, and closing when a hop, trust or relaying goes. A cap on the paths each neighbour can open, and on the total
+- [ ] `node/relaying/queue.rs`: a short queue for each pair, served in turn by bytes within the limit, dropping what has waited too long. With no limit there is no wait. Count bytes for each pair here, once each
+- [ ] Only send a relayed packet on a hop whose direct path is in use, in one function, `hop_with`
+
+### Grove: connecting through relays
+
+- [ ] `node/dial.rs`: a relayed attempt a second after the direct ones, at the best path known, then the next best where it is refused. Wait 30 seconds, or for a changed route, before asking again for one that was refused
+- [ ] `node/finding.rs`: a host reached only through relays counts as connected, and the search for a direct address goes on, with its usual wait. Look again when routes change
+- [ ] `finding.rs`: replace `needless` with MWIR's order, applied by both ends, and close a connection only once nothing is in use on it. Everything begins on the first in that order, through one function that services use too
+- [ ] `node/connection.rs`: `remote_address` and `met` take a relayed address to be no address. It is never remembered, announced, shown as silent or reported as one that others see this node at
+- [ ] `node/view.rs`: `Route::Relayed` with the relays, and what this node relays: each pair, its use, its rate over 10 seconds and its total
+- [ ] `testing.rs`: give links a rate, a delay, a loss and a largest packet, which the tests below need
+
+### Grove: tests on the simulated network
+
+- [ ] `node/tests/relaying.rs`: through one relay and through three; each refusal; a relay that turns off or is removed mid-way; a route that arrives before its node is trusted; two hosts that connect through relays at the same moment; a direct path that comes back; an idle peer woken to relay
+- [ ] What a relay can see: record every packet at the relay and check that none is readable or names a service
+- [ ] A limit shared evenly between pairs, with what one leaves going to the others
+- [ ] Links of 1,246 and 1,247 bytes, either side of what a hop can carry
+- [ ] Rerun R10's nested transfers here, over many seeds in simulated time, looking for the one that stalled. If it comes back, find the cause before going on
+
+### The mesh process
+
+- [ ] `just mesh-migration relayed-amounts`: bytes for each pair in 10 minute steps
+- [ ] `crates/mesh/src/relaying.rs`: save what grove counted every 5 minutes and on stopping, discard what is over a day old, and add up a day for the listing. A failure to save is logged once and tried again next time, with nothing lost from the count
+- [ ] `process.rs`: take whether to relay and the limit from what the daemon says, at the start and on each change, and go by the last known while the daemon is away
+- [ ] `process/answers.rs` and `forms.rs`: `relaying` in the status, `relayed` and `relays` in the node list, `/mesh/relaying/list`, and the check of `/mesh/relaying/set`
+- [ ] `tests/two_processes.rs`: a third host, with the first two unable to reach each other. They connect through it, amounts outlive a restart, and turning relaying off cuts them
+
+### The daemon
+
+- [ ] `crates/protocol/src/mesh.rs`: `Relaying`, `RelayedPair`, `PathUse`, the parameters of the setting, `Route::Relayed` and `Node::relays`. A limit that is absent and one that is null mean different things, so it needs a type that keeps them apart, as `present` does for the description
+- [ ] `events/mesh.rs`: `MeshRelayingChanged`
+- [ ] `just migration mesh-relaying`: two columns on `mesh_settings`, for whether the host relays, on by default, and its limit, null by default. The existing trigger covers them for the configuration backup
+- [ ] `runtime/mesh/store.rs` and `runtime/mesh.rs`: read and set them, changing only what was given, with the event saying how it is afterwards. Settings that cannot be read stop the daemon telling the mesh process anything, as now, so it never relays because of a failed read
+- [ ] `runtime/mesh/control.rs`: `Told` gains both, and `REVISION` goes up as above
+- [ ] `oi/handler/mesh.rs`: the two methods. `runtime/backups/config.rs`: both settings in `mesh.json`
+- [ ] `runtime/mesh/stub.rs`: a node reached through a relay, two pairs being relayed, one of them a backup, and the setting, for the console and its tests
+- [ ] Handler tests: each setting alone, both, neither, a limit of 0, a limit taken away, and a mesh process that is out of reach
+
+### The command line
+
+- [ ] `crates/ctl/src/mesh.rs` and `mesh/show.rs`: `mesh relaying`, `on`, `off --yes`, and `limit` with a rate in Mbit/s or `--clear`. `off` lists the pairs first, with or without `--yes`. Relays in `mesh nodes`
+- [ ] Tests in `mesh/tests.rs`, with and without a limit
+
+### The console
+
+- [ ] `lib/types.ts` and `lib/events.ts`: the new types and the event. `lib/metricUnits.ts`: a rate in bits per second, which nothing formats yet
+- [ ] `components/mesh/HostPanel.tsx`: the Relaying row, with its rate, and against its limit only where there is one
+- [ ] `components/mesh/RelayingDialog.tsx`, from its mockups: the limit, and Turn off inside it, which needs the `dangerous` mode and lists the pairs before it does it
+- [ ] `components/mesh/RelayedTable.tsx`: the pairs, from R10's Mesh page mockup, shown only while there are any. `NodeTables.tsx`: the relays a node is reached through
+- [ ] `routes/Mesh.tsx`: ask for both with the rest, every 10 seconds
+- [ ] Unit tests in `Mesh.test.tsx` and a case in `e2e/tests/mesh.spec.ts` that limits relaying and turns it off
+
+### Documents
+
+- [ ] The [documents to change with the build](#documents-to-change-with-the-build)
+
+## Part two: several paths, once 904 is fixed
+
+### Turning multipath on
+
+- [ ] Take the `noq` release that fixes 904, once R10 says there is one, and run the upstream case against it. Unless it fixes 807 too, say beside the transport configuration that ACK frequency stays off and why
+- [ ] `transport.rs`: offer multipath with 8 paths. `node/relaying/hop.rs`: open hop connections without it, to the address of the direct path, and have `hop_with` use them. Close one that has had no path for a while
+- [ ] Check that a connection holding a relayed backup still relays for others, at 1,252 bytes for each link
+
+### Backups and moving
+
+- [ ] `node/paths.rs`: a task for each connection that has the opener choose its paths and give each a status, and the acceptor copy it. It tells each relay the use of its path
+- [ ] There, notice silence as above, abandon the dead path, put the backup in use or open the next best, and go on trying a direct one
+- [ ] The margin for moving to a cheaper path, with a test where two paths of nearly equal cost do not trade places
+- [ ] Open the backup as an app's connection begins, and close it 5 minutes after the last. This goes by F12's count of what is on a connection
+- [ ] The acceptor opens a direct connection of its own after 30 seconds with none
+- [ ] `network_changed`: `noq` closes and opens again every path of a connection's opener when it is given no hint, relayed ones included. Give it one that leaves those alone
+- [ ] Measure an open path from end to end, and show the path in use in `view.rs`
+- [ ] Tests: cut the direct path mid-transfer and see it go on within a second; bring it back; lose both; lose the relay; both ends lose the same path at once; a satellite's delay with no false alarm
+
+### Sharing traffic
+
+- [ ] Measure one transfer and many streams over two paths of similar cost, on the simulated links, against the better path alone. Turn sharing on only where it is faster, never over a device, and write the figures here. Where it is not, leave it off and say so on the card
+
+### On real hosts
+
+- [ ] Three VMs of the pinned BES image, with a firewall between two of them: a linked service through the third, the rates in the console against what the network carried, a limit, and turning relaying off
+- [ ] Cut and restore the direct route during a transfer and a database connection
+- [ ] The same with delay and loss added, for a satellite link and a poor mobile one, comparing BBR3 with Cubic
+- [ ] A link over Tailscale, with IPv4 and with IPv6, which is too small to relay over
