@@ -753,10 +753,11 @@ A node MUST ignore the items of an array, and the fields of a map, that it does 
 
 A cost is an unsigned integer, in thousandths of the unit that [relay costs](relaying.md#relay-cost) are given in.
 What a hop costs is what its [measured quality](relaying.md#measured-quality) adds.
+For a node it has no connection open with, a node MUST go by what it last measured, or by a cost of 0 where it has never measured any.
 
 ### Routes
 
-A node that relays MUST open one stream of routes to each node it trusts once its [connection checks](#connection-checks) have passed.
+A node that relays MUST open one stream of routes on each connection with a node it trusts, once its [connection checks](#connection-checks) have passed, or when its relaying is turned on after that.
 After its kind, the stream MUST hold any number of CBOR maps, each a change to what the node has said before on that stream:
 
 | key | field | type |
@@ -784,7 +785,8 @@ It MUST NOT use a route that leads to or through a node it does not trust, but M
 It MUST take a route to cost no less than the [default relay costs](relaying.md#path-choice) of the relays on it, and the sender's relay cost to be no less than the default for its kind of node.
 What a path through the sender costs the receiver is the hop between them, the sender's relay cost and the route's cost together.
 
-A node MUST forget the routes a node has sent once its connection with that node is lost, and MUST keep them where the connection was closed for being [out of use](connections.md#open-connections).
+A node MUST forget the routes a node has sent once it has no connection with that node, unless the last was closed for being [out of use](connections.md#open-connections).
+It MUST keep them then until that node opens another stream of routes, which takes the place of every one before it, or until it fails to reach that node.
 A node MUST refuse the rest of a stream that it cannot decode or on which one map is longer than 1,048,576 bytes, and MUST then forget the routes it had from it.
 
 > [!NOTE]
