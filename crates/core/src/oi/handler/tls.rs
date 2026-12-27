@@ -196,16 +196,6 @@ pub(crate) struct SetPolicyParams {
     pub dns_provider: Option<String>,
 }
 
-/// The strategies a policy can name. `tailscale` is not one: it is the only
-/// strategy of a tailnet name, whatever pins it.
-// spec: TLSM#policies
-const POLICY_STRATEGIES: [Strategy; 4] = [
-    Strategy::Canopy,
-    Strategy::Acme,
-    Strategy::Http01,
-    Strategy::Internal,
-];
-
 enum PolicyRefused {
     NoSuchProvider(String),
     Pin(PinRefused),
@@ -223,11 +213,11 @@ pub(crate) fn set_policy(state: &OiState, params: SetPolicyParams) -> HandlerRes
     // A pattern that matches nothing is a policy row nothing will ever use,
     // and it looked identical to a working one in the policy list.
     validate_policy_hostname(&hostname)?;
-    let Some(strategy) = POLICY_STRATEGIES
+    let Some(strategy) = Strategy::POLICY
         .into_iter()
         .find(|s| s.as_str() == strategy)
     else {
-        let names = POLICY_STRATEGIES.map(Strategy::as_str).join(", ");
+        let names = Strategy::POLICY.map(Strategy::as_str).join(", ");
         return Err(invalid(format!(
             "strategy {strategy:?} must be one of {names}"
         )));

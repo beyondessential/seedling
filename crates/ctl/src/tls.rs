@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use clap::Subcommand;
+use seedling_core::runtime::tls::chain::Strategy;
 use seedling_protocol::client::OiClient;
 use serde_json::{Value, json};
 
@@ -171,7 +172,7 @@ pub(super) enum PoliciesCommand {
         hostname: String,
         /// `canopy`, `acme` (DNS-01), `http01`, or `internal` (the proxy's own
         /// CA, which clients must be made to trust)
-        #[arg(value_parser = ["canopy", "acme", "http01", "internal"])]
+        #[arg(value_parser = Strategy::POLICY.map(Strategy::as_str))]
         strategy: String,
         /// The one DNS provider to use, for `acme` only. Any that holds a zone
         /// covering the hostname is used otherwise.
@@ -615,6 +616,27 @@ mod tests {
             "ecdsa-p256"
         );
         assert!(begin_key_type(&["--key-type", "ecdsa-p521"]).is_err());
+    }
+
+    // spec: TLSM#policies
+    #[test]
+    fn a_policy_strategy_is_one_a_policy_can_name() {
+        #[derive(Parser)]
+        struct PolicyCli {
+            #[command(subcommand)]
+            _cmd: PoliciesCommand,
+        }
+        let command = <PolicyCli as clap::CommandFactory>::command();
+        let strategy = command
+            .find_subcommand("set")
+            .and_then(|set| set.get_arguments().find(|a| a.get_id() == "strategy"))
+            .expect("set takes a strategy");
+        let values: Vec<String> = strategy
+            .get_possible_values()
+            .iter()
+            .map(|v| v.get_name().to_owned())
+            .collect();
+        assert_eq!(values, ["canopy", "acme", "http01", "internal"]);
     }
 
     // spec: TLSM#policies

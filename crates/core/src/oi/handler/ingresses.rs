@@ -203,7 +203,7 @@ pub(crate) fn create_site_ingress(
     // spec: IDN#reserved-names
     crate::reserved::check_site_ingress_name(&params.name)
         .map_err(|e| OiError::new(ErrorCode::RequirementsInvalid, e.to_string()))?;
-    if matches!(params.tls_provider, TlsProvider::Tailscale) {
+    if !TlsProvider::MANUAL.contains(&params.tls_provider) {
         return Err(OiError::new(
             ErrorCode::RequirementsInvalid,
             "tls_provider 'tailscale' is only legal on a discovered Tailscale ingress".to_owned(),
@@ -323,7 +323,7 @@ pub(crate) fn update_site_ingress(
     ctx: &RequestCtx,
 ) -> HandlerResult {
     if let Some(p) = params.tls_provider
-        && matches!(p, TlsProvider::Tailscale)
+        && !TlsProvider::MANUAL.contains(&p)
     {
         return Err(OiError::new(
             ErrorCode::RequirementsInvalid,

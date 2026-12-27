@@ -113,6 +113,17 @@ pub enum TlsProvider {
 }
 
 impl TlsProvider {
+    /// The modes a manual site ingress can take.
+    // spec: SITE#tls-provisioning-modes
+    pub const MANUAL: [Self; 6] = [
+        Self::Auto,
+        Self::Canopy,
+        Self::Acme,
+        Self::Http01,
+        Self::Internal,
+        Self::None,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",

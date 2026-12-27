@@ -58,6 +58,11 @@ pub enum Strategy {
 }
 
 impl Strategy {
+    /// The strategies a policy can name. `tailscale` is not one: it is the only
+    /// strategy of a tailnet name, whatever pins it.
+    // spec: TLSM#policies
+    pub const POLICY: [Self; 4] = [Self::Canopy, Self::Acme, Self::Http01, Self::Internal];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Tailscale => "tailscale",
