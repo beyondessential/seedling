@@ -1481,6 +1481,14 @@ pub(crate) fn dry_run_plan(state: &OiState, params: PlanParams, ctx: &RequestCtx
         entry.app.clone()
     };
 
+    // spec: APPS#unreadable-records
+    // What stands for the current definition declares nothing, and compared
+    // with it every proposed resource would read as added.
+    let uncompared = state
+        .registry
+        .read()
+        .get(name)
+        .and_then(|e| e.declarations_unknown().map(ToString::to_string));
     let cur_def = current_app.def.load();
     let prop_def = proposed_app.def.load();
 
@@ -1530,11 +1538,19 @@ pub(crate) fn dry_run_plan(state: &OiState, params: PlanParams, ctx: &RequestCtx
         }
     }
 
+    let errors: Vec<String> = uncompared
+        .map(|why| {
+            diff.clear();
+            format!("nothing was compared, as what the app declares is unknown: {why}")
+        })
+        .into_iter()
+        .collect();
+
     let mut result = json!({
         "diff": diff,
         "gates_would_run": gates_would_run,
         "awaiting_param": null,
-        "errors": Vec::<String>::new(),
+        "errors": errors,
         "rejections": rejections_json(rejections),
     });
     if params.discover_images {
@@ -2290,15 +2306,35 @@ pub(crate) fn update_app(
     let Resolved { bundle, source } = definition::resolve(state, params.definition, ctx)?;
     bundle.check_installable(&version::running())?;
 
-    let (previous_generation, previous_named_volumes, not_installed) = {
+    let (previous_generation, mut previous_named_volumes, provisional, not_installed) = {
         let reg = state.registry.read();
         let entry = reg.get(name).expect("confirmed registered");
         (
             entry.current_generation,
             named_volumes(&entry.app.def.load()),
+            entry.provisional,
             *entry.phase.lock() == AppPhase::NotInstalled,
         )
     };
+    // spec: ACTU#held-volumes
+    // A definition that was not evaluated to the end, or not at all, does not
+    // say which volumes the app has had; what is recorded of them does. Read
+    // before anything is written, so that a failure refuses the request.
+    if provisional {
+        let app = params.app.clone();
+        let recorded = state
+            .db
+            .call(move |db| crate::runtime::history::instances_for_app(db, &app))
+            .map_err(|e| OiError::internal(format!("cannot read the app's volumes: {e}")))?;
+        previous_named_volumes.extend(
+            recorded
+                .into_iter()
+                .filter(|i| i.kind == ResourceKind::Volume)
+                .filter_map(|i| i.name),
+        );
+        previous_named_volumes.sort();
+        previous_named_volumes.dedup();
+    }
 
     let current_params = super::params::load_current_values(state, &params.app)?;
 
@@ -2631,6 +2667,19 @@ fn hold_removed_volumes(state: &OiState, app: &AppName, removed: &[String], ctx:
     }
 }
 
+/// Refuse a request that names a resource of an app whose declarations are
+/// unknown, which looking the name up would answer as not declared.
+// spec: APPS#unreadable-records
+fn require_declarations(entry: &crate::runtime::apps::AppEntry) -> Result<(), OiError> {
+    match entry.declarations_unknown() {
+        Some(why) => Err(OiError::internal(format!(
+            "what '{}' declares is unknown: {why}",
+            entry.name
+        ))),
+        None => Ok(()),
+    }
+}
+
 // spec: CTL#deployment-restart
 pub(crate) fn restart_deployment(
     state: &OiState,
@@ -2644,6 +2693,7 @@ pub(crate) fn restart_deployment(
     let entry = reg
         .get(name)
         .ok_or_else(|| OiError::not_found(format!("app not found: {name}")))?;
+    require_declarations(entry)?;
 
     {
         let def = entry.app.def.load();
@@ -2711,6 +2761,7 @@ pub(crate) fn scale_app(state: &OiState, params: ScaleParams, ctx: &RequestCtx) 
     let entry = reg
         .get(name)
         .ok_or_else(|| OiError::not_found(format!("app not found: {name}")))?;
+    require_declarations(entry)?;
 
     let def = entry.app.def.load();
     let (low, high) = {
@@ -2853,6 +2904,7 @@ pub(crate) fn stop_resource(
     let entry = reg
         .get(app)
         .ok_or_else(|| OiError::not_found(format!("app not found: {app}")))?;
+    require_declarations(entry)?;
 
     {
         let def = entry.app.def.load();
@@ -2899,6 +2951,7 @@ pub(crate) fn unstop_resource(
     let entry = reg
         .get(app)
         .ok_or_else(|| OiError::not_found(format!("app not found: {app}")))?;
+    require_declarations(entry)?;
     let declared = entry
         .app
         .def

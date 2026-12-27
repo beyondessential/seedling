@@ -3903,3 +3903,84 @@ fn an_apps_history_and_secrets_stay_withheld_while_its_declarations_are_unknown(
     assert!(!text.contains("Takahe-Ridge-19"), "{text}");
     assert!(text.contains(r#""redacted":true"#), "{text}");
 }
+
+const WITH_A_VOLUME: &str = r#"
+    let data = app.volume("data");
+    app.deployment("web")
+        .image("docker.io/library/nginx:1.29")
+        .mount("/data", data);
+"#;
+
+// spec: APPS#unreadable-records
+// spec: ACTU#held-volumes
+#[test]
+fn replacing_an_unreadable_definition_holds_the_volumes_it_drops() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": WITH_A_VOLUME }),
+    )
+    .expect("register app");
+    let app = seedling_protocol::names::AppName::new("demo").unwrap();
+    let instance = oi
+        .state
+        .db
+        .call(move |db| {
+            crate::runtime::history::get_or_create_singleton(
+                db,
+                &app,
+                crate::defs::resource::ResourceKind::Volume,
+                Some("data"),
+            )
+        })
+        .expect("record the volume");
+    let store = std::sync::Arc::clone(&oi.state.driver.volume_store);
+    let volume = crate::runtime::identity::VolumeName::of_instance(&instance);
+    std::fs::create_dir_all(store.path(&volume)).expect("give the volume storage");
+    lose_the_definition(&oi);
+
+    oi.call(
+        "/apps/update",
+        json!({ "app": "demo", "script": crate::oi::test_support::PARAMS_SCRIPT }),
+    )
+    .expect("replace the definition");
+
+    let held = store.list_held().expect("list held volumes");
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0].volume_name, instance.display_name);
+}
+
+// spec: APPS#unreadable-records
+#[test]
+fn a_request_naming_a_resource_of_an_unreadable_app_is_not_told_it_is_not_declared() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": crate::oi::test_support::PARAMS_SCRIPT }),
+    )
+    .expect("register app");
+    oi.install("demo");
+    lose_the_definition(&oi);
+
+    let deployment = json!({ "app": "demo", "deployment": "web", "scale": 1 });
+    let resource = json!({ "app": "demo", "kind": "deployment", "name": "web" });
+    for (method, request) in [
+        ("/apps/scale", &deployment),
+        ("/apps/restart", &deployment),
+        ("/apps/resource/stop", &resource),
+        ("/apps/resource/unstop", &resource),
+    ] {
+        let (code, message) = oi.call(method, request.clone()).unwrap_err();
+        assert_eq!(code, "internal", "{method}: {message}");
+        assert!(message.contains("could not be read"), "{method}: {message}");
+    }
+
+    let plan = oi
+        .call(
+            "/apps/plan",
+            json!({ "app": "demo", "proposed_script": WITH_A_VOLUME }),
+        )
+        .unwrap();
+    assert_eq!(plan["diff"], json!([]), "nothing to compare with: {plan}");
+    assert!(plan["errors"].to_string().contains("compared"), "{plan}");
+}

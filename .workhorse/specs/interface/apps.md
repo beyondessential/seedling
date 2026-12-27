@@ -47,6 +47,8 @@ An app has an unreadable record when a record it needs in order to be evaluated 
 The runtime MUST keep such an app registered, and MUST report it as failing to evaluate, with what could not be read as the failure.
 The runtime MUST NOT evaluate its definition, and MUST NOT evaluate anything in place of a definition it could not read.
 What such an app declares is unknown: the runtime MUST NOT report, or act on, an app with an unreadable record as declaring nothing.
+The server MUST refuse with `internal` a request that names a resource of such an app for the runtime to act on, rather than answering that the app does not declare it.
+A [plan](params.md#change-planning) for such an app MUST report no difference between resources, and MUST report as an error that nothing was compared.
 The runtime MUST try to read the records again when it next loads the app, and MUST take an app whose records it then reads as it takes any other.
 
 > [!NOTE]
