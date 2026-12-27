@@ -116,6 +116,10 @@ impl ManagedIngress {
 /// TLS-terminating ingresses of the apps in `registry`, and those of `sites`
 /// that declare their hostname.
 ///
+/// The proxy serves an ingress a running operation has placed as the operation
+/// declares it, whatever the app has been updated to since, so it is managed as
+/// that too.
+///
 /// Skips apps in `NotInstalled` phase (mirroring the reconciler's
 /// [`snapshot_all_apps`] filter): those apps have no live ingresses, no certs
 /// being driven for them, and surfacing them anywhere would misrepresent the
@@ -124,10 +128,19 @@ impl ManagedIngress {
 pub fn managed_ingresses(registry: &AppRegistry, sites: &[SiteTls]) -> Vec<ManagedIngress> {
     let mut out = Vec::new();
     for entry in registry.iter() {
-        if *entry.phase.lock() == AppPhase::NotInstalled {
+        let phase = entry.phase.lock().clone();
+        if phase == AppPhase::NotInstalled {
             continue;
         }
-        let def = entry.app.def.load();
+        let def = {
+            let progress = entry.active_progress.read();
+            let current = entry.app.def.load_full();
+            // spec: OPS#changes-to-an-app
+            match progress.as_ref().filter(|_| phase == AppPhase::Installed) {
+                Some(progress) => progress.declarations(&current),
+                None => current,
+            }
+        };
         for resource in def.resources.values() {
             if let Resource::Ingress(ing) = resource {
                 let ing_def = ing.def.lock();

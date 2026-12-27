@@ -270,6 +270,7 @@ pub(crate) fn render(config: &ProxyConfig) -> Rendered {
     // --- TLS automation ---
     // Subjects covered by the automation policy: routed TLS vhosts plus any
     // warm-cert hostnames that aren't already in routed vhosts.
+    let all_subjects = config.certificate_subjects();
     let routed_subjects: std::collections::BTreeSet<&str> = config
         .virtual_hosts
         .iter()
@@ -282,13 +283,6 @@ pub(crate) fn render(config: &ProxyConfig) -> Rendered {
         .map(|h| h.as_str())
         .filter(|h| !routed_subjects.contains(h))
         .collect();
-    let mut all_subjects: Vec<&str> = routed_subjects
-        .iter()
-        .chain(warm_subjects.iter())
-        .copied()
-        .collect();
-    all_subjects.sort();
-    all_subjects.dedup();
 
     // spec: MTR#ingress-metrics
     let mut apps = json!({ "http": { "servers": servers, "metrics": { "per_host": true } } });
@@ -320,7 +314,7 @@ pub(crate) fn render(config: &ProxyConfig) -> Rendered {
         //      public bucket, the explicit `internal` module for the
         //      internal bucket.
         let mut by_policy: BTreeMap<(bool, Option<u64>), Vec<&str>> = BTreeMap::new();
-        for host in all_subjects.iter().copied() {
+        for host in all_subjects {
             // spec: CHAIN#proxy-strategies
             let internal = is_caddy_internal(host) || config.internal_ca.contains(host);
             let ratio = config.renewal_ratios.get(host).map(|ratio| ratio.to_bits());

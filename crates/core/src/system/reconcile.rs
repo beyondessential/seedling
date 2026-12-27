@@ -550,7 +550,7 @@ pub struct Reconciler {
     /// What the proxy was last told of the hostnames it serves TLS for, kept for
     /// the ticks on which that cannot be worked out.
     // spec: CHAIN#proxy-strategies
-    last_proxy_directions: Option<ProxyDirections>,
+    last_proxy_directions: ProxyDirections,
     /// The listeners the proxy and the rules last took. `None` until the
     /// configuration last given to the proxy has been read back.
     listener_ledger: Option<listeners::Ledger>,
@@ -901,7 +901,7 @@ impl Reconciler {
             last_instance_gc: None,
             cert_endpoint_url,
             tls_coordinator,
-            last_proxy_directions: None,
+            last_proxy_directions: ProxyDirections::default(),
             listener_ledger: None,
             proxy_given: None,
             last_proxy_v6: None,
@@ -1373,32 +1373,23 @@ fn desired_standings(
 impl Reconciler {
     /// How the proxy is to treat the hostnames it serves TLS for.
     ///
-    /// When the decisions cannot be made the last ones stand, and `None` when
-    /// none have been for one of the hostnames: the proxy's configuration is
-    /// applied whole, so leaving them out would tell the proxy it may renew
-    /// whenever it likes, and from a public CA.
+    /// When the decisions cannot be made the last ones stand, which are for no
+    /// hostname where there have been none. `None` when there is nothing to make
+    /// them.
     // spec: CHAIN#proxy-strategies
     fn resolve_proxy_directions(&mut self) -> Option<ProxyDirections> {
         // Asked every tick, and answered from the one state the coordinator
         // holds for every chain decision: a second copy here would be a second
         // age for the same decisions, and one no operator action could clear.
-        let Some(coordinator) = &self.tls_coordinator else {
-            return Some(ProxyDirections::default());
-        };
+        let coordinator = self.tls_coordinator.as_ref()?;
         // `None` is neither no hostname nor other hostnames.
-        let managed = self.managed_ingresses();
-        if let Some(managed) = &managed {
-            coordinator.follow_hostnames(managed);
+        if let Some(managed) = self.managed_ingresses() {
+            coordinator.follow_hostnames(&managed);
         }
         if let Some(directions) = coordinator.proxy_directions() {
-            self.last_proxy_directions = Some(directions);
+            self.last_proxy_directions = directions;
         }
-        self.last_proxy_directions
-            .clone()
-            .filter(|told| match &managed {
-                Some(managed) => managed.iter().all(|m| told.decided.contains(&m.hostname)),
-                None => true,
-            })
+        Some(self.last_proxy_directions.clone())
     }
 
     /// Every ingress whose certificate the runtime manages, or `None` when the
@@ -2093,8 +2084,6 @@ impl Reconciler {
 
         // spec: CHAIN#proxy-strategies
         let directions = self.resolve_proxy_directions();
-        let directions_coverage = Coverage::of_read(directions.as_ref());
-        let directions = directions.unwrap_or_default();
 
         // `None` when the record of what the proxy was last given could not be
         // read, which leaves both what the proxy serves and the listeners the
@@ -2134,7 +2123,7 @@ impl Reconciler {
                 &self.node_prefix,
                 &*self.registry,
                 self.cert_endpoint_url.as_deref(),
-                &directions,
+                directions.as_ref(),
                 ledger,
                 &session_ports,
             );
@@ -2171,6 +2160,7 @@ impl Reconciler {
                 self.file_service_degraded_faults(&apps, &degraded_services_by_app);
                 let phases::ProxyBuildResult {
                     config: proxy_config,
+                    contributors: _,
                     coverage: proxy_coverage,
                     observations: proxy_obs,
                     ready_observations: proxy_ready_obs,
@@ -2196,7 +2186,6 @@ impl Reconciler {
                     // spec: PRX#http-service-serving
                     self.reconcile_unserved_http_services(&apps, unserved);
                 }
-                let proxy_coverage = proxy_coverage.and(directions_coverage);
                 let managed_ingresses = self.managed_ingresses();
 
                 // spec: TLS#issuance
@@ -7987,6 +7976,172 @@ mod tests {
         assert_eq!(routed(&running.declarations), ["a.example.com"]);
     }
 
+    // spec: OPS#changes-to-an-app
+    // spec: TLS#managed-hostname
+    // spec: CHAIN#proxy-strategies
+    #[test]
+    fn a_hostname_a_running_operation_routes_is_decided_for_after_an_update_drops_it() {
+        const HOST: &str = "a.example.com";
+        let oi = crate::oi::test_support::TestOi::new();
+        oi.call(
+            "/apps/create",
+            serde_json::json!({
+                "app": "app",
+                "script": r#"
+                    let web = app.service("web").http();
+                    web.ingress("a.example.com", 443).tls(Terminate.Https, Output.Http1);
+                    web.ingress("b.example.com", 443).tls(Terminate.Https, Output.Http1);
+                "#,
+            }),
+        )
+        .unwrap();
+        oi.install("app");
+        for hostname in [HOST, "b.example.com"] {
+            oi.call(
+                "/tls/policies/set",
+                serde_json::json!({ "hostname": hostname, "strategy": "internal" }),
+            )
+            .unwrap();
+        }
+        let mut reconciler = test_reconciler(&oi);
+        reconciler.tls_coordinator = Some(Arc::clone(&oi.state.tls_coordinator));
+
+        let entry_app = oi.state.registry.read().get("app").unwrap().app.clone();
+        let slot = Arc::clone(&oi.state.registry.read().get("app").unwrap().active_progress);
+        let mut progress = crate::runtime::OperationProgress::new();
+        progress.definition = Some(entry_app.def.load_full());
+        for (kind, name) in [
+            (ResourceKind::Service, "web"),
+            (ResourceKind::Ingress, "a.example.com:443"),
+        ] {
+            progress.started(
+                reconciler
+                    .registry
+                    .get_or_create_singleton(&AppName::new("app").unwrap(), kind, Some(name))
+                    .unwrap(),
+            );
+        }
+        *slot.write() = Some(progress);
+        // The ingress placed is now plaintext as the app declares it, and the
+        // other is gone, though the operation has it still to place.
+        let update = |script: &str| {
+            let (updated, err) = crate::runtime::apps::evaluate_script(
+                &AppName::new("app").unwrap(),
+                script,
+                &BTreeMap::new(),
+                &crate::ScriptLimits::default(),
+            );
+            assert!(err.is_none(), "{err:?}");
+            entry_app.def.store(updated.def.load_full());
+        };
+
+        for script in [
+            r#"app.service("web").http();"#,
+            r#"app.service("web").ingress("a.example.com", 443);"#,
+        ] {
+            update(script);
+            let managed: Vec<String> = reconciler
+                .managed_ingresses()
+                .unwrap()
+                .into_iter()
+                .map(|m| m.hostname)
+                .collect();
+            assert_eq!(managed, [HOST], "after an update to {script}");
+
+            let build = oi.block_on(async { proxy_build(&mut reconciler) });
+            assert_eq!(build.coverage, Coverage::Complete);
+            assert_eq!(build.config.virtual_hosts.len(), 1);
+            assert!(build.config.virtual_hosts[0].tls_acme);
+            assert!(
+                build.config.internal_ca.contains(HOST),
+                "it is ordered from a public CA after an update to {script}"
+            );
+            assert!(
+                oi.block_on(async { oi.state.tls_coordinator.proxy_standing(HOST) })
+                    .is_some()
+            );
+        }
+
+        *slot.write() = None;
+        assert!(reconciler.managed_ingresses().unwrap().is_empty());
+    }
+
+    // spec: CHAIN#proxy-strategies
+    // spec: FLT#filing-and-clearing
+    #[test]
+    fn a_proxy_build_with_an_undecided_hostname_is_withheld_and_still_concludes_its_faults() {
+        let mut app = snapshot_with_priorities(
+            "shop",
+            AppPriority::Normal,
+            r#"
+                let web = app.service("web").http();
+                web.ingress("routed.example.com", 443).tls(Terminate.Https, Output.Http1);
+                app.service("raw").ingress("warmed.example.com", 8443).tls(Terminate.Tls, Output.Tcp);
+            "#,
+        );
+        let told = |decided: &[&str]| ProxyDirections {
+            decided: decided.iter().map(|h| (*h).to_owned()).collect(),
+            ..Default::default()
+        };
+        let build = |app: &AppSnapshot, directions: Option<&ProxyDirections>| {
+            let apps = std::slice::from_ref(app);
+            phases::compute_proxy_config(
+                apps,
+                Coverage::Complete,
+                Some(&site_proxy::SiteIngressSnapshot::default()),
+                &services::AppServices::of_apps(apps, &HashMap::new()),
+                &"fd5e:ed11:9000::/48".parse().unwrap(),
+                &crate::runtime::registry::EphemeralInstanceRegistry::new(),
+                None,
+                directions,
+                &listeners::tests::started(),
+                &BTreeSet::new(),
+            )
+        };
+
+        for only in [&["routed.example.com"][..], &["warmed.example.com"], &[]] {
+            let build = build(&app, Some(&told(only)));
+            assert_eq!(build.coverage, Coverage::Partial, "only {only:?}");
+            assert_eq!(build.contributors, Coverage::Complete);
+            assert!(build.conflicts.is_some());
+            assert!(build.unresolved_site_attachments.is_some());
+            assert!(build.unserved_services.is_some());
+            assert!(build.dtls_ingresses.is_some());
+        }
+        let both = told(&["routed.example.com", "warmed.example.com"]);
+        assert_eq!(build(&app, Some(&both)).coverage, Coverage::Complete);
+        assert_eq!(
+            build(&app, None).coverage,
+            Coverage::Complete,
+            "with nothing to decide it, no decision is waited for"
+        );
+        app.phase = AppPhase::Uninstalling;
+        assert_eq!(
+            build(&app, Some(&told(&[]))).coverage,
+            Coverage::Complete,
+            "a configuration with no certificate to obtain needs no decision"
+        );
+    }
+
+    /// The proxy configuration of one tick, and how the proxy is to treat its
+    /// hostnames, as the tick puts them together.
+    fn proxy_build(reconciler: &mut Reconciler) -> phases::ProxyBuildResult {
+        let (apps, dropped) = reconciler.snapshot_all_apps();
+        let directions = reconciler.resolve_proxy_directions();
+        phases::compute_proxy_config(
+            &apps,
+            Coverage::of(dropped),
+            Some(&site_proxy::SiteIngressSnapshot::default()),
+            &services::AppServices::of_apps(&apps, &HashMap::new()),
+            &reconciler.node_prefix,
+            &*reconciler.registry,
+            None,
+            directions.as_ref(),
+            &listeners::tests::started(),
+            &BTreeSet::new(),
+        )
+    }
+
     // spec: OBS#recording
     // spec: LCY#transitions
     #[test]
@@ -9369,7 +9524,21 @@ mod tests {
     // spec: CHAIN#proxy-strategies
     #[test]
     fn what_the_proxy_was_last_told_stands_while_the_chains_cannot_be_decided() {
+        use crate::runtime::tls::test_support::{attach_redirect, site_ingress};
         let oi = crate::oi::test_support::TestOi::new();
+        oi.state.db.call(|db| {
+            let name = site_ingress(
+                db,
+                "portal",
+                "portal.example.com",
+                crate::runtime::site_ingresses::TlsProvider::Auto,
+            );
+            attach_redirect(
+                db,
+                &name,
+                crate::runtime::site_ingress_attachments::AttachmentProtocol::Http,
+            );
+        });
         let undecided = crate::runtime::tls::issuance::Coordinator::new(
             oi.state.db.clone(),
             Arc::clone(&oi.state.cipher),
@@ -9379,12 +9548,12 @@ mod tests {
             reconciler.tls_coordinator = Some(Arc::clone(&undecided));
             assert_eq!(
                 reconciler.resolve_proxy_directions(),
-                None,
-                "with nothing to go by, the proxy is not to be configured"
+                Some(ProxyDirections::default()),
+                "with nothing to go by, no hostname is decided for"
             );
             reconciler.tls_coordinator = Some(Arc::clone(&oi.state.tls_coordinator));
             let told = reconciler.resolve_proxy_directions();
-            assert!(told.is_some());
+            assert_ne!(told, Some(ProxyDirections::default()));
             reconciler.tls_coordinator = Some(undecided);
             assert_eq!(reconciler.resolve_proxy_directions(), told);
         });
@@ -9434,14 +9603,17 @@ mod tests {
 
     // spec: CHAIN#proxy-strategies
     #[test]
-    fn the_proxy_is_told_nothing_while_a_new_hostname_cannot_be_decided_for() {
+    fn a_new_hostname_that_cannot_be_decided_for_is_not_taken_as_decided() {
         use crate::runtime::tls::test_support::{attach_redirect, site_ingress};
         let oi = crate::oi::test_support::TestOi::new();
         let mut reconciler = test_reconciler(&oi);
+        let decided = |reconciler: &mut Reconciler| {
+            let told = reconciler.resolve_proxy_directions().unwrap();
+            told.decided.contains("portal.example.com")
+        };
         oi.block_on(async {
             reconciler.tls_coordinator = Some(Arc::clone(&oi.state.tls_coordinator));
-            let told = reconciler.resolve_proxy_directions();
-            assert!(told.is_some());
+            assert!(!decided(&mut reconciler));
 
             // The facts cannot be gathered, while the hostnames still can.
             oi.state.db.call(|db| {
@@ -9460,7 +9632,7 @@ mod tests {
                     .execute("ALTER TABLE tls_policies RENAME TO unreadable", [])
                     .unwrap();
             });
-            assert_eq!(reconciler.resolve_proxy_directions(), None);
+            assert!(!decided(&mut reconciler));
             oi.state
                 .db
                 .call(|db| {
@@ -9468,7 +9640,7 @@ mod tests {
                         .execute("ALTER TABLE unreadable RENAME TO tls_policies", [])
                 })
                 .unwrap();
-            assert!(reconciler.resolve_proxy_directions().is_some());
+            assert!(decided(&mut reconciler));
 
             oi.state
                 .db
@@ -9479,7 +9651,7 @@ mod tests {
                 .unwrap();
             assert!(reconciler.managed_ingresses().is_none());
             assert!(
-                reconciler.resolve_proxy_directions().is_some(),
+                decided(&mut reconciler),
                 "hostnames that cannot be read are neither gone nor changed"
             );
         });
@@ -9651,7 +9823,7 @@ mod tests {
             &reconciler.node_prefix,
             &*reconciler.registry,
             None,
-            &Default::default(),
+            None,
             &listeners::tests::started(),
             &BTreeSet::new(),
         );
@@ -9838,7 +10010,7 @@ mod tests {
             &reconciler.node_prefix,
             &*reconciler.registry,
             None,
-            &Default::default(),
+            None,
             &listeners::tests::started(),
             &BTreeSet::new(),
         );
@@ -9942,7 +10114,7 @@ mod tests {
                 &reconciler.node_prefix,
                 &*reconciler.registry,
                 None,
-                &Default::default(),
+                None,
                 &listeners::tests::started(),
                 &BTreeSet::new(),
             );
@@ -10075,7 +10247,7 @@ mod tests {
             &"fd5e:ed11:9000::/48".parse().unwrap(),
             &crate::runtime::registry::EphemeralInstanceRegistry::new(),
             None,
-            &Default::default(),
+            None,
             ledger,
             &BTreeSet::new(),
         )
@@ -11459,7 +11631,7 @@ mod tests {
                 &node_prefix,
                 &registry,
                 None,
-                &Default::default(),
+                None,
                 &listeners::tests::started(),
                 &BTreeSet::new(),
             );
@@ -11564,7 +11736,7 @@ mod tests {
                 &node_prefix,
                 &*reconciler.registry,
                 None,
-                &Default::default(),
+                None,
                 &listeners::tests::started(),
                 &BTreeSet::new(),
             );
@@ -11755,7 +11927,7 @@ mod tests {
                 &node_prefix,
                 &registry,
                 None,
-                &Default::default(),
+                None,
                 &listeners::tests::started(),
                 &BTreeSet::new(),
             );
