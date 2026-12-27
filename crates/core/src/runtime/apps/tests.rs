@@ -1524,3 +1524,26 @@ fn a_cluster_whose_rebuilt_definition_cannot_be_recorded_keeps_the_one_it_loaded
     assert_eq!(entry.bundle.hash(), old.hash());
     assert!(entry.script_error.is_some());
 }
+
+// spec: APPS#unreadable-records
+#[test]
+fn an_app_whose_allocations_cannot_be_recorded_at_load_declares_nothing_known() {
+    let db = Db::open_in_memory().expect("open");
+    let name = app("myapp");
+    stored(&db, &name, &bundle_of(r#"app.service("web");"#));
+    db.conn
+        .execute_batch(
+            "CREATE TRIGGER refuse_ports BEFORE INSERT ON service_ports \
+             BEGIN SELECT RAISE(ABORT, 'no room'); END",
+        )
+        .expect("refuse the recording");
+
+    let registry = restarted(&db);
+
+    let entry = registry.get("myapp").expect("registered");
+    let why = entry
+        .declarations_unknown()
+        .expect("what it declares is unknown, not nothing");
+    assert!(why.to_string().contains("recorded"), "{why}");
+    assert!(entry.definition_unread().is_none());
+}

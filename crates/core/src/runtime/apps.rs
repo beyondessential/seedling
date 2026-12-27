@@ -886,6 +886,8 @@ impl AppRegistry {
             });
             // spec: APPS#persistence — reload runs no validators: the stored
             // combination was validated when it was written.
+            // With the evaluation comes why what the app is allotted could not
+            // be read or recorded, where it could not.
             let load = |bundle: &Arc<Bundle>, generation| {
                 let (stored, ports) = match &inputs {
                     Ok(inputs) => inputs,
@@ -894,6 +896,7 @@ impl AppRegistry {
                         return (
                             App::with_bundle(Arc::clone(bundle)),
                             Some(ScriptError::failed(why.clone())),
+                            None,
                         );
                     }
                 };
@@ -905,17 +908,35 @@ impl AppRegistry {
                     limits,
                 );
                 match tracked.consult(db, cipher) {
-                    Err(refusal) => (App::with_bundle(Arc::clone(bundle)), Some(refusal)),
+                    Err(refusal) => (App::with_bundle(Arc::clone(bundle)), Some(refusal), None),
                     Ok(standing) => {
-                        let (app, raw_error) = evaluate_recorded_at_load(
+                        let (app, raw_error, unallotted) = match evaluate_recorded_at_load(
                             db, cipher, &name, bundle, stored, &seed, limits,
-                        );
+                        ) {
+                            Ok((app, raw_error)) => (app, raw_error, None),
+                            Err(why) => {
+                                tracing::error!(app = %name, "{why}");
+                                let why = ScriptError::failed(why);
+                                (
+                                    App::with_bundle(Arc::clone(bundle)),
+                                    Some(why.clone()),
+                                    Some(why),
+                                )
+                            }
+                        };
                         tracked.record(db, cipher, standing, raw_error.as_ref(), &app.def.load());
-                        (app, raw_error)
+                        (app, raw_error, unallotted)
                     }
                 }
             };
-            let (mut app, mut raw_error) = load(&bundle, current_generation);
+            let (mut app, mut raw_error, unallotted) = load(&bundle, current_generation);
+            // spec: APPS#unreadable-records
+            let unreadable = unreadable.or_else(|| {
+                unallotted.map(|why| Unreadable {
+                    why,
+                    definition: false,
+                })
+            });
             // spec: PGCL#clusters
             // The runtime wrote this definition, so one an earlier release
             // wrote that this one does not accept is the runtime's to replace.
@@ -926,7 +947,7 @@ impl AppRegistry {
                 let rebuilt = crate::runtime::postgres::definition::bundle(record);
                 if rebuilt.hash() != bundle.hash() {
                     tracing::info!(app = %name, "rebuilding the cluster's definition, which this release does not evaluate: {e}");
-                    let (next, error) = load(&rebuilt, current_generation);
+                    let (next, error, _) = load(&rebuilt, current_generation);
                     if error.is_none() {
                         let built_in = Source::built_in();
                         // spec: PGCL#clusters
@@ -1045,8 +1066,8 @@ impl AppRegistry {
 ///
 /// A name or port taken between the proposal and its recording evaluates the
 /// definition again with fresh proposals. Where they cannot be read or
-/// recorded, the evaluation fails, declaring nothing, rather than leaving
-/// the app holding values no record backs.
+/// recorded, there is no evaluation, only why, rather than the app holding
+/// values no record backs.
 // spec: PGDA#allocation
 fn evaluate_recorded_at_load(
     db: &Db,
@@ -1056,33 +1077,26 @@ fn evaluate_recorded_at_load(
     stored: &BTreeMap<String, String>,
     seed: &crate::runtime::seeds::AppSeed,
     limits: &crate::ScriptLimits,
-) -> (App, Option<ScriptError>) {
-    let failed = |why: String| {
-        tracing::error!(app = %name, "{why}");
-        (
-            App::with_bundle(Arc::clone(bundle)),
-            Some(ScriptError::failed(why)),
-        )
-    };
+) -> Result<(App, Option<ScriptError>), String> {
     for _ in 0..PROPOSAL_ATTEMPTS {
         let allocations = match Allocations::recorded(db, cipher, name) {
             Ok(allocations) => allocations,
-            Err(e) => return failed(format!("what the app is allotted could not be read: {e}")),
+            Err(e) => return Err(format!("what the app is allotted could not be read: {e}")),
         };
         let (app, raw_error) = evaluate(name, bundle, stored, seed, allocations, limits);
         match Recording::of(&app, raw_error.is_none()).record_all(db, cipher, name) {
-            Ok(()) => return (app, raw_error),
+            Ok(()) => return Ok((app, raw_error)),
             Err(e @ RecordError::Taken { .. }) => {
                 tracing::info!(app = %name, "{e}; evaluating again");
             }
             Err(RecordError::Failed(e)) => {
-                return failed(format!(
+                return Err(format!(
                     "what the app is allotted could not be recorded: {e}"
                 ));
             }
         }
     }
-    failed("what the definition proposed kept being taken before it could be recorded".to_owned())
+    Err("what the definition proposed kept being taken before it could be recorded".to_owned())
 }
 
 /// Retrieve the definition active at a specific generation — its bundle and
