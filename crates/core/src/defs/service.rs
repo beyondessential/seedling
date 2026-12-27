@@ -49,7 +49,6 @@ pub struct ServiceDef {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ServiceId {
     Named(ResourceName),
-    // spec: IDN#anonymous-instances
     Anonymous(InstanceId),
 }
 
@@ -139,6 +138,7 @@ impl Service {
 
     pub fn id(&self) -> ServiceId {
         match self.anon_id {
+            // spec: IDN#anonymous-instances
             Some(id) => ServiceId::Anonymous(id),
             None => ServiceId::Named(self.name.clone()),
         }

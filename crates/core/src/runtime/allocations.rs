@@ -26,9 +26,7 @@ use crate::runtime::{
 /// The allocations for one evaluation of one app.
 #[derive(Debug)]
 pub struct Allocations {
-    // spec: PGDA#allocation
     pub postgres: Names,
-    // spec: SVC#assigned-ports
     pub ports: Ports,
 }
 
@@ -45,11 +43,11 @@ impl Allocations {
 
     /// The allocations for evaluating `app`'s definition on this host, over
     /// what is recorded.
-    // spec: PGDA#allocation
-    // spec: SVC#assigned-ports
     pub fn recorded(db: &Db, cipher: &Cipher, app: &AppName) -> rusqlite::Result<Self> {
         Ok(Self {
+            // spec: PGDA#allocation
             postgres: databases::names(db, cipher, app)?,
+            // spec: SVC#assigned-ports
             ports: Ports::new(service_ports::recorded(db, app)?),
         })
     }
