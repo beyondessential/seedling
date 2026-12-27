@@ -1223,3 +1223,35 @@ fn a_run_cancels_the_check_in_flight_so_its_failure_cannot_land_after_the_runs_s
         "the loop's check, cancelled, invalidates nothing"
     );
 }
+
+// spec: APPS#unreadable-records
+// spec: FLT#filing-and-clearing
+#[test]
+fn an_app_whose_declarations_are_unknown_keeps_its_gate_faults_and_is_not_set_up() {
+    let oi = installed(r#"app.gate("seed").key(1);"#);
+    oi.state.db.call(|db| {
+        for kind in [
+            "gate_failed",
+            "gate_check_unavailable",
+            "gate_state_unreadable",
+        ] {
+            faults::file_once(
+                db,
+                &FaultKey::new(&app(), kind, "seed"),
+                &FaultMeta::default(),
+                "it was so",
+            )
+            .unwrap();
+        }
+    });
+    oi.state
+        .db
+        .call(|db| db.conn.execute("DELETE FROM definition_bundles", []))
+        .unwrap();
+    oi.restart_registry();
+
+    drive_once(&oi);
+
+    assert_eq!(oi.state.db.call(active_faults).len(), 3);
+    assert!(!oi.state.db.call(|db| store::is_set_up(db, &app()).unwrap()));
+}

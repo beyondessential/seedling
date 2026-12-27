@@ -3798,3 +3798,48 @@ fn a_definition_that_could_not_be_read_is_reported_as_unreadable() {
     assert_eq!(shown["unknown_params"], json!([]), "{shown}");
     assert_eq!(shown["params"], json!([]), "{shown}");
 }
+
+// spec: APPS#unreadable-records
+// spec: CTR#registry-allowlist
+#[test]
+fn syncing_an_unreadable_apps_faults_keeps_its_disallowed_registry_fault() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": crate::oi::test_support::PARAMS_SCRIPT }),
+    )
+    .expect("register app");
+    let app = seedling_protocol::names::AppName::new("demo").unwrap();
+    oi.state
+        .db
+        .call(move |db| {
+            crate::runtime::faults::file_fault(
+                db,
+                &app,
+                None,
+                None,
+                None,
+                "disallowed_registry",
+                "image references use disallowed registries: example.com",
+            )
+        })
+        .unwrap();
+    lose_the_definition(&oi);
+
+    super::sync_fault_state(
+        &oi.state.db,
+        oi.state.registry.read().get("demo").expect("registered"),
+    );
+
+    let shown = oi.call("/apps/show", json!({ "app": "demo" })).unwrap();
+    let faults = shown["faults"].to_string();
+    assert!(faults.contains("disallowed_registry"), "{shown}");
+}
+
+fn lose_the_definition(oi: &TestOi) {
+    oi.state
+        .db
+        .call(|db| db.conn.execute("DELETE FROM definition_bundles", []))
+        .expect("lose the stored bundle");
+    oi.restart_registry();
+}

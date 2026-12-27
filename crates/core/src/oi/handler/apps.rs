@@ -188,6 +188,7 @@ pub(crate) fn sync_fault_state(
     let app_name = entry.name.clone();
     let script_error = entry.script_error.clone();
     let phase = entry.phase.lock().clone();
+    let declarations_unknown = entry.declarations_unknown().is_some();
     let canopy_applications = entry.app.def.load().canopy_applications();
     let backups = entry.app.def.load().declared_backups();
     let used_registries: std::collections::BTreeSet<String> = {
@@ -242,7 +243,12 @@ pub(crate) fn sync_fault_state(
             script_error.as_ref().map(|(e, _)| e),
             &phase,
         );
-        crate::runtime::apps::sync_registries_of_app(db, &app_name, used_registries);
+        // spec: APPS#unreadable-records
+        // Which images it runs is unknown, so none of them says a disallowed
+        // registry has gone.
+        if !declarations_unknown {
+            crate::runtime::apps::sync_registries_of_app(db, &app_name, used_registries);
+        }
     });
 }
 
