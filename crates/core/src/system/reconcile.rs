@@ -9294,6 +9294,92 @@ mod tests {
         );
     }
 
+    // spec: FLT#certificate-faults
+    // spec: TLS#managed-hostname
+    #[test]
+    fn cert_acquisition_failed_is_held_against_a_site_ingress_while_it_declares_its_hostname() {
+        let oi = crate::oi::test_support::TestOi::new();
+        // Pinned to Canopy on a host that is not enrolled, so nothing is
+        // acquiring its certificate.
+        oi.call(
+            "/ingresses/site/create",
+            serde_json::json!({
+                "name": "portal",
+                "hostname": "portal.example.com",
+                "tls_provider": "canopy",
+            }),
+        )
+        .unwrap();
+        oi.call(
+            "/ingresses/site/attach/redirect",
+            serde_json::json!({
+                "name": "portal",
+                "port": 443,
+                "protocol": "http",
+                "redirect_url": "https://example.org",
+            }),
+        )
+        .unwrap();
+        let mut reconciler = test_reconciler(&oi);
+        reconciler.tls_coordinator = Some(Arc::clone(&oi.state.tls_coordinator));
+        let long_ago = std::time::Instant::now() - std::time::Duration::from_secs(600);
+        reconciler
+            .warm_cert_first_seen
+            .insert("portal.example.com".to_owned(), long_ago);
+        let filed = || {
+            oi.state.db.call(|db| {
+                let mut faults = crate::runtime::faults::list_active_faults(db, None).unwrap();
+                faults.retain(|f| f.kind == "cert_acquisition_failed");
+                faults
+            })
+        };
+
+        let managed = reconciler.managed_ingresses().unwrap();
+        oi.block_on(reconciler.observe_certificates(&[], Some(&managed)));
+        let faults = filed();
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        assert_eq!(faults[0].app, AppName::system());
+        assert_eq!(faults[0].resource_type.as_deref(), Some("site_ingress"));
+        assert_eq!(faults[0].resource_name.as_deref(), Some("portal"));
+
+        // spec: SITE#unreadable-site-ingresses
+        oi.block_on(reconciler.observe_certificates(&[], None));
+        assert_eq!(filed().len(), 1, "one that cannot be read is not gone");
+
+        oi.call(
+            "/ingresses/site/update",
+            serde_json::json!({ "name": "portal", "tls_provider": "none" }),
+        )
+        .unwrap();
+        let managed = reconciler.managed_ingresses().unwrap();
+        oi.block_on(reconciler.observe_certificates(&[], Some(&managed)));
+        assert!(filed().is_empty(), "it is to be served in plaintext");
+    }
+
+    // spec: CHAIN#proxy-strategies
+    #[test]
+    fn what_the_proxy_was_last_told_stands_while_the_chains_cannot_be_decided() {
+        let oi = crate::oi::test_support::TestOi::new();
+        let undecided = crate::runtime::tls::issuance::Coordinator::new(
+            oi.state.db.clone(),
+            Arc::clone(&oi.state.cipher),
+        );
+        let mut reconciler = test_reconciler(&oi);
+        oi.block_on(async {
+            reconciler.tls_coordinator = Some(Arc::clone(&undecided));
+            assert_eq!(
+                reconciler.resolve_proxy_directions(),
+                None,
+                "with nothing to go by, the proxy is not to be configured"
+            );
+            reconciler.tls_coordinator = Some(Arc::clone(&oi.state.tls_coordinator));
+            let told = reconciler.resolve_proxy_directions();
+            assert!(told.is_some());
+            reconciler.tls_coordinator = Some(undecided);
+            assert_eq!(reconciler.resolve_proxy_directions(), told);
+        });
+    }
+
     /// Records the ingress ports of every rule set applied, every route set
     /// applied, and how many proxy configurations were applied.
     #[derive(Default)]

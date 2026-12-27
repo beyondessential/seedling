@@ -621,3 +621,45 @@ fn discovery_health_is_null_before_the_first_poll() {
     oi.call("/ingresses/site/discovery/refresh", json!({}))
         .unwrap();
 }
+
+// spec: SITE#tls-provisioning-modes
+// spec: TLS#conflicting-pins
+#[test]
+fn a_mode_that_contradicts_an_exact_policy_is_refused_and_changes_nothing() {
+    let oi = TestOi::new();
+    oi.call(
+        "/tls/policies/set",
+        json!({ "hostname": "front.example.com", "strategy": "canopy" }),
+    )
+    .unwrap();
+    let (code, msg) = oi
+        .call(
+            "/ingresses/site/create",
+            json!({ "name": "front", "hostname": "front.example.com", "tls_provider": "internal" }),
+        )
+        .unwrap_err();
+    assert_eq!(code, "requirements_invalid");
+    assert!(msg.contains("policy") && msg.contains("canopy"), "{msg}");
+    assert_eq!(
+        oi.call("/ingresses/site/list", json!({})).unwrap(),
+        json!([])
+    );
+
+    create(&oi, "front");
+    let (code, _) = oi
+        .call(
+            "/ingresses/site/update",
+            json!({ "name": "front", "description": "new", "tls_provider": "http01" }),
+        )
+        .unwrap_err();
+    assert_eq!(code, "requirements_invalid");
+    let front = show(&oi, "front");
+    assert_eq!(front["tls_provider"], "auto");
+    assert!(front["description"].is_null());
+
+    oi.call(
+        "/ingresses/site/update",
+        json!({ "name": "front", "tls_provider": "canopy" }),
+    )
+    .expect("the two agree");
+}

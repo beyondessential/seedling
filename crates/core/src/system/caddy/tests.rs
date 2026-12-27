@@ -2431,6 +2431,48 @@ fn a_hostname_held_back_from_renewing_gets_a_policy_of_its_own() {
 
 // spec: CHAIN#proxy-strategies
 #[test]
+fn a_public_name_moved_to_the_internal_ca_is_ordered_from_it() {
+    let config = ProxyConfig {
+        listeners: vec![ProxyListener {
+            port: 443,
+            proto: ProxyListenerProto::Https,
+        }],
+        virtual_hosts: vec![
+            https_vhost("public.example.com", "[fd5e::1]:3000"),
+            https_vhost("private.example.com", "[fd5e::1]:3001"),
+        ],
+        l4_routes: vec![],
+        dtls_routes: vec![],
+        service_listeners: vec![],
+        warm_cert_hostnames: Default::default(),
+        cert_endpoint_url: Some("http://[fd5e::ff:1]:8443/get".to_string()),
+        renewal_ratios: Default::default(),
+        internal_ca: ["private.example.com".to_owned()].into(),
+    };
+    let json = build_caddy_config(&config);
+    let policies = json["apps"]["tls"]["automation"]["policies"]
+        .as_array()
+        .expect("policies array");
+    let of = |hostname: &str| {
+        policies
+            .iter()
+            .find(|p| p["subjects"] == serde_json::json!([hostname]))
+            .expect("a policy of its own")
+    };
+    assert_eq!(
+        of("private.example.com")["issuers"],
+        serde_json::json!([{ "module": "internal" }])
+    );
+    assert_eq!(
+        of("private.example.com")["get_certificate"][0]["url"],
+        "http://[fd5e::ff:1]:8443/get",
+        "a stored certificate still comes first"
+    );
+    assert!(of("public.example.com")["issuers"].is_null());
+}
+
+// spec: CHAIN#proxy-strategies
+#[test]
 fn a_ratio_for_a_hostname_the_proxy_does_not_serve_is_ignored() {
     let config = ProxyConfig {
         listeners: vec![ProxyListener {
