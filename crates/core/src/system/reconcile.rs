@@ -1371,20 +1371,24 @@ fn desired_standings(
 }
 
 impl Reconciler {
-    /// How the proxy is to treat the hostnames it serves TLS for.
+    /// How the proxy is to treat the hostnames it serves TLS for, those of
+    /// `managed`, which is `None` when they could not be read.
     ///
     /// When the decisions cannot be made the last ones stand, which are for no
     /// hostname where there have been none. `None` when there is nothing to make
     /// them.
     // spec: CHAIN#proxy-strategies
-    fn resolve_proxy_directions(&mut self) -> Option<ProxyDirections> {
+    fn resolve_proxy_directions(
+        &mut self,
+        managed: Option<&[ManagedIngress]>,
+    ) -> Option<ProxyDirections> {
         // Asked every tick, and answered from the one state the coordinator
         // holds for every chain decision: a second copy here would be a second
         // age for the same decisions, and one no operator action could clear.
         let coordinator = self.tls_coordinator.as_ref()?;
         // `None` is neither no hostname nor other hostnames.
-        if let Some(managed) = self.managed_ingresses() {
-            coordinator.follow_hostnames(&managed);
+        if let Some(managed) = managed {
+            coordinator.follow_hostnames(managed);
         }
         if let Some(directions) = coordinator.proxy_directions() {
             self.last_proxy_directions = directions;
@@ -2083,7 +2087,8 @@ impl Reconciler {
         let site_ingress_snapshot = self.load_site_ingresses();
 
         // spec: CHAIN#proxy-strategies
-        let directions = self.resolve_proxy_directions();
+        let managed_ingresses = self.managed_ingresses();
+        let directions = self.resolve_proxy_directions(managed_ingresses.as_deref());
 
         // `None` when the record of what the proxy was last given could not be
         // read, which leaves both what the proxy serves and the listeners the
@@ -2186,7 +2191,6 @@ impl Reconciler {
                     // spec: PRX#http-service-serving
                     self.reconcile_unserved_http_services(&apps, unserved);
                 }
-                let managed_ingresses = self.managed_ingresses();
 
                 // spec: TLS#issuance
                 if let Some(coordinator) = &self.tls_coordinator {
@@ -8123,11 +8127,16 @@ mod tests {
         );
     }
 
+    fn directions(reconciler: &mut Reconciler) -> Option<ProxyDirections> {
+        let managed = reconciler.managed_ingresses();
+        reconciler.resolve_proxy_directions(managed.as_deref())
+    }
+
     /// The proxy configuration of one tick, and how the proxy is to treat its
     /// hostnames, as the tick puts them together.
     fn proxy_build(reconciler: &mut Reconciler) -> phases::ProxyBuildResult {
         let (apps, dropped) = reconciler.snapshot_all_apps();
-        let directions = reconciler.resolve_proxy_directions();
+        let directions = directions(reconciler);
         phases::compute_proxy_config(
             &apps,
             Coverage::of(dropped),
@@ -9547,15 +9556,15 @@ mod tests {
         oi.block_on(async {
             reconciler.tls_coordinator = Some(Arc::clone(&undecided));
             assert_eq!(
-                reconciler.resolve_proxy_directions(),
+                directions(&mut reconciler),
                 Some(ProxyDirections::default()),
                 "with nothing to go by, no hostname is decided for"
             );
             reconciler.tls_coordinator = Some(Arc::clone(&oi.state.tls_coordinator));
-            let told = reconciler.resolve_proxy_directions();
+            let told = directions(&mut reconciler);
             assert_ne!(told, Some(ProxyDirections::default()));
             reconciler.tls_coordinator = Some(undecided);
-            assert_eq!(reconciler.resolve_proxy_directions(), told);
+            assert_eq!(directions(&mut reconciler), told);
         });
     }
 
@@ -9588,11 +9597,11 @@ mod tests {
             });
         };
         oi.block_on(async {
-            reconciler.resolve_proxy_directions().unwrap();
+            directions(&mut reconciler).unwrap();
             manage("inside", "inside.example.com", Strategy::Internal);
             manage("pinned", "pinned.example.com", Strategy::Canopy);
 
-            let told = reconciler.resolve_proxy_directions().unwrap();
+            let told = directions(&mut reconciler).unwrap();
             assert!(told.internal_ca.contains("inside.example.com"));
             assert!(
                 coordinator.proxy_standing("pinned.example.com").is_some(),
@@ -9608,7 +9617,7 @@ mod tests {
         let oi = crate::oi::test_support::TestOi::new();
         let mut reconciler = test_reconciler(&oi);
         let decided = |reconciler: &mut Reconciler| {
-            let told = reconciler.resolve_proxy_directions().unwrap();
+            let told = directions(reconciler).unwrap();
             told.decided.contains("portal.example.com")
         };
         oi.block_on(async {
