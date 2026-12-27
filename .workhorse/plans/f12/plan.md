@@ -170,7 +170,9 @@ Each section leaves clippy, fmt, the tests it touches and both spec checks passi
 
 ### On real hosts
 
-- [ ] Two VMs of the pinned BES image with the built package: expose Postgres and an HTTP app on one, link both from the other, and check the source address, refusal, throughput, compression and a UDP service
-- [ ] With ufw's forward policy set to drop, check that the rules let both directions through, and that denying one files `runtime_endpoint_unreachable` for `mesh`
-- [ ] Restart and upgrade the daemon during a transfer, and check that it goes on
-- [ ] Reboot both, and check that links work again without anyone doing anything
+- [x] Two VMs of the pinned BES image with the built package: expose Postgres and an HTTP app on one, link both from the other, and check the source address, refusal, throughput, compression and a UDP service
+- [x] With ufw's forward policy set to drop, check that the rules let both directions through, and that denying one files `runtime_endpoint_unreachable` for `mesh`
+- [x] Restart and upgrade the daemon during a transfer, and check that it goes on
+- [x] Reboot both, and check that links work again without anyone doing anything
+
+These ran on two VMs of the pinned image, with a debug build and the demo apps, and an echo and a bulk source in place of Postgres. 109 MB of JSON crossed the mesh as 10 MB, and 100 MB of random bytes as 105 MB. A site service with several ports on one server had its route refused by the kernel, which is fixed. Throughput on a release build, a partner's firewall and a real Tamanu are manual test cases on the card.

@@ -15,6 +15,8 @@ use crate::{
 
 use super::*;
 
+const LOG: &str = "/mesh/connections/list";
+
 /// Every method that waits on the mesh process.
 const THROUGH_IT: [&str; 25] = [
     "/mesh/nodes/list",
@@ -41,7 +43,7 @@ const THROUGH_IT: [&str; 25] = [
     "/mesh/services/change",
     "/mesh/services/unexpose",
     "/mesh/services/offered",
-    "/mesh/connections/list",
+    LOG,
 ];
 
 fn code(refused: Result<Value, (String, String)>) -> String {
@@ -98,8 +100,12 @@ fn an_unreadable_node_can_only_be_discarded_or_replaced() {
             problem: "it is damaged".into(),
         };
     });
-    for method in THROUGH_IT.into_iter().filter(|m| *m != "/mesh/discard") {
-        assert_eq!(code(oi.call(method, json!({}))), "mesh_unavailable");
+    // The log is no part of what cannot be read.
+    oi.call(LOG, json!({})).unwrap();
+    for method in THROUGH_IT {
+        if method != "/mesh/discard" && method != LOG {
+            assert_eq!(code(oi.call(method, json!({}))), "mesh_unavailable");
+        }
     }
     let unreadable = status(&oi);
     assert_eq!(unreadable.state, MeshState::Unreadable);
@@ -118,7 +124,8 @@ fn an_unusable_node_can_only_be_replaced() {
             problem: "a later version wrote it".into(),
         };
     });
-    for method in THROUGH_IT {
+    oi.call(LOG, json!({})).unwrap();
+    for method in THROUGH_IT.into_iter().filter(|method| *method != LOG) {
         let expected = match method {
             "/mesh/discard" => "requirements_invalid",
             _ => "mesh_unavailable",

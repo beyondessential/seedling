@@ -40,6 +40,7 @@ What needs two real hosts, a partner's network or a real Tamanu is a manual test
 - [x] A site service with a link cannot be exposed, and an exposed one takes no link and cannot be deleted (verifies spec: MSVC, SITE)
 - [x] An exposed service whose target goes missing is kept, refuses connections, and holds a fault until the target is back (verifies spec: MSVC, FLT)
 - [x] A link that the peer refuses holds a fault, which clears once the peer accepts a connection or offers the service when asked (verifies spec: MSVC, FLT)
+- [x] A site service with several ports on one server is one hop of the route to it (verifies spec: SITE)
 - [x] A link goes to the node recorded with it and only while that is trusted, whatever its name comes to mean (verifies spec: SITE)
 - [x] The mesh process goes on by what it was last told while the services cannot be read (verifies spec: MPRC, FLT)
 
