@@ -248,10 +248,13 @@ root:
        cp -a /var/lib/seedling/mesh /root/mesh-copy
 
 3. Move the database out of it, along with `mesh.db-wal` and `mesh.db-shm` where
-   they are there, and start the daemon, which starts the mesh process:
+   they are there, and start the daemon, which starts the mesh process. A clean
+   stop leaves neither of those two, and `mv` says so for the ones that are not
+   there:
 
        mkdir /root/mesh-aside
-       mv /var/lib/seedling/mesh/mesh.db /root/mesh-aside/
+       cd /var/lib/seedling/mesh
+       mv mesh.db mesh.db-wal mesh.db-shm /root/mesh-aside/
        systemctl start seedling.service
 
 4. The Mesh page now says that `mesh.db` is missing. Discard the identity there, or
