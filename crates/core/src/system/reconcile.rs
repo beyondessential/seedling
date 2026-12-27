@@ -4294,6 +4294,29 @@ async fn apply_rules_plane(
     }
 }
 
+/// What `rules` redirect to the proxy: each ingress port with the transport it
+/// is redirected on, a rule carrying both transports counting as one of each.
+///
+/// A port carries a claim per transport, so one redirected over TCP says
+/// nothing of the same port over UDP.
+// spec: INFRA#ingress-redirection
+fn redirections(rules: &crate::system::types::DataPlaneRules) -> BTreeSet<listeners::Redirection> {
+    use crate::system::types::{ForwardProto, L4Proto};
+
+    rules
+        .ingress
+        .iter()
+        .flat_map(|rule| {
+            let protos: &[L4Proto] = match rule.proto {
+                ForwardProto::Tcp => &[L4Proto::Tcp],
+                ForwardProto::Udp => &[L4Proto::Udp],
+                ForwardProto::Both => &[L4Proto::Tcp, L4Proto::Udp],
+            };
+            protos.iter().map(|proto| (rule.external_port, *proto))
+        })
+        .collect()
+}
+
 /// What came of applying the proxy configuration, recording it, and applying
 /// the packet-filtering rules.
 #[derive(Default)]
@@ -4380,11 +4403,12 @@ async fn apply_proxy_then_rules(
     // nothing, and withholding the rules for that would hold every app's
     // service translations and mounts for as long as the apply went on
     // failing.
-    let redirected: BTreeSet<u16> = rules.ingress.iter().map(|r| r.external_port).collect();
+    let redirected = redirections(rules);
+    let redirected_ports: BTreeSet<u16> = redirected.iter().map(|(port, _)| *port).collect();
     let claims_not_taken = !ledger.serving_established()
         && !matches!(proxy_res, Some(Ok(())))
         && !ledger.redirection_is_in_force(&redirected);
-    if ledger.serves_a_listener_at(&redirected) || claims_not_taken {
+    if ledger.serves_a_listener_at(&redirected_ports) || claims_not_taken {
         warn!(
             "the proxy has not taken a configuration serving the claims this tick's nftables \
              rules redirect to it; holding the previous rules"
@@ -4414,11 +4438,11 @@ async fn apply_proxy_then_rules(
     if matches!(rules_res, Some(Ok(()))) {
         // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
         // What the rules reach is what was applied: the listeners they send
-        // each service's traffic to, and every port they redirect to the
+        // each service's traffic to, and everything they redirect to the
         // proxy, which the proxy answers with whatever it has bound there.
         ledger.rules_took(listeners::RulesReach {
             listeners: named,
-            redirected: rules.ingress.iter().map(|r| r.external_port).collect(),
+            redirected,
         });
     }
     ProxyThenRules {
@@ -10938,7 +10962,7 @@ mod tests {
         ledger.configuration_recorded();
         ledger.rules_took(listeners::RulesReach {
             listeners: BTreeSet::new(),
-            redirected: BTreeSet::from([8443]),
+            redirected: BTreeSet::from([(8443, crate::system::types::L4Proto::Tcp)]),
         });
         let after = proxy_config_for(&apps, &ledger);
         assert_eq!(

@@ -6,7 +6,7 @@ use std::{
     ops::RangeInclusive,
 };
 
-use crate::system::types::{HttpServiceRef, ProxyConfig, ServiceListener};
+use crate::system::types::{HttpServiceRef, L4Proto, ProxyConfig, ServiceListener};
 
 /// The ports listeners are given. They start above the range the kernel gives
 /// outgoing connections from, which the proxy makes many of.
@@ -15,14 +15,20 @@ const PORTS: RangeInclusive<u16> = 61000..=65535;
 /// One listener as the translation rules name it.
 pub(super) type ListenerPort = (HttpServiceRef, u16);
 
+/// One redirection to the proxy: the port redirected, and the transport it is
+/// redirected on. A port carries a claim per transport, so the two go
+/// together.
+// spec: INFRA#ingress-redirection
+pub(super) type Redirection = (u16, L4Proto);
+
 /// What the rules the runtime last applied direct to the proxy.
 #[derive(Debug, Default, Clone)]
 pub(super) struct RulesReach {
     /// The listeners they send an HTTP service's traffic to.
     pub listeners: BTreeSet<ListenerPort>,
-    /// The ports they redirect to the proxy for an ingress, which the proxy
-    /// answers with whatever it has bound there.
-    pub redirected: BTreeSet<u16>,
+    /// What they redirect to the proxy for an ingress, which the proxy answers
+    /// with whatever it has bound there.
+    pub redirected: BTreeSet<Redirection>,
 }
 
 /// What the proxy serves, and what the data plane in force may direct to its
@@ -51,10 +57,10 @@ pub(super) struct Ledger {
     serving: BTreeMap<HttpServiceRef, u16>,
     /// The listeners the data plane in force may send a service's traffic to.
     reaches: BTreeSet<ListenerPort>,
-    /// The ports the rules in force redirect to the proxy. `None` before this
-    /// run has applied rules of its own, when what the rules in force redirect
-    /// is not established.
-    redirected: Option<BTreeSet<u16>>,
+    /// What the rules in force redirect to the proxy. `None` before this run
+    /// has applied rules of its own, when what the rules in force redirect is
+    /// not established.
+    redirected: Option<BTreeSet<Redirection>>,
 }
 
 /// The listeners for one configuration.
@@ -197,10 +203,14 @@ impl Ledger {
     }
 
     /// Whether the rules in force already redirect every one of `redirected`,
-    /// so that applying them directs no port to the proxy that is not directed
+    /// so that applying them directs nothing to the proxy that is not directed
     /// there now. Withdrawing a redirection takes nothing new to the proxy.
+    ///
+    /// A port redirected on one transport says nothing of the other: the claim
+    /// the proxy serves is per transport too.
     // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
-    pub fn redirection_is_in_force(&self, redirected: &BTreeSet<u16>) -> bool {
+    // spec: INFRA#ingress-redirection
+    pub fn redirection_is_in_force(&self, redirected: &BTreeSet<Redirection>) -> bool {
         match &self.redirected {
             Some(in_force) => redirected.is_subset(in_force),
             // Before this run has applied rules of its own, what the rules in
@@ -282,7 +292,10 @@ impl Ledger {
         // and are recorded nowhere, so before this run has applied rules there
         // is no port it can tell is free.
         let mut free = self.redirected.as_ref().map(|redirected| {
-            PORTS.filter(move |port| !taken.contains(port) && !redirected.contains(port))
+            // A port redirected on any transport is the proxy's to answer at,
+            // whichever transport a listener there would take.
+            let ports: BTreeSet<u16> = redirected.iter().map(|(port, _)| *port).collect();
+            PORTS.filter(move |port| !taken.contains(port) && !ports.contains(port))
         });
 
         let mut ports: BTreeMap<HttpServiceRef, u16> = BTreeMap::new();
@@ -508,7 +521,7 @@ pub(super) mod tests {
         took(&mut ledger, first);
         ledger.rules_took(RulesReach {
             listeners: BTreeSet::from([(service("web"), 61001)]),
-            redirected: BTreeSet::from([443, 61000]),
+            redirected: BTreeSet::from([(443, L4Proto::Tcp), (61000, L4Proto::Tcp)]),
         });
 
         let after = assign(&ledger, &["api", "web"], &BTreeSet::new());
@@ -526,6 +539,29 @@ pub(super) mod tests {
         assert_eq!(
             ports(&assign(&ledger, &["api", "web"], &BTreeSet::new())),
             BTreeMap::from([("api".to_owned(), 61000), ("web".to_owned(), 61001)])
+        );
+    }
+
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    // spec: INFRA#ingress-redirection
+    // A claim is on a port and a transport, so an ingress that adds UDP to a
+    // port the rules in force redirect over TCP takes something new to the
+    // proxy, which a proxy that has not taken this tick's configuration does
+    // not serve a claim on.
+    #[test]
+    fn a_redirection_in_force_is_of_one_transport_alone() {
+        let mut ledger = started();
+        ledger.rules_took(RulesReach {
+            listeners: BTreeSet::new(),
+            redirected: BTreeSet::from([(443, L4Proto::Tcp)]),
+        });
+        assert!(ledger.redirection_is_in_force(&BTreeSet::from([(443, L4Proto::Tcp)])));
+        assert!(
+            !ledger.redirection_is_in_force(&BTreeSet::from([
+                (443, L4Proto::Tcp),
+                (443, L4Proto::Udp)
+            ])),
+            "the rules in force redirect nothing on UDP there"
         );
     }
 
