@@ -4371,13 +4371,19 @@ async fn apply_proxy_then_rules(
     // service as though the request had come from the host, with the client's
     // own forwarding fields passed to its pods.
     //
-    // A proxy that has not taken this tick's configuration serves the claims
-    // of an earlier one, so a port this tick would newly redirect is a port
-    // whose claim it does not serve: those wait for an apply that succeeds,
-    // while a redirection already in force is as the proxy was left.
+    // While what the proxy serves is not established, that check can conclude
+    // nothing, so a proxy that has not taken this tick's configuration is
+    // taken to serve the claims of an earlier one alone: a port this tick
+    // would newly redirect waits for an apply that succeeds, while a
+    // redirection already in force is as the proxy was left. Once what it
+    // serves is established, a port it has no claim on is one it answers with
+    // nothing, and withholding the rules for that would hold every app's
+    // service translations and mounts for as long as the apply went on
+    // failing.
     let redirected: BTreeSet<u16> = rules.ingress.iter().map(|r| r.external_port).collect();
-    let claims_not_taken =
-        !matches!(proxy_res, Some(Ok(()))) && !ledger.redirection_is_in_force(&redirected);
+    let claims_not_taken = !ledger.serving_established()
+        && !matches!(proxy_res, Some(Ok(())))
+        && !ledger.redirection_is_in_force(&redirected);
     if ledger.serves_a_listener_at(&redirected) || claims_not_taken {
         warn!(
             "the proxy has not taken a configuration serving the claims this tick's nftables \
@@ -10546,6 +10552,105 @@ mod tests {
         let (_, redirected, applied) = tick(claiming, Coverage::Complete, false);
         assert_eq!(redirected, [61000]);
         assert!(applied, "the proxy serves the claim now");
+    }
+
+    // spec: INFRA#ingress-redirection
+    // spec: RCN#applying-absolute-state
+    // On the first iteration after a restart no redirection of this run's own
+    // is in force, so every ingress on the host redirects a port the rules in
+    // force are not known to redirect. Withholding the rules for that would
+    // hold every app's service translations and mounts, for as long as the
+    // proxy went on refusing its configuration. What the proxy serves is
+    // established here, so a port it serves no claim on costs a refused
+    // connection and carries nothing to another app.
+    #[test]
+    fn a_failed_apply_after_a_restart_still_applies_the_rules_of_apps_with_no_ingress() {
+        let oi = crate::oi::test_support::TestOi::new();
+        let empty_lookup = crate::runtime::site_services::resolve::EmptyLookup;
+        let resolve_ctx = ResolveCtx {
+            nat64_active: false,
+            has_ipv6_egress: true,
+            resolver: &empty_lookup,
+        };
+        let planes = RecordingPlanes::default();
+        planes
+            .refuse_proxy
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let dir = tempfile::tempdir().unwrap();
+        crate::runtime::db::Db::open(&dir.path().join("seedling.db")).unwrap();
+
+        let listener = |app: &str, port| crate::system::types::ServiceListener {
+            service: crate::system::types::HttpServiceRef {
+                app: AppName::new_unchecked(app),
+                service: crate::defs::service::ServiceId::named("web"),
+            },
+            port,
+            service_port: 80,
+            routes: Vec::new(),
+        };
+        // The run before served both apps and recorded what it gave the proxy.
+        let recorded = vec![listener("shop", 61000), listener("warehouse", 61001)];
+        let mut ledger = listeners::Ledger::resumed(&recorded, Some(&recorded));
+
+        let apps = [
+            snapshot_with_priorities(
+                "shop",
+                AppPriority::default(),
+                r#"let web = app.service("web", 80).http();
+                   web.ingress("shop.example.com", 8443).tls(Terminate.Https, Output.Http1);"#,
+            ),
+            snapshot_with_priorities(
+                "warehouse",
+                AppPriority::default(),
+                r#"app.service("web", 80).http();"#,
+            ),
+        ];
+        let proxy = proxy_config_for(&apps, &ledger);
+        let nft = phases::compute_nftables_rules(
+            &apps,
+            &HashMap::new(),
+            &services::AppServices::of_apps(&apps, &HashMap::new()),
+            std::net::Ipv6Addr::LOCALHOST,
+            std::net::Ipv4Addr::LOCALHOST,
+            &"fd5e:ed11:9000::/48".parse().unwrap(),
+            &crate::runtime::registry::EphemeralInstanceRegistry::new(),
+            Some(&Default::default()),
+            &resolve_ctx,
+            &proxy,
+        );
+        assert_eq!(
+            nft.rules
+                .ingress
+                .iter()
+                .map(|r| r.external_port)
+                .collect::<Vec<_>>(),
+            [8443],
+            "the one ingress redirects a port no rule of this run's own redirects yet"
+        );
+        assert_eq!(
+            nft.rules
+                .service_dnat
+                .iter()
+                .map(|r| r.service_port)
+                .collect::<Vec<_>>(),
+            [80, 80],
+            "and both apps' services are translated"
+        );
+
+        let applied = oi.block_on(apply_proxy_then_rules(
+            &planes,
+            &planes,
+            dir.path(),
+            (&proxy.config, &proxy.service_ports, proxy.coverage),
+            (&nft.rules, Coverage::Complete),
+            &mut ledger,
+        ));
+        assert!(matches!(applied.proxy, Some(Err(_))), "the apply failed");
+        assert!(
+            matches!(applied.rules, Some(Ok(()))),
+            "the rules are applied all the same, the proxy serving no listener at 8443"
+        );
+        assert_eq!(*planes.rules.lock(), vec![vec![8443]]);
     }
 
     /// A reconciler over its own data directory, with a recording proxy and

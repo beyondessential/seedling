@@ -271,8 +271,12 @@ The ingress ports and their protocols are:
 
 The runtime MUST redirect a port for a protocol only where the proxy serves a [claim](proxy.md#shared-ports) on that port and protocol.
 The runtime MUST NOT redirect a port at which the proxy serves an [HTTP service's listener](proxy.md#http-service-serving).
-The runtime MUST take the proxy to serve a claim on a port only where the proxy has taken a configuration serving that claim, or where the rules in force already redirect that port.
-An iteration whose rules would redirect a port the proxy is not taken to serve a claim on MUST withhold them, as for an app whose contribution it cannot compute when [applying absolute state](reconciliation.md#applying-absolute-state).
+While it has not established [what the proxy serves](#what-the-proxy-serves), the runtime MUST take the proxy to serve a claim on a port only where the proxy has taken a configuration serving that claim, or where the rules in force already redirect that port.
+An iteration whose rules would redirect a port the proxy is then not taken to serve a claim on MUST withhold them, as for an app whose contribution it cannot compute when [applying absolute state](reconciliation.md#applying-absolute-state).
+
+> [!NOTE]
+> Once what the proxy serves is established, the rule above against redirecting a port the proxy serves a listener at is what keeps traffic from reaching another app's service, and a port the proxy has no claim on is one it answers with nothing.
+> Withholding the whole rule set for such a port would hold every app's service translations and mount translations on the host, and a proxy that went on refusing its configuration would hold them indefinitely.
 An ingress, redirect or site ingress attachment that is left out of the proxy configuration, whether for a [conflict](../language/ingress.md#claims-across-apps), because the ingress is [stopped](../language/ingress.md#stopped-ingresses) or because the attachment's target cannot be resolved, MUST NOT cause its port to be redirected.
 
 The runtime MUST redirect IPv6 traffic to the proxy's IPv6 address.
