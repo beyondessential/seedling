@@ -2438,14 +2438,10 @@ impl Reconciler {
                 }
                 self.settle_plane_fault("routes_failed", "apply_routes", routes_res);
                 self.settle_plane_fault("packet_filter_failed", "apply_rules", rules_res);
-                let proxy_apply_failed = matches!(proxy_res, Some(Err(_)));
+                self.settle_proxy_fault(proxy_res.as_ref(), proxy_cached.as_ref());
                 match proxy_res {
                     Some(Err(e)) => {
                         error!(error = ?e, addr = %caddy_ip, "proxy: apply_config failed");
-                        self.file_system_fault(
-                            "proxy_failed",
-                            &format!("apply_config failed: {e}"),
-                        );
                         // spec: FLT#ingress-and-service-faults
                         // Mirror the system-level proxy_failed fault at
                         // resource granularity so each affected app sees
@@ -2468,45 +2464,11 @@ impl Reconciler {
                         );
                     }
                     Some(Ok(())) => {
-                        self.clear_system_fault("proxy_failed");
                         // spec: FLT#ingress-and-service-faults
                         self.clear_proxy_apply_failed_faults();
                         self.persist_obs(proxy_ready_obs);
                     }
                     None => {}
-                }
-                // spec: FLT#host-faults
-                // spec: INFRA#what-the-proxy-serves
-                // Filed after the apply's own fault is settled, which clears
-                // it: the proxy did take the configuration, and what is wrong
-                // is that a restarted runtime would not know which listeners
-                // it serves, so the rules were held. It stands for as long as
-                // the proxy holds a configuration no record covers, whether or
-                // not this tick was the one that failed to record it.
-                let unrecorded = !self
-                    .listener_ledger
-                    .as_ref()
-                    .is_none_or(listeners::Ledger::is_recorded);
-                match proxy_cached {
-                    Some(Err(e)) => {
-                        error!(error = %e, "proxy: the configuration the proxy took was not recorded");
-                        self.file_system_fault(
-                            "proxy_failed",
-                            &format!(
-                                "the configuration the proxy took could not be recorded, so the \
-                                 packet-filtering rules are held as last applied. Error: {e}"
-                            ),
-                        );
-                    }
-                    // An apply that failed is the fault's live reason, and has
-                    // been filed with its error already.
-                    _ if unrecorded && !proxy_apply_failed => self.file_system_fault(
-                        "proxy_failed",
-                        "the configuration the proxy holds is not recorded, so the \
-                         packet-filtering rules are held as last applied until a configuration \
-                         is applied and recorded",
-                    ),
-                    _ => {}
                 }
 
                 // spec: OBS#ingresses
@@ -2728,6 +2690,47 @@ impl Reconciler {
     // -----------------------------------------------------------------------
     // Idle teardown
     // -----------------------------------------------------------------------
+
+    /// File or clear the host's `proxy_failed` fault from what came of this
+    /// iteration's apply of the proxy configuration and of recording it, doing
+    /// at most one of the two.
+    // spec: FLT#host-faults
+    // spec: INFRA#what-the-proxy-serves
+    fn settle_proxy_fault(
+        &self,
+        applied: Option<&Result<(), super::BoxError>>,
+        cached: Option<&Result<(), rusqlite::Error>>,
+    ) {
+        // The proxy holds a configuration no record covers, whether or not
+        // this iteration was the one that failed to record it.
+        let unrecorded = !self
+            .listener_ledger
+            .as_ref()
+            .is_none_or(listeners::Ledger::is_recorded);
+        match (applied, cached) {
+            // An apply that failed is the fault's live reason.
+            (Some(Err(e)), _) => {
+                self.file_system_fault("proxy_failed", &format!("apply_config failed: {e}"));
+            }
+            (_, Some(Err(e))) => {
+                error!(error = %e, "proxy: the configuration the proxy took was not recorded");
+                self.file_system_fault(
+                    "proxy_failed",
+                    &format!(
+                        "the configuration the proxy took could not be recorded, so the \
+                         packet-filtering rules are held as last applied. Error: {e}"
+                    ),
+                );
+            }
+            _ if unrecorded => self.file_system_fault(
+                "proxy_failed",
+                "the configuration the proxy holds is not recorded, so the packet-filtering \
+                 rules are held as last applied until a configuration is applied and recorded",
+            ),
+            (Some(Ok(())), _) => self.clear_system_fault("proxy_failed"),
+            (None, _) => {}
+        }
+    }
 
     /// Settle the fault for shell sessions' mount translations from what was
     /// last reported of them.
@@ -10334,6 +10337,52 @@ mod tests {
             service_port: 80,
             routes: Vec::new(),
         }
+    }
+
+    // spec: FLT#host-faults
+    // spec: FLT#filing-and-clearing
+    #[test]
+    fn a_configuration_that_cannot_be_recorded_keeps_one_proxy_fault() {
+        let dir = tempfile::tempdir().unwrap();
+        let (oi, planes, mut reconciler) = resuming_reconciler(dir.path());
+        rusqlite::Connection::open(dir.path().join("seedling.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER refuse_record BEFORE INSERT ON caddy_proxy_config
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END",
+            )
+            .unwrap();
+        reconciler.listener_ledger = Some(listeners::tests::started());
+        let mut iterate = || {
+            let ledger = reconciler.listener_ledger.as_mut().unwrap();
+            let applied = oi.block_on(apply_proxy_then_rules(
+                &*planes,
+                &*planes,
+                dir.path(),
+                (&Default::default(), &BTreeMap::new(), Coverage::Complete),
+                (&Default::default(), Coverage::Complete),
+                BTreeSet::new(),
+                ledger,
+            ));
+            assert!(matches!(applied.proxy, Some(Ok(()))));
+            assert!(matches!(applied.cached, Some(Err(_))));
+            reconciler.settle_proxy_fault(applied.proxy.as_ref(), applied.cached.as_ref());
+            oi.state.db.call(|db| {
+                crate::runtime::faults::list_active_faults(
+                    db,
+                    Some(&AppName::new_unchecked("_system")),
+                )
+                .unwrap()
+                .into_iter()
+                .filter(|f| f.kind == "proxy_failed")
+                .map(|f| f.id)
+                .collect::<Vec<_>>()
+            })
+        };
+
+        let first = iterate();
+        assert_eq!(first.len(), 1);
+        assert_eq!(iterate(), first);
     }
 
     // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
