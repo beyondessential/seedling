@@ -309,6 +309,7 @@ The runtime MUST file and clear the faults below against `_system`.
 | `mesh_removal_pending` | the node ID of the host node to be removed | another host's [removal of a host node](../mesh/trust.md#removing-a-host-node) awaits confirmation by an operator of this host | an operator confirms or dismisses it, or the host stops trusting that node or the signer of its removal | condition |
 | `mesh_removed` | the node ID of the host's identity | a host that this one trusts has [removed](../mesh/trust.md#removing-a-host-node) the identity | the host gives the identity up, or stops trusting every host that removed it | condition |
 | `mesh_environments_mixed` | none | the host trusts [Canopy nodes](../mesh/joining.md#canopy-nodes) of more than one environment, or its mesh is of another environment than the one Canopy [gives it a ticket for](../mesh/joining.md#bringing-hosts-together) | neither holds, or the host is no longer enrolled and trusts Canopy nodes of one environment at most | condition |
+| `mesh_connection_excluded` | the node ID of the peer | a connection with the peer [runs over an excluded interface](../mesh/process.md#excluded-interfaces), at no address an operator of this host gave for it | no connection with the peer runs over one, or an operator gives that address for it | condition |
 | `mesh_port_blocked` | the node ID of the peer | the peer's address, or for a [Canopy node](../mesh/joining.md#canopy-nodes) Canopy's API address, can be reached and the peer's [mesh port](../mesh/connections.md#blocked-port) cannot | the peer answers at the mesh port, that address cannot be reached either, the host neither trusts it as a host node nor holds a ticket from it, it is [dormant](../mesh/trust.md#dormant-node) and not a Canopy node, or it is a Canopy node and the host is no longer enrolled | condition |
 | `mesh_service_target_missing` | the exposed service's name | an [exposed service](../mesh/services.md#exposed-services)'s target is missing | it no longer is, or the host stops exposing the service | condition |
 | `mesh_services_unreadable` | none | the runtime cannot read the [exposed services](../mesh/process.md#direction) | the runtime next reads them | condition |
@@ -325,6 +326,7 @@ A `mesh_removal_pending` fault MUST name the node to be removed, what confirming
 A `mesh_removed` fault MUST name the signer of the removal, and say that the host can return only as a new node.
 A `mesh_environments_mixed` fault MUST name the environments' Canopy nodes that the host knows of, and MUST say either to move the host in Canopy or to have it [leave](../mesh/joining.md#leaving) its mesh.
 A `mesh_port_blocked` fault MUST name the peer, the address, and the port and protocol a firewall has to allow.
+A `mesh_connection_excluded` fault MUST name the peer and the address the connection runs to, MUST say that the mesh port may be blocked on the route meant for the mesh, and MUST say that giving the peer that address is how an operator has the mesh use that route.
 Each fault about a peer MUST give its [description](../mesh/addresses.md#descriptions) as well as its mesh name.
 
 ## Reporting faults

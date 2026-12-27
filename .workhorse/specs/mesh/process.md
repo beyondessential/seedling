@@ -133,6 +133,9 @@ It MUST accept a connection that arrives on an excluded interface as it would on
 
 When the excluded interfaces change, the mesh process MUST go by the new ones without restarting.
 It MUST keep an open connection that comes to run over an excluded interface, whether the interfaces or the routes changed, for as long as the connection works.
+While a connection with a peer runs over an excluded interface, the host MUST go on looking for a route to that peer that uses none, and MUST move the connection to one without closing it, as [changing paths](relaying.md#changing-paths) sets out.
+The mesh process MUST determine whether a connection runs over an excluded interface each time a connection is opened and each time the excluded interfaces change.
+The runtime MUST hold a [`mesh_connection_excluded`](../runtime/faults.md#mesh-faults) fault for each peer it has such a connection with, unless the connection is at an address an operator of this host [gave for that peer](connections.md#finding-peers).
 
 > [!NOTE]
 > A beacon on a pod network would reach the host's own containers, and an address there means nothing to another host.
@@ -142,6 +145,10 @@ It MUST keep an open connection that comes to run over an excluded interface, wh
 > An operator who wants the tailnet used gives the peer's address on it.
 >
 > A VPN that an operator set up as the route between two sites is that route, so the mesh uses it as it does any other network.
+>
+> Cutting a connection an app is using, to move it off the administrators' network, would trade a working link for a tidy one, and where the tailnet is the only route it would cut the two hosts off altogether.
+> A route can move a connection onto an excluded interface between those two moments, and the connection is kept either way, so nothing turns on finding it as it happens.
+> What the operator acts on is the fault: the mesh port may be blocked on the route meant for it, a route may have failed, or the tailnet may be the route they want, which they say by giving the peer that address.
 
 ### Reports
 
