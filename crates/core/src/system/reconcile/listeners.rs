@@ -89,8 +89,9 @@ impl Ledger {
     ///
     /// Which of two listeners of one service the run before was sending
     /// traffic to is not known, so the higher is taken, which is where a
-    /// service that had just moved is served. Either answers: with no rules of
-    /// this run's own applied, both listeners are kept whichever is chosen.
+    /// service that had just moved is served. With no rules of this run's own
+    /// applied both listeners are kept whichever is chosen, and an ingress
+    /// claiming the one taken moves the service to the other.
     // spec: INFRA#what-the-proxy-serves
     // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
     pub fn resumed(keep: &[ServiceListener], served: Option<&[ServiceListener]>) -> Self {
@@ -229,14 +230,6 @@ impl Ledger {
         claimed: &BTreeSet<u16>,
         sessions: &BTreeSet<u16>,
     ) -> Assignment {
-        // Where each service is served now, unless an ingress has come to
-        // claim that port.
-        let held: BTreeMap<&HttpServiceRef, u16> = self
-            .serving
-            .iter()
-            .filter(|(_, port)| !claimed.contains(port))
-            .map(|(service, port)| (service, *port))
-            .collect();
         // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
         // Every listener the data plane in force may send a service's traffic
         // to is kept, whatever this tick would otherwise stop serving it for:
@@ -250,6 +243,31 @@ impl Ledger {
             .iter()
             .filter(|l| {
                 self.reaches.contains(&(l.service.clone(), l.port)) || sessions.contains(&l.port)
+            })
+            .collect();
+
+        // Where each service is served now, unless an ingress has come to
+        // claim that port.
+        // spec: PRX#http-service-serving
+        // An ingress claiming it moves the service to another of its kept
+        // listeners where it has one: the proxy serves the service there
+        // already, so the rules follow it at once rather than the service
+        // waiting for a port. A service resumed from the record has two
+        // listeners whenever it was moving when the run before it ended, and
+        // which of them that run was sending traffic to is not known.
+        let held: BTreeMap<&HttpServiceRef, u16> = self
+            .serving
+            .iter()
+            .filter_map(|(service, port)| {
+                let port = match claimed.contains(port) {
+                    false => *port,
+                    true => kept
+                        .iter()
+                        .filter(|l| &l.service == service && !claimed.contains(&l.port))
+                        .map(|l| l.port)
+                        .min()?,
+                };
+                Some((service, port))
             })
             .collect();
 
@@ -742,6 +760,50 @@ pub(super) mod tests {
             BTreeMap::from([("web".to_owned(), 61001), ("new".to_owned(), 61000)])
         );
         assert!(after.waiting.is_empty());
+    }
+
+    // spec: PRX#http-service-serving
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    // A service moving to a free port lower than the one it is leaving is
+    // resumed at the higher of the two, which is the port the ingress that
+    // made it move still claims. The service is served at its other kept
+    // listener, which the proxy serves it at already, rather than waiting for
+    // a port no iteration before this run's own rules can hand out.
+    #[test]
+    fn a_resumed_service_whose_port_an_ingress_claims_moves_to_its_other_listener() {
+        let listener = |port| ServiceListener {
+            service: service("web"),
+            port,
+            service_port: 80,
+            routes: Vec::new(),
+        };
+        let recorded = vec![listener(61000), listener(61005)];
+        let ledger = Ledger::resumed(&recorded, Some(&recorded));
+
+        let assignment = assign(&ledger, &["web"], &BTreeSet::from([61005]));
+        assert_eq!(
+            assignment.ports,
+            BTreeMap::from([(service("web"), 61000)]),
+            "this tick's rules send the service's traffic to its unclaimed listener"
+        );
+        assert!(
+            assignment.waiting.is_empty() && assignment.unserved.is_empty(),
+            "nothing waits for a port"
+        );
+        assert_eq!(
+            assignment
+                .listeners
+                .iter()
+                .map(|l| l.port)
+                .collect::<Vec<_>>(),
+            [61000, 61005],
+            "and both listeners are kept while the rules in force may name either"
+        );
+        assert_eq!(
+            assignment.held_back,
+            BTreeSet::from([61005]),
+            "the ingress waits for the rules to leave the port"
+        );
     }
 
     // spec: INFRA#what-the-proxy-serves
