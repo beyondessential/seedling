@@ -991,16 +991,31 @@ pub(crate) struct RetryParams {
 // spec: TLSM#operator-driven-issuance
 pub(crate) fn retry(state: &OiState, params: RetryParams) -> HandlerResult {
     let hostname = request_hostname(state, params.hostname)?;
+    let host = hostname.clone();
     state
         .db
         .call(move |db| {
             db.atomically(|db| {
-                store::clear_retry_block(db, &hostname)?;
-                store::set_force_retry(db, &hostname)
+                store::clear_retry_block(db, &host)?;
+                store::set_force_retry(db, &host)
             })
         })
         .map_err(db_error)?;
     decisions_have_moved(state);
+    // spec: TLS#dns-providers
+    // Read once, for the retry as it is made: while it stays queued, a read
+    // that fails is repeated by the reader at its own pace.
+    let waits_on_a_zone = state
+        .tls_coordinator
+        .chain_decisions(Some(&hostname))
+        .is_none_or(|decisions| {
+            decisions
+                .get(&hostname)
+                .is_some_and(|c| c.act == ChainAct::Undetermined)
+        });
+    if waits_on_a_zone {
+        state.tls_coordinator.read_zones_soon();
+    }
     state.tls_coordinator.drive();
     Ok(json!({ "ok": true }))
 }

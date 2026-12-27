@@ -1497,6 +1497,53 @@ fn a_certificate_an_operator_uploads_is_acted_on_at_once() {
     );
 }
 
+// spec: TLS#dns-providers
+// spec: TLS#retry-blocks-and-retries
+#[test]
+fn a_retry_waiting_on_a_zone_has_the_zones_read_once() {
+    let oi = TestOi::new();
+    tls_app(&oi, UNTYPED_TLS_APP);
+    let asked = || oi.state.tls_coordinator.zones_asked_for_since();
+    let retry = |hostname: &str| {
+        oi.call("/tls/certificates/retry", json!({ "hostname": hostname }))
+            .unwrap();
+    };
+    upsert_route53(&oi, "p");
+    assert!(asked(), "a changed provider is read at once");
+
+    retry("shop.example.com");
+    assert!(asked());
+    for _ in 0..2 {
+        oi.block_on(async {
+            oi.state.tls_coordinator.forget_chain_state();
+            oi.state.tls_coordinator.drive();
+        });
+        assert!(
+            !shop_hostname(&oi)["force_retry_at"].is_null(),
+            "the retry waits for the cover to be known"
+        );
+        assert!(
+            !asked(),
+            "a read that fails is repeated when due, not on every tick"
+        );
+    }
+    retry("shop.example.com");
+    assert!(asked(), "another retry asks again");
+
+    retry("elsewhere.example.com");
+    assert!(
+        !asked(),
+        "nothing waits on a zone for a hostname not managed"
+    );
+    oi.call(
+        "/tls/policies/set",
+        json!({ "hostname": "shop.example.com", "strategy": "http01" }),
+    )
+    .unwrap();
+    retry("shop.example.com");
+    assert!(!asked(), "its chain does not rest on a zone");
+}
+
 // spec: TLSM#operator-driven-issuance
 // spec: TLS#retry-blocks-and-retries
 #[test]

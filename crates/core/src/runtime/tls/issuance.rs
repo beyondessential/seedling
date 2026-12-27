@@ -225,9 +225,6 @@ pub struct Coordinator {
     zones_wanted: Notify,
     /// Tells the zone reader of a read that failed outside its own rounds.
     zone_read_failed: Notify,
-    /// The operator retries the zones have been asked to be read for, by
-    /// hostname and when each was requested.
-    zones_read_for: Mutex<BTreeMap<String, i64>>,
 }
 
 /// How long one reading of the world serves every chain decision made against
@@ -332,7 +329,6 @@ impl Coordinator {
             chain_state: Mutex::new(None),
             zones_wanted: Notify::new(),
             zone_read_failed: Notify::new(),
-            zones_read_for: Mutex::default(),
         })
     }
 
@@ -343,6 +339,13 @@ impl Coordinator {
         self.in_flight
             .claim_if_idle(hostname)
             .map(|claim| Box::new(claim) as Box<dyn std::any::Any>)
+    }
+
+    /// Whether the zones have been asked to be read since this was last asked.
+    #[cfg(test)]
+    pub(crate) fn zones_asked_for_since(&self) -> bool {
+        use futures_util::FutureExt;
+        self.zones_wanted.notified().now_or_never().is_some()
     }
 
     /// Say where the facts a chain depends on come from. Takes effect once.
