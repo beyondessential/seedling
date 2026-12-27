@@ -441,3 +441,8 @@ The runtime SHOULD also apply the persisted configuration to a proxy it starts a
 If the replacement rejects the persisted configuration, the runtime MUST abort the upgrade.
 It MUST stop the replacement, leave the running proxy active and serving, and not record the replacement as active.
 It MUST file the [`caddy_failed`](faults.md#host-faults) fault naming the rejection, and retry the upgrade on a later iteration.
+The runtime MUST abort an upgrade the same way where the persisted configuration cannot be read.
+
+> [!NOTE]
+> A replacement given none of the persisted configuration serves none of what the [data plane in force](infrastructure.md#ports-the-data-plane-may-direct-to-the-proxy) directs to the proxy, so switching to it would drop every listener and claim at once.
+> A proxy started afresh has no running proxy to keep instead.

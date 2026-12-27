@@ -677,6 +677,26 @@ impl Replay {
         }
     }
 
+    /// Why a replacement given this must not be switched to, where it must
+    /// not.
+    ///
+    /// Nothing to replay is not an empty configuration: the rules in force and
+    /// the mount translations held for live shell sessions go on directing
+    /// traffic to the listeners the record names, and a replacement given none
+    /// of them answers none of it. The upgrade waits for a later read, as it
+    /// waits on a replacement that refuses the configuration.
+    // spec: PRX#proxy-upgrades
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    fn refuses_upgrade(&self) -> Option<&'static str> {
+        match self {
+            Self::Took(_) => None,
+            Self::Nothing => Some(
+                "the configuration last recorded for the proxy could not be read, so the \
+                 replacement was given none of it",
+            ),
+        }
+    }
+
     /// What the proxy it was replayed into serves.
     // spec: INFRA#what-the-proxy-serves
     fn serving(self) -> ProxyServing {
@@ -903,41 +923,54 @@ pub(crate) async fn ensure_caddy_running(
                 // is in whatever format the current daemon emits — not
                 // whatever was cached against the previous Caddy version.
                 let replayed = config_to_replay(data_dir);
-                if let Some(cached) = replayed.config() {
-                    let caddy_json = build_caddy_config(cached);
-                    let proxy =
-                        CaddyProxy::new(&new_addrs.admin_socket).context(ClientBuildSnafu)?;
-                    // spec: PRX#proxy-upgrades
-                    if let Err(e) = proxy.apply_raw_json(&caddy_json).await {
-                        tracing::warn!(
-                            error = %e,
-                            "upgraded Caddy rejected replayed config; rolling back"
-                        );
-                        stop_slot(other, process, container).await;
-                        // The running proxy stays active and serving, so it is
-                        // reported as the proxy to use along with the rejection.
-                        let rejection =
-                            format!("upgraded Caddy rejected the replayed proxy config: {e}");
-                        return match proxy_addrs(&state) {
-                            Ok((v6, v4)) => Ok(EnsuredCaddy {
-                                addrs: CaddyAddrs {
-                                    v6,
-                                    v4,
-                                    admin_socket: admin_socket_path(data_dir, &active),
-                                },
-                                image: ProxyImageOutcome::UpgradeRejected(rejection),
-                                // The running proxy stays active, serving what
-                                // the run that gave it the configuration did.
-                                // spec: INFRA#what-the-proxy-serves
-                                serving: serving_of_running(data_dir, &active),
-                            }),
-                            Err(missing) => Err(CaddyStartupError::UpgradeRejected {
-                                message: rejection,
-                                missing,
-                                backtrace: snafu::Backtrace::capture(),
-                            }),
-                        };
-                    }
+                // spec: PRX#proxy-upgrades
+                // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+                // Nothing to replay is not an empty configuration: switching
+                // to a replacement that was given none of the record would
+                // drop every listener and claim the data plane in force
+                // directs to the proxy, so it counts as a refusal.
+                let refused = match replayed.refuses_upgrade() {
+                    Some(why) => Some(format!("the upgrade was not carried out: {why}")),
+                    None => match replayed.config() {
+                        None => None,
+                        Some(cached) => {
+                            let caddy_json = build_caddy_config(cached);
+                            let proxy = CaddyProxy::new(&new_addrs.admin_socket)
+                                .context(ClientBuildSnafu)?;
+                            // spec: PRX#proxy-upgrades
+                            proxy.apply_raw_json(&caddy_json).await.err().map(|e| {
+                                format!("upgraded Caddy rejected the replayed proxy config: {e}")
+                            })
+                        }
+                    },
+                };
+                if let Some(rejection) = refused {
+                    tracing::warn!(
+                        rejection,
+                        "the replacement was not given the recorded configuration; rolling back"
+                    );
+                    stop_slot(other, process, container).await;
+                    // The running proxy stays active and serving, so it is
+                    // reported as the proxy to use along with the rejection.
+                    return match proxy_addrs(&state) {
+                        Ok((v6, v4)) => Ok(EnsuredCaddy {
+                            addrs: CaddyAddrs {
+                                v6,
+                                v4,
+                                admin_socket: admin_socket_path(data_dir, &active),
+                            },
+                            image: ProxyImageOutcome::UpgradeRejected(rejection),
+                            // The running proxy stays active, serving what
+                            // the run that gave it the configuration did.
+                            // spec: INFRA#what-the-proxy-serves
+                            serving: serving_of_running(data_dir, &active),
+                        }),
+                        Err(missing) => Err(CaddyStartupError::UpgradeRejected {
+                            message: rejection,
+                            missing,
+                            backtrace: snafu::Backtrace::capture(),
+                        }),
+                    };
                 }
 
                 // Record the new active slot.
@@ -1186,6 +1219,64 @@ mod db_tests {
         assert!(
             super::read_cached_proxy_config(data_dir).is_err(),
             "a malformed document is not an absent one"
+        );
+    }
+
+    // spec: PRX#proxy-upgrades
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    // A replacement is given the configuration last recorded, which names
+    // every listener the rules in force and the live sessions' mount
+    // translations direct traffic to. Where the record cannot be read there is
+    // nothing to replay, and switching to the replacement would drop all of
+    // them, so the upgrade waits as it does for a replacement that refuses the
+    // configuration.
+    #[test]
+    fn nothing_to_replay_refuses_an_upgrade_and_an_empty_record_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path();
+        crate::runtime::db::Db::open(&data_dir.join("seedling.db")).unwrap();
+
+        assert!(
+            super::config_to_replay(data_dir)
+                .refuses_upgrade()
+                .is_none(),
+            "no configuration has ever been recorded, which is not a failed read"
+        );
+
+        super::write_cached_proxy_config(
+            data_dir,
+            &crate::system::types::ProxyConfig {
+                service_listeners: vec![crate::system::types::ServiceListener {
+                    service: crate::system::types::HttpServiceRef {
+                        app: seedling_protocol::names::AppName::new_unchecked("shop"),
+                        service: crate::defs::service::ServiceId::named("web"),
+                    },
+                    port: 61000,
+                    service_port: 80,
+                    routes: Vec::new(),
+                }],
+                ..Default::default()
+            },
+        )
+        .expect("record a configuration");
+        assert!(
+            super::config_to_replay(data_dir)
+                .refuses_upgrade()
+                .is_none()
+        );
+
+        super::caddy_db_open(data_dir)
+            .unwrap()
+            .execute(
+                "UPDATE caddy_proxy_config SET config_json = 'nonsense' WHERE singleton = 1",
+                [],
+            )
+            .unwrap();
+        assert!(
+            super::config_to_replay(data_dir)
+                .refuses_upgrade()
+                .is_some(),
+            "the replacement would be given none of the listeners the rules in force reach"
         );
     }
 
