@@ -91,7 +91,7 @@ Workhorse had ended the loop's run by the time this round was reported, so it is
 |---|---|---|
 | A hostname a running operation still routes has no chain decision, so the proxy could order it from a public CA | critical | `fbf0edd34` |
 | `canopy_certificate_failed` clears and is filed again on every retry | critical | `120940e1d` |
-| `cert_issue_failed` clears while another issuance runs (noticed while fixing the one above) | critical | see below |
+| `cert_issue_failed` clears while another issuance runs (noticed while fixing the one above) | critical | `2c57f21da` |
 | A zone read that fails before an issuance waits up to an hour | suggestion | `0b9e95959` |
 | The tick remembers which retries it read zones for | suggestion | `e188e185b` |
 | `IssueFaults` in five collections | suggestion | `74a3c85e4` |
@@ -104,3 +104,7 @@ Workhorse had ended the loop's run by the time this round was reported, so it is
 | Rejected CSR condition omits the chain | nit | `2247ccba4` |
 
 A guard alone would have been the wrong fix for the first: withholding the proxy's configuration for as long as an operation runs would hold back every other app. The managed set now counts what the operation placed, and the guard only covers a definition that changes in the middle of a tick.
+
+## Round 3
+
+The last under the cap. All six lenses, with fresh agents, given the ledger, the rejections and round 2's fixes as a diff to break.
