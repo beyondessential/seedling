@@ -158,7 +158,6 @@ pub(super) enum AppsCommand {
     Forward {
         app: AppName,
         service: String,
-        port: u16,
         #[arg(long, default_value = "tcp")]
         proto: String,
         #[arg(long)]
@@ -689,11 +688,10 @@ pub(super) async fn dispatch(client: &OiClient, cmd: AppsCommand) {
         AppsCommand::Forward {
             app,
             service,
-            port,
             proto,
             local_port,
         } => {
-            super::forward::forward_port(client, app, service, port, proto, local_port).await;
+            super::forward::forward_port(client, app, service, proto, local_port).await;
         }
         AppsCommand::Script { app, generation } => {
             let mut params = serde_json::json!({ "app": app });

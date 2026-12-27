@@ -32,7 +32,7 @@ Most resource methods return a builder: an object you configure by chaining call
 
 ```rhai
 let svc = app.service("web")   // creates the service, returns builder
-    .http(80);                 // specialises to HTTP, returns the HttpService
+    .http();                   // specialises to HTTP, returns the HttpService
 ```
 
 ### Static vs. dynamic context
@@ -58,8 +58,8 @@ In the dynamic context, `app.resource_method(name)` returns a _reference_ to an 
 | Method | Returns | Notes |
 |---|---|---|
 | `app.param(name)` | `Param` | Reads a value set by the control plane |
-| `app.service(name)` | Service builder | Network endpoint |
-| `app.external_service(name)` | `ExternalService` | Endpoint slot; the control plane maps it to a concrete address. In an action closure it refers to the static one and throws if there is none |
+| `app.service(name, port?)` | Service builder | Network endpoint, at one port |
+| `app.external_service(name, port)` | `ExternalService` | Endpoint slot; the control plane maps it to a concrete address. In an action closure it refers to the static one and throws if there is none |
 | `app.deployment(name)` | Deployment builder | Long-running container workload |
 | `app.job(name?)` | Job builder | One-off container workload; `name` optional in dynamic context |
 | `app.volume(name?)` | Volume builder | Persistent directory; `name` optional |
@@ -75,9 +75,20 @@ In the dynamic context, `app.resource_method(name)` returns a _reference_ to an 
 ### Service
 
 ```rhai
+// A service has one port: what pods that mount it connect to. Software with
+// two ports has two services.
+let db_svc = app.service("database", 5432);
+
+// Without a port, the service is assigned one, which it keeps for as long as
+// the app is registered. `port()` gives the number either way.
 let svc = app.service("name")
     .exported(#{ description: "Public API" });  // advertise to the control plane
-let http_svc = svc.http(80);          // specialise; port defaults to 80
+let port = svc.port();
+
+// An HTTP service is answered by the runtime's proxy, which sends each request
+// to a pod bound to the longest matching route, however the request arrived:
+// through an ingress, from a pod that mounts the service, or from the host.
+let http_svc = svc.http();
 let route = http_svc.route("/api");   // HTTP path prefix routing
 
 // A route can answer with a redirect instead of being served by a pod.
@@ -93,16 +104,17 @@ http_svc.route("/old").redirect(#{ to: "https://example.com/new", code: 301 });
 svc.ingress("host.example.com", 443)
     .tls(Terminate.Https, Output.Http1)   // HTTPS → HTTP/1.1
     .redirect();                           // redirect port 80 → 443
-svc.ingress("host.example.com", 8443)
-    .tls(Terminate.Https, Output.Http2);   // HTTPS → HTTP/2 (h2c)
-svc.ingress("tls.example.com", 443)
+db_svc.ingress("tls.example.com", 443)
     .tls(Terminate.Tls, Output.Tcp);       // TLS → plaintext TCP
-svc.ingress("dtls.example.com", 5684)
+dns_svc.ingress("dtls.example.com", 5684)
     .tls(Terminate.Dtls, Output.Udp);      // DTLS → plaintext UDP
+
+// An ingress's port is the one clients connect to. It delivers to the
+// service's own port, whatever the two numbers are.
 
 // Ingresses that terminate TLS or HTTPS share a port when their hostnames
 // differ: the proxy routes each connection by the name the client sends,
-// so the three above on 443 and 8443 evaluate together. A pass-through
+// so the two above on 443 evaluate together. A pass-through
 // ingress, and a DTLS ingress, hold their whole port: nothing else can
 // use that port on the same transport (a DTLS ingress on 443 would take
 // the UDP port HTTP/3 needs). Two ingresses of one app whose claims on a
@@ -114,10 +126,22 @@ svc.ingress("dtls.example.com", 5684)
 http_svc.ingress("api.example.com", 443).tls(Terminate.Https, Output.Http1);
 
 // External services are slots; the operator maps them to a concrete endpoint.
-// A pod reaches one by mounting its ports; binding a pod to one throws.
-let db = app.external_service("upstream-db");
-app.deployment("api").mount(db.port(5432));
+// A pod reaches one by mounting it; binding a pod to one throws. The port is
+// the one the app connects to it on.
+let db = app.external_service("upstream-db", 5432);
+app.deployment("api").mount(db);
 ```
+
+What a service carries has to agree with how it is used, so these fail the definition:
+
+- `pod.tcp()` or `pod.udp()` on an HTTP service. Bind it with `pod.http()`.
+- `Terminate.Https` on a service that is not an HTTP service. Call `.http()` on it.
+- `Terminate.Dtls` on an HTTP service.
+- A second `app.service()` or `app.external_service()` call for the same name with a different port.
+
+An HTTP service takes HTTP/1.0 and HTTP/1.1, WebSockets included. A request for a path no route matches gets a 404, and one whose route has no running pod gets a 503. The service's proxy settings (compression, balancing, rate limits and header operations) apply to every request, whichever way it came.
+
+Pods see every request to an HTTP service come from the proxy, with who sent it in the forwarding fields (`X-Forwarded-For`, `Forwarded` and the like). Through an ingress, the proxy sets them and discards the client's own. Where a pod mounts the service and sends any of these fields itself, all of what it sent is passed on as it is, so a pod that proxies for its own clients can say who they are.
 
 ### Deployment / Job (Container + Pod)
 
@@ -140,10 +164,10 @@ app.deployment("worker")
     .stop_signal("SIGINT")            // signal sent on stop (default SIGTERM)
     .stop_timeout("30s")              // before SIGKILL, in whole seconds (default 90s)
     .mount("/data", vol)              // bind volume into container
-    .mount(svc.port(5432))            // bind service port into network namespace
+    .mount(db_svc)                    // reach a service at localmount on its port
     .mount(orders_db)                 // reach a Postgres database at localmount on its port
     .http(8080, http_svc.route("/"))  // expose pod port to HTTP route
-    .tcp(5432, db_svc.port(5432))     // expose pod port to TCP service
+    .tcp(5432, db_svc)                // expose pod port to TCP service
     .udp(5353, dns_svc)
     .scale(2)                         // fixed replicas (Deployment only)
     .scale(1..=8)                     // scalable range (Deployment only)
@@ -383,7 +407,6 @@ Constants and enums can be read anywhere in a script, including inside the funct
 - `Output.Tcp`: Hand plaintext TCP to the Service
 - `Output.Udp`: Hand plaintext UDP to the Service
 - `Output.Http1`: Hand plaintext HTTP/1.1 to the Service
-- `Output.Http2`: Hand plaintext HTTP/2 (h2c) to the Service
 - `ResourceType.{Parameter,Service,Ingress,Deployment,Job,Volume,ExternalVolume,ExternalService,Action}`: For use with `col.select()`
 
 ## Annotated example
@@ -399,7 +422,7 @@ let image = || `ghcr.io/example/myapp:${version.value()}`;
 
 // Services define network endpoints.
 // Specialising as .http() enables URL-prefix routing.
-let web_svc = app.service("web").http(80);
+let web_svc = app.service("web").http();
 
 // Ingresses route traffic from outside to a service
 web_svc.ingress("myapp.example.com", 443)

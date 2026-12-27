@@ -17,12 +17,16 @@ use seedling_core::system::{
 };
 
 mod host_addresses;
+#[cfg(test)]
+mod http_service_mounts;
 mod isolation;
 mod loopback_replies;
 mod metadata_address;
 mod nft;
 pub mod routes;
 mod sessions;
+#[cfg(test)]
+mod test_network;
 
 #[derive(Debug, Snafu)]
 pub enum DataPlaneError {

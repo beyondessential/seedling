@@ -149,10 +149,14 @@ impl From<apps::ScriptError> for Error {
 }
 
 // spec: GEN#bundle-storage
+/// Store `bundle` under its content hash, writing its contents whether or
+/// not the hash is already stored: supplying a definition again is how
+/// contents that cannot be read are replaced, so a row left as it was would
+/// keep the app from loading.
 pub fn store_bundle(db: &Db, bundle: &Bundle) -> rusqlite::Result<()> {
     db.conn.execute(
         "INSERT INTO definition_bundles (hash, contents) VALUES (?1, ?2)
-         ON CONFLICT(hash) DO NOTHING",
+         ON CONFLICT(hash) DO UPDATE SET contents = excluded.contents",
         rusqlite::params![bundle.hash(), bundle.canonical_bytes()],
     )?;
     Ok(())
@@ -722,8 +726,8 @@ pub fn reconstruct_app_def(
     let seed = apps::seeds::load_app_seed(db, cipher, app)?;
     // spec: PGDA#allocation
     // A reconstruction is adopted by nothing, so its proposals are discarded.
-    let names = crate::runtime::postgres::databases::names(db, cipher, app)?;
-    let (evaled, script_error) = apps::evaluate(app, &bundle, &params, &seed, names, limits);
+    let allocations = crate::runtime::allocations::Allocations::recorded(db, cipher, app)?;
+    let (evaled, script_error) = apps::evaluate(app, &bundle, &params, &seed, allocations, limits);
     if let Some(e) = script_error {
         return Err(Error::Script(e));
     }

@@ -40,6 +40,21 @@ The app MUST NOT appear in listings, MUST NOT reappear after the daemon restarts
 The runtime MUST store every registered app, with each of its definitions and their [definition provenance](definitions.md#provenance-reporting), durably, and MUST load them again when the daemon starts.
 If a stored definition fails to evaluate when it is loaded, other than by awaiting a parameter while the app is `NotInstalled`, the runtime MUST file a `script_error` fault against the app, or an [`evaluation_runaway`](../runtime/faults.md#app-faults) fault where the evaluation fails at the [evaluation time limit](../runtime/engine-limits.md#measuring-evaluation-time).
 
+### Unreadable records
+
+An app has an unreadable record when a record it needs in order to be evaluated cannot be read as it is loaded: its definition, the [provenance](definitions.md#provenance-reporting) of that definition, its stored [parameter values](params.md#parameter-storage), its [seed](../runtime/secrets.md#app-seeds), or the [ports assigned](../language/service.md#assigned-ports) to its services.
+It also has one when what its definition is allotted cannot be read or recorded as it is loaded.
+
+The runtime MUST keep such an app registered, and MUST report it as failing to evaluate, with what could not be read as the failure.
+The runtime MUST NOT evaluate its definition, and MUST NOT evaluate anything in place of a definition it could not read.
+What such an app declares is unknown: the runtime MUST NOT report, or act on, an app with an unreadable record as declaring nothing.
+The server MUST refuse with `internal` a request that names a resource of such an app for the runtime to act on, rather than answering that the app does not declare it.
+A [plan](params.md#change-planning) for such an app MUST report no difference between resources, and MUST report as an error that nothing was compared.
+The runtime MUST try to read the records again when it next loads the app, and MUST take an app whose records it then reads as it takes any other.
+
+> [!NOTE]
+> Leaving the app out of the registry instead would make it read as deleted everywhere the runtime compares what is declared against what is running.
+
 ## Generations
 
 Every registered app has a current generation.
@@ -144,7 +159,7 @@ The server MUST refuse it with `not_found` if the app is not registered.
 | --- | --- | --- |
 | `status` | string | the app's [app status](#status-derivation) |
 | `generation` | integer | the app's current generation |
-| `definition` | object | the [definition provenance](definitions.md#provenance-reporting) of the current definition |
+| `definition` | object | the [definition provenance](definitions.md#provenance-reporting) of the current definition, or `{ "kind": "unreadable", "error": <string> }` where the app's definition is an [unreadable record](#unreadable-records), `error` saying what could not be read |
 | `description` | string or null | the app description its definition declares |
 | `canopy_type` | string or null | the [Canopy application type](../language/app.md#canopy-type) its definition declares |
 | `canopy_applications` | array | as in [listing](#listing) |
@@ -162,6 +177,7 @@ The server MUST refuse it with `not_found` if the app is not registered.
 | `current_operation` | object | present only while an operation runs for the app, as [current operation](#current-operation) specifies |
 
 If the server cannot read the state a member reports, it MUST refuse the request with `internal`, rather than report the member empty, absent or `null`, except where a member's description gives it a value for that case.
+Where the app has an [unreadable record](#unreadable-records), what it declares is unknown, and the server MUST report every member drawn from its declarations, `params` and `unknown_params` among them, as empty or `null`, the `definition` member saying what could not be read.
 
 ### Resources
 
@@ -211,13 +227,13 @@ Whenever an instance's `health` changes, the runtime MUST emit an `InstanceHealt
 
 | kind | members |
 | --- | --- |
-| `service` | `http` (boolean), `exported` (boolean), `export_description` (string or null), `description` (string or null), and the [proxy settings](#proxy-settings) `balance` and `routes` |
-| `ingress` | `service` (string), `hostname` (string), `port` (integer), `tls` (boolean), `dtls` (boolean), `http_terminate` (`"http1"`, `"http2"` or null), `redirect` (`{ "port": <integer>, "code": <integer> }` or null), `description` (string or null) |
+| `service` | `port` (integer, the [service port](../language/service.md#service-ports), given or assigned), `http` (boolean), `exported` (boolean), `export_description` (string or null), `description` (string or null), and the [proxy settings](#proxy-settings) `balance` and `routes` |
+| `ingress` | `service` (string), `hostname` (string), `port` (integer), `tls` (boolean), `dtls` (boolean), `http_terminate` (`"http1"` or null), `redirect` (`{ "port": <integer>, "code": <integer> }` or null), `description` (string or null) |
 | `deployment` | `container`, `pod`, `scale` (`{ "low": <integer>, "high": <integer> }`), `on_update` (`"rolling"` or `"replace"`), `on_terminate` (`"recreate"`), `priority` (string), `description` (string or null) |
 | `job` | `container`, `pod`, `deadline` (seconds, or null), `description` (string or null) |
 | `volume` | `readonly` (boolean), `tmpfs` (boolean), `owner` (`{ "uid": <integer>, "gid": <integer> }`, the volume's [owner](../language/volume.md#ownership)), `writes` (object of path to contents, or to `null` for a [redacted](#redacted-values) write), `exported` (boolean), `export_description` (string or null), `description` (string or null) |
 | `external_volume` | `description` (string or null) |
-| `external_service` | `description` (string or null) |
+| `external_service` | `port` (integer), `description` (string or null) |
 | `postgres_database` | `min_major` (integer), `connections` (`{ "min": <integer>, "max": <integer> }`, the [connection bounds](../language/postgres.md#builder-methods) it takes, declared or default), `port` (integer), `extensions` (array of strings), `roles` (array of strings, the additional roles' declared names), `description` (string or null) |
 
 A `container` object has these members.
@@ -241,7 +257,7 @@ A `container` object has these members.
 
 `on_exit` MUST be `"default"` when the definition sets no [exit strategy](../language/container.md#exit-strategy) for the container.
 
-A `pod` object has the members `service_mounts`, each `"<service>:<port>"`; `postgres_mounts`, each `"<database>:<port>"`; `http_bindings`, each `"<pod port> -> <service> <prefix>"`; and `tcp_bindings` and `udp_bindings`, each `"<pod port> -> <service>:<port>"`.
+A `pod` object has the members `service_mounts`, each `"<service>:<port>"`; `postgres_mounts`, each `"<database>:<port>"`; `http_bindings`, each `"<pod port> -> <service> <prefix>"`; and `tcp_bindings` and `udp_bindings`, each `"<pod port> -> <service>"`.
 Each is an array of strings in ascending order.
 
 ### Redacted values
@@ -275,7 +291,7 @@ A service that declares no route MUST report one route with the prefix `/`, so t
 | `headers` | object | `request` and `response`, each with `replace` and `add` (objects of header name to array of values) and `remove` (array of header names) |
 | `redirect` | object or null | `null` for a route proxied to a pod; otherwise `to` (string) and `code` (integer), describing a [route redirect](../language/http-service.md#route-redirects) |
 
-A route is `served` when a pod binds its prefix, when it is a redirect, or when no pod binds any prefix of the service.
+A route is `served` when a pod binds its prefix, or when it is a redirect.
 
 `shared` MUST be true when the rate limit was declared on the service, so that the route counts against a budget common to every route inheriting it.
 
@@ -290,7 +306,7 @@ Its `balance` is the service's.
 
 > [!NOTE]
 > A declared prefix that no pod binds reports its settings without carrying them.
-> Requests under it are answered by whichever served prefix matches, under that route's settings, so a rate limit on an unserved route is not in force.
+> Requests under it are answered by whichever served prefix matches, under that route's settings, or with status 404 where none does, so a rate limit on an unserved route is not in force.
 
 ### Dynamic resources
 
@@ -445,6 +461,7 @@ Each entry of `params` has these members.
 | `redacted` | boolean | present, and true, when the values are withheld |
 
 The server MUST withhold both values of an entry whose parameter is secret under the current definition, or either of whose values was [protected](../runtime/secrets.md#storage) when the change was recorded or contains a [sensitive value](../runtime/secrets.md#sensitive-value) of the app.
+While the app has an [unreadable record](#unreadable-records), which parameters are secret under the current definition is unknown, and the server MUST withhold both values of every entry.
 
 ## Reported checks
 

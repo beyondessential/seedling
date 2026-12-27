@@ -58,6 +58,7 @@ mod databases;
 mod faults;
 mod held;
 mod images;
+mod listeners;
 mod phases;
 mod restarts;
 mod site_proxy;
@@ -68,6 +69,17 @@ mod state;
 /// check — must fit within this; overrunning it is reported as a bring-up
 /// timeout for that component and the tick moves on.
 const INFRA_ENSURE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What one tick may spend on having the proxy take its configuration.
+///
+/// The packet-filtering rules follow the proxy's apply, because a rule may
+/// only send traffic to a listener the proxy already serves. An apply that
+/// never returns would therefore hold back every rule on the host, and with
+/// them the mount and service translations of apps that have nothing to do
+/// with the proxy. Well under the tick budget, so an apply that hangs costs
+/// one tick's rules rather than the tick itself.
+// spec: PRX#proxy-lifecycle
+const PROXY_APPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What one tick may spend on having the NAT64 translator set up.
 ///
@@ -252,6 +264,7 @@ pub mod pods;
 pub mod proxy;
 pub mod routes;
 pub mod rules;
+pub(crate) mod services;
 pub mod volumes;
 
 /// Obs-kind values are a closed set of `&'static str`. Map DB strings back
@@ -372,6 +385,7 @@ fn seed_written_obs(db: &DbHandle) -> HashSet<(InstanceId, &'static str)> {
 /// A container started during this tick will not yet have a SLAAC address
 /// assigned and will appear in routes only on the next tick. This one-tick
 /// lag is intentional and idempotent; the next tick will pick it up.
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct RunningPod {
     pub instance: crate::runtime::identity::ResourceInstance,
     pub pod_prefix: Ipv6Net,
@@ -501,6 +515,22 @@ impl AppSnapshot {
     fn is_served(&self) -> bool {
         self.phase == AppPhase::Installed
     }
+}
+
+/// What a proxy this run started or replaced was given, which it serves
+/// whatever else becomes of the record.
+///
+/// It is held until the listener ledger has it: a proxy started in one
+/// iteration is found already running in the next, which says nothing about
+/// what it was given.
+// spec: INFRA#what-the-proxy-serves
+struct GivenToProxy {
+    listeners: Vec<crate::system::types::ServiceListener>,
+    /// Whether those listeners are the record's own content. Where they are
+    /// not, the record is still the one thing naming the listeners the rules
+    /// in force may send a service's traffic to.
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    from_record: bool,
 }
 
 /// Single global reconciler that processes all installed apps each tick.
@@ -654,6 +684,16 @@ pub struct Reconciler {
     /// likes for as long as the facts were unreadable.
     // spec: CHAIN#proxy-strategies
     last_renewal_ratios: std::collections::BTreeMap<String, f64>,
+    /// The listeners the proxy and the rules last took. `None` until the
+    /// configuration last given to the proxy has been read back.
+    listener_ledger: Option<listeners::Ledger>,
+    /// What a proxy this run started or replaced was given, where the ledger
+    /// has yet to take it up.
+    // spec: INFRA#what-the-proxy-serves
+    proxy_given: Option<GivenToProxy>,
+    /// The proxy's address when it was last up, which the routes of HTTP
+    /// services keep while it is not.
+    last_proxy_v6: Option<Ipv6Addr>,
     /// Counter of consecutive resolver inline-health-check failures, owned
     /// by the reconciler so [`resolver::ensure_resolver_running`] can
     /// debounce transient probe misses across ticks instead of bouncing
@@ -995,6 +1035,9 @@ impl Reconciler {
             cert_endpoint_url,
             tls_coordinator,
             last_renewal_ratios: Default::default(),
+            listener_ledger: None,
+            proxy_given: None,
+            last_proxy_v6: None,
             resolver_health_fail_count: std::sync::atomic::AtomicU32::new(0),
             site_resolver,
             observe_failure_streaks: HashMap::new(),
@@ -1127,6 +1170,13 @@ impl Reconciler {
                 AppPhase::Installed | AppPhase::Uninstalling => {}
                 AppPhase::NotInstalled if !entry.has_dynamic_slots() => continue,
                 AppPhase::NotInstalled => {}
+            }
+            // spec: RCN#desired-state
+            // An evaluation that stopped part-way says nothing of what the app
+            // declares after it, nor all of what it was declaring.
+            if phase == AppPhase::Installed && entry.provisional {
+                skipped += 1;
+                continue;
             }
             // Read before the progress is held, as it reads the progress
             // itself. A snapshot that went unsteady since is rechecked before
@@ -2023,7 +2073,7 @@ impl Reconciler {
                 None
             }
         };
-        let caddy_addrs = match caddy_result {
+        let ensured_caddy = match caddy_result {
             None => None,
             Some(Ok(Ok(ensured))) => match caddy::build_client(&ensured.addrs.admin_socket) {
                 Ok(client) => {
@@ -2038,7 +2088,7 @@ impl Reconciler {
                         CaddyFaultAction::Hold => {}
                     }
                     *self.caddy_admin_client.write().await = client;
-                    Some(ensured.addrs)
+                    Some((ensured.addrs, ensured.serving))
                 }
                 Err(e) => {
                     error!(error = %e, "failed to build caddy admin client");
@@ -2072,6 +2122,18 @@ impl Reconciler {
                 None
             }
         };
+
+        let (caddy_addrs, proxy_serving) = match ensured_caddy {
+            Some((addrs, serving)) => (Some(addrs), Some(serving)),
+            None => (None, None),
+        };
+
+        // spec: INFRA#service-translation
+        // Where an HTTP service's traffic goes, which the routes hold until
+        // the proxy is up again.
+        if let Some(addrs) = &caddy_addrs {
+            self.last_proxy_v6 = Some(addrs.v6);
+        }
 
         // --- Uninstall phase (sequential, needs running_pods_by_app) ---
         self.run_uninstall_phase(&apps, &running_pods_by_app).await;
@@ -2110,6 +2172,11 @@ impl Reconciler {
             }
         };
 
+        // The services of every app as this tick finds them, built once: the
+        // routes, the proxy's configuration and the translation rules all read
+        // the same pools, so they cannot disagree about who answers.
+        let services_by_app = services::AppServices::of_apps(&apps, &running_pods_by_app);
+
         // --- Compute routes (sync) ---
         let phases::RoutesBuild {
             routes: all_routes,
@@ -2117,11 +2184,12 @@ impl Reconciler {
             coverage: routes_coverage,
         } = phases::compute_routes(
             &apps,
-            &running_pods_by_app,
+            &services_by_app,
             &self.node_prefix,
             &*self.registry,
             ext_snapshot.as_ref(),
             &make_resolve_ctx(),
+            self.last_proxy_v6,
         );
         let routes_coverage = routes_coverage.and(app_coverage);
         self.persist_obs(route_obs);
@@ -2141,6 +2209,31 @@ impl Reconciler {
         // spec: CHAIN#proxy-strategies
         let renewal_ratios = self.resolve_renewal_ratios();
 
+        // `None` when the record of what the proxy was last given could not be
+        // read, which leaves both what the proxy serves and the listeners the
+        // rules in force may name unknown: the proxy keeps the configuration
+        // it has until a later read.
+        if let Some(serving) = &proxy_serving {
+            self.resume_listener_ledger(serving).await;
+        }
+        // The build still runs with the listeners unknown, over a ledger that
+        // knows nothing: it makes `ledger_coverage` Partial, so nothing the
+        // build concludes is applied or filed, and a tick that goes on to read
+        // them is one build away from being able to apply.
+        let unknown = listeners::Ledger::default();
+        let ledger_coverage = Coverage::of_read(self.listener_ledger.as_ref());
+        let ledger = self.listener_ledger.as_ref().unwrap_or(&unknown);
+
+        // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+        // The mount translations the data plane holds for live shell sessions
+        // are written apart from the rules, and stay as they are while a write
+        // fails, so the listener ports they still send traffic to are the
+        // proxy's to go on serving and nobody else's to take.
+        let session_ports = match &caddy_addrs {
+            Some(addrs) => self.driver.session_mounts.proxy_ports_held(addrs.v6).await,
+            None => BTreeSet::new(),
+        };
+
         // --- Compute nftables + proxy (sync, gated on caddy) ---
         let nft_and_proxy = caddy_addrs.map(|addrs| {
             let caddy_ip = addrs.v6;
@@ -2148,13 +2241,15 @@ impl Reconciler {
 
             let proxy_build = phases::compute_proxy_config(
                 &apps,
-                app_coverage,
+                app_coverage.and(ledger_coverage),
                 site_ingress_snapshot.as_ref(),
-                &running_pods_by_app,
+                &services_by_app,
                 &self.node_prefix,
                 &*self.registry,
                 self.cert_endpoint_url.as_deref(),
                 &renewal_ratios,
+                ledger,
+                &session_ports,
             );
 
             // spec: PRX#shared-ports
@@ -2162,6 +2257,7 @@ impl Reconciler {
             let nft_build = phases::compute_nftables_rules(
                 &apps,
                 &running_pods_by_app,
+                &services_by_app,
                 caddy_ip,
                 caddy_v4,
                 &self.node_prefix,
@@ -2183,7 +2279,7 @@ impl Reconciler {
                     backends: rule_backends,
                     coverage: rules_coverage,
                 } = nft_build;
-                let rules_coverage = rules_coverage.and(app_coverage);
+                let rules_coverage = rules_coverage.and(app_coverage).and(ledger_coverage);
                 // spec: FLT#ingress-and-service-faults
                 self.file_service_degraded_faults(&apps, &degraded_services_by_app);
                 let phases::ProxyBuildResult {
@@ -2194,6 +2290,8 @@ impl Reconciler {
                     conflicts: ingress_conflicts,
                     unresolved_site_attachments,
                     dtls_ingresses,
+                    service_ports,
+                    unserved_services,
                 } = proxy_build;
                 // spec: SITE#unreadable-site-ingresses
                 // spec: FLT#filing-and-clearing
@@ -2206,6 +2304,10 @@ impl Reconciler {
                 if let Some(unresolved) = &unresolved_site_attachments {
                     // spec: SITE#attachments
                     self.reconcile_unresolved_site_attachments(unresolved);
+                }
+                if let Some(unserved) = &unserved_services {
+                    // spec: PRX#http-service-serving
+                    self.reconcile_unserved_http_services(&apps, unserved);
                 }
                 // The TLS-managed-ingress enumeration is shared with
                 // the OI rollup and the expiry sweep so all three call
@@ -2304,11 +2406,35 @@ impl Reconciler {
                 // apply ran, so nothing may be concluded from it — in
                 // particular the plane's fault must neither be filed nor
                 // cleared, and no readiness may be recorded.
-                let (routes_res, rules_res, proxy_res) = tokio::join!(
+                //
+                // With the ledger unread both planes are Partial, so both
+                // applies are withheld and there is nothing to enter in one.
+                let data_dir = &self.data_dir;
+                let proxy_and_rules = async {
+                    match self.listener_ledger.as_mut() {
+                        Some(ledger) => {
+                            apply_proxy_then_rules(
+                                &*self.driver.proxy,
+                                &*self.driver.data_plane,
+                                data_dir,
+                                (&proxy_config, &service_ports, proxy_coverage),
+                                (&dp_rules, rules_coverage),
+                                ledger,
+                            )
+                            .await
+                        }
+                        None => ProxyThenRules::default(),
+                    }
+                };
+                let (routes_res, applied) = tokio::join!(
                     apply_routes_plane(&*self.driver.data_plane, &all_routes, routes_coverage),
-                    apply_rules_plane(&*self.driver.data_plane, &dp_rules, rules_coverage),
-                    apply_proxy_plane(&*self.driver.proxy, &proxy_config, proxy_coverage),
+                    proxy_and_rules,
                 );
+                let ProxyThenRules {
+                    proxy: proxy_res,
+                    cached: proxy_cached,
+                    rules: rules_res,
+                } = applied;
 
                 // spec: FLT#ingress-and-service-faults
                 // `None` when the build is partial: an ingress missing from it
@@ -2330,13 +2456,10 @@ impl Reconciler {
                 }
                 self.settle_plane_fault("routes_failed", "apply_routes", routes_res);
                 self.settle_plane_fault("packet_filter_failed", "apply_rules", rules_res);
+                self.settle_proxy_fault(proxy_res.as_ref(), proxy_cached.as_ref());
                 match proxy_res {
                     Some(Err(e)) => {
                         error!(error = ?e, addr = %caddy_ip, "proxy: apply_config failed");
-                        self.file_system_fault(
-                            "proxy_failed",
-                            &format!("apply_config failed: {e}"),
-                        );
                         // spec: FLT#ingress-and-service-faults
                         // Mirror the system-level proxy_failed fault at
                         // resource granularity so each affected app sees
@@ -2354,24 +2477,14 @@ impl Reconciler {
                         self.file_proxy_apply_failed_faults(
                             app_ingresses,
                             site_ingress_names,
+                            service_ports.keys().cloned().collect(),
                             &format!("apply_config failed: {e}"),
                         );
                     }
                     Some(Ok(())) => {
-                        self.clear_system_fault("proxy_failed");
                         // spec: FLT#ingress-and-service-faults
                         self.clear_proxy_apply_failed_faults();
                         self.persist_obs(proxy_ready_obs);
-
-                        // spec: PRX#proxy-upgrades
-                        if let Err(e) =
-                            caddy::write_cached_proxy_config(&self.data_dir, &proxy_config)
-                        {
-                            warn!(
-                                error = %e,
-                                "proxy: failed to cache proxy config; upgrade continuity may be impaired"
-                            );
-                        }
                     }
                     None => {}
                 }
@@ -2380,9 +2493,11 @@ impl Reconciler {
                 self.observe_warm_certs(&apps).await;
             }
             None => {
-                // Caddy unavailable — still apply routes (they don't need
-                // caddy), unless this tick's route set is missing a
-                // contributor.
+                // The proxy is unavailable, so neither its configuration nor
+                // the rules sending traffic to it are applied. The routes
+                // still are, unless this tick's route set is missing a
+                // contributor, which an HTTP service declared while the
+                // proxy's address is unknown makes it.
                 let routes_res =
                     apply_routes_plane(&*self.driver.data_plane, &all_routes, routes_coverage)
                         .await;
@@ -2395,6 +2510,160 @@ impl Reconciler {
         self.sweep_unscheduled_instances(&apps);
 
         true
+    }
+
+    /// Take up what the proxy serves, and, where this run has applied nothing
+    /// yet, the listeners the data plane in force may still direct traffic to.
+    ///
+    /// A proxy this run started or replaced serves what it was given, whether
+    /// it did so in this tick or an earlier one: one started part-way through
+    /// a run serves that and nothing else, whatever the proxy before it was
+    /// serving. A proxy that was already running serves what the run before it
+    /// last gave it, which only the record holds.
+    ///
+    /// The record is also what names the listeners an earlier run's rules may
+    /// send a service's traffic to, whatever the proxy is serving now, so it
+    /// is read whichever way the proxy was handed over, save where the proxy
+    /// was given a configuration: that configuration is the record's own
+    /// content, and stands in for it. A read that failed may succeed later and
+    /// leaves the ledger unresumed, which withholds the proxy's configuration
+    /// and the rules until it does; a record read and not parsed is past
+    /// recovery, and leaves this run to establish both by applying its own
+    /// configuration and rules.
+    // spec: PRX#http-service-serving
+    // spec: INFRA#what-the-proxy-serves
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    async fn resume_listener_ledger(&mut self, serving: &caddy::ProxyServing) {
+        // spec: INFRA#what-the-proxy-serves
+        // A proxy started or replaced is found already running from the next
+        // iteration on, which says nothing about what it was given, so what it
+        // was given is held until the ledger has taken it up.
+        let found_given_nothing = matches!(serving, caddy::ProxyServing::StartedUnreported);
+        match serving {
+            caddy::ProxyServing::Given {
+                listeners,
+                from_record,
+            } => {
+                self.proxy_given = Some(GivenToProxy {
+                    listeners: listeners.clone(),
+                    from_record: *from_record,
+                });
+            }
+            // spec: INFRA#what-the-proxy-serves
+            // Found running, started by an iteration that never reported what
+            // came of it: it was given no configuration, whatever the record
+            // holds, and the record is still the one thing naming the
+            // listeners the rules in force may send a service's traffic to.
+            caddy::ProxyServing::StartedUnreported => {
+                self.proxy_given = Some(GivenToProxy {
+                    listeners: Vec::new(),
+                    from_record: false,
+                });
+            }
+            caddy::ProxyServing::FromBefore => {}
+        }
+        if let Some(ledger) = self.listener_ledger.as_mut() {
+            // spec: INFRA#what-the-proxy-serves
+            if let Some(given) = self.proxy_given.take() {
+                match found_given_nothing {
+                    // Whether the record holds what the proxy serves is the
+                    // ledger's own: this run may have applied a configuration
+                    // it could not record, and that hold stands until it does.
+                    true => ledger.proxy_found_given_nothing(),
+                    false => ledger.proxy_restarted(&given.listeners),
+                }
+            }
+            return;
+        }
+        if let Some(ledger) = self.resume_from_record() {
+            self.listener_ledger = Some(ledger);
+            self.proxy_given = None;
+        }
+    }
+
+    /// The ledger to resume from the configuration last recorded for the
+    /// proxy, or `None` where the record could not be read and both planes are
+    /// held until a later iteration reads it.
+    // spec: PRX#proxy-upgrades
+    // spec: INFRA#what-the-proxy-serves
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    fn resume_from_record(&self) -> Option<listeners::Ledger> {
+        let given = self.proxy_given.as_ref();
+        let served = given.map(|given| given.listeners.as_slice());
+        match caddy::read_cached_proxy_config(&self.data_dir) {
+            Ok(recorded) => {
+                // A proxy that was already running with no configuration ever
+                // recorded for it serves nothing, which is not the same as not
+                // knowing.
+                let keep = recorded
+                    .as_ref()
+                    .map(|config| config.service_listeners.as_slice())
+                    .unwrap_or_default();
+                Some(listeners::Ledger::resumed(
+                    Some(keep),
+                    Some(served.unwrap_or(keep)),
+                ))
+            }
+            // spec: PRX#proxy-upgrades
+            // spec: FLT#host-faults
+            // A read that failed is not a record that is gone: it may succeed
+            // on a later iteration, and until one does the proxy keeps the
+            // configuration it has and the rules stay as they were applied.
+            Err(e @ caddy::CachedConfigError::Read { .. }) => {
+                // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+                // What a proxy this run started took from the record itself
+                // names the same listeners the record does, so it stands in
+                // for it. What it was given otherwise says only what the proxy
+                // serves: the rules in force may name listeners of their own,
+                // and only the record holds them.
+                if let Some(given) = given.filter(|given| given.from_record) {
+                    warn!(
+                        error = %e,
+                        "could not read the configuration last recorded for the proxy; taking \
+                         the one it was given for what the rules in force may name"
+                    );
+                    return Some(listeners::Ledger::resumed(
+                        Some(&given.listeners),
+                        Some(&given.listeners),
+                    ));
+                }
+                error!(
+                    error = %e,
+                    "could not read the configuration last recorded for the proxy; holding \
+                     the proxy's configuration and the packet-filtering rules until a later \
+                     read"
+                );
+                self.file_system_fault(
+                    "proxy_failed",
+                    &format!(
+                        "the configuration last recorded for the proxy could not be read, \
+                         so neither the proxy's configuration nor the packet-filtering \
+                         rules are applied until a later read succeeds. Error: {e}"
+                    ),
+                );
+                None
+            }
+            // spec: PRX#proxy-upgrades
+            // spec: FLT#filing-and-clearing
+            // Read and not parsed: no later read recovers it, so what a proxy
+            // that was already running serves is not established, and the
+            // listeners the rules in force may send a service's traffic to are
+            // not known at all, which holds back every claim in the listener
+            // range. The configuration and rules of this iteration establish
+            // both and restore the record, and the fault for serving no HTTP
+            // service meanwhile is filed from the settling, where the
+            // iteration that establishes it does not file and clear one fault
+            // in turn.
+            Err(e @ caddy::CachedConfigError::Parse { .. }) => {
+                error!(
+                    error = %e,
+                    "the configuration last recorded for the proxy does not parse; serving no \
+                     HTTP service until this run's own configuration and rules establish what \
+                     the proxy serves and what the data plane in force reaches"
+                );
+                Some(listeners::Ledger::resumed(None, served))
+            }
+        }
     }
 
     /// The site services and external service mappings, or `None` when they
@@ -2487,6 +2756,81 @@ impl Reconciler {
     // -----------------------------------------------------------------------
     // Idle teardown
     // -----------------------------------------------------------------------
+
+    /// File or clear the host's `proxy_failed` fault from what came of this
+    /// iteration's apply of the proxy configuration and of recording it, doing
+    /// at most one of the two.
+    // spec: FLT#host-faults
+    // spec: INFRA#what-the-proxy-serves
+    fn settle_proxy_fault(
+        &self,
+        applied: Option<&Result<(), super::BoxError>>,
+        cached: Option<&Result<(), rusqlite::Error>>,
+    ) {
+        // The proxy holds a configuration no record covers, whether or not
+        // this iteration was the one that failed to record it.
+        let unrecorded = !self
+            .listener_ledger
+            .as_ref()
+            .is_none_or(listeners::Ledger::is_recorded);
+        // spec: INFRA#what-the-proxy-serves
+        // The record of a proxy that was already running could not be parsed,
+        // and this iteration's own configuration has not established what it
+        // serves either. Filed here rather than where the record is read, so
+        // that an iteration which goes on to establish it neither files nor
+        // clears the fault twice over.
+        let serving_unknown = self
+            .listener_ledger
+            .as_ref()
+            .is_some_and(|ledger| !ledger.serving_established());
+        // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+        // The same unparsable record leaves the listeners the rules in force
+        // send a service's traffic to unknown, which holds every HTTP service
+        // on the host off a port and every claim in the listener range back.
+        // A proxy this run gave nothing is in that state with what it serves
+        // perfectly well established, so it is filed on its own account.
+        let reach_unknown = self
+            .listener_ledger
+            .as_ref()
+            .is_some_and(|ledger| !ledger.reach_established());
+        match (applied, cached) {
+            // An apply that failed is the fault's live reason.
+            (Some(Err(e)), _) => {
+                self.file_system_fault("proxy_failed", &format!("apply_config failed: {e}"));
+            }
+            (_, Some(Err(e))) => {
+                error!(error = %e, "proxy: the configuration the proxy took was not recorded");
+                self.file_system_fault(
+                    "proxy_failed",
+                    &format!(
+                        "the configuration the proxy took could not be recorded, so the \
+                         packet-filtering rules are held as last applied. Error: {e}"
+                    ),
+                );
+            }
+            _ if unrecorded => self.file_system_fault(
+                "proxy_failed",
+                "the configuration the proxy holds is not recorded, so the packet-filtering \
+                 rules are held as last applied until a configuration is applied and recorded",
+            ),
+            _ if serving_unknown => self.file_system_fault(
+                "proxy_failed",
+                "what the proxy serves is not established, the configuration last recorded for \
+                 it not having parsed, so no HTTP service is served and the packet-filtering \
+                 rules sending traffic to the proxy are held until a configuration of this \
+                 run's own has been applied",
+            ),
+            _ if reach_unknown => self.file_system_fault(
+                "proxy_failed",
+                "the configuration last recorded for the proxy did not parse, so the listeners \
+                 the rules in force may still send a service's traffic to are not known; no \
+                 HTTP service is served, and an ingress claiming a port one of those listeners \
+                 could be at waits, until rules of this run's own have been applied",
+            ),
+            (Some(Ok(())), _) => self.clear_system_fault("proxy_failed"),
+            (None, _) => {}
+        }
+    }
 
     /// Settle the fault for shell sessions' mount translations from what was
     /// last reported of them.
@@ -3932,9 +4276,29 @@ async fn apply_proxy_plane(
     config: &crate::system::types::ProxyConfig,
     coverage: Coverage,
 ) -> Option<Result<(), super::BoxError>> {
-    match coverage.is_complete() {
-        true => Some(proxy.apply_config(config).await),
-        false => None,
+    if !coverage.is_complete() {
+        return None;
+    }
+    Some(bounded_proxy_apply(proxy, config).await)
+}
+
+/// Give the proxy `config`, bounded by [`PROXY_APPLY_TIMEOUT`].
+///
+/// An apply that does not finish is reported as the failure it is: the proxy
+/// serves what it served before, and the rules that would send traffic to a
+/// listener of this configuration are withheld by the ledger as for any other
+/// failure.
+async fn bounded_proxy_apply(
+    proxy: &dyn super::NetworkProxy,
+    config: &crate::system::types::ProxyConfig,
+) -> Result<(), super::BoxError> {
+    match tokio::time::timeout(PROXY_APPLY_TIMEOUT, proxy.apply_config(config)).await {
+        Ok(result) => result,
+        Err(_) => Err(format!(
+            "the proxy did not take its configuration within {}s",
+            PROXY_APPLY_TIMEOUT.as_secs()
+        )
+        .into()),
     }
 }
 
@@ -3963,6 +4327,171 @@ async fn apply_rules_plane(
     match coverage.is_complete() {
         true => Some(data_plane.apply_rules(rules).await),
         false => None,
+    }
+}
+
+/// What `rules` redirect to the proxy: each ingress port with the transport it
+/// is redirected on, a rule carrying both transports counting as one of each.
+///
+/// A port carries a claim per transport, so one redirected over TCP says
+/// nothing of the same port over UDP.
+// spec: INFRA#ingress-redirection
+fn redirections(rules: &crate::system::types::DataPlaneRules) -> BTreeSet<listeners::Redirection> {
+    use crate::system::types::{ForwardProto, L4Proto};
+
+    rules
+        .ingress
+        .iter()
+        .flat_map(|rule| {
+            let protos: &[L4Proto] = match rule.proto {
+                ForwardProto::Tcp => &[L4Proto::Tcp],
+                ForwardProto::Udp => &[L4Proto::Udp],
+                ForwardProto::Both => &[L4Proto::Tcp, L4Proto::Udp],
+            };
+            protos.iter().map(|proto| (rule.external_port, *proto))
+        })
+        .collect()
+}
+
+/// What came of applying the proxy configuration, recording it, and applying
+/// the packet-filtering rules.
+#[derive(Default)]
+struct ProxyThenRules {
+    /// `None` where the apply was withheld, which is deliberately not `Ok(())`.
+    proxy: Option<Result<(), super::BoxError>>,
+    /// Whether the configuration the proxy took was recorded, which a
+    /// restarted runtime reads to know what the proxy serves. `None` where it
+    /// took none this tick.
+    // spec: INFRA#what-the-proxy-serves
+    cached: Option<Result<(), rusqlite::Error>>,
+    /// `None` where the apply was withheld.
+    rules: Option<Result<(), super::BoxError>>,
+}
+
+/// Apply this tick's proxy config, record it, and then apply the
+/// packet-filtering rules, which send the traffic of each HTTP service in
+/// `serving` to its listener on the proxy. Rules that name a listener the proxy does
+/// not serve, or that the record does not hold, are withheld.
+// spec: INFRA#what-the-proxy-serves
+async fn apply_proxy_then_rules(
+    proxy: &dyn super::NetworkProxy,
+    data_plane: &dyn super::DataPlane,
+    data_dir: &std::path::Path,
+    (config, serving, proxy_coverage): (
+        &crate::system::types::ProxyConfig,
+        &BTreeMap<crate::system::types::HttpServiceRef, u16>,
+        Coverage,
+    ),
+    (rules, rules_coverage): (&crate::system::types::DataPlaneRules, Coverage),
+    ledger: &mut listeners::Ledger,
+) -> ProxyThenRules {
+    let proxy_res = apply_proxy_plane(proxy, config, proxy_coverage).await;
+    let mut cached = None;
+    if matches!(proxy_res, Some(Ok(()))) {
+        ledger.proxy_took(config, serving);
+        // spec: INFRA#what-the-proxy-serves
+        // spec: PRX#proxy-upgrades
+        // Recorded as soon as the proxy has taken it and before the rules
+        // sending traffic to its listeners, never after: the record is all a
+        // restarted runtime has to tell which listeners the rules in force may
+        // name, and one it misses is neither kept nor held back, so an ingress
+        // claiming that port would be served there at once.
+        let written = caddy::write_cached_proxy_config(data_dir, config);
+        if written.is_ok() {
+            ledger.configuration_recorded();
+            // spec: INFRA#what-the-proxy-serves
+            // The record describes what the proxy serves again, so a runtime
+            // that starts next may take it for what the proxy it finds serves.
+            // This is the one place the proxy a run started is taken up: the
+            // iteration that started it may never have got as far as reading
+            // what came of it.
+            caddy::clear_proxy_started_unreported(data_dir);
+        }
+        cached = Some(written);
+    }
+    // spec: INFRA#service-translation
+    // Every service served is an HTTP service of a served app, and the rules
+    // translate each to this listener and no other. A service that is no
+    // longer HTTP may still hold a listener the proxy serves, and is absent
+    // here: no rule sends traffic there, so naming it would have it kept for
+    // rules that do not exist, and kept for ever.
+    let named: BTreeSet<listeners::ListenerPort> = serving
+        .iter()
+        .map(|(service, port)| (service.clone(), *port))
+        .collect();
+    if !ledger.proxy_serves(&named) {
+        warn!(
+            "the proxy does not serve every HTTP service this tick's nftables rules send to it; \
+             holding the previous rules"
+        );
+        return ProxyThenRules {
+            proxy: proxy_res,
+            cached,
+            rules: None,
+        };
+    }
+    // spec: INFRA#ingress-redirection
+    // A port is redirected only where the proxy serves the claim on it. The
+    // proxy answers a redirected port with whatever it has bound there, so one
+    // it serves an HTTP service's listener at would carry the network to that
+    // service as though the request had come from the host, with the client's
+    // own forwarding fields passed to its pods.
+    //
+    // While what the proxy serves is not established, that check can conclude
+    // nothing, so a proxy that has not taken this tick's configuration is
+    // taken to serve the claims of an earlier one alone: a port this tick
+    // would newly redirect waits for an apply that succeeds, while a
+    // redirection already in force is as the proxy was left. Once what it
+    // serves is established, a port it has no claim on is one it answers with
+    // nothing, and withholding the rules for that would hold every app's
+    // service translations and mounts for as long as the apply went on
+    // failing.
+    let redirected = redirections(rules);
+    let redirected_ports: BTreeSet<u16> = redirected.iter().map(|(port, _)| *port).collect();
+    let claims_not_taken = !ledger.serving_established()
+        && !matches!(proxy_res, Some(Ok(())))
+        && !ledger.redirection_is_in_force(&redirected);
+    if ledger.serves_a_listener_at(&redirected_ports) || claims_not_taken {
+        warn!(
+            "the proxy has not taken a configuration serving the claims this tick's nftables \
+             rules redirect to it; holding the previous rules"
+        );
+        return ProxyThenRules {
+            proxy: proxy_res,
+            cached,
+            rules: None,
+        };
+    }
+    // spec: INFRA#what-the-proxy-serves
+    // The hold lasts until a configuration is recorded, not just the tick the
+    // recording failed in: a later tick whose apply fails or is withheld
+    // leaves the proxy serving the same unrecorded listeners.
+    if !ledger.is_recorded() {
+        warn!(
+            "the configuration the proxy took is not recorded; holding the previous rules until \
+             it is"
+        );
+        return ProxyThenRules {
+            proxy: proxy_res,
+            cached,
+            rules: None,
+        };
+    }
+    let rules_res = apply_rules_plane(data_plane, rules, rules_coverage).await;
+    if matches!(rules_res, Some(Ok(()))) {
+        // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+        // What the rules reach is what was applied: the listeners they send
+        // each service's traffic to, and everything they redirect to the
+        // proxy, which the proxy answers with whatever it has bound there.
+        ledger.rules_took(listeners::RulesReach {
+            listeners: named,
+            redirected,
+        });
+    }
+    ProxyThenRules {
+        proxy: proxy_res,
+        cached,
+        rules: rules_res,
     }
 }
 
@@ -4021,6 +4550,48 @@ mod tests {
 
         assert!(outcome.is_none(), "withheld, so no conclusion is drawn");
         assert!(proxy.0.lock().is_empty(), "nothing was pushed");
+    }
+
+    /// A proxy whose admin call never answers.
+    struct HangingProxy;
+
+    impl NetworkProxy for HangingProxy {
+        fn is_healthy<'a>(&'a self) -> BoxFuture<'a, Result<bool, BoxError>> {
+            Box::pin(async { Ok(true) })
+        }
+
+        fn apply_config<'a>(
+            &'a self,
+            _config: &'a ProxyConfig,
+        ) -> BoxFuture<'a, Result<(), BoxError>> {
+            Box::pin(std::future::pending())
+        }
+
+        fn dtls_refusals<'a>(
+            &'a self,
+        ) -> BoxFuture<'a, Result<std::collections::BTreeMap<String, jiff::Timestamp>, BoxError>>
+        {
+            Box::pin(async { Ok(Default::default()) })
+        }
+    }
+
+    // spec: PRX#proxy-lifecycle
+    // spec: FLT#host-faults
+    // The rules wait on the proxy's apply, so an admin call that hangs would
+    // hold back every translation on the host. The apply is bounded, and an
+    // apply that did not finish is reported as the failure it is rather than
+    // as a success the rules could follow.
+    #[tokio::test(start_paused = true)]
+    async fn a_proxy_apply_that_never_finishes_is_a_failed_apply() {
+        let outcome = apply_proxy_plane(&HangingProxy, &ProxyConfig::default(), Coverage::Complete)
+            .await
+            .expect("the apply was not withheld");
+
+        let e = outcome.expect_err("an apply that did not finish is not a success");
+        assert!(
+            e.to_string().contains("did not take its configuration"),
+            "{e}"
+        );
     }
 
     fn standing(
@@ -4364,10 +4935,14 @@ mod tests {
     }
 
     fn snapshot_with_service(name: &str) -> AppSnapshot {
+        snapshot_with_service_script(name, r#"app.service("api", 8080).http();"#)
+    }
+
+    fn snapshot_with_service_script(name: &str, script: &str) -> AppSnapshot {
         let app_name = AppName::new(name).unwrap();
         let (app, err) = crate::runtime::apps::evaluate_script(
             &app_name,
-            r#"app.service("api").http(8080);"#,
+            script,
             &std::collections::BTreeMap::new(),
             &crate::ScriptLimits::default(),
         );
@@ -5504,7 +6079,7 @@ mod tests {
             crate::system::session_mounts::SessionMount {
                 app: AppName::new_unchecked("demo"),
                 prefix: "fd5e:ed11:9000:5001::/64".parse().unwrap(),
-                mounts: crate::system::session_mounts::tests::tools_mounts(".mount(db.port(5432))"),
+                mounts: crate::system::session_mounts::tests::tools_mounts(".mount(db)"),
                 postgres: Vec::new(),
             },
         ))
@@ -5820,9 +6395,7 @@ mod tests {
                     crate::system::session_mounts::SessionMount {
                         app: "demo".parse().unwrap(),
                         prefix: "fd5e:ed11:9000:5001::/64".parse().unwrap(),
-                        mounts: crate::system::session_mounts::tests::tools_mounts(
-                            ".mount(db.port(5432))",
-                        ),
+                        mounts: crate::system::session_mounts::tests::tools_mounts(".mount(db)"),
                         postgres: Vec::new(),
                     },
                 )
@@ -6147,6 +6720,39 @@ mod tests {
             "a determined fact is due to re-evaluate the installed apps"
         );
         assert!(!reconciler.take_host_facts_changed());
+    }
+
+    // spec: RCN#desired-state
+    // spec: RCN#applying-absolute-state
+    #[test]
+    fn an_installed_app_whose_stored_definition_stops_evaluating_is_held_as_it_runs() {
+        let oi = crate::oi::test_support::TestOi::with_app("demo");
+        oi.install("demo");
+        let demo = AppName::new("demo").unwrap();
+        // What an upgrade does to a definition it no longer accepts.
+        let restart = |script: &str| {
+            let (app, error) = crate::runtime::apps::evaluate_script(
+                &demo,
+                script,
+                &Default::default(),
+                &crate::ScriptLimits::default(),
+            );
+            let mut registry = oi.state.registry.write();
+            let entry = registry.get_mut("demo").unwrap();
+            entry.app = app;
+            entry.provisional = error.is_some();
+            entry.script_error = error.map(|e| (e, jiff::Timestamp::now()));
+        };
+        let reconciler = test_reconciler(&oi);
+
+        restart(r#"app.deployment("web").image("docker.io/library/nginx:1.29"); gone();"#);
+        let (apps, held) = reconciler.snapshot_all_apps();
+        assert!(apps.is_empty(), "the partial declarations are not acted on");
+        assert_eq!(held, 1, "and its absent contributions are not a withdrawal");
+
+        restart(r#"app.deployment("web").image("docker.io/library/nginx:1.29");"#);
+        let (apps, held) = reconciler.snapshot_all_apps();
+        assert_eq!((apps.len(), held), (1, 0));
     }
 
     // spec: CTL#resource-stop
@@ -6745,7 +7351,7 @@ mod tests {
     fn a_failed_proxy_apply_is_not_filed_against_an_app_being_uninstalled() {
         let script = |host: &str| {
             format!(
-                r#"app.service("web").http(80).ingress("{host}", 443)
+                r#"app.service("web", 80).http().ingress("{host}", 443)
                        .tls(Terminate.Https, Output.Http1);"#
             )
         };
@@ -6777,7 +7383,7 @@ mod tests {
             &oi,
             "app",
             r#"
-            let svc = app.service("web").http(80);
+            let svc = app.service("web", 80).http();
             svc.ingress("clinic.example.com", 443).tls(Terminate.Https, Output.Http1);
             app.volume("data");
             "#,
@@ -7567,12 +8173,12 @@ mod tests {
                 &reconciler.node_prefix,
                 &*reconciler.registry,
                 &running.name,
-                &[],
+                &Default::default(),
             )
             .unwrap()
             .ingresses
             .into_iter()
-            .map(|(def, _)| def.hostname)
+            .map(|(def, ..)| def.hostname)
             .collect::<Vec<_>>()
         };
         assert!(routed(&running.app_def).is_empty());
@@ -7650,11 +8256,11 @@ mod tests {
                 &app.app_def,
                 &reconciler.node_prefix,
                 &*reconciler.registry,
-                &[],
                 &app.name,
                 &HashMap::new(),
                 None,
                 &resolve_ctx,
+                None,
             )
             .unwrap();
             let proxy = proxy::collect(
@@ -7663,11 +8269,21 @@ mod tests {
                 &reconciler.node_prefix,
                 &*reconciler.registry,
                 &app.name,
-                &[],
+                &Default::default(),
             )
             .unwrap();
             reconciler.persist_obs(route_obs);
             reconciler.persist_obs(proxy.observations);
+            // spec: OBS#recording
+            // An ingress served is recorded ready by the build, once the
+            // configuration holding it has been applied.
+            reconciler.persist_obs(
+                proxy
+                    .ingresses
+                    .into_iter()
+                    .map(|(_, _, instance)| (instance, "ingress_ready", serde_json::json!({})))
+                    .collect(),
+            );
             reconciler.persist_obs(proxy.ready_observations);
         };
         let history = |instance: &crate::runtime::identity::ResourceInstance| {
@@ -8833,7 +9449,7 @@ mod tests {
     #[test]
     fn cert_acquisition_failed_waits_for_any_acquisition_in_progress() {
         const SCRIPT: &str = r#"
-            let web = app.service("web").exported().http(80);
+            let web = app.service("web", 80).exported().http();
             web.ingress("shop.example.com", 443).tls(Terminate.Https, Output.Http1);
             web.ingress("canopy.example.com", 443).tls(Terminate.Https, Output.Http1);
             app.deployment("web")
@@ -8893,6 +9509,8 @@ mod tests {
         rules: parking_lot::Mutex<Vec<Vec<u16>>>,
         routes: parking_lot::Mutex<Vec<Vec<crate::system::types::ServiceRoute>>>,
         proxy_applies: std::sync::atomic::AtomicUsize,
+        refuse_proxy: std::sync::atomic::AtomicBool,
+        hang_proxy: std::sync::atomic::AtomicBool,
     }
 
     impl crate::system::DataPlane for RecordingPlanes {
@@ -8963,7 +9581,17 @@ mod tests {
         ) -> crate::system::BoxFuture<'a, Result<(), crate::system::BoxError>> {
             self.proxy_applies
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Box::pin(async { Ok(()) })
+            let refused = self.refuse_proxy.load(std::sync::atomic::Ordering::SeqCst);
+            let hangs = self.hang_proxy.load(std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move {
+                if hangs {
+                    std::future::pending::<()>().await;
+                }
+                match refused {
+                    true => Err("refused".into()),
+                    false => Ok(()),
+                }
+            })
         }
 
         fn dtls_refusals<'a>(
@@ -9036,15 +9664,18 @@ mod tests {
                 ingresses: Vec::new(),
                 attachments: Vec::new(),
             }),
-            &HashMap::new(),
+            &services::AppServices::of_apps(&apps, &HashMap::new()),
             &reconciler.node_prefix,
             &*reconciler.registry,
             None,
             &std::collections::BTreeMap::new(),
+            &listeners::tests::started(),
+            &BTreeSet::new(),
         );
         let nft = phases::compute_nftables_rules(
             &apps,
             &HashMap::new(),
+            &services::AppServices::of_apps(&apps, &HashMap::new()),
             std::net::Ipv6Addr::LOCALHOST,
             std::net::Ipv4Addr::LOCALHOST,
             &reconciler.node_prefix,
@@ -9173,10 +9804,10 @@ mod tests {
             serde_json::json!({
                 "app": "web",
                 "script": r#"
-                    let api = app.service("api");
+                    let api = app.service("api", 8080);
                     api.ingress("a.example.com", 2222);
                     app.deployment("web").image("docker.io/library/nginx:1.29")
-                        .tcp(80, api.port(8080));
+                        .tcp(80, api);
                 "#,
             }),
         )
@@ -9198,7 +9829,7 @@ mod tests {
         let empty_lookup = crate::runtime::site_services::resolve::EmptyLookup;
         let routes = phases::compute_routes(
             &apps,
-            &HashMap::new(),
+            &services::AppServices::of_apps(&apps, &HashMap::new()),
             &reconciler.node_prefix,
             &*reconciler.registry,
             Some(&Default::default()),
@@ -9207,6 +9838,7 @@ mod tests {
                 has_ipv6_egress: true,
                 resolver: &empty_lookup,
             },
+            None,
         );
         assert!(routes.routes.is_empty());
 
@@ -9219,11 +9851,13 @@ mod tests {
             &apps,
             Coverage::Complete,
             Some(&site),
-            &HashMap::new(),
+            &services::AppServices::of_apps(&apps, &HashMap::new()),
             &reconciler.node_prefix,
             &*reconciler.registry,
             None,
             &std::collections::BTreeMap::new(),
+            &listeners::tests::started(),
+            &BTreeSet::new(),
         );
         let unresolved = proxy.unresolved_site_attachments.expect("decided");
         assert!(
@@ -9244,18 +9878,19 @@ mod tests {
             (
                 "app",
                 r#"
-                let web = app.service("web");
-                web.http(80).ingress("a.example.com", 443).tls(Terminate.Https, Output.Http1);
-                let data = app.service("data");
+                let web = app.service("web", 80).http();
+                web.ingress("a.example.com", 443).tls(Terminate.Https, Output.Http1);
+                let raw = app.service("raw", 90);
+                let data = app.service("data", 5432);
                 app.deployment("api").image("docker.io/library/nginx:1.29")
-                    .http(3000, web.http(80))
-                    .tcp(9000, web.port(90))
-                    .udp(9001, web.port(91))
-                    .tcp(5432, data.port(5432))
-                    .mount(web.port(90));
+                    .http(3000, web)
+                    .tcp(9000, raw)
+                    .udp(9001, raw)
+                    .tcp(5432, data)
+                    .mount(raw);
                 "#,
             ),
-            ("other", r#"app.external_service("remote");"#),
+            ("other", r#"app.external_service("remote", 80);"#),
         ] {
             oi.call(
                 "/apps/create",
@@ -9309,25 +9944,29 @@ mod tests {
             let running = HashMap::from([(app.name.clone(), pods)]);
             let routes = phases::compute_routes(
                 &apps,
-                &running,
+                &services::AppServices::of_apps(&apps, &running),
                 &reconciler.node_prefix,
                 &*reconciler.registry,
                 Some(&external),
                 &resolve_ctx,
+                Some(std::net::Ipv6Addr::LOCALHOST),
             );
             let proxy = phases::compute_proxy_config(
                 &apps,
                 Coverage::Complete,
                 None,
-                &running,
+                &services::AppServices::of_apps(&apps, &running),
                 &reconciler.node_prefix,
                 &*reconciler.registry,
                 None,
                 &std::collections::BTreeMap::new(),
+                &listeners::tests::started(),
+                &BTreeSet::new(),
             );
             let nft = phases::compute_nftables_rules(
                 &apps,
                 &running,
+                &services::AppServices::of_apps(&apps, &running),
                 std::net::Ipv6Addr::LOCALHOST,
                 std::net::Ipv4Addr::LOCALHOST,
                 &reconciler.node_prefix,
@@ -9350,19 +9989,19 @@ mod tests {
                 .iter()
                 .filter(|rule| !rule.backends.is_empty())
                 .count();
-            assert_eq!(routes.routes.len(), 3, "every service keeps its route");
+            assert_eq!(routes.routes.len(), 4, "every service keeps its route");
             let routed = routes
                 .routes
                 .iter()
                 .filter(|route| !route.backends.is_empty())
                 .count();
-            let (def, upstream) = proxy::collect(
+            let (def, upstream, _) = proxy::collect(
                 &app.declarations,
                 &app.desired,
                 &reconciler.node_prefix,
                 &*reconciler.registry,
                 &app.name,
-                &running[&app.name],
+                &services::AppServices::collect(&app.declarations, &running[&app.name]),
             )
             .unwrap()
             .ingresses
@@ -9380,24 +10019,28 @@ mod tests {
                 upstream.routes[0].upstreams.len(),
             )
         };
-        assert_eq!(build(), (vec![80, 90, 91, 5432], 1, 3, 1));
+        assert_eq!(build(), (vec![80, 90, 90, 5432], 2, 4, 1));
 
         let registry = oi.state.registry.read();
         let entry = registry.get("app").unwrap();
         let mut progress = crate::runtime::OperationProgress::new();
         progress.definition = Some(entry.app.def.load_full());
-        let web = reconciler
-            .registry
-            .get_or_create_singleton(
-                &AppName::new("app").unwrap(),
-                ResourceKind::Service,
-                Some("web"),
-            )
-            .unwrap();
-        progress.stopped(web);
+        for service in ["web", "raw"] {
+            let instance = reconciler
+                .registry
+                .get_or_create_singleton(
+                    &AppName::new("app").unwrap(),
+                    ResourceKind::Service,
+                    Some(service),
+                )
+                .unwrap();
+            progress.stopped(instance);
+        }
         *entry.active_progress.write() = Some(progress);
         drop(registry);
-        assert_eq!(build(), (vec![5432], 0, 1, 0));
+        // The HTTP service goes on being answered by the proxy, which has no
+        // backend for it.
+        assert_eq!(build(), (vec![80, 5432], 0, 3, 0));
     }
 
     // spec: SITE#unreadable-site-ingresses
@@ -9428,6 +10071,1372 @@ mod tests {
         assert!(!held(&oi), "cleared on the next read");
     }
 
+    const WEB_AND_RAW: &str = r#"
+        let web = app.service("web", 80).http();
+        app.deployment("site").image("docker.io/library/nginx:1").http(8080, web.route("/"));
+        app.deployment("api").image("docker.io/library/nginx:1").http(8081, web.route("/api"));
+        app.service("old").http().route("/v1").redirect("https://example.com");
+        let raw = app.service("raw", 5432);
+        app.deployment("database").image("docker.io/library/nginx:1").tcp(5432, raw);
+    "#;
+
+    fn proxy_config_for(
+        apps: &[AppSnapshot],
+        ledger: &listeners::Ledger,
+    ) -> phases::ProxyBuildResult {
+        phases::compute_proxy_config(
+            apps,
+            Coverage::Complete,
+            Some(&site_proxy::SiteIngressSnapshot::default()),
+            &services::AppServices::of_apps(apps, &HashMap::new()),
+            &"fd5e:ed11:9000::/48".parse().unwrap(),
+            &crate::runtime::registry::EphemeralInstanceRegistry::new(),
+            None,
+            &std::collections::BTreeMap::new(),
+            ledger,
+            &BTreeSet::new(),
+        )
+    }
+
+    // spec: PRX#http-service-serving
+    #[test]
+    fn every_http_service_of_a_served_app_has_a_listener_and_nothing_else_does() {
+        let shop = snapshot_with_priorities("shop", AppPriority::default(), WEB_AND_RAW);
+        let mut going = snapshot_with_priorities("going", AppPriority::default(), WEB_AND_RAW);
+        going.phase = AppPhase::Uninstalling;
+        let build = proxy_config_for(&[shop, going], &listeners::tests::started());
+
+        let served: Vec<(String, u16, Vec<&str>)> = build
+            .config
+            .service_listeners
+            .iter()
+            .map(|l| {
+                let paths = l.routes.iter().map(|r| r.prefix.as_str()).collect();
+                (l.service.to_string(), l.service_port, paths)
+            })
+            .collect();
+        let service = |name: &str| served.iter().find(|(n, ..)| n == name).unwrap();
+        assert_eq!(served.len(), 2, "{served:?}");
+        let (_, port, paths) = service("shop/web");
+        assert_eq!(*port, 80);
+        assert_eq!(
+            paths.iter().collect::<BTreeSet<_>>(),
+            BTreeSet::from([&"/", &"/api"])
+        );
+        assert_eq!(service("shop/old").2, ["/v1"]);
+        assert_eq!(build.service_ports.len(), 2);
+        assert_eq!(build.unserved_services, Some(Vec::new()));
+    }
+
+    // spec: PRX#http-service-serving
+    // spec: INFRA#service-translation
+    // Between the proxy's apply and the rules', the ingress's server would own
+    // the port the rules still send the service's traffic to. The ingress is
+    // left out of the configuration, port and all, until the rules have moved
+    // to the service's new port.
+    #[test]
+    fn an_ingress_is_left_out_while_the_rules_send_a_service_to_the_port_it_claims() {
+        let app = |script: &str| {
+            [snapshot_with_priorities(
+                "shop",
+                AppPriority::default(),
+                script,
+            )]
+        };
+        let mut ledger = listeners::tests::started();
+        let first = proxy_config_for(&app(r#"app.service("web", 80).http();"#), &ledger);
+        let port = first.config.service_listeners[0].port;
+        ledger.proxy_took(&first.config, &first.service_ports);
+        ledger.rules_took(listeners::RulesReach {
+            listeners: first
+                .service_ports
+                .iter()
+                .map(|(service, port)| (service.clone(), *port))
+                .collect(),
+            redirected: BTreeSet::new(),
+        });
+
+        // Whatever the ingress is served as, the port is the proxy's to bind.
+        let serves_port = |build: &phases::ProxyBuildResult| {
+            build.config.listeners.iter().any(|l| l.port == port)
+                || build.config.l4_routes.iter().any(|r| r.port == port)
+                || build.config.dtls_routes.iter().any(|r| r.port == port)
+        };
+        let claiming = format!(
+            r#"let web = app.service("web", 80).http();
+               web.ingress("shop.example.com", {port});"#
+        );
+        let held = proxy_config_for(&app(&claiming), &ledger);
+        assert!(
+            !serves_port(&held),
+            "the proxy is not given the ingress's port: {:?} {:?}",
+            held.config.listeners,
+            held.config.l4_routes,
+        );
+        assert!(
+            !held.config.virtual_hosts.iter().any(|v| v.port == port),
+            "nor its virtual host"
+        );
+        assert_ne!(
+            held.service_ports.values().copied().collect::<Vec<_>>(),
+            [port],
+            "the service has moved off the port"
+        );
+        assert!(
+            held.config.service_listeners.iter().any(|l| l.port == port),
+            "and the proxy still serves it where the rules in force send it"
+        );
+
+        ledger.proxy_took(&held.config, &held.service_ports);
+        ledger.rules_took(listeners::RulesReach {
+            listeners: held
+                .service_ports
+                .iter()
+                .map(|(service, port)| (service.clone(), *port))
+                .collect(),
+            redirected: BTreeSet::new(),
+        });
+        let served = proxy_config_for(&app(&claiming), &ledger);
+        assert!(
+            serves_port(&served),
+            "once the rules have moved, the ingress has the port"
+        );
+        assert!(
+            !served
+                .config
+                .service_listeners
+                .iter()
+                .any(|l| l.port == port)
+        );
+    }
+
+    const HANDED_TO_WEB: &str = r#"
+        let web = app.service("web", 80).http();
+        web.ingress("plain.example.com", 8443);
+    "#;
+
+    // spec: PRX#http-service-serving
+    // spec: INFRA#service-translation
+    // A service moving off a claimed port has a listener at both, and the
+    // rules follow only the new one.
+    #[test]
+    fn an_ingress_on_a_moving_service_is_handed_to_the_port_the_rules_follow() {
+        let app = |script: &str| {
+            [snapshot_with_priorities(
+                "shop",
+                AppPriority::default(),
+                script,
+            )]
+        };
+        let mut ledger = listeners::tests::started();
+        let first = proxy_config_for(&app(HANDED_TO_WEB), &ledger);
+        let old = first.config.service_listeners[0].port;
+        ledger.proxy_took(&first.config, &first.service_ports);
+        ledger.rules_took(listeners::RulesReach {
+            listeners: first
+                .service_ports
+                .iter()
+                .map(|(service, port)| (service.clone(), *port))
+                .collect(),
+            redirected: BTreeSet::new(),
+        });
+
+        let claiming = format!(r#"{HANDED_TO_WEB} web.ingress("shop.example.com", {old});"#);
+        let moved = proxy_config_for(&app(&claiming), &ledger);
+        let new = *moved.service_ports.values().next().expect("served");
+        assert_ne!(new, old);
+        assert_eq!(moved.config.service_listeners.len(), 2);
+        let json = caddy::build_caddy_config(&moved.config);
+        assert_eq!(
+            json["apps"]["layer4"]["servers"]["l4_tcp_8443"]["routes"][0]["handle"][0]["upstreams"],
+            serde_json::json!([{ "dial": [format!("[::1]:{new}")] }])
+        );
+    }
+
+    // spec: PRX#http-service-serving
+    // spec: INFRA#ingress-redirection
+    // spec: OBS#recording
+    #[test]
+    fn an_ingress_on_an_unserved_service_is_left_out_of_the_configuration() {
+        let app = [snapshot_with_priorities(
+            "shop",
+            AppPriority::default(),
+            HANDED_TO_WEB,
+        )];
+        // What the data plane in force reaches is not established, so no port
+        // is free to serve `web` at.
+        let build = proxy_config_for(&app, &listeners::Ledger::resumed(Some(&[]), Some(&[])));
+        assert!(build.service_ports.is_empty());
+        assert!(
+            build.config.l4_routes.is_empty(),
+            "{:?}",
+            build.config.l4_routes
+        );
+        assert!(
+            !build
+                .ready_observations
+                .iter()
+                .any(|(_, kind, _)| *kind == "ingress_ready")
+        );
+    }
+
+    // spec: PRX#http-service-serving
+    // spec: OBS#recording
+    // spec: FLT#ingress-and-service-faults
+    // An ingress held back is not served, so it is not observed ready and its
+    // refused sessions are not held as faults: which ingresses this tick
+    // serves is one decision, and everything the build reports follows it.
+    #[test]
+    fn an_ingress_held_back_for_a_listener_s_port_is_served_in_no_respect() {
+        let app = |script: &str| {
+            [snapshot_with_priorities(
+                "shop",
+                AppPriority::default(),
+                script,
+            )]
+        };
+        let mut ledger = listeners::tests::started();
+        let first = proxy_config_for(&app(r#"app.service("web", 80).http();"#), &ledger);
+        let port = first.config.service_listeners[0].port;
+        ledger.proxy_took(&first.config, &first.service_ports);
+        ledger.rules_took(listeners::RulesReach {
+            listeners: first
+                .service_ports
+                .iter()
+                .map(|(service, port)| (service.clone(), *port))
+                .collect(),
+            redirected: BTreeSet::new(),
+        });
+
+        let claiming = format!(
+            r#"app.service("web", 80).http();
+               let raw = app.service("raw", 5684);
+               raw.ingress("voip.example.com", {port}).tls(Terminate.Dtls, Output.Udp);"#
+        );
+        let held = proxy_config_for(&app(&claiming), &ledger);
+        assert!(
+            !held.config.dtls_routes.iter().any(|r| r.port == port),
+            "the proxy is not given the ingress"
+        );
+        assert_eq!(
+            held.dtls_ingresses,
+            Some(Vec::new()),
+            "so its refusals are not held as faults"
+        );
+        assert!(
+            !held
+                .ready_observations
+                .iter()
+                .any(|(_, kind, _)| *kind == "ingress_ready"),
+            "nor is it recorded ready"
+        );
+    }
+
+    // spec: INFRA#service-translation
+    // A service that stops being HTTP keeps its listener until the proxy is
+    // given a configuration without it. No rule sends traffic there in the
+    // meantime, so naming it would have the listener kept against rules that
+    // do not exist, and kept for ever.
+    #[test]
+    fn a_listener_no_rule_sends_to_is_not_named() {
+        let app = |script: &str| {
+            [snapshot_with_priorities(
+                "shop",
+                AppPriority::default(),
+                script,
+            )]
+        };
+        let mut ledger = listeners::tests::started();
+        let http = proxy_config_for(&app(r#"app.service("web", 80).http();"#), &ledger);
+        let port = http.config.service_listeners[0].port;
+        ledger.proxy_took(&http.config, &http.service_ports);
+        ledger.rules_took(listeners::RulesReach {
+            listeners: http
+                .service_ports
+                .iter()
+                .map(|(service, port)| (service.clone(), *port))
+                .collect(),
+            redirected: BTreeSet::new(),
+        });
+
+        let raw = proxy_config_for(&app(r#"app.service("web", 80);"#), &ledger);
+        assert!(
+            raw.config.service_listeners.iter().any(|l| l.port == port),
+            "the proxy goes on serving it while the rules in force name it"
+        );
+        assert!(
+            raw.service_ports.is_empty(),
+            "but no rule sends the service's traffic to the proxy any more"
+        );
+    }
+
+    // spec: INFRA#service-translation
+    // The record of what the proxy was given is all a restarted runtime has
+    // to tell which listeners the rules in force may name, so it is written
+    // as soon as the proxy has taken the configuration and before the rules,
+    // never after. A listener the rules name and the record misses would be
+    // neither kept nor held back, and an ingress claiming its port served
+    // there at once after a restart.
+    #[test]
+    fn rules_wait_for_the_configuration_the_proxy_took_to_be_recorded() {
+        let oi = crate::oi::test_support::TestOi::new();
+        let empty_lookup = crate::runtime::site_services::resolve::EmptyLookup;
+        let resolve_ctx = ResolveCtx {
+            nat64_active: false,
+            has_ipv6_egress: true,
+            resolver: &empty_lookup,
+        };
+        let planes = RecordingPlanes::default();
+        let dir = tempfile::tempdir().unwrap();
+        crate::runtime::db::Db::open(&dir.path().join("seedling.db")).unwrap();
+        // A file where the data directory is to be, so nothing can be recorded.
+        let unwritable = dir.path().join("file");
+        std::fs::write(&unwritable, "").unwrap();
+
+        let apps = [snapshot_with_priorities(
+            "shop",
+            AppPriority::default(),
+            r#"app.service("web", 80).http();"#,
+        )];
+        let mut ledger = listeners::tests::started();
+        let tick = |data_dir: &std::path::Path, ledger: &mut listeners::Ledger| {
+            let proxy = proxy_config_for(&apps, ledger);
+            let nft = phases::compute_nftables_rules(
+                &apps,
+                &HashMap::new(),
+                &services::AppServices::of_apps(&apps, &HashMap::new()),
+                std::net::Ipv6Addr::LOCALHOST,
+                std::net::Ipv4Addr::LOCALHOST,
+                &"fd5e:ed11:9000::/48".parse().unwrap(),
+                &crate::runtime::registry::EphemeralInstanceRegistry::new(),
+                Some(&Default::default()),
+                &resolve_ctx,
+                &proxy,
+            );
+            assert_eq!(
+                proxy.service_ports.len(),
+                1,
+                "a rule sends the service to it"
+            );
+            oi.block_on(apply_proxy_then_rules(
+                &planes,
+                &planes,
+                data_dir,
+                (&proxy.config, &proxy.service_ports, proxy.coverage),
+                (&nft.rules, nft.coverage),
+                ledger,
+            ))
+        };
+
+        let applied = tick(&unwritable, &mut ledger);
+        assert!(matches!(applied.proxy, Some(Ok(()))), "the proxy took it");
+        assert!(matches!(applied.cached, Some(Err(_))));
+        assert!(
+            applied.rules.is_none(),
+            "the rules wait for the record of what it took"
+        );
+
+        // The hold is on the configuration the proxy holds, not on the tick
+        // that failed to record it: a later tick whose apply does not reach
+        // the proxy leaves it serving the same unrecorded listeners.
+        planes
+            .refuse_proxy
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let applied = tick(dir.path(), &mut ledger);
+        assert!(matches!(applied.proxy, Some(Err(_))), "the apply failed");
+        assert!(applied.cached.is_none(), "so there was nothing to record");
+        assert!(
+            applied.rules.is_none(),
+            "and the rules still wait, the proxy serving what no record holds"
+        );
+        planes
+            .refuse_proxy
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+
+        let applied = tick(dir.path(), &mut ledger);
+        assert!(matches!(applied.cached, Some(Ok(()))));
+        assert!(matches!(applied.rules, Some(Ok(()))));
+        assert_eq!(
+            caddy::read_cached_proxy_config(dir.path())
+                .expect("it reads back")
+                .expect("a configuration")
+                .service_listeners
+                .len(),
+            1,
+            "and the record holds the listener they send traffic to"
+        );
+    }
+
+    // spec: INFRA#service-translation
+    // spec: RCN#applying-absolute-state
+    #[test]
+    fn rules_sending_traffic_to_a_listener_wait_for_the_proxy_to_take_it() {
+        let oi = crate::oi::test_support::TestOi::new();
+        let empty_lookup = crate::runtime::site_services::resolve::EmptyLookup;
+        let resolve_ctx = ResolveCtx {
+            nat64_active: false,
+            has_ipv6_egress: true,
+            resolver: &empty_lookup,
+        };
+        let planes = RecordingPlanes::default();
+        let refuse = |refuse: bool| {
+            planes
+                .refuse_proxy
+                .store(refuse, std::sync::atomic::Ordering::SeqCst)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        crate::runtime::db::Db::open(&dir.path().join("seedling.db")).unwrap();
+        let mut ledger = listeners::tests::started();
+        let mut tick = |script: &str| {
+            let apps = [snapshot_with_priorities(
+                "shop",
+                AppPriority::default(),
+                script,
+            )];
+            let proxy = proxy_config_for(&apps, &ledger);
+            let nft = phases::compute_nftables_rules(
+                &apps,
+                &HashMap::new(),
+                &services::AppServices::of_apps(&apps, &HashMap::new()),
+                std::net::Ipv6Addr::LOCALHOST,
+                std::net::Ipv4Addr::LOCALHOST,
+                &"fd5e:ed11:9000::/48".parse().unwrap(),
+                &crate::runtime::registry::EphemeralInstanceRegistry::new(),
+                Some(&Default::default()),
+                &resolve_ctx,
+                &proxy,
+            );
+            let applied = oi.block_on(apply_proxy_then_rules(
+                &planes,
+                &planes,
+                dir.path(),
+                (&proxy.config, &proxy.service_ports, proxy.coverage),
+                (&nft.rules, nft.coverage),
+                &mut ledger,
+            ));
+            assert!(applied.proxy.is_some());
+            applied.rules.is_some()
+        };
+        let web = r#"app.service("web", 80).http();"#;
+        let raw = r#"app.service("raw", 80);"#;
+
+        refuse(true);
+        assert!(tick(raw), "no rule sends anything to the proxy");
+        assert!(!tick(web), "the proxy has no such listener");
+        refuse(false);
+        assert!(tick(web));
+        refuse(true);
+        assert!(tick(web), "the proxy still serves it");
+        assert!(
+            !tick(&format!(r#"{web} app.service("api", 80).http();"#)),
+            "the previous rules stay for all of them"
+        );
+        assert_eq!(planes.rules.lock().len(), 3);
+    }
+
+    // spec: INFRA#ingress-redirection
+    // spec: INFRA#what-the-proxy-serves
+    // The proxy answers a redirected port with whatever it has bound there.
+    // The rules of a tick whose proxy apply failed follow a proxy serving an
+    // earlier configuration, so an ingress given the port of a listener that
+    // proxy still serves would carry the network to that service, as though
+    // the request had arrived from the host.
+    #[test]
+    fn rules_redirecting_a_port_the_proxy_serves_a_listener_at_are_withheld() {
+        let oi = crate::oi::test_support::TestOi::new();
+        let empty_lookup = crate::runtime::site_services::resolve::EmptyLookup;
+        let resolve_ctx = ResolveCtx {
+            nat64_active: false,
+            has_ipv6_egress: true,
+            resolver: &empty_lookup,
+        };
+        let planes = RecordingPlanes::default();
+        let dir = tempfile::tempdir().unwrap();
+        crate::runtime::db::Db::open(&dir.path().join("seedling.db")).unwrap();
+        let mut ledger = listeners::tests::started();
+        let mut tick = |script: &str, rules_coverage: Coverage, refuse: bool| {
+            planes
+                .refuse_proxy
+                .store(refuse, std::sync::atomic::Ordering::SeqCst);
+            let apps = [snapshot_with_priorities(
+                "shop",
+                AppPriority::default(),
+                script,
+            )];
+            let proxy = proxy_config_for(&apps, &ledger);
+            let nft = phases::compute_nftables_rules(
+                &apps,
+                &HashMap::new(),
+                &services::AppServices::of_apps(&apps, &HashMap::new()),
+                std::net::Ipv6Addr::LOCALHOST,
+                std::net::Ipv4Addr::LOCALHOST,
+                &"fd5e:ed11:9000::/48".parse().unwrap(),
+                &crate::runtime::registry::EphemeralInstanceRegistry::new(),
+                Some(&Default::default()),
+                &resolve_ctx,
+                &proxy,
+            );
+            let redirected: Vec<u16> = nft.rules.ingress.iter().map(|r| r.external_port).collect();
+            let applied = oi.block_on(apply_proxy_then_rules(
+                &planes,
+                &planes,
+                dir.path(),
+                (&proxy.config, &proxy.service_ports, proxy.coverage),
+                (&nft.rules, rules_coverage),
+                &mut ledger,
+            ));
+            (
+                proxy.service_ports.values().copied().collect::<Vec<_>>(),
+                redirected,
+                applied.rules.is_some(),
+            )
+        };
+
+        // The proxy takes the service's listener; the rules naming it are
+        // withheld, so nothing in the data plane sends traffic to that port.
+        let (ports, _, applied) = tick(
+            r#"app.service("web", 80).http();"#,
+            Coverage::Partial,
+            false,
+        );
+        assert_eq!(ports, [61000]);
+        assert!(!applied, "the rules of this tick are withheld");
+
+        // The service is gone the next tick and an ingress claims the port it
+        // was served at. The proxy refuses this tick's configuration, so it
+        // goes on serving the listener there.
+        let claiming = r#"let raw = app.service("raw", 5432);
+               raw.ingress("shop.example.com", 61000);"#;
+        let (ports, redirected, applied) = tick(claiming, Coverage::Complete, true);
+        assert!(ports.is_empty(), "the service is gone");
+        assert_eq!(redirected, [61000], "and the ingress has its port");
+        assert!(
+            !applied,
+            "the rules wait for a proxy that serves the claim rather than the listener"
+        );
+
+        // Once the proxy has taken the configuration, the port is its own.
+        let (_, redirected, applied) = tick(claiming, Coverage::Complete, false);
+        assert_eq!(redirected, [61000]);
+        assert!(applied, "the proxy serves the claim now");
+    }
+
+    // spec: INFRA#ingress-redirection
+    // spec: RCN#applying-absolute-state
+    // On the first iteration after a restart no redirection of this run's own
+    // is in force, so every ingress on the host redirects a port the rules in
+    // force are not known to redirect. Withholding the rules for that would
+    // hold every app's service translations and mounts, for as long as the
+    // proxy went on refusing its configuration. What the proxy serves is
+    // established here, so a port it serves no claim on costs a refused
+    // connection and carries nothing to another app.
+    #[test]
+    fn a_failed_apply_after_a_restart_still_applies_the_rules_of_apps_with_no_ingress() {
+        let oi = crate::oi::test_support::TestOi::new();
+        let empty_lookup = crate::runtime::site_services::resolve::EmptyLookup;
+        let resolve_ctx = ResolveCtx {
+            nat64_active: false,
+            has_ipv6_egress: true,
+            resolver: &empty_lookup,
+        };
+        let planes = RecordingPlanes::default();
+        planes
+            .refuse_proxy
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let dir = tempfile::tempdir().unwrap();
+        crate::runtime::db::Db::open(&dir.path().join("seedling.db")).unwrap();
+
+        let listener = |app: &str, port| crate::system::types::ServiceListener {
+            service: crate::system::types::HttpServiceRef {
+                app: AppName::new_unchecked(app),
+                service: crate::defs::service::ServiceId::named("web"),
+            },
+            port,
+            service_port: 80,
+            routes: Vec::new(),
+        };
+        // The run before served both apps and recorded what it gave the proxy.
+        let recorded = vec![listener("shop", 61000), listener("warehouse", 61001)];
+        let mut ledger = listeners::Ledger::resumed(Some(&recorded), Some(&recorded));
+
+        let apps = [
+            snapshot_with_priorities(
+                "shop",
+                AppPriority::default(),
+                r#"let web = app.service("web", 80).http();
+                   web.ingress("shop.example.com", 8443).tls(Terminate.Https, Output.Http1);"#,
+            ),
+            snapshot_with_priorities(
+                "warehouse",
+                AppPriority::default(),
+                r#"app.service("web", 80).http();"#,
+            ),
+        ];
+        let proxy = proxy_config_for(&apps, &ledger);
+        let nft = phases::compute_nftables_rules(
+            &apps,
+            &HashMap::new(),
+            &services::AppServices::of_apps(&apps, &HashMap::new()),
+            std::net::Ipv6Addr::LOCALHOST,
+            std::net::Ipv4Addr::LOCALHOST,
+            &"fd5e:ed11:9000::/48".parse().unwrap(),
+            &crate::runtime::registry::EphemeralInstanceRegistry::new(),
+            Some(&Default::default()),
+            &resolve_ctx,
+            &proxy,
+        );
+        assert_eq!(
+            nft.rules
+                .ingress
+                .iter()
+                .map(|r| r.external_port)
+                .collect::<Vec<_>>(),
+            [8443],
+            "the one ingress redirects a port no rule of this run's own redirects yet"
+        );
+        assert_eq!(
+            nft.rules
+                .service_dnat
+                .iter()
+                .map(|r| r.service_port)
+                .collect::<Vec<_>>(),
+            [80, 80],
+            "and both apps' services are translated"
+        );
+
+        let applied = oi.block_on(apply_proxy_then_rules(
+            &planes,
+            &planes,
+            dir.path(),
+            (&proxy.config, &proxy.service_ports, proxy.coverage),
+            (&nft.rules, Coverage::Complete),
+            &mut ledger,
+        ));
+        assert!(matches!(applied.proxy, Some(Err(_))), "the apply failed");
+        assert!(
+            matches!(applied.rules, Some(Ok(()))),
+            "the rules are applied all the same, the proxy serving no listener at 8443"
+        );
+        assert_eq!(*planes.rules.lock(), vec![vec![8443]]);
+    }
+
+    /// A reconciler over its own data directory, with a recording proxy and
+    /// data plane, for the ways a run takes up what the proxy serves.
+    fn resuming_reconciler(
+        dir: &std::path::Path,
+    ) -> (
+        crate::oi::test_support::TestOi,
+        Arc<RecordingPlanes>,
+        Reconciler,
+    ) {
+        use crate::system::{
+            ContainerRuntime, ProcessManager,
+            stub::{StubContainerRuntime, StubProcessManager},
+        };
+
+        let volumes = dir.join("stub-volumes");
+        std::fs::create_dir_all(&volumes).unwrap();
+        let container = Arc::new(StubContainerRuntime::new(volumes));
+        let process = Arc::new(StubProcessManager::new(Arc::clone(&container)));
+        let backends = crate::system::backends::Backends::working(
+            Arc::clone(&container) as Arc<dyn ContainerRuntime>,
+            Arc::clone(&process) as Arc<dyn ProcessManager>,
+        );
+        let planes = Arc::new(RecordingPlanes::default());
+        let system = Arc::new(System::for_tests(
+            backends,
+            Arc::clone(&planes) as Arc<dyn crate::system::NetworkProxy>,
+            dir,
+        ));
+        let oi = crate::oi::test_support::TestOi::with_driver(system);
+        let mut reconciler = test_reconciler(&oi);
+        // The record of what the proxy was given lives in the data directory.
+        crate::runtime::db::Db::open(&dir.join("seedling.db")).expect("a database there");
+        reconciler.data_dir = dir.to_path_buf();
+        (oi, planes, reconciler)
+    }
+
+    fn web_listener(port: u16) -> crate::system::types::ServiceListener {
+        crate::system::types::ServiceListener {
+            service: crate::system::types::HttpServiceRef {
+                app: AppName::new_unchecked("shop"),
+                service: crate::defs::service::ServiceId::named("web"),
+            },
+            port,
+            service_port: 80,
+            routes: Vec::new(),
+        }
+    }
+
+    // spec: FLT#host-faults
+    // spec: FLT#filing-and-clearing
+    #[test]
+    fn a_configuration_that_cannot_be_recorded_keeps_one_proxy_fault() {
+        let dir = tempfile::tempdir().unwrap();
+        let (oi, planes, mut reconciler) = resuming_reconciler(dir.path());
+        rusqlite::Connection::open(dir.path().join("seedling.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER refuse_record BEFORE INSERT ON caddy_proxy_config
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END",
+            )
+            .unwrap();
+        reconciler.listener_ledger = Some(listeners::tests::started());
+        let mut iterate = || {
+            let ledger = reconciler.listener_ledger.as_mut().unwrap();
+            let applied = oi.block_on(apply_proxy_then_rules(
+                &*planes,
+                &*planes,
+                dir.path(),
+                (&Default::default(), &BTreeMap::new(), Coverage::Complete),
+                (&Default::default(), Coverage::Complete),
+                ledger,
+            ));
+            assert!(matches!(applied.proxy, Some(Ok(()))));
+            assert!(matches!(applied.cached, Some(Err(_))));
+            reconciler.settle_proxy_fault(applied.proxy.as_ref(), applied.cached.as_ref());
+            oi.state.db.call(|db| {
+                crate::runtime::faults::list_active_faults(
+                    db,
+                    Some(&AppName::new_unchecked("_system")),
+                )
+                .unwrap()
+                .into_iter()
+                .filter(|f| f.kind == "proxy_failed")
+                .map(|f| f.id)
+                .collect::<Vec<_>>()
+            })
+        };
+
+        let first = iterate();
+        assert_eq!(first.len(), 1);
+        assert_eq!(iterate(), first);
+    }
+
+    /// What the record of the proxy a run started holds, as the iteration
+    /// that finds that proxy running reads it.
+    fn proxy_started_unreported(data_dir: &std::path::Path) -> Option<String> {
+        rusqlite::Connection::open(data_dir.join("seedling.db"))
+            .unwrap()
+            .query_row(
+                "SELECT started_unreported FROM caddy_state WHERE singleton = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// The bring-up records the slot before starting a proxy in it.
+    fn mark_proxy_starting(data_dir: &std::path::Path) {
+        rusqlite::Connection::open(data_dir.join("seedling.db"))
+            .unwrap()
+            .execute(
+                "INSERT INTO caddy_state (singleton, active_container, started_unreported)
+                 VALUES (1, ?1, ?1)
+                 ON CONFLICT(singleton) DO UPDATE SET
+                     started_unreported = excluded.started_unreported",
+                [caddy::CADDY_BLUE],
+            )
+            .unwrap();
+    }
+
+    // spec: INFRA#what-the-proxy-serves
+    // The record of the proxy a run started is taken up where this run has
+    // applied a configuration and recorded it, never when the bring-up
+    // returns: an iteration that fails before reading what the bring-up
+    // reports would otherwise drop it, and a runtime starting again would take
+    // a proxy that was given nothing for one serving the record.
+    #[test]
+    fn the_proxy_a_run_started_is_taken_up_once_a_configuration_is_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let (oi, planes, mut reconciler) = resuming_reconciler(dir.path());
+        mark_proxy_starting(dir.path());
+        reconciler.listener_ledger = Some(listeners::tests::started());
+
+        // The iteration that finds the proxy running reads the record and
+        // leaves it: it says nothing of what this run has given the proxy.
+        oi.block_on(reconciler.resume_listener_ledger(&caddy::ProxyServing::StartedUnreported));
+        assert_eq!(
+            proxy_started_unreported(dir.path()).as_deref(),
+            Some(caddy::CADDY_BLUE)
+        );
+
+        let mut iterate = || {
+            let ledger = reconciler.listener_ledger.as_mut().unwrap();
+            oi.block_on(apply_proxy_then_rules(
+                &*planes,
+                &*planes,
+                dir.path(),
+                (&Default::default(), &BTreeMap::new(), Coverage::Complete),
+                (&Default::default(), Coverage::Complete),
+                ledger,
+            ))
+        };
+
+        planes
+            .refuse_proxy
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(iterate().proxy, Some(Err(_))));
+        assert_eq!(
+            proxy_started_unreported(dir.path()).as_deref(),
+            Some(caddy::CADDY_BLUE),
+            "an apply that failed records nothing, so the record still overstates the proxy"
+        );
+
+        planes
+            .refuse_proxy
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(iterate().cached, Some(Ok(()))));
+        assert_eq!(
+            proxy_started_unreported(dir.path()),
+            None,
+            "the record holds what the proxy serves again"
+        );
+    }
+
+    // spec: INFRA#what-the-proxy-serves
+    // The proxy took a configuration this run could not record, so the record
+    // of the proxy it started stands. Finding that proxy again must not say
+    // the proxy serves a configuration the record holds: the hold on the rules
+    // is this run's own, and lifting it would let rules follow listeners no
+    // restarted runtime could learn of.
+    #[test]
+    fn a_proxy_found_started_unreported_does_not_lift_the_unrecorded_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let (oi, planes, mut reconciler) = resuming_reconciler(dir.path());
+        rusqlite::Connection::open(dir.path().join("seedling.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER refuse_record BEFORE INSERT ON caddy_proxy_config
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END",
+            )
+            .unwrap();
+        mark_proxy_starting(dir.path());
+        reconciler.listener_ledger = Some(listeners::tests::started());
+
+        let applied = {
+            let ledger = reconciler.listener_ledger.as_mut().unwrap();
+            oi.block_on(apply_proxy_then_rules(
+                &*planes,
+                &*planes,
+                dir.path(),
+                (&Default::default(), &BTreeMap::new(), Coverage::Complete),
+                (&Default::default(), Coverage::Complete),
+                ledger,
+            ))
+        };
+        assert!(matches!(applied.proxy, Some(Ok(()))), "the proxy took it");
+        assert!(
+            matches!(applied.cached, Some(Err(_))),
+            "nothing recorded it"
+        );
+        assert!(!reconciler.listener_ledger.as_ref().unwrap().is_recorded());
+
+        oi.block_on(reconciler.resume_listener_ledger(&caddy::ProxyServing::StartedUnreported));
+        assert!(
+            !reconciler.listener_ledger.as_ref().unwrap().is_recorded(),
+            "the configuration the proxy holds is still unrecorded"
+        );
+    }
+
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    // spec: INFRA#ingress-redirection
+    // An ingress may be declared on a port within the listener range. The tick
+    // it is removed the port stops being claimed, while the rules in force go
+    // on redirecting it to the proxy: a service given that port would answer
+    // the network at its listener, as though the request had come from the
+    // host, and with the client's own forwarding fields passed to its pods.
+    #[test]
+    fn a_port_the_rules_in_force_redirect_is_not_given_to_a_service() {
+        let oi = crate::oi::test_support::TestOi::new();
+        let empty_lookup = crate::runtime::site_services::resolve::EmptyLookup;
+        let resolve_ctx = ResolveCtx {
+            nat64_active: false,
+            has_ipv6_egress: true,
+            resolver: &empty_lookup,
+        };
+        let planes = RecordingPlanes::default();
+        let dir = tempfile::tempdir().unwrap();
+        crate::runtime::db::Db::open(&dir.path().join("seedling.db")).unwrap();
+        let mut ledger = listeners::tests::started();
+        let mut tick = |script: &str| {
+            let apps = [snapshot_with_priorities(
+                "shop",
+                AppPriority::default(),
+                script,
+            )];
+            let proxy = proxy_config_for(&apps, &ledger);
+            let nft = phases::compute_nftables_rules(
+                &apps,
+                &HashMap::new(),
+                &services::AppServices::of_apps(&apps, &HashMap::new()),
+                std::net::Ipv6Addr::LOCALHOST,
+                std::net::Ipv4Addr::LOCALHOST,
+                &"fd5e:ed11:9000::/48".parse().unwrap(),
+                &crate::runtime::registry::EphemeralInstanceRegistry::new(),
+                Some(&Default::default()),
+                &resolve_ctx,
+                &proxy,
+            );
+            let redirected: Vec<u16> = nft.rules.ingress.iter().map(|r| r.external_port).collect();
+            let applied = oi.block_on(apply_proxy_then_rules(
+                &planes,
+                &planes,
+                dir.path(),
+                (&proxy.config, &proxy.service_ports, proxy.coverage),
+                (&nft.rules, nft.coverage),
+                &mut ledger,
+            ));
+            assert!(
+                matches!(applied.rules, Some(Ok(()))),
+                "the rules are applied each tick"
+            );
+            (proxy.service_ports, redirected)
+        };
+
+        let with_ingress = r#"let web = app.service("web", 80).http();
+               let raw = app.service("raw", 5432);
+               raw.ingress("shop.example.com", 61000);"#;
+        let (ports, redirected) = tick(with_ingress);
+        assert_eq!(
+            redirected,
+            [61000],
+            "the ingress is redirected to the proxy"
+        );
+        assert_eq!(
+            ports.values().copied().collect::<Vec<_>>(),
+            [61001],
+            "and the service is served elsewhere"
+        );
+
+        // The ingress is gone, so nothing claims the port this tick; the rules
+        // in force still redirect it until these rules replace them.
+        let gone = r#"app.service("web", 80).http();
+               app.service("api", 80).http();"#;
+        let (ports, redirected) = tick(gone);
+        assert!(redirected.is_empty(), "the redirection is withdrawn");
+        assert!(
+            !ports.values().any(|port| *port == 61000),
+            "but nothing is served there while it was in force: {ports:?}"
+        );
+
+        // Rules that do not redirect it have been applied, so it is free for
+        // the next service to want one.
+        let (ports, _) = tick(&format!(r#"{gone} app.service("more", 80).http();"#));
+        assert!(
+            ports.values().any(|port| *port == 61000),
+            "and now it is given out: {ports:?}"
+        );
+    }
+
+    // spec: INFRA#what-the-proxy-serves
+    // spec: PRX#proxy-upgrades
+    // spec: FLT#host-faults
+    // A read that failed may succeed on a later iteration, so nothing is
+    // concluded from it and both planes are held: it is not a record that is
+    // gone, and not the unrecoverable thing a record that does not parse is.
+    #[test]
+    fn a_record_that_cannot_be_read_holds_both_planes_until_a_read_succeeds() {
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (oi, planes, mut reconciler) = resuming_reconciler(dir.path());
+        caddy::write_cached_proxy_config(
+            dir.path(),
+            &crate::system::types::ProxyConfig {
+                service_listeners: vec![web_listener(61000)],
+                ..Default::default()
+            },
+        )
+        .expect("record a configuration");
+
+        // A file where the data directory is to be, so the record cannot be
+        // read at all.
+        let unreadable = dir.path().join("file");
+        std::fs::write(&unreadable, "").unwrap();
+        reconciler.data_dir = unreadable;
+        oi.block_on(reconciler.resume_listener_ledger(&caddy::ProxyServing::FromBefore));
+        assert!(
+            reconciler.listener_ledger.is_none(),
+            "what the proxy serves is not established, so both planes are held"
+        );
+        assert_eq!(
+            planes.proxy_applies.load(SeqCst),
+            0,
+            "and the proxy is given nothing, its ingresses included"
+        );
+        assert!(
+            active_kinds(&oi, "_system")
+                .iter()
+                .any(|(kind, _)| kind == "proxy_failed")
+        );
+
+        reconciler.data_dir = dir.path().to_path_buf();
+        oi.block_on(reconciler.resume_listener_ledger(&caddy::ProxyServing::FromBefore));
+        let ledger = reconciler.listener_ledger.as_ref().expect("resumed");
+        assert!(
+            ledger.proxy_serves(&BTreeSet::from([(web_listener(61000).service, 61000)])),
+            "the later read says what it serves"
+        );
+        assert_eq!(planes.proxy_applies.load(SeqCst), 0);
+    }
+
+    // spec: INFRA#what-the-proxy-serves
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    // spec: FLT#ingress-and-service-faults
+    // A record that does not parse is past recovery: no HTTP service is served
+    // for the iteration, and the rules it applies establish what the proxy
+    // serves and what they reach. The rest of the configuration is applied as
+    // it always is, rather than withdrawing every ingress on the host.
+    #[test]
+    fn a_record_that_does_not_parse_costs_the_http_services_one_iteration() {
+        let dir = tempfile::tempdir().unwrap();
+        let (oi, _planes, mut reconciler) = resuming_reconciler(dir.path());
+        rusqlite::Connection::open(dir.path().join("seedling.db"))
+            .unwrap()
+            .execute(
+                "INSERT INTO caddy_proxy_config (singleton, config_json) VALUES (1, 'nonsense')
+                 ON CONFLICT(singleton) DO UPDATE SET config_json = excluded.config_json",
+                [],
+            )
+            .expect("record nonsense");
+
+        oi.block_on(reconciler.resume_listener_ledger(&caddy::ProxyServing::FromBefore));
+        let ledger = reconciler.listener_ledger.take().expect("resumed");
+
+        let apps = [snapshot_with_priorities(
+            "shop",
+            AppPriority::default(),
+            r#"let web = app.service("web", 80).http();
+               web.ingress("shop.example.com", 8443).tls(Terminate.Https, Output.Http1);"#,
+        )];
+        let build = proxy_config_for(&apps, &ledger);
+        assert!(
+            build.config.service_listeners.is_empty(),
+            "no HTTP service is served, no port being free to give"
+        );
+        assert_eq!(
+            build.unserved_services, None,
+            "and nothing is concluded about a service there is no port to give"
+        );
+        assert!(
+            build.config.listeners.iter().any(|l| l.port == 8443),
+            "while the ingresses are served as ever: {:?}",
+            build.config
+        );
+
+        // The configuration and rules of this iteration establish both.
+        let mut ledger = ledger;
+        ledger.proxy_took(&build.config, &build.service_ports);
+        ledger.configuration_recorded();
+        ledger.rules_took(listeners::RulesReach {
+            listeners: BTreeSet::new(),
+            redirected: BTreeSet::from([(8443, crate::system::types::L4Proto::Tcp)]),
+        });
+        let after = proxy_config_for(&apps, &ledger);
+        assert_eq!(
+            after
+                .config
+                .service_listeners
+                .iter()
+                .map(|l| l.port)
+                .collect::<Vec<_>>(),
+            [61000],
+            "and the next iteration serves the service"
+        );
+    }
+
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    // spec: FLT#host-faults
+    // A record that does not parse leaves nothing known of the listeners the
+    // rules in force send a service's traffic to, and those rules stand in the
+    // kernel whatever became of the proxy. An ingress claiming a port in the
+    // listener range would otherwise be served there at once, taking the
+    // traffic of whatever service the rules still send to that port. The claim
+    // waits for rules of this run's own, and the host carries a fault while
+    // every HTTP service waits with it.
+    #[test]
+    fn a_record_that_does_not_parse_holds_back_a_claim_in_the_listener_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let (oi, _planes, mut reconciler) = resuming_reconciler(dir.path());
+        rusqlite::Connection::open(dir.path().join("seedling.db"))
+            .unwrap()
+            .execute(
+                "INSERT INTO caddy_proxy_config (singleton, config_json) VALUES (1, 'nonsense')
+                 ON CONFLICT(singleton) DO UPDATE SET config_json = excluded.config_json",
+                [],
+            )
+            .expect("record nonsense");
+
+        // The proxy was replaced and given nothing, the record it would have
+        // been replayed from not parsing, so what it serves is established and
+        // what the rules in force reach is not.
+        oi.block_on(
+            reconciler.resume_listener_ledger(&caddy::ProxyServing::Given {
+                listeners: Vec::new(),
+                from_record: false,
+            }),
+        );
+        let ledger = reconciler.listener_ledger.take().expect("resumed");
+        assert!(ledger.serving_established(), "it was given nothing");
+
+        let apps = [snapshot_with_priorities(
+            "shop",
+            AppPriority::default(),
+            r#"let raw = app.service("raw", 5432);
+               raw.ingress("shop.example.com", 61000);
+               let other = app.service("other", 5433);
+               other.ingress("other.example.com", 8443);"#,
+        )];
+        let build = proxy_config_for(&apps, &ledger);
+        let served_ports: Vec<u16> = build.config.l4_routes.iter().map(|r| r.port).collect();
+        assert_eq!(
+            served_ports,
+            [8443],
+            "the claim in the listener range waits, the one outside it does not"
+        );
+
+        // The fault says why every HTTP service on the host is waiting.
+        reconciler.listener_ledger = Some(ledger);
+        reconciler.settle_proxy_fault(Some(&Ok(())), Some(&Ok(())));
+        assert!(
+            active_kinds(&oi, "_system")
+                .iter()
+                .any(|(kind, _)| kind == "proxy_failed")
+        );
+
+        // The rules this iteration applies establish the reach, and the fault
+        // clears with it.
+        let ledger = reconciler.listener_ledger.as_mut().expect("resumed");
+        ledger.rules_took(listeners::RulesReach::default());
+        reconciler.settle_proxy_fault(Some(&Ok(())), Some(&Ok(())));
+        assert!(
+            !active_kinds(&oi, "_system")
+                .iter()
+                .any(|(kind, _)| kind == "proxy_failed")
+        );
+    }
+
+    // spec: FLT#filing-and-clearing
+    // spec: FLT#host-faults
+    // spec: INFRA#what-the-proxy-serves
+    // An unparsable record leaves what the proxy serves unknown, which the
+    // iteration's own configuration may go on to establish. Filed while the
+    // record was read, the fault was cleared again by the settling of the same
+    // iteration, which must never file and clear one key in turn.
+    #[test]
+    fn what_the_proxy_serves_being_unknown_is_filed_from_the_settling() {
+        let dir = tempfile::tempdir().unwrap();
+        let (oi, planes, mut reconciler) = resuming_reconciler(dir.path());
+        rusqlite::Connection::open(dir.path().join("seedling.db"))
+            .unwrap()
+            .execute(
+                "INSERT INTO caddy_proxy_config (singleton, config_json) VALUES (1, 'nonsense')
+                 ON CONFLICT(singleton) DO UPDATE SET config_json = excluded.config_json",
+                [],
+            )
+            .expect("record nonsense");
+        let filed = || {
+            active_kinds(&oi, "_system")
+                .iter()
+                .any(|(kind, _)| kind == "proxy_failed")
+        };
+
+        oi.block_on(reconciler.resume_listener_ledger(&caddy::ProxyServing::FromBefore));
+        assert!(
+            !filed(),
+            "nothing has been applied yet, so the iteration may still establish it"
+        );
+
+        // An iteration that withholds its proxy configuration leaves what the
+        // proxy serves unknown, and the fault is filed for it.
+        reconciler.settle_proxy_fault(None, None);
+        assert!(filed());
+
+        // The next iteration's configuration establishes what it serves, and
+        // the fault clears without the same iteration having filed it.
+        let ledger = reconciler.listener_ledger.as_mut().expect("resumed");
+        let applied = oi.block_on(apply_proxy_then_rules(
+            &*planes,
+            &*planes,
+            dir.path(),
+            (&Default::default(), &BTreeMap::new(), Coverage::Complete),
+            (&Default::default(), Coverage::Complete),
+            ledger,
+        ));
+        assert!(matches!(applied.proxy, Some(Ok(()))));
+        reconciler.settle_proxy_fault(applied.proxy.as_ref(), applied.cached.as_ref());
+        assert!(!filed(), "and it clears once a configuration is applied");
+    }
+
+    // spec: INFRA#what-the-proxy-serves
+    // A proxy started or replaced part-way through a run serves what it was
+    // given and nothing the proxy before it was serving, so a ledger already
+    // held is told of it rather than kept as it was.
+    #[test]
+    fn a_proxy_replaced_part_way_through_a_run_is_taken_to_serve_what_it_was_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let (oi, _planes, mut reconciler) = resuming_reconciler(dir.path());
+        let recorded = crate::system::types::ProxyConfig {
+            service_listeners: vec![web_listener(61000)],
+            ..Default::default()
+        };
+        caddy::write_cached_proxy_config(dir.path(), &recorded).expect("record it");
+        let named = BTreeSet::from([(web_listener(61000).service, 61000)]);
+
+        oi.block_on(reconciler.resume_listener_ledger(&caddy::ProxyServing::FromBefore));
+        assert!(
+            reconciler
+                .listener_ledger
+                .as_ref()
+                .unwrap()
+                .proxy_serves(&named)
+        );
+
+        // The proxy crashed and came back with nothing replayed into it.
+        oi.block_on(
+            reconciler.resume_listener_ledger(&caddy::ProxyServing::Given {
+                listeners: Vec::new(),
+                from_record: false,
+            }),
+        );
+        assert!(
+            !reconciler
+                .listener_ledger
+                .as_ref()
+                .unwrap()
+                .proxy_serves(&named),
+            "the ledger follows the proxy that serves now"
+        );
+
+        oi.block_on(
+            reconciler.resume_listener_ledger(&caddy::ProxyServing::Given {
+                listeners: recorded.service_listeners,
+                from_record: true,
+            }),
+        );
+        assert!(
+            reconciler
+                .listener_ledger
+                .as_ref()
+                .unwrap()
+                .proxy_serves(&named),
+            "and again when a replacement takes the replay"
+        );
+    }
+
+    // spec: INFRA#what-the-proxy-serves
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    // spec: FLT#host-faults
+    // A proxy started or replaced that was given nothing the record holds
+    // serves nothing, and that says nothing about the listeners the rules in
+    // force may still send a service's traffic to: those are the record's, and
+    // while it cannot be read both planes are held. The read that succeeds
+    // later keeps them, and still takes the proxy for what it was given.
+    #[test]
+    fn a_proxy_given_none_of_the_record_waits_for_the_record_to_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let (oi, _planes, mut reconciler) = resuming_reconciler(dir.path());
+        caddy::write_cached_proxy_config(
+            dir.path(),
+            &crate::system::types::ProxyConfig {
+                service_listeners: vec![web_listener(61000)],
+                ..Default::default()
+            },
+        )
+        .expect("record a configuration");
+
+        // A file where the data directory is to be, so the record cannot be
+        // read at all, and a replacement that refused the replay.
+        let unreadable = dir.path().join("file");
+        std::fs::write(&unreadable, "").unwrap();
+        reconciler.data_dir = unreadable;
+        oi.block_on(
+            reconciler.resume_listener_ledger(&caddy::ProxyServing::Given {
+                listeners: Vec::new(),
+                from_record: false,
+            }),
+        );
+        assert!(
+            reconciler.listener_ledger.is_none(),
+            "the listeners the rules in force may name are the record's, which cannot be read"
+        );
+        assert!(
+            active_kinds(&oi, "_system")
+                .iter()
+                .any(|(kind, _)| kind == "proxy_failed")
+        );
+
+        reconciler.data_dir = dir.path().to_path_buf();
+        oi.block_on(reconciler.resume_listener_ledger(&caddy::ProxyServing::FromBefore));
+        let ledger = reconciler.listener_ledger.as_ref().expect("resumed");
+        assert!(
+            !ledger.proxy_serves(&BTreeSet::from([(web_listener(61000).service, 61000)])),
+            "the proxy was given nothing, whatever the record holds"
+        );
+        assert_eq!(
+            ledger
+                .assign(Vec::new(), &BTreeSet::from([61000]), &BTreeSet::new())
+                .held_back,
+            BTreeSet::from([61000]),
+            "and the recorded listener's port is held back from an ingress claiming it"
+        );
+    }
+
+    // spec: PRX#http-service-serving
+    // spec: FLT#ingress-and-service-faults
+    #[test]
+    fn an_http_service_that_is_not_served_holds_a_fault_until_it_is() {
+        let oi = crate::oi::test_support::TestOi::new();
+        oi.call(
+            "/apps/create",
+            serde_json::json!({ "app": "shop", "script": WEB_AND_RAW }),
+        )
+        .unwrap();
+        oi.install("shop");
+        let reconciler = test_reconciler(&oi);
+        let (apps, _) = reconciler.snapshot_all_apps();
+        let services: Vec<_> = proxy_config_for(&apps, &listeners::tests::started())
+            .service_ports
+            .into_keys()
+            .collect();
+        let web = services
+            .iter()
+            .find(|s| s.to_string() == "shop/web")
+            .unwrap();
+
+        for _ in 0..2 {
+            reconciler.reconcile_unserved_http_services(&apps, std::slice::from_ref(web));
+        }
+        assert_eq!(
+            active_kinds(&oi, "shop"),
+            [("http_service_unserved".to_owned(), "web".to_owned())]
+        );
+        reconciler.reconcile_unserved_http_services(&apps, &[]);
+        assert!(active_kinds(&oi, "shop").is_empty());
+
+        // The proxy refusing the whole configuration is held against each.
+        for _ in 0..2 {
+            reconciler.file_proxy_apply_failed_faults(
+                Vec::new(),
+                Vec::new(),
+                services.clone(),
+                "refused",
+            );
+        }
+        let mut held = active_kinds(&oi, "shop");
+        held.sort();
+        assert_eq!(
+            held,
+            [
+                ("proxy_apply_failed".to_owned(), "service old".to_owned()),
+                ("proxy_apply_failed".to_owned(), "service web".to_owned())
+            ]
+        );
+        reconciler.clear_proxy_apply_failed_faults();
+        assert!(active_kinds(&oi, "shop").is_empty());
+    }
+
     // spec: SITE#unreadable-site-ingresses
     // spec: RCN#applying-absolute-state
     // A failed read of the site ingresses used to stand in an empty list, so
@@ -9443,8 +11452,8 @@ mod tests {
             "web",
             AppPriority::default(),
             r#"
-            let api = app.service("api");
-            app.deployment("web").image("docker.io/library/nginx:1.29").tcp(80, api.port(8080));
+            let api = app.service("api", 8080);
+            app.deployment("web").image("docker.io/library/nginx:1.29").tcp(80, api);
             "#,
         )];
         let registry = crate::runtime::registry::EphemeralInstanceRegistry::new();
@@ -9463,15 +11472,18 @@ mod tests {
                 &apps,
                 Coverage::Complete,
                 site,
-                &HashMap::new(),
+                &services::AppServices::of_apps(&apps, &HashMap::new()),
                 &node_prefix,
                 &registry,
                 None,
                 &std::collections::BTreeMap::new(),
+                &listeners::tests::started(),
+                &BTreeSet::new(),
             );
             let nft = phases::compute_nftables_rules(
                 &apps,
                 &HashMap::new(),
+                &services::AppServices::of_apps(&apps, &HashMap::new()),
                 std::net::Ipv6Addr::LOCALHOST,
                 std::net::Ipv4Addr::LOCALHOST,
                 &node_prefix,
@@ -9541,7 +11553,7 @@ mod tests {
     #[test]
     fn an_app_held_back_from_a_tick_keeps_the_ingress_conflicts_as_they_were() {
         const SCRIPT: &str = r#"
-            let web = app.service("web").exported().http(80);
+            let web = app.service("web", 80).exported().http();
             web.ingress("shop.example.com", 443).tls(Terminate.Https, Output.Http1);
             app.deployment("web")
                 .image("docker.io/library/nginx:1.29")
@@ -9565,11 +11577,13 @@ mod tests {
                 &apps,
                 Coverage::of(dropped),
                 Some(&site),
-                &HashMap::new(),
+                &services::AppServices::of_apps(&apps, &HashMap::new()),
                 &node_prefix,
                 &*reconciler.registry,
                 None,
                 &std::collections::BTreeMap::new(),
+                &listeners::tests::started(),
+                &BTreeSet::new(),
             );
             if let Some(conflicts) = &build.conflicts {
                 reconciler.reconcile_ingress_conflicts(conflicts);
@@ -9632,8 +11646,8 @@ mod tests {
     }
 
     const SITE_SERVICE_APP_SCRIPT: &str = r#"
-        let db = app.external_service("database");
-        app.deployment("web").image("docker.io/library/nginx:1.29").mount(db.port(5432));
+        let db = app.external_service("database", 5432);
+        app.deployment("web").image("docker.io/library/nginx:1.29").mount(db);
     "#;
 
     /// Map `app`'s `database` external service to a `shared-db` site service
@@ -9740,11 +11754,12 @@ mod tests {
         >| {
             let routes = phases::compute_routes(
                 &apps,
-                &HashMap::new(),
+                &services::AppServices::of_apps(&apps, &HashMap::new()),
                 &node_prefix,
                 &registry,
                 external,
                 &resolve_ctx,
+                None,
             );
             let proxy = phases::compute_proxy_config(
                 &apps,
@@ -9753,15 +11768,18 @@ mod tests {
                     ingresses: Vec::new(),
                     attachments: Vec::new(),
                 }),
-                &HashMap::new(),
+                &services::AppServices::of_apps(&apps, &HashMap::new()),
                 &node_prefix,
                 &registry,
                 None,
                 &std::collections::BTreeMap::new(),
+                &listeners::tests::started(),
+                &BTreeSet::new(),
             );
             let nft = phases::compute_nftables_rules(
                 &apps,
                 &HashMap::new(),
+                &services::AppServices::of_apps(&apps, &HashMap::new()),
                 std::net::Ipv6Addr::LOCALHOST,
                 std::net::Ipv4Addr::LOCALHOST,
                 &node_prefix,
@@ -10668,11 +12686,12 @@ mod tests {
 
         let build = phases::compute_routes(
             &apps,
-            &HashMap::new(),
+            &services::AppServices::of_apps(&apps, &HashMap::new()),
             &"fd5e:ed11:9000::/48".parse().unwrap(),
             &registry,
             Some(&crate::runtime::external_service_mappings::ExternalServiceSnapshot::default()),
             &resolve_ctx,
+            Some("fd5e:ed11:9000:fffd::2".parse().unwrap()),
         );
 
         assert_eq!(
@@ -10746,15 +12765,64 @@ mod tests {
 
         let build = phases::compute_routes(
             &apps,
-            &HashMap::new(),
+            &services::AppServices::of_apps(&apps, &HashMap::new()),
             &"fd5e:ed11:9000::/48".parse().unwrap(),
             &registry,
             Some(&crate::runtime::external_service_mappings::ExternalServiceSnapshot::default()),
             &resolve_ctx,
+            Some("fd5e:ed11:9000:fffd::2".parse().unwrap()),
         );
 
         assert_eq!(build.coverage, Coverage::Complete);
         assert_eq!(build.routes.len(), 2);
+    }
+
+    // spec: INFRA#service-translation
+    // spec: RCN#applying-absolute-state
+    // An HTTP service's route holds the proxy's address alone, so a tick that
+    // does not know it would apply a blackhole for every HTTP service on the
+    // host: the proxy not having come up yet in this run of the daemon is
+    // enough for that. A host with no HTTP service has nothing to withhold
+    // for.
+    #[test]
+    fn routes_are_withheld_while_an_http_service_s_proxy_is_unknown() {
+        let registry = crate::runtime::registry::EphemeralInstanceRegistry::new();
+        let empty_lookup = crate::runtime::site_services::resolve::EmptyLookup;
+        let resolve_ctx = ResolveCtx {
+            nat64_active: false,
+            has_ipv6_egress: true,
+            resolver: &empty_lookup,
+        };
+        let build = |apps: &[AppSnapshot], proxy: Option<Ipv6Addr>| {
+            phases::compute_routes(
+                apps,
+                &services::AppServices::of_apps(apps, &HashMap::new()),
+                &"fd5e:ed11:9000::/48".parse().unwrap(),
+                &registry,
+                Some(
+                    &crate::runtime::external_service_mappings::ExternalServiceSnapshot::default(),
+                ),
+                &resolve_ctx,
+                proxy,
+            )
+        };
+
+        let http = [snapshot_with_service("shop")];
+        assert_eq!(build(&http, None).coverage, Coverage::Partial);
+        assert_eq!(
+            build(&http, Some("fd5e:ed11:9000:fffd::2".parse().unwrap())).coverage,
+            Coverage::Complete
+        );
+
+        let raw = [snapshot_with_service_script(
+            "depot",
+            r#"app.service("depot-db", 5432);"#,
+        )];
+        assert_eq!(
+            build(&raw, None).coverage,
+            Coverage::Complete,
+            "a service routed to its own backends does not wait on the proxy"
+        );
     }
 
     // spec: NAT64#translator-lifecycle

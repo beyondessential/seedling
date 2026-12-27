@@ -2,11 +2,11 @@
 //
 // One ingress for each way an ingress can take traffic in and hand it on:
 // TCP passed through untouched, TLS terminated to TCP, DTLS terminated to
-// UDP, and HTTPS terminated to HTTP/1.1 and to cleartext HTTP/2. Behind them
-// sit a TCP and a UDP echo server and a request-echo server. It also shows
-// how ingresses are identified, which of them can share a port, the HTTPS
-// redirect, and a service left without an ingress of its own for an operator
-// to attach a site ingress to.
+// UDP, and HTTPS terminated to HTTP/1.1. Behind them sit a TCP and a UDP echo
+// server and a request-echo server. It also shows how ingresses are
+// identified, which of them can share a port, the HTTPS redirect, and
+// services left without an ingress of their own for an operator to attach a
+// site ingress to.
 //
 // Every hostname is a param, so two installs can share hostnames or differ.
 // Installing the demo a second time under another app name with the same
@@ -50,20 +50,20 @@ let dtls_hostname = app.param("dtls-hostname")
 let https_hostname = app.param("https-hostname")
     .kind("hostname")
     .default_value("https.protocol-tour.demo.internal")
-    .description("Hostname of the HTTPS ingresses that hand on HTTP/1.1");
+    .description("Hostname of the HTTPS ingress on 443 and its double on 8443");
 
-let h2_hostname = app.param("h2-hostname")
+let second_hostname = app.param("second-hostname")
     .kind("hostname")
-    .default_value("h2.protocol-tour.demo.internal")
-    .description("Hostname of the HTTPS ingress that hands on cleartext HTTP/2");
+    .default_value("second.protocol-tour.demo.internal")
+    .description("Hostname of a second HTTPS ingress sharing port 443");
 
 let whoami = "docker.io/traefik/whoami:v1.12.0";
 let socat = "docker.io/alpine/socat:1.8.1.3";
 
-// The TCP echo service. A pass-through or TLS-terminating ingress delivers to
-// the service port with its own number, so each ingress below has a port of
-// its own here, and the echo server binds both.
-let tcp_echo = app.service("tcp-echo");
+// The TCP echo service. A service has one port, and every ingress on it
+// delivers there whatever port the ingress itself listens on: the two below
+// take traffic on 7 and on 443, and both reach the service at 7.
+let tcp_echo = app.service("tcp-echo", 7);
 
 // TCP passed through: no tls() call, so the proxy forwards the connection as
 // it arrives and never looks inside it. It reads no hostname from the
@@ -89,19 +89,18 @@ tcp_echo.ingress(tls_hostname.value(), 443)
 // port the HTTPS ingresses need for HTTP/3; it sits on 5684 instead.
 // Datagrams that are not DTLS are dropped without a reply.
 //   openssl s_client -dtls -quiet -connect dtls.protocol-tour.demo.internal:5684
-let udp_echo = app.service("udp-echo");
+let udp_echo = app.service("udp-echo", 5684);
 udp_echo.ingress(dtls_hostname.value(), 5684)
     .tls(Terminate.Dtls, Output.Udp)
     .description("DTLS terminated, plaintext UDP to the echo server");
 
 // HTTPS terminated. Clients may speak HTTP/1.1 or HTTP/2 over TLS, or HTTP/3
-// over UDP on the same port; the request-echo server prints the protocol it
-// was handed on its request line, HTTP/1.1 or HTTP/2.0, whatever the client
-// spoke.
+// over UDP on the same port; the request-echo server is handed HTTP/1.1
+// whatever the client spoke, and prints so on its request line.
 //   curl -k https://https.protocol-tour.demo.internal/
 //   curl -k --http3-only https://https.protocol-tour.demo.internal/
-//   curl -k https://h2.protocol-tour.demo.internal/
-let web = app.service("web").http(80);
+//   curl -k https://second.protocol-tour.demo.internal/
+let web = app.service("web", 80).http();
 
 // .redirect() answers plaintext HTTP on port 80 with a 307 to this ingress,
 // except ACME challenges the proxy answers itself.
@@ -136,32 +135,34 @@ if !duplicate_refused {
     throw "declaring an ingress whose hostname and port are taken should have thrown";
 }
 
-// HTTPS terminated, cleartext HTTP/2 handed on, from the same service as the
-// HTTP/1.1 ingresses. Three TLS-terminating ingresses now share TCP port
-// 443, told apart by SNI, and two plaintext redirects share port 80, told
-// apart by Host. Two ingresses of one app making claims that conflict (two
-// on one hostname and port, or a pass-through ingress on a TLS port) would
-// fail the definition instead.
-web.ingress(h2_hostname.value(), 443)
-    .tls(Terminate.Https, Output.Http2)
+// A second hostname on the same service. Three TLS-terminating ingresses now
+// share TCP port 443, told apart by SNI, and two plaintext redirects share
+// port 80, told apart by Host. Two ingresses of one app making claims that
+// conflict (two on one hostname and port, or a pass-through ingress on a TLS
+// port) would fail the definition instead.
+web.ingress(second_hostname.value(), 443)
+    .tls(Terminate.Https, Output.Http1)
     .redirect(80, 301)
-    .description("HTTPS terminated, cleartext HTTP/2 to the request-echo server");
+    .description("A second hostname for the request-echo server");
 
-// A service with no ingress of its own, exported so operators find it when
-// they list exported services. An operator gives it a hostname by attaching a
-// site ingress to it:
+// Services with no ingress of their own, exported so operators find them when
+// they list exported services. An operator gives them a hostname by attaching
+// a site ingress to them:
 //   seedling-ctl ingresses site create tour-site --hostname site.protocol-tour.demo.internal --tls internal
-//   seedling-ctl ingresses site attach tour-site --port 443 --protocol http --to protocol-tour/site-target
-//   seedling-ctl ingresses site attach tour-site --port 7007 --protocol tcp --to protocol-tour/site-target
-//   seedling-ctl ingresses site attach tour-site --port 7007 --protocol udp --to protocol-tour/site-target
-// An `http` or `http2` attachment reaches the request-echo server through the
-// service's routes. A `tcp` or `udp` attachment reaches the service port of
-// the first binding of its transport, looking through the deployments by
-// name: port 7, served by the TCP echo server for `tcp` and by the UDP echo
-// server for `udp`. A site ingress on the same hostname and port as one of
-// this app's ingresses conflicts with it, and both are left out.
-let site_target = app.service("site-target")
-    .exported(#{ description: "Attach a site ingress here: HTTP to the request-echo server, TCP and UDP to the echo servers" });
+//   seedling-ctl ingresses site attach tour-site --port 443 --protocol http --to protocol-tour/site-web
+//   seedling-ctl ingresses site attach tour-site --port 7007 --protocol tcp --to protocol-tour/site-echo
+//   seedling-ctl ingresses site attach tour-site --port 7007 --protocol udp --to protocol-tour/site-echo
+// An `http` attachment is answered by its service's routes, so it takes an
+// HTTP service. A `udp` attachment takes one that is not, and a `tcp`
+// attachment takes either. A service that is not an HTTP service carries both
+// TCP and UDP at its one port, each to the pods that bind it for that
+// protocol. A site ingress on the same hostname and port as one of this app's
+// ingresses conflicts with it, and both are left out.
+let site_web = app.service("site-web", 80)
+    .exported(#{ description: "Attach an http site ingress here: the request-echo server" })
+    .http();
+let site_echo = app.service("site-echo", 7)
+    .exported(#{ description: "Attach a tcp or udp site ingress here: the echo servers" });
 
 // Pods hold only IPv6 addresses, so the echo servers listen on IPv6. Each
 // connection or datagram peer gets a process of its own, which exits after
@@ -169,21 +170,20 @@ let site_target = app.service("site-target")
 app.deployment("socat-tcp")
     .image(socat)
     .arg(["-T", "600", "TCP6-LISTEN:9000,fork,reuseaddr", "PIPE"])
-    .tcp(9000, tcp_echo.port(7))
-    .tcp(9000, tcp_echo.port(443))
-    .tcp(9000, site_target.port(7));
+    .tcp(9000, tcp_echo)
+    .tcp(9000, site_echo);
 
 app.deployment("socat-udp")
     .image(socat)
     .arg(["-T", "600", "UDP6-LISTEN:9001,fork,reuseaddr", "PIPE"])
-    .udp(9001, udp_echo.port(5684))
-    .udp(9001, site_target.port(7));
+    .udp(9001, udp_echo)
+    .udp(9001, site_echo);
 
 app.deployment("whoami")
     .image(whoami)
     .arg(["--port", "8080", "--name", "protocol-tour"])
     .http(8080, web)
-    .http(8080, site_target.http(80));
+    .http(8080, site_web);
 
 // The runtime obtains a certificate for every TLS-terminating ingress on its
 // own. This action starts obtaining them and waits until each is served, as

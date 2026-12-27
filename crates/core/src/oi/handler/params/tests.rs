@@ -1472,3 +1472,28 @@ fn a_validator_that_runs_away_refuses_the_change_and_is_a_plan_rejection() {
         "{plan}"
     );
 }
+
+// spec: APPS#unreadable-records
+// spec: PRM#parameter-changes
+#[test]
+fn a_change_is_refused_while_the_app_has_an_unreadable_record() {
+    let oi = oi_with_params_app();
+    oi.state
+        .db
+        .call(|db| db.conn.execute("DELETE FROM definition_bundles", []))
+        .expect("lose the stored bundle");
+    oi.restart_registry();
+
+    let (code, message) = oi
+        .call(
+            "/apps/params/set",
+            json!({ "app": "demo", "params": { "api-key": "hunter2-Gravel-Otter-91" } }),
+        )
+        .expect_err("the declarations are unknown, so the change is refused");
+
+    assert_eq!(code, "internal", "{message}");
+    assert!(message.contains("could not be read"), "{message}");
+    // The secret would otherwise land in plain storage, and in the history.
+    assert_eq!(stored_values(&oi), vec![]);
+    assert_eq!(generation_count(&oi), 1);
+}

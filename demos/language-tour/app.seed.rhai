@@ -217,7 +217,7 @@ let www = app.volume("www")
     .write("/index.html", page)
     .write("/results.json", std::encode_json(sections));
 
-let web = app.service("web").http(80);
+let web = app.service("web", 80).http();
 web.ingress(hostname.value(), 443)
     .tls(Terminate.Https, Output.Http1)
     .redirect();

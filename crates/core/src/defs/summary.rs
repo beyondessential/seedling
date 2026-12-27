@@ -46,6 +46,7 @@ pub enum ResourceSummary {
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct ServiceSummary {
+    pub port: u16,
     pub http: bool,
     pub exported: bool,
     pub export_description: Option<String>,
@@ -262,9 +263,9 @@ pub struct PodSummary {
     pub postgres_mounts: Vec<String>,
     /// HTTP bindings, encoded as `pod-port -> service-name route`.
     pub http_bindings: Vec<String>,
-    /// TCP bindings, encoded as `pod-port -> service-name:port`.
+    /// TCP bindings, encoded as `pod-port -> service-name`.
     pub tcp_bindings: Vec<String>,
-    /// UDP bindings, encoded as `pod-port -> service-name:port`.
+    /// UDP bindings, encoded as `pod-port -> service-name`.
     pub udp_bindings: Vec<String>,
 }
 
@@ -293,6 +294,7 @@ pub struct ExternalVolumeSummary {
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct ExternalServiceSummary {
+    pub port: u16,
     pub description: Option<String>,
 }
 
@@ -350,6 +352,7 @@ impl Service {
         let def = self.def.lock();
         let service_level = def.proxy_settings();
         ServiceSummary {
+            port: self.port.get(),
             http: def.http.is_some(),
             exported: def.exported.is_some(),
             export_description: def
@@ -402,18 +405,13 @@ fn route_summaries(
     http: &HttpServiceDef,
     bound: &std::collections::BTreeSet<String>,
 ) -> Vec<RouteSummary> {
-    // A service whose pods bind no prefix is still served through "/", so the
-    // array is never empty for an HTTP service.
+    // A service that declares no route is reported with "/", so the array is
+    // never empty for an HTTP service.
     let prefixes: Vec<&str> = if http.routes.is_empty() {
         vec!["/"]
     } else {
         http.routes.keys().map(String::as_str).collect()
     };
-
-    // A service no pod binds a prefix on is still served through `/`, whether
-    // or not it also declares a redirect: the redirect answers for its own
-    // prefix and the fallback answers for the rest.
-    let fallback_serves = bound.is_empty();
 
     prefixes
         .into_iter()
@@ -421,9 +419,7 @@ fn route_summaries(
             let redirect = http.redirect(prefix);
             let resolved = resolve(service_level, http.settings(prefix));
             RouteSummary {
-                // The synthesised `/` route is served whenever it is the only
-                // one, which is the case exactly when nothing was bound.
-                served: redirect.is_some() || fallback_serves || bound.contains(prefix),
+                served: redirect.is_some() || bound.contains(prefix),
                 prefix: prefix.to_owned(),
                 // spec: PRX#redirect-routes
                 // Reported as nothing on a redirect route rather than as what
@@ -501,7 +497,6 @@ impl Ingress {
             dtls: def.dtls,
             http_terminate: def.http_terminate.as_ref().map(|t| match t {
                 HttpTermination::Http1 => "http1",
-                HttpTermination::Http2 => "http2",
             }),
             redirect: def.redirect.as_ref().map(RedirectDef::summary),
             description: def.description.clone(),
@@ -563,7 +558,7 @@ impl PodDef {
         let mut service_mounts: Vec<String> = self
             .service_mounts
             .iter()
-            .map(|sp| format!("{}:{}", sp.service.name().as_str(), sp.port.get()))
+            .map(|sp| format!("{}:{}", sp.name().as_str(), sp.port().get()))
             .collect();
         service_mounts.sort();
 
@@ -618,12 +613,7 @@ impl HttpBinding {
 
 impl TcpUdpBinding {
     pub fn summary(&self) -> String {
-        format!(
-            "{} -> {}:{}",
-            self.pod_port.get(),
-            self.service_port.service.name().as_str(),
-            self.service_port.port.get(),
-        )
+        format!("{} -> {}", self.pod_port.get(), self.service.name.as_str(),)
     }
 }
 
@@ -727,6 +717,7 @@ impl ExternalVolume {
 impl ExternalService {
     pub fn summary(&self) -> ExternalServiceSummary {
         ExternalServiceSummary {
+            port: self.port.get(),
             description: self.def.lock().description.clone(),
         }
     }

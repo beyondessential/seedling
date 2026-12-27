@@ -143,32 +143,152 @@ fn write_active_container(conn: &rusqlite::Connection, name: &str) -> rusqlite::
     Ok(())
 }
 
+/// The proxy container a run started and has yet to report what came of.
+fn read_started_unreported(conn: &rusqlite::Connection) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT started_unreported FROM caddy_state WHERE singleton = 1",
+        [],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .optional()
+    .map(Option::flatten)
+}
+
+/// Record that a proxy is being started in `started`, the active container
+/// being `active`, before it is started.
+///
+/// An iteration that does not get as far as reporting what came of the proxy
+/// it started, because the bring-up failed after the container came up or ran
+/// past the iteration's budget, leaves the next iteration finding a proxy that
+/// is running and was given nothing. Without this it would take that proxy for
+/// one that was already running, and so for one serving the configuration last
+/// recorded.
+// spec: INFRA#what-the-proxy-serves
+pub(crate) fn mark_slot_starting(
+    data_dir: &Path,
+    active: &str,
+    started: &str,
+) -> Result<(), CaddyStartupError> {
+    let conn = caddy_db_open(data_dir).context(DbSnafu)?;
+    conn.execute(
+        "INSERT INTO caddy_state (singleton, active_container, started_unreported)
+         VALUES (1, ?1, ?2)
+         ON CONFLICT(singleton) DO UPDATE SET started_unreported = excluded.started_unreported",
+        rusqlite::params![active, started],
+    )
+    .context(DbSnafu)?;
+    Ok(())
+}
+
+/// Take up the record of the proxy a run started, this run having applied a
+/// configuration to the proxy and recorded it, so that the record describes
+/// what the proxy serves once more.
+///
+/// It is not taken up when the bring-up returns: the iteration may not get as
+/// far as reading what the bring-up reports, and a runtime that starts again
+/// has only this to tell a proxy given nothing from one serving the record.
+// spec: INFRA#what-the-proxy-serves
+pub(crate) fn clear_proxy_started_unreported(data_dir: &Path) {
+    let cleared = caddy_db_open(data_dir).and_then(|conn| {
+        conn.execute(
+            "UPDATE caddy_state SET started_unreported = NULL WHERE singleton = 1",
+            [],
+        )
+    });
+    if let Err(e) = cleared {
+        tracing::warn!(
+            error = %e,
+            "could not take up the record of the proxy started; it is reported as serving \
+             nothing again until the record is taken up"
+        );
+    }
+}
+
+/// What a proxy found already running serves.
+///
+/// It serves what the run that gave it its configuration last gave it, unless
+/// a run started it without reporting what came of that: such a proxy was
+/// given nothing, whatever the record holds.
+// spec: INFRA#what-the-proxy-serves
+fn serving_of_running(data_dir: &Path, container: &str) -> ProxyServing {
+    match caddy_db_open(data_dir).and_then(|conn| read_started_unreported(&conn)) {
+        Ok(Some(started)) if started == container => {
+            tracing::info!(
+                container = %container,
+                "this proxy was started by an iteration that did not report what came of it; \
+                 it was given no configuration, so it serves nothing"
+            );
+            ProxyServing::StartedUnreported
+        }
+        Ok(_) => ProxyServing::FromBefore,
+        // Which it is cannot be told, so the proxy is taken to serve nothing:
+        // what it serves may then be understated, which holds back rules, where
+        // taking it for one still serving would send traffic to listeners it
+        // may not have.
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                container = %container,
+                "could not read whether this proxy was started without its outcome reported; \
+                 taking it to serve nothing"
+            );
+            ProxyServing::StartedUnreported
+        }
+    }
+}
+
+/// Why the configuration last given to the proxy could not be read.
+#[derive(Debug, Snafu)]
+pub(crate) enum CachedConfigError {
+    #[snafu(display("the recorded proxy configuration could not be read: {source}"))]
+    Read {
+        source: rusqlite::Error,
+        backtrace: snafu::Backtrace,
+    },
+    #[snafu(display("the recorded proxy configuration does not parse: {source}"))]
+    Parse {
+        source: serde_json::Error,
+        backtrace: snafu::Backtrace,
+    },
+}
+
+/// The configuration last given to the proxy, whichever run of the runtime
+/// gave it, or `None` where none has been.
+///
+/// The record holds the runtime's own form of the configuration rather than
+/// the proxy's, so it is rendered afresh each time it is applied and an
+/// upgraded proxy is never handed a document in the format the one before it
+/// took.
+///
+/// This is the one reading of the record. A document that cannot be read is an
+/// error and never an absent configuration: read as absent by one caller while
+/// another refuses it, the record would say both that the proxy serves nothing
+/// and that what it serves is unknown.
 // spec: PRX#proxy-upgrades
-/// Read the cached proxy config, if any. The cache stores the
-/// Seedling-internal `ProxyConfig` rather than the post-build Caddy JSON,
-/// so the replay path can rebuild the JSON in whatever format the current
-/// daemon emits — avoiding format drift between the cached value and a
-/// freshly-upgraded Caddy.
+// spec: INFRA#what-the-proxy-serves
 pub(crate) fn read_cached_proxy_config(
     data_dir: &std::path::Path,
-) -> Result<Option<ProxyConfig>, rusqlite::Error> {
-    let conn = caddy_db_open(data_dir)?;
+) -> Result<Option<ProxyConfig>, CachedConfigError> {
+    let conn = caddy_db_open(data_dir).context(ReadSnafu)?;
     let json_str: Option<String> = conn
         .query_row(
             "SELECT config_json FROM caddy_proxy_config WHERE singleton = 1",
             [],
             |r| r.get(0),
         )
-        .optional()?;
-    Ok(json_str.and_then(|s| parse_cached_proxy_config(&s)))
+        .optional()
+        .context(ReadSnafu)?;
+    json_str
+        .map(|json| parse_cached_proxy_config(&json).context(ParseSnafu))
+        .transpose()
 }
 
 // spec: PRX#proxy-upgrades
-pub(crate) fn parse_cached_proxy_config(json: &str) -> Option<ProxyConfig> {
-    let mut doc: serde_json::Value = serde_json::from_str(json).ok()?;
+pub(crate) fn parse_cached_proxy_config(json: &str) -> Result<ProxyConfig, serde_json::Error> {
+    let mut doc: serde_json::Value = serde_json::from_str(json)?;
     backfill_redirect_targets(&mut doc);
     backfill_vhost_ports(&mut doc);
-    serde_json::from_value(doc).ok()
+    serde_json::from_value(doc)
 }
 
 /// A document cached before vhosts carried a port is expanded to one vhost per
@@ -501,11 +621,122 @@ pub(crate) enum ProxyImageOutcome {
     UpgradeRejected(String),
 }
 
+/// What the proxy serves as [`ensure_caddy_running`] hands it over.
+///
+/// This says what the proxy serves and nothing about what the rules in force
+/// may direct to it: those are in the kernel whatever became of the proxy, and
+/// the record is what names the listeners they may send a service's traffic
+/// to.
+// spec: INFRA#what-the-proxy-serves
+#[derive(Debug, Clone)]
+pub(crate) enum ProxyServing {
+    /// The proxy was started or replaced, and serves exactly these listeners:
+    /// those of the configuration replayed into it, and none where there was
+    /// nothing to replay, the record could not be read, or the proxy would not
+    /// take it.
+    Given {
+        listeners: Vec<crate::system::types::ServiceListener>,
+        /// Whether those listeners are the record's own content: the record
+        /// was read, and the proxy took what it held. Where they are not, the
+        /// record is still the one thing naming the listeners the rules in
+        /// force may send a service's traffic to, and has to be read for them.
+        // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+        from_record: bool,
+    },
+    /// The proxy was found already running, started by an iteration that never
+    /// reported what came of it, so it was given no configuration and serves
+    /// nothing, whatever the record holds.
+    ///
+    /// Unlike a proxy this run has just started, this says nothing about the
+    /// record: a configuration this run applied and could not record is still
+    /// unrecorded, and the hold on the rules that follows stands.
+    // spec: INFRA#what-the-proxy-serves
+    StartedUnreported,
+    /// The proxy was already running, from a run of the runtime before this
+    /// one, and serves whatever that run last gave it.
+    FromBefore,
+}
+
 /// A running, healthy proxy.
 pub(crate) struct EnsuredCaddy {
     /// The proxy that serves.
     pub addrs: CaddyAddrs,
     pub image: ProxyImageOutcome,
+    /// What it serves as it is handed over, which the rules translating
+    /// traffic to its listeners follow.
+    pub serving: ProxyServing,
+}
+
+/// What a proxy being started or replaced was given.
+// spec: PRX#proxy-upgrades
+enum Replay {
+    /// It took the configuration the record holds, which may hold none.
+    Took(Option<ProxyConfig>),
+    /// It was given nothing, the record being unreadable or what it holds
+    /// refused, so what the proxy serves is not what the record holds.
+    Nothing,
+}
+
+impl Replay {
+    fn config(&self) -> Option<&ProxyConfig> {
+        match self {
+            Self::Took(config) => config.as_ref(),
+            Self::Nothing => None,
+        }
+    }
+
+    /// Why a replacement given this must not be switched to, where it must
+    /// not.
+    ///
+    /// Nothing to replay is not an empty configuration: the rules in force and
+    /// the mount translations held for live shell sessions go on directing
+    /// traffic to the listeners the record names, and a replacement given none
+    /// of them answers none of it. The upgrade waits for a later read, as it
+    /// waits on a replacement that refuses the configuration.
+    // spec: PRX#proxy-upgrades
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    fn refuses_upgrade(&self) -> Option<&'static str> {
+        match self {
+            Self::Took(_) => None,
+            Self::Nothing => Some(
+                "the configuration last recorded for the proxy could not be read, so the \
+                 replacement was given none of it",
+            ),
+        }
+    }
+
+    /// What the proxy it was replayed into serves.
+    // spec: INFRA#what-the-proxy-serves
+    fn serving(self) -> ProxyServing {
+        match self {
+            Self::Took(config) => ProxyServing::Given {
+                listeners: config.map(|c| c.service_listeners).unwrap_or_default(),
+                from_record: true,
+            },
+            Self::Nothing => ProxyServing::Given {
+                listeners: Vec::new(),
+                from_record: false,
+            },
+        }
+    }
+}
+
+/// The configuration to replay into a proxy being started or replaced, and
+/// nothing where the record cannot be read: the proxy is given no
+/// configuration then, so it serves nothing, which is what is reported.
+// spec: PRX#proxy-upgrades
+fn config_to_replay(data_dir: &Path) -> Replay {
+    match read_cached_proxy_config(data_dir) {
+        Ok(cached) => Replay::Took(cached),
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "the configuration last given to the proxy cannot be read; \
+                 the proxy it is replayed into starts serving nothing"
+            );
+            Replay::Nothing
+        }
+    }
 }
 
 // spec: PRX#proxy-lifecycle
@@ -656,6 +887,8 @@ pub(crate) async fn ensure_caddy_running(
                                     admin_socket: socket_path,
                                 },
                                 image: ProxyImageOutcome::Current,
+                                // spec: INFRA#what-the-proxy-serves
+                                serving: serving_of_running(data_dir, &active),
                             });
                         }
                         tracing::warn!(
@@ -680,6 +913,12 @@ pub(crate) async fn ensure_caddy_running(
                     "caddy image or ID range mismatch; performing blue/green upgrade"
                 );
                 // spec: PRX#proxy-upgrades
+                // spec: INFRA#what-the-proxy-serves
+                // Recorded before the container is started: a replacement that
+                // comes up and is never reported serves nothing, and the next
+                // iteration has only this to tell it from a proxy that was
+                // already running and serving.
+                mark_slot_starting(data_dir, &active, other)?;
                 start_slot(other, container, process, data_dir, id_range).await?;
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
                 let other_socket = admin_socket_path(data_dir, other);
@@ -691,46 +930,70 @@ pub(crate) async fn ensure_caddy_running(
                 // rebuilt fresh via build_caddy_config so the JSON we POST
                 // is in whatever format the current daemon emits — not
                 // whatever was cached against the previous Caddy version.
-                if let Some(cached) = read_cached_proxy_config(data_dir).context(DbSnafu)? {
-                    let caddy_json = build_caddy_config(&cached);
-                    let proxy =
-                        CaddyProxy::new(&new_addrs.admin_socket).context(ClientBuildSnafu)?;
-                    // spec: PRX#proxy-upgrades
-                    if let Err(e) = proxy.apply_raw_json(&caddy_json).await {
-                        tracing::warn!(
-                            error = %e,
-                            "upgraded Caddy rejected replayed config; rolling back"
-                        );
-                        stop_slot(other, process, container).await;
-                        // The running proxy stays active and serving, so it is
-                        // reported as the proxy to use along with the rejection.
-                        let rejection =
-                            format!("upgraded Caddy rejected the replayed proxy config: {e}");
-                        return match proxy_addrs(&state) {
-                            Ok((v6, v4)) => Ok(EnsuredCaddy {
-                                addrs: CaddyAddrs {
-                                    v6,
-                                    v4,
-                                    admin_socket: admin_socket_path(data_dir, &active),
-                                },
-                                image: ProxyImageOutcome::UpgradeRejected(rejection),
-                            }),
-                            Err(missing) => Err(CaddyStartupError::UpgradeRejected {
-                                message: rejection,
-                                missing,
-                                backtrace: snafu::Backtrace::capture(),
-                            }),
-                        };
-                    }
+                let replayed = config_to_replay(data_dir);
+                // spec: PRX#proxy-upgrades
+                // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+                // Nothing to replay is not an empty configuration: switching
+                // to a replacement that was given none of the record would
+                // drop every listener and claim the data plane in force
+                // directs to the proxy, so it counts as a refusal.
+                let refused = match replayed.refuses_upgrade() {
+                    Some(why) => Some(format!("the upgrade was not carried out: {why}")),
+                    None => match replayed.config() {
+                        None => None,
+                        Some(cached) => {
+                            let caddy_json = build_caddy_config(cached);
+                            let proxy = CaddyProxy::new(&new_addrs.admin_socket)
+                                .context(ClientBuildSnafu)?;
+                            // spec: PRX#proxy-upgrades
+                            proxy.apply_raw_json(&caddy_json).await.err().map(|e| {
+                                format!("upgraded Caddy rejected the replayed proxy config: {e}")
+                            })
+                        }
+                    },
+                };
+                if let Some(rejection) = refused {
+                    tracing::warn!(
+                        rejection,
+                        "the replacement was not given the recorded configuration; rolling back"
+                    );
+                    stop_slot(other, process, container).await;
+                    // The running proxy stays active and serving, so it is
+                    // reported as the proxy to use along with the rejection.
+                    return match proxy_addrs(&state) {
+                        Ok((v6, v4)) => Ok(EnsuredCaddy {
+                            addrs: CaddyAddrs {
+                                v6,
+                                v4,
+                                admin_socket: admin_socket_path(data_dir, &active),
+                            },
+                            image: ProxyImageOutcome::UpgradeRejected(rejection),
+                            // The running proxy stays active, serving what
+                            // the run that gave it the configuration did.
+                            // spec: INFRA#what-the-proxy-serves
+                            serving: serving_of_running(data_dir, &active),
+                        }),
+                        Err(missing) => Err(CaddyStartupError::UpgradeRejected {
+                            message: rejection,
+                            missing,
+                            backtrace: snafu::Backtrace::capture(),
+                        }),
+                    };
                 }
 
                 // Record the new active slot.
                 let conn = caddy_db_open(data_dir).context(DbSnafu)?;
                 write_active_container(&conn, other).context(DbSnafu)?;
+                // spec: INFRA#what-the-proxy-serves
+                // The record of the proxy started stands until this run has
+                // applied a configuration and recorded it: the iteration may
+                // not get as far as reading what is reported here.
 
                 return Ok(EnsuredCaddy {
                     addrs: new_addrs,
                     image: ProxyImageOutcome::Replaced,
+                    // spec: INFRA#what-the-proxy-serves
+                    serving: replayed.serving(),
                 });
             }
         }
@@ -748,6 +1011,10 @@ pub(crate) async fn ensure_caddy_running(
     }
 
     // 10. Fresh start.
+    // spec: INFRA#what-the-proxy-serves
+    // Recorded before the container is started, as for a replacement: a proxy
+    // that comes up and is never reported serves nothing.
+    mark_slot_starting(data_dir, &active, &active)?;
     start_slot(&active, container, process, data_dir, id_range).await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let active_socket = admin_socket_path(data_dir, &active);
@@ -758,24 +1025,39 @@ pub(crate) async fn ensure_caddy_running(
     // so the POSTed JSON is in the format the running daemon emits. A
     // rejection here is non-fatal — the next reconciler tick will push the
     // current config — but we still warn so it is visible in logs.
-    if let Ok(Some(cached)) = read_cached_proxy_config(data_dir)
-        && let Ok(proxy) = CaddyProxy::new(&addrs.admin_socket)
-    {
-        let caddy_json = build_caddy_config(&cached);
-        if let Err(e) = proxy.apply_raw_json(&caddy_json).await {
-            tracing::warn!(
-                error = %e,
-                "fresh Caddy rejected replayed config; reconciler will push current state"
-            );
+    let mut replayed = config_to_replay(data_dir);
+    if let Some(cached) = replayed.config() {
+        match CaddyProxy::new(&addrs.admin_socket) {
+            Ok(proxy) => {
+                let caddy_json = build_caddy_config(cached);
+                if let Err(e) = proxy.apply_raw_json(&caddy_json).await {
+                    tracing::warn!(
+                        error = %e,
+                        "fresh Caddy rejected replayed config; reconciler will push current state"
+                    );
+                    // It took none of it, so it serves nothing, and what it
+                    // serves is not what the record holds.
+                    replayed = Replay::Nothing;
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot reach the fresh Caddy to replay its config");
+                replayed = Replay::Nothing;
+            }
         }
     }
 
     let conn = caddy_db_open(data_dir).context(DbSnafu)?;
     write_active_container(&conn, &active).context(DbSnafu)?;
+    // spec: INFRA#what-the-proxy-serves
+    // The record of the proxy started stands until this run has applied a
+    // configuration and recorded it, as for a replacement above.
 
     Ok(EnsuredCaddy {
         addrs,
         image: ProxyImageOutcome::Replaced,
+        // spec: INFRA#what-the-proxy-serves
+        serving: replayed.serving(),
     })
 }
 
@@ -881,6 +1163,220 @@ mod addr_tests {
 
 #[cfg(test)]
 mod db_tests {
+    // spec: PRX#proxy-upgrades
+    // spec: INFRA#what-the-proxy-serves
+    // The configuration last given to the proxy is what a restarted runtime
+    // knows it serves. The record has one reading: a document it cannot read
+    // is not "no configuration", which would say both that the proxy serves
+    // nothing and that what it serves cannot be established.
+    #[test]
+    fn the_configuration_last_given_to_the_proxy_reads_back_whole_or_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path();
+        let write = |json: &str| {
+            let conn = super::caddy_db_open(data_dir).unwrap();
+            conn.execute(
+                "INSERT INTO caddy_proxy_config (singleton, config_json)
+                 VALUES (1, ?1)
+                 ON CONFLICT(singleton) DO UPDATE SET config_json = excluded.config_json",
+                rusqlite::params![json],
+            )
+            .unwrap();
+        };
+        crate::runtime::db::Db::open(&data_dir.join("seedling.db")).unwrap();
+
+        assert!(
+            super::read_cached_proxy_config(data_dir)
+                .expect("nothing recorded is nothing applied")
+                .is_none()
+        );
+
+        // A document from a runtime before listeners existed.
+        write(r#"{"listeners":[],"virtual_hosts":[],"l4_routes":[]}"#);
+        assert!(
+            super::read_cached_proxy_config(data_dir)
+                .expect("it reads back")
+                .expect("a configuration")
+                .service_listeners
+                .is_empty(),
+            "a document without the field is a runtime that served no listener"
+        );
+
+        write(
+            &serde_json::json!({
+                "listeners": [],
+                "virtual_hosts": [],
+                "l4_routes": [],
+                "service_listeners": [{
+                    "service": { "app": "shop", "service": { "Named": "web" } },
+                    "port": 61000,
+                    "service_port": 80,
+                    "routes": [],
+                }]
+            })
+            .to_string(),
+        );
+        let listeners = super::read_cached_proxy_config(data_dir)
+            .expect("it reads back")
+            .expect("a configuration")
+            .service_listeners;
+        assert_eq!(listeners.len(), 1);
+        assert_eq!(listeners[0].port, 61000);
+
+        write("{not json");
+        assert!(super::read_cached_proxy_config(data_dir).is_err());
+
+        write(r#"{"service_listeners":"all of them"}"#);
+        assert!(
+            super::read_cached_proxy_config(data_dir).is_err(),
+            "a malformed document is not an absent one"
+        );
+    }
+
+    // spec: PRX#proxy-upgrades
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    // A replacement is given the configuration last recorded, which names
+    // every listener the rules in force and the live sessions' mount
+    // translations direct traffic to. Where the record cannot be read there is
+    // nothing to replay, and switching to the replacement would drop all of
+    // them, so the upgrade waits as it does for a replacement that refuses the
+    // configuration.
+    #[test]
+    fn nothing_to_replay_refuses_an_upgrade_and_an_empty_record_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path();
+        crate::runtime::db::Db::open(&data_dir.join("seedling.db")).unwrap();
+
+        assert!(
+            super::config_to_replay(data_dir)
+                .refuses_upgrade()
+                .is_none(),
+            "no configuration has ever been recorded, which is not a failed read"
+        );
+
+        super::write_cached_proxy_config(
+            data_dir,
+            &crate::system::types::ProxyConfig {
+                service_listeners: vec![crate::system::types::ServiceListener {
+                    service: crate::system::types::HttpServiceRef {
+                        app: seedling_protocol::names::AppName::new_unchecked("shop"),
+                        service: crate::defs::service::ServiceId::named("web"),
+                    },
+                    port: 61000,
+                    service_port: 80,
+                    routes: Vec::new(),
+                }],
+                ..Default::default()
+            },
+        )
+        .expect("record a configuration");
+        assert!(
+            super::config_to_replay(data_dir)
+                .refuses_upgrade()
+                .is_none()
+        );
+
+        super::caddy_db_open(data_dir)
+            .unwrap()
+            .execute(
+                "UPDATE caddy_proxy_config SET config_json = 'nonsense' WHERE singleton = 1",
+                [],
+            )
+            .unwrap();
+        assert!(
+            super::config_to_replay(data_dir)
+                .refuses_upgrade()
+                .is_some(),
+            "the replacement would be given none of the listeners the rules in force reach"
+        );
+    }
+
+    // spec: INFRA#what-the-proxy-serves
+    // A bring-up that fails, or runs past the iteration's budget, after the
+    // container has come up leaves a proxy running that was given no
+    // configuration. The iteration that finds it running and healthy must take
+    // it for the proxy this run started and gave nothing, not for one that was
+    // already running and serving the configuration last recorded: the ledger
+    // would otherwise keep listeners it does not serve, and rules naming them
+    // could be applied after a later failed apply.
+    //
+    // The record is what a runtime that starts again reads, so the fact stands
+    // until this run has applied a configuration and recorded it. Taking it up
+    // on the first read would leave it in memory alone, and lose it where the
+    // iteration never gets as far as reading it.
+    #[test]
+    fn a_proxy_started_whose_outcome_was_never_reported_is_given_nothing() {
+        use super::ProxyServing;
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path();
+        crate::runtime::db::Db::open(&data_dir.join("seedling.db")).unwrap();
+        super::write_cached_proxy_config(
+            data_dir,
+            &crate::system::types::ProxyConfig {
+                service_listeners: vec![crate::system::types::ServiceListener {
+                    service: crate::system::types::HttpServiceRef {
+                        app: seedling_protocol::names::AppName::new_unchecked("shop"),
+                        service: crate::defs::service::ServiceId::named("web"),
+                    },
+                    port: 61000,
+                    service_port: 80,
+                    routes: Vec::new(),
+                }],
+                ..Default::default()
+            },
+        )
+        .expect("the run before recorded what it gave the proxy");
+        let conn = super::caddy_db_open(data_dir).unwrap();
+        super::write_active_container(&conn, super::CADDY_BLUE).unwrap();
+        assert!(
+            matches!(
+                super::serving_of_running(data_dir, super::CADDY_BLUE),
+                ProxyServing::FromBefore
+            ),
+            "a proxy no run of this runtime started serves what it was last given"
+        );
+
+        // The bring-up records the slot before starting it, and the iteration
+        // ends without reporting what came of the proxy.
+        super::mark_slot_starting(data_dir, super::CADDY_BLUE, super::CADDY_BLUE).unwrap();
+
+        for _ in 0..2 {
+            assert!(
+                matches!(
+                    super::serving_of_running(data_dir, super::CADDY_BLUE),
+                    ProxyServing::StartedUnreported
+                ),
+                "the proxy this run started, reported for as long as the record overstates it"
+            );
+        }
+        assert_eq!(
+            super::read_active_container(&conn).unwrap().as_deref(),
+            Some(super::CADDY_BLUE),
+            "which the record of the active slot is untouched by"
+        );
+
+        // This run applies a configuration and records it, so the record holds
+        // what the proxy serves again.
+        super::clear_proxy_started_unreported(data_dir);
+        assert!(matches!(
+            super::serving_of_running(data_dir, super::CADDY_BLUE),
+            ProxyServing::FromBefore
+        ));
+
+        // A slot started in the other half of an upgrade says nothing about
+        // the proxy that is active.
+        super::mark_slot_starting(data_dir, super::CADDY_BLUE, super::CADDY_GREEN).unwrap();
+        assert!(matches!(
+            super::serving_of_running(data_dir, super::CADDY_BLUE),
+            ProxyServing::FromBefore
+        ));
+        assert!(matches!(
+            super::serving_of_running(data_dir, super::CADDY_GREEN),
+            ProxyServing::StartedUnreported
+        ));
+    }
+
     // spec: INFRA#database
     #[test]
     fn the_proxys_database_connection_waits_for_a_lock() {

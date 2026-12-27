@@ -13,6 +13,7 @@ use crate::{
     oi::{handler::RequestCtx, state::OiState},
     runtime::{
         AppPhase,
+        allocations::{Allocations, RecordError, Recording},
         apps::{AppEntry, AppRegistry, AppStatus, status as app_status},
         definition::{Source, version},
         desired::{DynamicCreator, list_dynamic_resources_for_app},
@@ -187,6 +188,7 @@ pub(crate) fn sync_fault_state(
     let app_name = entry.name.clone();
     let script_error = entry.script_error.clone();
     let phase = entry.phase.lock().clone();
+    let declarations_unknown = entry.declarations_unknown().is_some();
     let canopy_applications = entry.app.def.load().canopy_applications();
     let backups = entry.app.def.load().declared_backups();
     let used_registries: std::collections::BTreeSet<String> = {
@@ -241,7 +243,12 @@ pub(crate) fn sync_fault_state(
             script_error.as_ref().map(|(e, _)| e),
             &phase,
         );
-        crate::runtime::apps::sync_registries_of_app(db, &app_name, used_registries);
+        // spec: APPS#unreadable-records
+        // Which images it runs is unknown, so none of them says a disallowed
+        // registry has gone.
+        if !declarations_unknown {
+            crate::runtime::apps::sync_registries_of_app(db, &app_name, used_registries);
+        }
     });
 }
 
@@ -676,21 +683,29 @@ pub(crate) fn describe_app(state: &OiState, params: AppParams) -> HandlerResult 
     // spec: APPS#description — params stored in the DB that the current script does
     // not reference; shown for operator awareness only.
     // spec: SEC#redaction
-    let unknown_params_json: Vec<Value> = plain_params
-        .iter()
-        .map(|(k, v)| {
-            if sensitive.found_in(v) {
-                (k, Value::Null)
-            } else {
-                (k, Value::String(v.clone()))
-            }
-        })
-        .chain(secret_param_names.iter().map(|k| (k, Value::Null)))
-        .filter(|(k, _)| !def.params.contains_key(k.as_str()))
-        .collect::<BTreeMap<_, _>>()
-        .into_iter()
-        .map(|(k, v)| json!({ "name": k, "value": v }))
-        .collect();
+    // spec: APPS#unreadable-records
+    // Which parameters the definition declares is unknown while a record it
+    // needs could not be read, so no stored value is reported as one it does
+    // not declare.
+    let unknown_params_json: Vec<Value> = if entry.declarations_unknown().is_some() {
+        Vec::new()
+    } else {
+        plain_params
+            .iter()
+            .map(|(k, v)| {
+                if sensitive.found_in(v) {
+                    (k, Value::Null)
+                } else {
+                    (k, Value::String(v.clone()))
+                }
+            })
+            .chain(secret_param_names.iter().map(|k| (k, Value::Null)))
+            .filter(|(k, _)| !def.params.contains_key(k.as_str()))
+            .collect::<BTreeMap<_, _>>()
+            .into_iter()
+            .map(|(k, v)| json!({ "name": k, "value": v }))
+            .collect()
+    };
 
     // spec: APPS#description
     let mut actions_json: Vec<Value> = def.actions.values().map(action_entry_json).collect();
@@ -1001,7 +1016,15 @@ pub(crate) fn describe_app(state: &OiState, params: AppParams) -> HandlerResult 
         "status": status.name(),
         "generation": generation,
         // spec: DEFN#provenance-reporting
-        "definition": entry.source.to_json(&entry.bundle),
+        // spec: APPS#unreadable-records
+        // Where the definition could not be read, the entry holds a stand-in
+        // for one: reporting its content hash and its empty metadata would
+        // describe the stand-in as the app's installed definition, under a
+        // provenance nothing recorded.
+        "definition": match entry.definition_unread() {
+            Some(why) => json!({ "kind": "unreadable", "error": why.to_string() }),
+            None => entry.source.to_json(&entry.bundle),
+        },
         // spec: APPS#redacted-values
         "description": def.description.as_deref().filter(|d| !sensitive.found_in(d)),
         // spec: APPS#description
@@ -1160,12 +1183,15 @@ pub(crate) fn list_generations(state: &OiState, params: ListGenerationsParams) -
         }
     }
 
-    // Snapshot the live param schema once for redaction decisions.
+    // Snapshot the live param schema once for redaction decisions, or `None`
+    // where what the app declares is unknown, so that no parameter can be
+    // told to be anything but secret.
+    // spec: APPS#unreadable-records
     let live_params_schema = {
         let reg = state.registry.read();
         reg.get(name)
+            .filter(|e| e.declarations_unknown().is_none())
             .map(|e| e.app.def.load().params.clone())
-            .unwrap_or_default()
     };
     // spec: SEC#matching
     // An entry is matched against the sensitive values current now, not
@@ -1249,9 +1275,10 @@ pub(crate) fn list_generations(state: &OiState, params: ListGenerationsParams) -
                     .params
                     .into_iter()
                     .map(|p| {
-                        let is_secret = live_params_schema
-                            .get(p.name.as_str())
-                            .is_some_and(|d| d.is_secret());
+                        // spec: APPS#generation-history
+                        let is_secret = live_params_schema.as_ref().is_none_or(|schema| {
+                            schema.get(p.name.as_str()).is_some_and(|d| d.is_secret())
+                        });
                         let mut entry = serde_json::Map::new();
                         entry.insert("name".into(), json!(p.name));
                         let holds_sensitive = [&p.previous_value, &p.new_value]
@@ -1311,6 +1338,20 @@ pub(crate) fn dry_run_plan(state: &OiState, params: PlanParams, ctx: &RequestCtx
         reference: params.proposed_reference,
         origin: None,
     };
+
+    // spec: PRM#change-planning
+    // spec: APPS#unreadable-records
+    // Without a proposed definition the plan evaluates the app's own, and
+    // what stands in the registry for one that could not be read is not it.
+    if proposed_definition.is_empty()
+        && let Some(why) = state
+            .registry
+            .read()
+            .get(name)
+            .and_then(|e| e.definition_unread().map(ToString::to_string))
+    {
+        return Ok(json!({ "errors": [why] }));
+    }
 
     // Empty input → empty diff.
     // spec: PRM#change-planning
@@ -1392,7 +1433,7 @@ pub(crate) fn dry_run_plan(state: &OiState, params: PlanParams, ctx: &RequestCtx
         &proposed_param_map,
         &proposed_supplied,
         &seed,
-        postgres_names(state, &params.app)?,
+        allocations(state, &params.app)?,
         &state.script_limits,
     );
     if let Some(e) = &evaluation.failure
@@ -1440,6 +1481,14 @@ pub(crate) fn dry_run_plan(state: &OiState, params: PlanParams, ctx: &RequestCtx
         entry.app.clone()
     };
 
+    // spec: APPS#unreadable-records
+    // What stands for the current definition declares nothing, and compared
+    // with it every proposed resource would read as added.
+    let uncompared = state
+        .registry
+        .read()
+        .get(name)
+        .and_then(|e| e.declarations_unknown().map(ToString::to_string));
     let cur_def = current_app.def.load();
     let prop_def = proposed_app.def.load();
 
@@ -1489,11 +1538,19 @@ pub(crate) fn dry_run_plan(state: &OiState, params: PlanParams, ctx: &RequestCtx
         }
     }
 
+    let errors: Vec<String> = uncompared
+        .map(|why| {
+            diff.clear();
+            format!("nothing was compared, as what the app declares is unknown: {why}")
+        })
+        .into_iter()
+        .collect();
+
     let mut result = json!({
         "diff": diff,
         "gates_would_run": gates_would_run,
         "awaiting_param": null,
-        "errors": Vec::<String>::new(),
+        "errors": errors,
         "rejections": rejections_json(rejections),
     });
     if params.discover_images {
@@ -1606,35 +1663,27 @@ pub(crate) fn registered_seed(
         .ok_or_else(|| OiError::not_found(format!("app not found: {app}")))
 }
 
-/// The allocation for evaluating `app`'s definition, over the Postgres names
-/// and passwords the runtime has recorded.
+/// The allocations for evaluating `app`'s definition, over what the runtime
+/// has recorded.
 // spec: PGDA#allocation
-pub(crate) fn postgres_names(
-    state: &OiState,
-    app: &AppName,
-) -> Result<crate::runtime::postgres::names::Names, OiError> {
+// spec: SVC#assigned-ports
+pub(crate) fn allocations(state: &OiState, app: &AppName) -> Result<Allocations, OiError> {
     let (app, cipher) = (app.clone(), Arc::clone(&state.cipher));
     state
         .db
-        .call(move |db| crate::runtime::postgres::databases::names(db, &cipher, &app))
-        .map_err(|e| OiError::internal(format!("reading the app's Postgres names: {e}")))
+        .call(move |db| Allocations::recorded(db, &cipher, &app))
+        .map_err(|e| OiError::internal(format!("reading what the app is allotted: {e}")))
 }
 
-/// The refusal of a commit that could not record its evaluation's Postgres
-/// proposals, `context` naming what the commit was.
+/// The refusal of a commit that could not record what its evaluation
+/// proposed, `context` naming what the commit was.
 // spec: PGDA#allocation
-pub(crate) fn commit_error(
-    context: &str,
-    e: crate::runtime::postgres::databases::RecordError,
-) -> OiError {
-    use crate::runtime::postgres::databases::RecordError;
+pub(crate) fn commit_error(context: &str, e: RecordError) -> OiError {
     match e {
         // spec: PGDA#allocation
         // The change is refused as a whole, and the generation stays as it
         // was, since the commit that would have bumped it rolled back.
-        RecordError::NameTaken { .. } => {
-            OiError::new(ErrorCode::RequirementsInvalid, e.to_string())
-        }
+        RecordError::Taken { .. } => OiError::new(ErrorCode::RequirementsInvalid, e.to_string()),
         RecordError::Failed(e) => OiError::new(ErrorCode::Internal, format!("{context}: {e}")),
     }
 }
@@ -1658,6 +1707,7 @@ pub(crate) fn record_initial_run(
             bundle.hash(),
             &BTreeMap::new(),
             Some(app_seed),
+            &app.assigned_ports(),
             &state.script_limits,
         ),
         generation,
@@ -1709,7 +1759,7 @@ pub(crate) fn register_resolved(
         &bundle,
         &std::collections::BTreeMap::new(),
         &app_seed,
-        postgres_names(state, app_name)?,
+        allocations(state, app_name)?,
         &state.script_limits,
     );
 
@@ -1717,32 +1767,29 @@ pub(crate) fn register_resolved(
     let bundle_owned = Arc::clone(&bundle);
     let source_owned = source.clone();
     let cipher = Arc::clone(&state.cipher);
-    let recording =
-        crate::runtime::postgres::databases::Recording::of(&app, script_error.is_none());
+    let recording = Recording::of(&app, script_error.is_none());
     let generation = state
         .db
-        .call(
-            move |db| -> Result<u64, crate::runtime::postgres::databases::RecordError> {
-                let tx = db.conn.unchecked_transaction()?;
-                // The app row first, so the generation rows can FK against it.
-                persist_app_fields(db, &name_owned, 0, false, false)?;
-                crate::runtime::apps::seeds::store_app_seed(db, &cipher, &name_owned, &seed)?;
-                // spec: GEN#generation-numbers — initial registration creates
-                // generation 1.
-                let generation = crate::runtime::generations::bump_register(
-                    db,
-                    &name_owned,
-                    &bundle_owned,
-                    &source_owned,
-                )?;
-                persist_app_fields(db, &name_owned, generation, false, false)?;
-                // spec: PGDA#allocation
-                // spec: PGDA#declarations
-                recording.record(db, &cipher, &name_owned)?;
-                tx.commit()?;
-                Ok(generation)
-            },
-        )
+        .call(move |db| -> Result<u64, RecordError> {
+            let tx = db.conn.unchecked_transaction()?;
+            // The app row first, so the generation rows can FK against it.
+            persist_app_fields(db, &name_owned, 0, false, false)?;
+            crate::runtime::apps::seeds::store_app_seed(db, &cipher, &name_owned, &seed)?;
+            // spec: GEN#generation-numbers — initial registration creates
+            // generation 1.
+            let generation = crate::runtime::generations::bump_register(
+                db,
+                &name_owned,
+                &bundle_owned,
+                &source_owned,
+            )?;
+            persist_app_fields(db, &name_owned, generation, false, false)?;
+            // spec: PGDA#allocation
+            // spec: PGDA#declarations
+            recording.record(db, &cipher, &name_owned)?;
+            tx.commit()?;
+            Ok(generation)
+        })
         .map_err(|e| commit_error("db persist", e))?;
 
     record_initial_run(
@@ -1907,7 +1954,7 @@ pub(crate) fn discard_app_state(
     // spec: PGDA#allocation
     // Left behind, an app registered later under this name would connect
     // with the names and passwords this one held.
-    crate::runtime::postgres::databases::delete_app(db, name_owned)?;
+    crate::runtime::allocations::delete_app(db, name_owned)?;
     // spec: LIM#breakers
     crate::runtime::breakers::discard_app(db, name_owned)?;
     // Last, because clearing announces itself: nothing after it
@@ -2259,15 +2306,35 @@ pub(crate) fn update_app(
     let Resolved { bundle, source } = definition::resolve(state, params.definition, ctx)?;
     bundle.check_installable(&version::running())?;
 
-    let (previous_generation, previous_named_volumes, not_installed) = {
+    let (previous_generation, mut previous_named_volumes, provisional, not_installed) = {
         let reg = state.registry.read();
         let entry = reg.get(name).expect("confirmed registered");
         (
             entry.current_generation,
             named_volumes(&entry.app.def.load()),
+            entry.provisional,
             *entry.phase.lock() == AppPhase::NotInstalled,
         )
     };
+    // spec: ACTU#held-volumes
+    // A definition that was not evaluated to the end, or not at all, does not
+    // say which volumes the app has had; what is recorded of them does. Read
+    // before anything is written, so that a failure refuses the request.
+    if provisional {
+        let app = params.app.clone();
+        let recorded = state
+            .db
+            .call(move |db| crate::runtime::history::instances_for_app(db, &app))
+            .map_err(|e| OiError::internal(format!("cannot read the app's volumes: {e}")))?;
+        previous_named_volumes.extend(
+            recorded
+                .into_iter()
+                .filter(|i| i.kind == ResourceKind::Volume)
+                .filter_map(|i| i.name),
+        );
+        previous_named_volumes.sort();
+        previous_named_volumes.dedup();
+    }
 
     let current_params = super::params::load_current_values(state, &params.app)?;
 
@@ -2292,7 +2359,7 @@ pub(crate) fn update_app(
         &proposed,
         &proposed_supplied,
         &seed,
-        postgres_names(state, &params.app)?,
+        allocations(state, &params.app)?,
         &state.script_limits,
     );
     // spec: APPS#update
@@ -2348,62 +2415,60 @@ pub(crate) fn update_app(
         .keys()
         .map(|id| (id.kind, id.name.as_str().to_owned()))
         .collect();
-    let recording = crate::runtime::postgres::databases::Recording::of(&app, applied);
+    let recording = Recording::of(&app, applied);
     // spec: PGDA#mappings
     // Checked and committed under one hold of the tuning, so that the
     // connections the new declarations need are not taken by another change in
     // between.
     let changes = state.driver.postgres_tuner.hold_changes();
-    if let Some(declared) = &recording.declarations {
+    if let Some(declared) = &recording.postgres.declarations {
         super::postgres::databases::admit_declarations(state, &params.app, declared)?;
     }
     let (generation, stored) = state
         .db
-        .call(
-            move |db| -> Result<_, crate::runtime::postgres::databases::RecordError> {
-                let tx = db.conn.unchecked_transaction()?;
-                // spec: SEC#generation-history — whether each value being replaced
-                // is held in secret storage is read before anything is written,
-                // since this update may be what stops the definition marking it
-                // secret.
-                let stored = super::params::store_edits(
+        .call(move |db| -> Result<_, RecordError> {
+            let tx = db.conn.unchecked_transaction()?;
+            // spec: SEC#generation-history — whether each value being replaced
+            // is held in secret storage is read before anything is written,
+            // since this update may be what stops the definition marking it
+            // secret.
+            let stored = super::params::store_edits(
+                db,
+                &cipher,
+                &name_owned,
+                edits,
+                |name| secret[name],
+                !applied,
+            )?;
+            let generation = {
+                let records: Vec<_> = stored
+                    .iter()
+                    .map(super::params::StoredEdit::record)
+                    .collect();
+                crate::runtime::generations::bump_script_update(
                     db,
-                    &cipher,
                     &name_owned,
-                    edits,
-                    |name| secret[name],
-                    !applied,
-                )?;
-                let generation = {
-                    let records: Vec<_> = stored
-                        .iter()
-                        .map(super::params::StoredEdit::record)
-                        .collect();
-                    crate::runtime::generations::bump_script_update(
-                        db,
-                        &name_owned,
-                        &bundle_owned,
-                        &source_owned,
-                        (!records.is_empty()).then_some((records.as_slice(), cipher.as_ref())),
-                    )?
-                };
-                // spec: SEC#migration
-                crate::runtime::apps::migrate_param_storage(
-                    db,
-                    &cipher,
-                    &name_owned,
-                    &app_for_migration,
-                    applied,
-                );
-                // spec: CTL#resource-stop
-                stopped::discard_undeclared(db, &name_owned, &declared)?;
-                // spec: PGDA#allocation
-                // spec: PGDA#declarations
-                recording.record(db, &cipher, &name_owned)?;
-                tx.commit()?;
-                Ok((generation, stored))
-            },
-        )
+                    &bundle_owned,
+                    &source_owned,
+                    (!records.is_empty()).then_some((records.as_slice(), cipher.as_ref())),
+                )?
+            };
+            // spec: SEC#migration
+            crate::runtime::apps::migrate_param_storage(
+                db,
+                &cipher,
+                &name_owned,
+                &app_for_migration,
+                applied,
+            );
+            // spec: CTL#resource-stop
+            stopped::discard_undeclared(db, &name_owned, &declared)?;
+            // spec: PGDA#allocation
+            // spec: PGDA#declarations
+            recording.record(db, &cipher, &name_owned)?;
+            tx.commit()?;
+            Ok((generation, stored))
+        })
         .map_err(|e| commit_error("db generation", e))?;
     drop(changes);
 
@@ -2415,6 +2480,7 @@ pub(crate) fn update_app(
             bundle.hash(),
             &proposed,
             Some(&seed),
+            &app.assigned_ports(),
             &state.script_limits,
         );
         let (name, cipher, declared) = (
@@ -2601,6 +2667,19 @@ fn hold_removed_volumes(state: &OiState, app: &AppName, removed: &[String], ctx:
     }
 }
 
+/// Refuse a request that names a resource of an app whose declarations are
+/// unknown, which looking the name up would answer as not declared.
+// spec: APPS#unreadable-records
+fn require_declarations(entry: &crate::runtime::apps::AppEntry) -> Result<(), OiError> {
+    match entry.declarations_unknown() {
+        Some(why) => Err(OiError::internal(format!(
+            "what '{}' declares is unknown: {why}",
+            entry.name
+        ))),
+        None => Ok(()),
+    }
+}
+
 // spec: CTL#deployment-restart
 pub(crate) fn restart_deployment(
     state: &OiState,
@@ -2614,6 +2693,7 @@ pub(crate) fn restart_deployment(
     let entry = reg
         .get(name)
         .ok_or_else(|| OiError::not_found(format!("app not found: {name}")))?;
+    require_declarations(entry)?;
 
     {
         let def = entry.app.def.load();
@@ -2681,6 +2761,7 @@ pub(crate) fn scale_app(state: &OiState, params: ScaleParams, ctx: &RequestCtx) 
     let entry = reg
         .get(name)
         .ok_or_else(|| OiError::not_found(format!("app not found: {name}")))?;
+    require_declarations(entry)?;
 
     let def = entry.app.def.load();
     let (low, high) = {
@@ -2823,6 +2904,7 @@ pub(crate) fn stop_resource(
     let entry = reg
         .get(app)
         .ok_or_else(|| OiError::not_found(format!("app not found: {app}")))?;
+    require_declarations(entry)?;
 
     {
         let def = entry.app.def.load();
@@ -2869,6 +2951,7 @@ pub(crate) fn unstop_resource(
     let entry = reg
         .get(app)
         .ok_or_else(|| OiError::not_found(format!("app not found: {app}")))?;
+    require_declarations(entry)?;
     let declared = entry
         .app
         .def

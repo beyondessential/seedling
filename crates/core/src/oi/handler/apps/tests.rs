@@ -103,7 +103,7 @@ fn describe_and_plan_name_resource_types_as_the_wire_does() {
     let oi = TestOi::new();
     let script = r#"
         app.external_volume("shared");
-        app.external_service("upstream");
+        app.external_service("upstream", 5432);
         app.deployment("web");
         app.job("migrate");
         app.service("front");
@@ -1609,7 +1609,7 @@ fn resources_meant_to_have_nothing_ready_do_not_degrade_the_app() {
                 app.deployment("web")
                     .image("docker.io/library/nginx:1.29")
                     .scale(0..=4);
-                app.external_service("api");
+                app.external_service("api", 5432);
             "#,
         }),
     )
@@ -3675,4 +3675,312 @@ fn a_new_app_checks_kinds_against_the_declarations_it_reached() {
     .unwrap();
     let show = oi.call("/apps/show", json!({ "app": "demo" })).unwrap();
     assert_eq!(show["awaiting_param"], "host");
+}
+
+/// The port the app's current definition holds for `service`.
+fn service_port(oi: &TestOi, service: &str) -> u16 {
+    let registry = oi.state.registry.read();
+    let def = registry.get("demo").expect("registered").app.def.load();
+    let found = def.resources.values().find_map(|r| match r {
+        crate::defs::resource::Resource::Service(s) if s.name.as_str() == service => {
+            Some(s.port.get())
+        }
+        _ => None,
+    });
+    found.unwrap_or_else(|| panic!("no service {service}"))
+}
+
+fn recorded_ports(oi: &TestOi) -> std::collections::BTreeMap<String, u16> {
+    oi.state.db.call(|db| {
+        crate::runtime::service_ports::recorded(
+            db,
+            &seedling_protocol::names::AppName::new_unchecked("demo"),
+        )
+        .expect("readable")
+    })
+}
+
+// spec: SVC#assigned-ports
+#[test]
+fn an_assigned_port_outlives_updates_and_goes_with_the_app() {
+    let oi = TestOi::new();
+    let update = |script: &str| {
+        oi.call("/apps/update", json!({ "app": "demo", "script": script }))
+            .unwrap();
+    };
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": r#"app.service("web"); app.service("api");"# }),
+    )
+    .unwrap();
+    let (web, api) = (service_port(&oi, "web"), service_port(&oi, "api"));
+    assert_ne!(web, api);
+
+    // A plan reads what is recorded, so it shows no port changing, and
+    // records nothing of what it would assign.
+    let plan = oi
+        .call(
+            "/apps/plan",
+            json!({
+                "app": "demo",
+                "proposed_script":
+                    r#"app.service("web"); app.service("api"); app.service("extra");"#,
+            }),
+        )
+        .unwrap();
+    let changed: Vec<_> = plan["diff"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            (
+                d["change"].as_str().unwrap(),
+                d["resource_name"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(changed, [("added", "extra")], "{plan}");
+    assert_eq!(recorded_ports(&oi).len(), 2);
+
+    update(r#"app.service("api"); app.service("extra");"#);
+    let extra = service_port(&oi, "extra");
+    assert_eq!(service_port(&oi, "api"), api);
+    assert!(extra != web && extra != api, "web's stays recorded for it");
+    update(r#"app.service("extra"); app.service("web"); app.service("api");"#);
+    assert_eq!(service_port(&oi, "web"), web);
+    assert_eq!(service_port(&oi, "api"), api);
+    assert_eq!(service_port(&oi, "extra"), extra);
+
+    oi.call("/apps/remove", json!({ "app": "demo" })).unwrap();
+    assert!(recorded_ports(&oi).is_empty());
+}
+
+// spec: APPS#unreadable-records
+// spec: APPS#description
+#[test]
+fn a_definition_that_could_not_be_read_is_reported_as_unreadable() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": crate::oi::test_support::PARAMS_SCRIPT }),
+    )
+    .expect("register app");
+    oi.call(
+        "/apps/params/set",
+        json!({ "app": "demo", "params": { "greeting": "hello" } }),
+    )
+    .expect("set a param");
+    let installed = oi.call("/apps/show", json!({ "app": "demo" })).unwrap();
+    assert_eq!(installed["definition"]["kind"], "pushed");
+
+    oi.state
+        .db
+        .call(|db| db.conn.execute("DELETE FROM definition_bundles", []))
+        .expect("lose the stored bundle");
+    oi.restart_registry();
+
+    let shown = oi.call("/apps/show", json!({ "app": "demo" })).unwrap();
+    let definition = &shown["definition"];
+    assert_eq!(definition["kind"], "unreadable", "{definition}");
+    assert!(
+        definition["error"]
+            .as_str()
+            .expect("an error")
+            .contains("could not be read"),
+        "{definition}"
+    );
+    // Not the stand-in's hash, its empty metadata, or a push by nobody.
+    assert!(definition.get("content_hash").is_none(), "{definition}");
+    assert!(definition.get("metadata").is_none(), "{definition}");
+    assert!(definition.get("pushed_by").is_none(), "{definition}");
+    // And the stored value of a parameter the app declares, which the
+    // declarations no longer say it declares, is not reported as unknown.
+    assert_eq!(shown["unknown_params"], json!([]), "{shown}");
+    assert_eq!(shown["params"], json!([]), "{shown}");
+}
+
+// spec: APPS#unreadable-records
+// spec: CTR#registry-allowlist
+#[test]
+fn syncing_an_unreadable_apps_faults_keeps_its_disallowed_registry_fault() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": crate::oi::test_support::PARAMS_SCRIPT }),
+    )
+    .expect("register app");
+    let app = seedling_protocol::names::AppName::new("demo").unwrap();
+    oi.state
+        .db
+        .call(move |db| {
+            crate::runtime::faults::file_fault(
+                db,
+                &app,
+                None,
+                None,
+                None,
+                "disallowed_registry",
+                "image references use disallowed registries: example.com",
+            )
+        })
+        .unwrap();
+    lose_the_definition(&oi);
+
+    super::sync_fault_state(
+        &oi.state.db,
+        oi.state.registry.read().get("demo").expect("registered"),
+    );
+
+    let shown = oi.call("/apps/show", json!({ "app": "demo" })).unwrap();
+    let faults = shown["faults"].to_string();
+    assert!(faults.contains("disallowed_registry"), "{shown}");
+}
+
+fn lose_the_definition(oi: &TestOi) {
+    oi.state
+        .db
+        .call(|db| db.conn.execute("DELETE FROM definition_bundles", []))
+        .expect("lose the stored bundle");
+    oi.restart_registry();
+}
+
+// spec: APPS#unreadable-records
+// spec: APPS#generation-history
+// spec: SEC#matching
+#[test]
+fn an_apps_history_and_secrets_stay_withheld_while_its_declarations_are_unknown() {
+    // Recorded in the clear, and declared secret by a later definition.
+    let oi = TestOi::new();
+    let plain = crate::oi::test_support::PARAMS_SCRIPT.replace(r#".kind("password")"#, "");
+    oi.call("/apps/create", json!({ "app": "demo", "script": plain }))
+        .expect("register app");
+    oi.call(
+        "/apps/params/set",
+        json!({ "app": "demo", "params": { "api-key": "Hoiho-Quarry-35" } }),
+    )
+    .expect("set a param");
+    oi.call(
+        "/apps/update",
+        json!({ "app": "demo", "script": crate::oi::test_support::PARAMS_SCRIPT }),
+    )
+    .expect("declare it secret");
+    lose_the_definition(&oi);
+
+    let app = seedling_protocol::names::AppName::new("demo").unwrap();
+    let sensitive = crate::oi::handler::current_sensitive(&oi.state, &app).unwrap();
+    assert!(
+        sensitive.found_in("Hoiho-Quarry-35"),
+        "a value held in secret storage is secret whatever can be read of the definition"
+    );
+
+    // The listing of generations reads each definition's metadata, so the
+    // history is read of an app whose definition is there and whose seed is
+    // not.
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": crate::oi::test_support::PARAMS_SCRIPT }),
+    )
+    .expect("register app");
+    oi.call(
+        "/apps/params/set",
+        json!({ "app": "demo", "params": { "greeting": "Takahe-Ridge-19" } }),
+    )
+    .expect("set a param");
+    oi.state
+        .db
+        .call(|db| {
+            db.conn
+                .execute("UPDATE app_seeds SET ciphertext = 'garbled'", [])
+        })
+        .expect("garble the seed");
+    oi.restart_registry();
+
+    let generations = oi
+        .call("/apps/generations", json!({ "app": "demo" }))
+        .unwrap();
+    let text = generations.to_string();
+    assert!(!text.contains("Takahe-Ridge-19"), "{text}");
+    assert!(text.contains(r#""redacted":true"#), "{text}");
+}
+
+const WITH_A_VOLUME: &str = r#"
+    let data = app.volume("data");
+    app.deployment("web")
+        .image("docker.io/library/nginx:1.29")
+        .mount("/data", data);
+"#;
+
+// spec: APPS#unreadable-records
+// spec: ACTU#held-volumes
+#[test]
+fn replacing_an_unreadable_definition_holds_the_volumes_it_drops() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": WITH_A_VOLUME }),
+    )
+    .expect("register app");
+    let app = seedling_protocol::names::AppName::new("demo").unwrap();
+    let instance = oi
+        .state
+        .db
+        .call(move |db| {
+            crate::runtime::history::get_or_create_singleton(
+                db,
+                &app,
+                crate::defs::resource::ResourceKind::Volume,
+                Some("data"),
+            )
+        })
+        .expect("record the volume");
+    let store = std::sync::Arc::clone(&oi.state.driver.volume_store);
+    let volume = crate::runtime::identity::VolumeName::of_instance(&instance);
+    std::fs::create_dir_all(store.path(&volume)).expect("give the volume storage");
+    lose_the_definition(&oi);
+
+    oi.call(
+        "/apps/update",
+        json!({ "app": "demo", "script": crate::oi::test_support::PARAMS_SCRIPT }),
+    )
+    .expect("replace the definition");
+
+    let held = store.list_held().expect("list held volumes");
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0].volume_name, instance.display_name);
+}
+
+// spec: APPS#unreadable-records
+#[test]
+fn a_request_naming_a_resource_of_an_unreadable_app_is_not_told_it_is_not_declared() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": crate::oi::test_support::PARAMS_SCRIPT }),
+    )
+    .expect("register app");
+    oi.install("demo");
+    lose_the_definition(&oi);
+
+    let deployment = json!({ "app": "demo", "deployment": "web", "scale": 1 });
+    let resource = json!({ "app": "demo", "kind": "deployment", "name": "web" });
+    for (method, request) in [
+        ("/apps/scale", &deployment),
+        ("/apps/restart", &deployment),
+        ("/apps/resource/stop", &resource),
+        ("/apps/resource/unstop", &resource),
+    ] {
+        let (code, message) = oi.call(method, request.clone()).unwrap_err();
+        assert_eq!(code, "internal", "{method}: {message}");
+        assert!(message.contains("could not be read"), "{method}: {message}");
+    }
+
+    let plan = oi
+        .call(
+            "/apps/plan",
+            json!({ "app": "demo", "proposed_script": WITH_A_VOLUME }),
+        )
+        .unwrap();
+    assert_eq!(plan["diff"], json!([]), "nothing to compare with: {plan}");
+    assert!(plan["errors"].to_string().contains("compared"), "{plan}");
 }

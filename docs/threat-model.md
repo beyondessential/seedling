@@ -379,6 +379,17 @@ builders enumerated in the [language specs](../.workhorse/specs/language/).
   [INFRA#pod-traffic-to-the-host](../.workhorse/specs/runtime/infrastructure.md#pod-traffic-to-the-host)).
   The rules are installed before any workload starts and are left in
   place when the daemon stops.
+- A mount of an HTTP service leads to the ingress proxy, which answers for
+  that service alone. A pod that does not mount the service cannot connect
+  to it there
+  ([PRX#http-service-serving](../.workhorse/specs/runtime/proxy.md#http-service-serving)).
+- A pod that mounts an HTTP service may say who it is forwarding for, and the
+  service's pods are given what it said. Workloads are trusted, so this
+  grants nothing the mount did not, but a pod that does not trust every pod
+  mounting its service, those of other apps included, cannot base access on
+  the client address in `X-Forwarded-For` or `Forwarded`. A client of an
+  ingress cannot do the same: the proxy replaces what it sends
+  ([PRX#forwarding-fields](../.workhorse/specs/runtime/proxy.md#forwarding-fields)).
 - A central NAT64 + DNS resolver presents IPv4 hosts to IPv6-only pods,
   with curated A/AAAA records under the seedling-managed zones; pods do
   not see the host's `/etc/resolv.conf`

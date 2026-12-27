@@ -36,7 +36,7 @@ Each member of `attachments` is an object with these members.
 | member | type | meaning |
 | --- | --- | --- |
 | `port` | integer | the attachment's port |
-| `protocol` | string | the attachment's [protocol](../runtime/site-resources.md#attachments), `"tcp"`, `"udp"`, `"http"` or `"http2"` |
+| `protocol` | string | the attachment's [protocol](../runtime/site-resources.md#attachments), `"tcp"`, `"udp"` or `"http"` |
 | `target_kind` | string | `"forward"` or `"redirect"` |
 | `target_app` | string | the app a forward target routes to, present only for a forward |
 | `target_service` | string | the service of `target_app` a forward target routes to, present only for a forward |
@@ -129,7 +129,7 @@ Both take these members.
 | --- | --- | --- | --- |
 | `name` | string | yes | the site ingress's name |
 | `port` | integer | yes | the attachment's port, from 1 to 65535 |
-| `protocol` | string | yes | the attachment's protocol, `"tcp"`, `"udp"`, `"http"` or `"http2"` |
+| `protocol` | string | yes | the attachment's protocol, `"tcp"`, `"udp"` or `"http"` |
 
 `/ingresses/site/attach/forward` also takes these members.
 
@@ -150,8 +150,8 @@ The server MUST refuse the request with `not_found` if no site ingress has that 
 The server MUST refuse with `requirements_invalid` a `port` outside 1 to 65535, a `protocol` the table does not list, a `target_app` or `target_service` that breaks the name rules, a `redirect_url` beginning with neither `http://` nor `https://`, and a `redirect_code` that is not a route redirect code.
 The server MUST refuse a redirect whose `protocol` is `"tcp"` or `"udp"` with `requirements_invalid`.
 
-The server MUST accept a forward target whose app or service does not exist.
-Such an attachment raises the [`site_ingress_target_missing`](../runtime/faults.md#ingress-and-service-faults) fault until its target exists.
+The server MUST accept a forward target whose app or service does not exist, and one whose service cannot take the attachment's protocol, as [attachments](../runtime/site-resources.md#attachments) specifies.
+Such an attachment is not served, and raises the [`site_ingress_target_missing`](../runtime/faults.md#ingress-and-service-faults) fault until it can be.
 
 A redirect target keeps the request's path and query where `redirect_preserve_path` is `true`, and answers with the `Location` that [attachments](../runtime/site-resources.md#attachments) specifies.
 

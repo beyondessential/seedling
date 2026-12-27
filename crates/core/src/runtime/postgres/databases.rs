@@ -187,21 +187,6 @@ pub fn record(
     Ok(())
 }
 
-/// Record `proposals` for `app` in a commit of their own, all of them or
-/// none, for an evaluation whose adoption records no generation.
-// spec: PGDA#allocation
-pub fn record_all(
-    db: &Db,
-    cipher: &Cipher,
-    app: &AppName,
-    proposals: &BTreeMap<Key, Allocation>,
-) -> Result<(), RecordError> {
-    let tx = db.conn.unchecked_transaction()?;
-    record(db, cipher, app, proposals)?;
-    tx.commit()?;
-    Ok(())
-}
-
 /// Which of `allocation`'s names another record holds, for a recording the
 /// unique indexes refused.
 ///
@@ -244,9 +229,9 @@ impl Recording {
     pub fn of(app: &crate::defs::app::App, succeeded: bool) -> Self {
         Self {
             proposals: app
-                .postgres
+                .allocations
                 .as_ref()
-                .map(|held| held.proposals().clone())
+                .map(|held| held.postgres.proposals().clone())
                 .unwrap_or_default(),
             declarations: succeeded.then(|| declarations::declared_by(&app.def.load())),
         }
@@ -268,14 +253,6 @@ impl Recording {
         if let Some(declared) = &self.declarations {
             declarations::record(db, app, declared)?;
         }
-        Ok(())
-    }
-
-    /// Record it for `app` in a commit of its own, all of it or none.
-    pub fn record_all(&self, db: &Db, cipher: &Cipher, app: &AppName) -> Result<(), RecordError> {
-        let tx = db.conn.unchecked_transaction()?;
-        self.record(db, cipher, app)?;
-        tx.commit()?;
         Ok(())
     }
 }
@@ -524,16 +501,17 @@ mod tests {
                 roles: BTreeSet::new(),
             },
         )]);
-        let recorded = Recording {
-            proposals: BTreeMap::new(),
-            declarations: Some(wanted.clone()),
+        let recording = |declarations| crate::runtime::allocations::Recording {
+            postgres: Recording {
+                proposals: BTreeMap::new(),
+                declarations,
+            },
+            ports: Default::default(),
         };
+        let recorded = recording(Some(wanted.clone()));
         recorded.record_all(&db, &cipher, &app).expect("records");
 
-        let failed = Recording {
-            proposals: BTreeMap::new(),
-            declarations: None,
-        };
+        let failed = recording(None);
         failed.record_all(&db, &cipher, &app).expect("records");
 
         assert_eq!(declarations::recorded(&db, &app).expect("reads"), wanted);

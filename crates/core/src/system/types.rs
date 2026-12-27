@@ -7,8 +7,10 @@ use std::{
 };
 
 use ipnet::Ipv6Net;
-use seedling_protocol::env::EnvVar;
+use seedling_protocol::{env::EnvVar, names::AppName};
 use serde::{Deserialize, Serialize};
+
+use crate::defs::service::ServiceId;
 
 // ---------------------------------------------------------------------------
 // Container observation
@@ -628,19 +630,32 @@ pub enum ForwardProto {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProxyConfig {
     /// Ports Caddy should bind inside its container.
+    // Every field defaults: the document is persisted, and one a version
+    // before this wrote has to go on reading back whole rather than failing
+    // over a field that version did not have.
+    // spec: PRX#proxy-upgrades
+    #[serde(default)]
     pub listeners: Vec<ProxyListener>,
+    #[serde(default)]
     pub virtual_hosts: Vec<VirtualHost>,
     /// Layer-4 (TCP/UDP) routes for non-HTTP ingresses proxied via Caddy L4.
+    #[serde(default)]
     pub l4_routes: Vec<L4Route>,
     /// Ingresses on which the proxy terminates DTLS.
     // spec: PRX#dtls-terminating-ingresses
     #[serde(default)]
     pub dtls_routes: Vec<DtlsRoute>,
+    /// One listener for each HTTP service, answering for it wherever its
+    /// traffic comes from.
+    // spec: PRX#http-service-serving
+    #[serde(default)]
+    pub service_listeners: Vec<ServiceListener>,
     /// Hostnames whose TLS certificates should be pre-provisioned without
     /// adding routes (`rt.warm_certs`). Translated to
     /// `tls.certificates.automate` plus matching policy subjects so that Caddy
     /// acquires the certs eagerly, not lazily on first request.
     // spec: RT#certificate-warming
+    #[serde(default)]
     pub warm_cert_hostnames: std::collections::BTreeSet<String>,
     /// URL of the daemon's `get_certificate` endpoint. When set,
     /// emitted into the Caddy config as a `tls.certificates.get_certificate`
@@ -649,6 +664,7 @@ pub struct ProxyConfig {
     /// returns 404 for hostnames without a stored cert, causing Caddy
     /// to fall back to its default ACME-HTTP-01 automation.
     // spec: TLS#serving
+    #[serde(default)]
     pub cert_endpoint_url: Option<String>,
     /// For a hostname the proxy already holds a certificate for, the fraction of
     /// that certificate's lifetime that is left when the proxy may renew it.
@@ -662,14 +678,49 @@ pub struct ProxyConfig {
     pub renewal_ratios: std::collections::BTreeMap<String, f64>,
 }
 
+/// An HTTP service, as the rest of the proxy's configuration and the
+/// translation rules name it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct HttpServiceRef {
+    pub app: AppName,
+    pub service: ServiceId,
+}
+
+impl std::fmt::Display for HttpServiceRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.app, self.service)
+    }
+}
+
+/// Where the proxy answers for one HTTP service: a port of its own, which tells
+/// the service's traffic from everything else the proxy is sent.
+// spec: PRX#http-service-serving
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServiceListener {
+    pub service: HttpServiceRef,
+    /// The port the proxy listens at, which translation sends the service's
+    /// traffic to.
+    pub port: u16,
+    /// The service's own port, which is the one its clients connect to.
+    pub service_port: u16,
+    pub routes: Vec<ProxyRoute>,
+}
+
 /// A layer-4 (TCP/UDP) proxy route for non-HTTP ingresses.
 /// Caddy L4 listens on the port and forwards to service upstreams.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct L4Route {
     pub port: u16,
     pub proto: L4Proto,
-    /// Upstream addresses: `"[fd5e:...]:port"` format.
+    /// Upstream addresses: `"[fd5e:...]:port"` format. Where the route's
+    /// service is an HTTP service, the listener the proxy serves it at, which
+    /// the configuration's build fills in.
     pub upstreams: Vec<String>,
+    /// The HTTP service the connection is for, which the proxy hands to that
+    /// service's own listener along with the client's address.
+    // spec: ING#declaration
+    #[serde(default)]
+    pub http_service: Option<HttpServiceRef>,
     /// The proxy terminates TLS on the connection and forwards the plaintext
     /// stream inside it.
     // spec: ING#termination

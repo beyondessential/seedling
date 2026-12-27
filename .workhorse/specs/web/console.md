@@ -232,6 +232,7 @@ The app detail view MUST show the source of the app's current definition, from i
 For a fetched definition, it MUST show the reference and digest.
 For a pushed definition, it MUST show the content hash and the actor who pushed it, with any origin the client reported, marked as reported by the client.
 Where the definition's [metadata table](../language/bundle.md#metadata-table) holds any keys, the view MUST show each top-level key with its value, showing an array or a table as JSON.
+Where the app's definition is an [unreadable record](../interface/apps.md#unreadable-records), the view MUST say that the definition could not be read, with what the server reports could not be read, and MUST show no source, content hash or metadata for it.
 
 The console MUST let the operator update an app's definition in any of the [definition forms](#definition-forms).
 For an app whose definition was fetched, it MUST offer the [tags](../interface/definitions.md#repository-tags) of the recorded reference's repository to pick from, and the operator MAY instead enter a complete reference.

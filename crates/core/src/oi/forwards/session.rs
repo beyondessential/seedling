@@ -9,7 +9,7 @@ use tokio::io::AsyncWriteExt;
 
 use super::{
     registry::{ForwardEntry, ForwardProto, ForwardStatus, TcpTarget, plural},
-    target::declares_port,
+    target::port_carrying,
 };
 use crate::{
     defs::resource::ResourceKind,
@@ -39,7 +39,6 @@ pub(crate) async fn forward_port_session(
     struct Params {
         app: AppName,
         service: String,
-        port: u16,
         proto: String,
     }
 
@@ -94,7 +93,7 @@ pub(crate) async fn forward_port_session(
         }
     };
 
-    let lookup: Result<(), (&'static str, String)> = (|| {
+    let lookup: Result<u16, (&'static str, String)> = (|| {
         let reg = state.registry.read();
         let Some(entry) = reg.get(params.app.as_str()) else {
             return Err(("not_found", format!("app not found: {}", params.app)));
@@ -115,18 +114,20 @@ pub(crate) async fn forward_port_session(
                 format!("service not found: {}", params.service),
             ));
         }
-        if !declares_port(&def, &params.service, params.port, &proto) {
-            return Err((
+        port_carrying(&def, &params.service, &proto).ok_or_else(|| {
+            (
                 "not_found",
-                undeclared_port(&params.service, &params.proto, params.port),
-            ));
-        }
-        Ok(())
+                format!("service {} does not carry {}", params.service, params.proto),
+            )
+        })
     })();
-    if let Err((code, msg)) = lookup {
-        write_err(&mut send, code, &msg).await;
-        return;
-    }
+    let port = match lookup {
+        Ok(port) => port,
+        Err((code, msg)) => {
+            write_err(&mut send, code, &msg).await;
+            return;
+        }
+    };
 
     let target_addr = {
         let registry = DbInstanceRegistry::new(state.db.clone());
@@ -165,7 +166,7 @@ pub(crate) async fn forward_port_session(
     // service is refused here, rather than reported as started with every
     // datagram then vanishing.
     let udp_socket = match proto {
-        ForwardProto::Udp => match open_udp_relay(target_addr, params.port).await {
+        ForwardProto::Udp => match open_udp_relay(target_addr, port).await {
             Ok(socket) => Some(socket),
             Err(e) => {
                 write_err(
@@ -200,7 +201,7 @@ pub(crate) async fn forward_port_session(
             conn_id,
             app: params.app.clone(),
             service: params.service.clone(),
-            port: params.port,
+            port,
             proto,
             target_addr,
             opened_at: jiff::Timestamp::now(),
@@ -223,26 +224,24 @@ pub(crate) async fn forward_port_session(
     // teardown pass could not see a forward that was not yet registered.
     // Checked again now that it is: an update landing after this point finds
     // the forward and tears it down itself.
-    let still_declared = state
+    let still_carried = state
         .registry
         .read()
         .get(params.app.as_str())
         .is_some_and(|entry| {
-            declares_port(
-                &entry.app.def.load(),
-                &params.service,
-                params.port,
-                &registered_proto,
-            )
+            port_carrying(&entry.app.def.load(), &params.service, &registered_proto) == Some(port)
         });
-    if !still_declared {
+    if !still_carried {
         if let Some(entry) = state.forwards.lock().remove(&forward_id) {
             let _ = entry.stop_tx.send(true);
         }
         write_err(
             &mut send,
             "not_found",
-            &undeclared_port(&params.service, &params.proto, params.port),
+            &format!(
+                "service {} was redefined as the forward was being set up",
+                params.service
+            ),
         )
         .await;
         return;
@@ -275,11 +274,11 @@ pub(crate) async fn forward_port_session(
     }
 
     tracing::info!(
-        app = %params.app, service = %params.service, port = params.port,
+        app = %params.app, service = %params.service, port,
         fwd = %forward_id, "forward started"
     );
     // spec: FWD#forward-events
-    events.forward_started(forward_id, &params.app, &params.service, params.port);
+    events.forward_started(forward_id, &params.app, &params.service, port);
 
     let mut ctrl_buf = [0u8; 1];
     loop {
@@ -410,10 +409,6 @@ pub(crate) async fn handle_forward_stream(
         Ok(()) => tracing::debug!(fwd = %forward_id, "TCP relay: closed"),
         Err(e) => tracing::debug!(fwd = %forward_id, "TCP relay failed: {e}"),
     }
-}
-
-fn undeclared_port(service: &str, proto: &str, port: u16) -> String {
-    format!("service {service} declares no {proto} port {port}")
 }
 
 /// Bind and connect the socket a UDP forward relays through.

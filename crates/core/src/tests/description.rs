@@ -52,7 +52,7 @@ fn description_is_stored_on_each_resource_kind() {
             .description("jbs description");
         app.volume("vol").description("vol description");
         app.external_volume("evol").description("evol description");
-        app.external_service("esvc").description("esvc description");
+        app.external_service("esvc", 5432).description("esvc description");
         // Ingress is created from a service.
         app.service("svc")
             .ingress("example.com", 443)

@@ -1,11 +1,8 @@
 //! The names and passwords a Postgres database and its roles hold on a
 //! cluster, and the proposals an evaluation makes for those it meets without.
 //!
-//! An evaluation reads them through the allocation installed on its thread,
-//! the way it reads the app seed, because the connection details a script
-//! hands its workloads are these values. What an evaluation proposes is
-//! recorded only by the commit that adopts its resource graph; an evaluation
-//! whose graph is thrown away takes its proposals with it.
+//! An evaluation holds them among the app's
+//! [allocations](crate::runtime::allocations).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -375,45 +372,13 @@ fn password() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-thread_local! {
-    /// The allocation installed for the evaluation running on this thread.
-    static NAMES: RefCell<Option<std::rc::Rc<Names>>> = const { RefCell::new(None) };
-}
-
-/// Install `names` for as long as the returned frame lives.
-pub struct NamesFrame {
-    previous: Option<std::rc::Rc<Names>>,
-}
-
-impl NamesFrame {
-    pub fn install(names: std::rc::Rc<Names>) -> Self {
-        let previous = NAMES.with(|n| n.borrow_mut().replace(names));
-        Self { previous }
-    }
-}
-
-impl Drop for NamesFrame {
-    fn drop(&mut self) {
-        NAMES.with(|n| *n.borrow_mut() = self.previous.take());
-    }
-}
-
-/// The allocation installed for this evaluation, if any.
-pub fn installed() -> Option<std::rc::Rc<Names>> {
-    NAMES.with(|n| n.borrow().clone())
-}
-
 /// The values for `key`, from the evaluation's allocation.
-///
-/// An evaluation with none installed was not set up to declare Postgres
-/// databases, and saying so is the whole answer: a name invented here would
-/// read as a cluster's and be written into a workload's configuration.
 // spec: PGDB#connection-details
 pub fn get(key: &Key) -> Result<Allocation, String> {
-    match installed() {
-        Some(names) => names.get(key).map_err(|e| e.to_string()),
-        None => Err("no Postgres name allocation is available to this evaluation".to_owned()),
-    }
+    crate::runtime::allocations::installed()?
+        .postgres
+        .get(key)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

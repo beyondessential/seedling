@@ -13,22 +13,217 @@ fn service_creates_resource() {
     );
 }
 
+fn declared_port(app: &defs::app::App, kind: ResourceKind, name: &str) -> u16 {
+    app.def
+        .load()
+        .resources
+        .iter()
+        .find(|(id, _)| id.kind == kind && id.name.as_str() == name)
+        .map(|(_, resource)| match resource {
+            defs::resource::Resource::Service(s) => s.port.get(),
+            defs::resource::Resource::ExternalService(s) => s.port.get(),
+            other => panic!("not a service: {other:?}"),
+        })
+        .expect("the service is declared")
+}
+
 // spec: SVC#service-ports
 #[test]
-fn service_port_creates_service_port() {
-    run_test_script_app(
+fn a_service_has_the_port_its_first_declaration_gives() {
+    let app = run_test_script_app(
         r#"
-        let svc = app.service("web");
-        let sp = svc.port(8080);
+        let web = app.service("web", 8080);
+        if web.port() != 8080 { throw "port() is the number"; }
+        if app.service("web").port() != 8080 { throw "naming it again keeps the port"; }
+        if app.service("web", 8080).port() != 8080 { throw "so does giving the same port"; }
+        if web.http().port() != 8080 { throw "an HTTP service has its service's port"; }
+        let db = app.external_service("postgres", 5432);
+        if db.port() != 5432 || app.external_service("postgres").port() != 5432 {
+            throw "as for a service";
+        }
     "#,
     );
+    assert_eq!(declared_port(&app, ResourceKind::Service, "web"), 8080);
+    assert_eq!(
+        declared_port(&app, ResourceKind::ExternalService, "postgres"),
+        5432
+    );
+}
+
+// spec: SVC#service-ports
+// spec: SVC#external-services
+#[test]
+fn a_port_other_than_the_one_a_service_has_throws() {
+    for script in [
+        r#"app.service("web", 80); app.service("web", 8080);"#,
+        r#"app.service("web"); app.service("web", 8080);"#,
+        r#"app.external_service("web", 80); app.external_service("web", 8080);"#,
+    ] {
+        let err = run_test_script_err(script).to_string();
+        assert!(
+            err.contains("'web'") && err.contains("8080"),
+            "{script}: {err}"
+        );
+    }
+    for declaration in ["service", "external_service"] {
+        let msg = run_action_err(
+            &format!(
+                r#"
+                app.{declaration}("web", 80);
+                app.on_action("run-it", |rt, _param| {{ app.{declaration}("web", 8080); }});
+                "#
+            ),
+            "run-it",
+        );
+        assert!(msg.contains("'web'") && msg.contains("8080"), "{msg}");
+    }
+}
+
+// spec: SVC#external-services
+#[test]
+fn an_external_service_declared_without_a_port_throws() {
+    let err = run_test_script_err(r#"app.external_service("upstream");"#).to_string();
+    assert!(err.contains("'upstream' has no port"), "{err}");
+}
+
+// spec: SVC#service-ports
+// spec: HTTP#declaration
+#[test]
+fn a_port_given_to_a_method_that_takes_none_says_where_it_goes() {
+    for (script, declaration) in [
+        (
+            r#"app.service("web").port(80);"#,
+            r#"app.service("web", 80)"#,
+        ),
+        (
+            r#"app.service("web").http(80);"#,
+            r#"app.service("web", 80)"#,
+        ),
+        (
+            r#"app.service("web").http().port(80);"#,
+            r#"app.service("web", 80)"#,
+        ),
+        (
+            r#"app.external_service("db", 1).port(80);"#,
+            r#"app.external_service("db", 80)"#,
+        ),
+    ] {
+        let script = script.replace("\"db\"", "\"data\"");
+        let declaration = declaration.replace("\"db\"", "\"data\"");
+        let err = run_test_script_err(&script).to_string();
+        assert!(err.contains(&declaration), "{script}: {err}");
+    }
+}
+
+// spec: SVC#assigned-ports
+#[test]
+fn services_without_ports_are_assigned_different_ones_in_the_range() {
+    let app = run_test_script_app(
+        r#"
+        let web = app.service("web").http();
+        let db = app.service("database");
+        app.service("given", 80);
+        if web.port() == db.port() { throw "two services share an assigned port"; }
+        // Different numbers, so a pod can mount both.
+        app.deployment("app").mount(web).mount(db);
+    "#,
+    );
+    for name in ["web", "database"] {
+        let port = declared_port(&app, ResourceKind::Service, name);
+        assert!(
+            crate::runtime::service_ports::ASSIGNED.contains(&port),
+            "{name}: {port}"
+        );
+    }
+    assert_eq!(declared_port(&app, ResourceKind::Service, "given"), 80);
+}
+
+// spec: SVC#assigned-ports
+#[test]
+fn an_anonymous_service_is_given_a_port_or_assigned_one() {
+    let result = run_action(
+        r#"
+        let web = app.service("web");
+        app.on_action("run-it", |rt, _param| {
+            if app.service(8080).port() != 8080 { throw "the port given"; }
+            let one = app.service();
+            let two = app.service();
+            if one.port() != one.port() { throw "one port for its lifetime"; }
+            let ports = [one.port(), two.port(), web.port()];
+            for (port, i) in ports {
+                if port < 49152 { throw `${port} is out of the range`; }
+                if ports.index_of(port) != i { throw `${port} is assigned twice`; }
+            }
+        });
+    "#,
+        "run-it",
+    );
+    assert!(matches!(result, OperationResult::Completed), "{result:?}");
 }
 
 // spec: SVC#service-ports
 #[test]
 fn service_port_rejects_invalid() {
-    let _ = run_test_script_err(r#"app.service("web").port(0);"#);
-    let _ = run_test_script_err(r#"app.service("web").port(65536);"#);
+    for declaration in ["service", "external_service"] {
+        for port in ["0", "65536", "-1", r#""80""#, "80.0"] {
+            let _ = run_test_script_err(&format!(r#"app.{declaration}("web", {port});"#));
+        }
+    }
+}
+
+// spec: HTTP#http-service-traffic
+#[test]
+fn a_raw_binding_to_an_http_service_fails_evaluation_whichever_is_declared_first() {
+    for (script, workload) in [
+        (
+            r#"let s = app.service("web").http();
+            app.deployment("site").image("docker.io/library/nginx:1").tcp(80, app.service("web"));"#,
+            "deployment 'site'",
+        ),
+        (
+            r#"let s = app.service("web");
+            app.job("batch").image("docker.io/library/nginx:1").udp(80, s);
+            s.http();"#,
+            "job 'batch'",
+        ),
+        (
+            r#"let s = app.service("web");
+            app.deployment("site").image("docker.io/library/nginx:1").http(80, s.http()).tcp(80, s);"#,
+            "deployment 'site'",
+        ),
+    ] {
+        let (_, err) = crate::runtime::apps::evaluate_script(
+            &seedling_protocol::names::AppName::new_unchecked("demo"),
+            script,
+            &std::collections::BTreeMap::new(),
+            &crate::ScriptLimits::default(),
+        );
+        let err = err.unwrap_or_else(|| panic!("fails: {script}"));
+        assert!(
+            err.message().contains(workload) && err.message().contains("service 'web'"),
+            "names the workload and the service: {err}"
+        );
+    }
+}
+
+// spec: HTTP#http-service-traffic
+#[test]
+fn a_raw_binding_to_an_http_service_throws_in_an_action() {
+    for body in [
+        r#"app.job().tcp(80, app.service("web"));"#,
+        r#"app.job().udp(80, app.service("web"));"#,
+        r#"let s = app.service(); s.http(); app.job().tcp(80, s);"#,
+        r#"let s = app.service(); app.job().tcp(80, s); s.http();"#,
+    ] {
+        let msg = run_action_err(
+            &format!(
+                r#"app.service("web").http();
+                app.on_action("run-it", |rt, _param| {{ {body} }});"#
+            ),
+            "run-it",
+        );
+        assert!(msg.contains("an HTTP service"), "{body}: {msg}");
+    }
 }
 
 // spec: SVC#routing
@@ -49,7 +244,7 @@ fn service_accepts_tcp_and_udp_routing() {
 fn service_http_specialisation() {
     let app = run_test_script_app(
         r#"
-        let h = app.service("api").http(8080);
+        let h = app.service("api", 8080).http();
     "#,
     );
     let def = app.def.load();
@@ -65,22 +260,12 @@ fn service_http_specialisation() {
     }
 }
 
-// spec: HTTP#declaration
-#[test]
-fn service_http_default_port_80() {
-    run_test_script_app(
-        r#"
-        let h = app.service("web").http();
-    "#,
-    );
-}
-
 // spec: HTTP#routes
 #[test]
 fn http_service_route() {
     run_test_script_app(
         r#"
-        let h = app.service("web").http(80);
+        let h = app.service("web", 80).http();
         let r = h.route("/api");
     "#,
     );
@@ -91,7 +276,7 @@ fn http_service_route() {
 fn http_service_route_rejects_empty() {
     let _ = run_test_script_err(
         r#"
-        let h = app.service("web").http(80);
+        let h = app.service("web", 80).http();
         h.route("");
     "#,
     );
@@ -102,7 +287,7 @@ fn http_service_route_rejects_empty() {
 fn http_service_route_rejects_no_slash() {
     let _ = run_test_script_err(
         r#"
-        let h = app.service("web").http(80);
+        let h = app.service("web", 80).http();
         h.route("api");
     "#,
     );
@@ -120,11 +305,11 @@ fn http_service_route_rejects_a_brace_and_control_characters_but_not_a_tab() {
         "/a\\rb",
     ] {
         let err = run_test_script_err(&format!(
-            r#"let h = app.service("web").http(80); h.route("{bad}");"#
+            r#"let h = app.service("web", 80).http(); h.route("{bad}");"#
         ));
         assert!(err.to_string().contains("route prefix"), "{bad:?}: {err}");
     }
-    run_test_script_app(r#"let h = app.service("web").http(80); h.route("/a\tb");"#);
+    run_test_script_app(r#"let h = app.service("web", 80).http(); h.route("/a\tb");"#);
 }
 
 // spec: SVC#export
@@ -174,7 +359,7 @@ fn service_exported_with_description() {
 // spec: SVC#external-services
 #[test]
 fn external_service_creates_resource() {
-    let app = run_test_script_app(r#"let s = app.external_service("api");"#);
+    let app = run_test_script_app(r#"let s = app.external_service("api", 5432);"#);
     let def = app.def.load();
     assert!(
         def.resources
@@ -196,7 +381,7 @@ fn external_service_rejects_invalid_name() {
 fn http_service_accepts_compress_and_balance() {
     let app = run_test_script_app(
         r#"
-        let web = app.service("web").http(80)
+        let web = app.service("web", 80).http()
             .compress(#{ minimum_length: 1024 })
             .balance(#{ policy: "least_conn" });
         web.route("/api").balance(#{ try_duration: "10s" });
@@ -247,19 +432,20 @@ fn http_service_accepts_compress_and_balance() {
 // spec: HTTP#compression
 #[test]
 fn compress_rejects_unknown_encoding() {
-    let _ = run_test_script_err(r#"app.service("web").http(80).compress(#{ encodings: ["br"] });"#);
+    let _ =
+        run_test_script_err(r#"app.service("web", 80).http().compress(#{ encodings: ["br"] });"#);
 }
 
 // spec: HTTP#balancing
 #[test]
 fn balance_rejects_unknown_policy() {
-    let _ = run_test_script_err(r#"app.service("web").http(80).balance(#{ policy: "sticky" });"#);
+    let _ = run_test_script_err(r#"app.service("web", 80).http().balance(#{ policy: "sticky" });"#);
 }
 
 // spec: HTTP#balancing
 #[test]
 fn balance_rejects_spinning_interval() {
-    let _ = run_test_script_err(r#"app.service("web").http(80).balance(#{ interval: "0s" });"#);
+    let _ = run_test_script_err(r#"app.service("web", 80).http().balance(#{ interval: "0s" });"#);
 }
 
 fn evaluate(script: &str) -> Option<crate::runtime::apps::ScriptError> {
@@ -276,10 +462,10 @@ fn evaluate(script: &str) -> Option<crate::runtime::apps::ScriptError> {
 #[test]
 fn a_route_resolving_to_a_spinning_balance_fails_evaluation_naming_the_route() {
     for script in [
-        r#"let web = app.service("web").http(80)
+        r#"let web = app.service("web", 80).http()
             .balance(#{ try_duration: "0s", interval: "0s" });
         web.route("/api").balance(#{ try_duration: "10s" });"#,
-        r#"let web = app.service("web").http(80);
+        r#"let web = app.service("web", 80).http();
         web.route("/api").balance(#{ interval: "0s", try_duration: "0s" });
         web.balance(#{ interval: "0s", try_duration: "0s" });
         web.route("/api").balance(#{ try_duration: "3s" });"#,
@@ -294,13 +480,13 @@ fn a_route_resolving_to_a_spinning_balance_fails_evaluation_naming_the_route() {
 #[test]
 fn a_route_resolving_to_a_balance_that_does_not_spin_evaluates() {
     for script in [
-        r#"let web = app.service("web").http(80)
+        r#"let web = app.service("web", 80).http()
             .balance(#{ try_duration: "0s", interval: "0s" });
         web.route("/api").balance(#{ try_duration: "10s", interval: "1s" });"#,
-        r#"let web = app.service("web").http(80)
+        r#"let web = app.service("web", 80).http()
             .balance(#{ try_duration: "0s", interval: "0s" });
         web.route("/api").compress(false);"#,
-        r#"app.service("web").http(80).balance(#{ try_duration: "7s" });"#,
+        r#"app.service("web", 80).http().balance(#{ try_duration: "7s" });"#,
     ] {
         assert!(evaluate(script).is_none(), "{script}");
     }
@@ -312,7 +498,7 @@ fn a_route_resolving_to_a_balance_that_does_not_spin_evaluates() {
 fn service_summary_reports_resolved_routes() {
     let app = run_test_script_app(
         r#"
-        let web = app.service("web").http(80)
+        let web = app.service("web", 80).http()
             .compress(#{ minimum_length: 1024 })
             .balance(#{ policy: "least_conn" });
         web.route("/");
@@ -359,7 +545,7 @@ fn service_summary_reports_resolved_routes() {
 // spec: APPS#proxy-settings
 #[test]
 fn http_service_without_bindings_reports_a_single_root_route() {
-    let app = run_test_script_app(r#"app.service("web").http(80);"#);
+    let app = run_test_script_app(r#"app.service("web", 80).http();"#);
     let def = app.def.load();
     let summary = def
         .resources
@@ -400,7 +586,7 @@ fn http_service_and_routes_accept_rate_limit() {
     // returned by `route()`, which must return the route for `.http()` to bind.
     let app = run_test_script_app(
         r#"
-        let web = app.service("web").http(80)
+        let web = app.service("web", 80).http()
             .rate_limit(#{ max_events: 1000, window: "1s" });
         web.route("/api/login").rate_limit(#{ max_events: 10, window: "1s" });
         web.route("/health").rate_limit(false);
@@ -440,7 +626,7 @@ fn http_service_and_routes_accept_rate_limit() {
 // spec: HTTP#rate-limiting
 #[test]
 fn rate_limit_is_off_unless_declared() {
-    let app = run_test_script_app(r#"app.service("web").http(80).route("/api");"#);
+    let app = run_test_script_app(r#"app.service("web", 80).http().route("/api");"#);
     let def = app.def.load();
     let svc = def
         .resources
@@ -459,16 +645,17 @@ fn rate_limit_is_off_unless_declared() {
 // spec: HTTP#rate-limiting
 #[test]
 fn rate_limit_rejects_incomplete_and_invalid_declarations() {
-    let _ = run_test_script_err(r#"app.service("web").http(80).rate_limit(#{ max_events: 10 });"#);
-    let _ = run_test_script_err(r#"app.service("web").http(80).rate_limit(#{ window: "1s" });"#);
+    let _ =
+        run_test_script_err(r#"app.service("web", 80).http().rate_limit(#{ max_events: 10 });"#);
+    let _ = run_test_script_err(r#"app.service("web", 80).http().rate_limit(#{ window: "1s" });"#);
     let _ = run_test_script_err(
-        r#"app.service("web").http(80).rate_limit(#{ max_events: 0, window: "1s" });"#,
+        r#"app.service("web", 80).http().rate_limit(#{ max_events: 0, window: "1s" });"#,
     );
     let _ = run_test_script_err(
-        r#"app.service("web").http(80).rate_limit(#{ max_events: 10, window: "0s" });"#,
+        r#"app.service("web", 80).http().rate_limit(#{ max_events: 10, window: "0s" });"#,
     );
     // A limit has no default, so there is nothing for `true` to turn on.
-    let _ = run_test_script_err(r#"app.service("web").http(80).rate_limit(true);"#);
+    let _ = run_test_script_err(r#"app.service("web", 80).http().rate_limit(true);"#);
 }
 
 // spec: APPS#proxy-settings
@@ -477,7 +664,7 @@ fn rate_limit_rejects_incomplete_and_invalid_declarations() {
 fn service_summary_reports_resolved_rate_limits() {
     let app = run_test_script_app(
         r#"
-        let web = app.service("web").http(80)
+        let web = app.service("web", 80).http()
             .rate_limit(#{ max_events: 1000, window: "1s" });
         web.route("/api");
         web.route("/api/login").rate_limit(#{ max_events: 10, window: "60s" });
@@ -522,7 +709,7 @@ fn service_summary_reports_resolved_rate_limits() {
 fn a_route_no_pod_binds_reports_that_it_is_not_served() {
     let app = run_test_script_app(
         r#"
-        let web = app.service("web").http(80);
+        let web = app.service("web", 80).http();
         app.deployment("api").http(3000, web.route("/api"));
         // Declared with a limit, but bound by nothing: requests to /api/login
         // are served by the /api route under its settings, not this one.
@@ -566,7 +753,7 @@ fn http_service_and_route_accept_headers() {
     // nothing at all about keep-alive, which is served without being asked.
     let app = run_test_script_app(
         r#"
-        let web = app.service("web").http(80)
+        let web = app.service("web", 80).http()
             .headers(#{
                 request: #{ replace: #{ "Host": "central.internal" } },
                 response: #{ remove: ["Server"] },
@@ -627,7 +814,7 @@ fn http_service_headers_rejects_a_proxy_owned_header() {
     // rather than silently emitting a header that is illegal on HTTP/2.
     let err = run_test_script_err(
         r#"
-        app.service("web").http(80).headers(#{
+        app.service("web", 80).http().headers(#{
             response: #{ replace: #{ "Connection": "keep-alive" } },
         });
     "#,
@@ -644,7 +831,7 @@ fn http_service_headers_rejects_a_proxy_owned_header() {
 fn service_summary_reports_resolved_headers() {
     let app = run_test_script_app(
         r#"
-        let web = app.service("web").http(80)
+        let web = app.service("web", 80).http()
             .headers(#{ response: #{ replace: #{ "Cache-Control": "no-store" } } });
         web.route("/");
         web.route("/assets").headers(#{
@@ -704,7 +891,7 @@ fn service_summary_reports_resolved_headers() {
 fn a_second_headers_call_layers_over_the_first() {
     let app = run_test_script_app(
         r#"
-        let web = app.service("web").http(80)
+        let web = app.service("web", 80).http()
             .headers(#{ response: #{ remove: ["Server"] } })
             .headers(#{ response: #{ replace: #{ "Cache-Control": "no-store" } } });
     "#,
@@ -755,7 +942,7 @@ fn redirect_of(app: &defs::app::App, service: &str, prefix: &str) -> defs::servi
 fn the_positional_forms_carry_the_tail_and_query_and_default_to_307() {
     let app = run_test_script_app(
         r#"
-        let web = app.service("web").http(80);
+        let web = app.service("web", 80).http();
         web.route("/v1/login").redirect("/api/login", 308);
         web.route("/v1/legacy").redirect("/api/legacy");
     "#,
@@ -778,7 +965,7 @@ fn the_positional_forms_carry_the_tail_and_query_and_default_to_307() {
 fn the_map_form_is_served_exactly_as_it_was_written() {
     let app = run_test_script_app(
         r#"
-        let web = app.service("web").http(80);
+        let web = app.service("web", 80).http();
         web.route("/v1/login").redirect(#{ to: "/api/login" });
         web.route("/search").redirect(#{ to: "/find<tail><query>", code: 301 });
     "#,
@@ -803,9 +990,9 @@ fn the_map_form_is_served_exactly_as_it_was_written() {
 #[test]
 fn an_external_service_takes_no_http_view_or_balancing() {
     for script in [
-        r#"app.external_service("upstream").http();"#,
-        r#"app.external_service("upstream").http(80);"#,
-        r#"app.external_service("upstream").balance(#{ policy: "first" });"#,
+        r#"app.external_service("upstream", 5432).http();"#,
+        r#"app.external_service("upstream", 80).http();"#,
+        r#"app.external_service("upstream", 5432).balance(#{ policy: "first" });"#,
     ] {
         let err = run_test_script_err(script).to_string();
         assert!(err.contains("Function not found"), "{script}: {err}");
@@ -817,7 +1004,7 @@ fn an_external_service_takes_no_http_view_or_balancing() {
 fn a_second_redirect_replaces_the_first() {
     let app = run_test_script_app(
         r#"
-        let web = app.service("web").http(80);
+        let web = app.service("web", 80).http();
         web.route("/v1/login").redirect("/api/login", 307).redirect("/api/login", 308);
     "#,
     );
@@ -831,7 +1018,7 @@ fn a_second_redirect_replaces_the_first() {
 fn a_target_that_is_neither_a_path_nor_an_absolute_url_is_refused() {
     for target in ["api/login", "", "example.com/login"] {
         let e = run_test_script_err(&format!(
-            r#"app.service("web").http(80).route("/v1").redirect("{target}");"#
+            r#"app.service("web", 80).http().route("/v1").redirect("{target}");"#
         ))
         .to_string();
         assert!(e.contains("must be a path starting with `/`"), "{e}");
@@ -840,7 +1027,7 @@ fn a_target_that_is_neither_a_path_nor_an_absolute_url_is_refused() {
     // `//host` reads as a path while naming another host, so it is refused
     // rather than quietly meaning the opposite of what it looks like.
     let e = run_test_script_err(
-        r#"app.service("web").http(80).route("/v1").redirect("//evil.example.com/login");"#,
+        r#"app.service("web", 80).http().route("/v1").redirect("//evil.example.com/login");"#,
     )
     .to_string();
     assert!(e.contains("names another host"), "{e}");
@@ -853,7 +1040,7 @@ fn a_target_that_is_neither_a_path_nor_an_absolute_url_is_refused() {
 #[test]
 fn a_target_written_in_the_proxys_placeholder_syntax_is_refused() {
     let e = run_test_script_err(
-        r#"app.service("web").http(80).route("/v1").redirect("/api/{env.SECRET}");"#,
+        r#"app.service("web", 80).http().route("/v1").redirect("/api/{env.SECRET}");"#,
     )
     .to_string();
     assert!(e.contains("must not contain `{`"), "{e}");
@@ -867,7 +1054,7 @@ fn a_target_written_in_the_proxys_placeholder_syntax_is_refused() {
 #[test]
 fn a_token_naming_nothing_is_refused_rather_than_served_to_a_client() {
     let e = run_test_script_err(
-        r#"app.service("web").http(80).route("/v1").redirect(#{ to: "/api/<path>" });"#,
+        r#"app.service("web", 80).http().route("/v1").redirect(#{ to: "/api/<path>" });"#,
     )
     .to_string();
     assert!(e.contains("<path>"), "{e}");
@@ -876,7 +1063,7 @@ fn a_token_naming_nothing_is_refused_rather_than_served_to_a_client() {
     // A stray `<` is a character a URL carries percent-encoded, so there is
     // nothing for it to have meant either.
     let e = run_test_script_err(
-        r#"app.service("web").http(80).route("/v1").redirect(#{ to: "/api/a<b" });"#,
+        r#"app.service("web", 80).http().route("/v1").redirect(#{ to: "/api/a<b" });"#,
     )
     .to_string();
     assert!(e.contains("%3C"), "{e}");
@@ -887,7 +1074,7 @@ fn a_token_naming_nothing_is_refused_rather_than_served_to_a_client() {
 fn a_code_that_is_not_a_redirect_a_browser_follows_is_refused() {
     for code in ["200", "303", "404"] {
         let e = run_test_script_err(&format!(
-            r#"app.service("web").http(80).route("/v1").redirect("/api", {code});"#
+            r#"app.service("web", 80).http().route("/v1").redirect("/api", {code});"#
         ))
         .to_string();
         assert!(e.contains("301, 302, 307, or 308"), "{e}");
@@ -898,12 +1085,12 @@ fn a_code_that_is_not_a_redirect_a_browser_follows_is_refused() {
 #[test]
 fn the_map_form_refuses_a_field_it_does_not_carry() {
     let e = run_test_script_err(
-        r#"app.service("web").http(80).route("/v1").redirect(#{ to: "/api", status: 308 });"#,
+        r#"app.service("web", 80).http().route("/v1").redirect(#{ to: "/api", status: 308 });"#,
     )
     .to_string();
     assert!(e.contains("unknown") && e.contains("status"), "{e}");
 
-    let e = run_test_script_err(r#"app.service("web").http(80).route("/v1").redirect(#{});"#)
+    let e = run_test_script_err(r#"app.service("web", 80).http().route("/v1").redirect(#{});"#)
         .to_string();
     assert!(e.contains("requires `to`"), "{e}");
 }
@@ -913,7 +1100,7 @@ fn the_map_form_refuses_a_field_it_does_not_carry() {
 // make rather than an app's.
 #[test]
 fn a_redirect_on_the_root_prefix_is_refused() {
-    let e = run_test_script_err(r#"app.service("web").http(80).route("/").redirect("/api");"#)
+    let e = run_test_script_err(r#"app.service("web", 80).http().route("/").redirect("/api");"#)
         .to_string();
     assert!(e.contains("whole hostname"), "{e}");
 }
@@ -925,7 +1112,7 @@ fn a_redirect_on_the_root_prefix_is_refused() {
 fn a_prefix_cannot_be_both_redirected_and_bound_by_a_pod() {
     let redirect_first = run_test_script_err(
         r#"
-        let web = app.service("web").http(80);
+        let web = app.service("web", 80).http();
         web.route("/v1/login").redirect("/api/login");
         app.deployment("api").image("ghcr.io/example/api:1").http(8080, web.route("/v1/login"));
     "#,
@@ -938,7 +1125,7 @@ fn a_prefix_cannot_be_both_redirected_and_bound_by_a_pod() {
 
     let binding_first = run_test_script_err(
         r#"
-        let web = app.service("web").http(80);
+        let web = app.service("web", 80).http();
         app.deployment("api").image("ghcr.io/example/api:1").http(8080, web.route("/v1/login"));
         web.route("/v1/login").redirect("/api/login");
     "#,
@@ -961,7 +1148,7 @@ fn a_setting_a_redirect_leaves_nothing_to_act_on_is_refused_either_way_round() {
         "rate_limit(false)",
     ] {
         let after = run_test_script_err(&format!(
-            r#"app.service("web").http(80).route("/v1").redirect("/api").{setting};"#
+            r#"app.service("web", 80).http().route("/v1").redirect("/api").{setting};"#
         ))
         .to_string();
         assert!(
@@ -970,7 +1157,7 @@ fn a_setting_a_redirect_leaves_nothing_to_act_on_is_refused_either_way_round() {
         );
 
         let before = run_test_script_err(&format!(
-            r#"app.service("web").http(80).route("/v1").{setting}.redirect("/api");"#
+            r#"app.service("web", 80).http().route("/v1").{setting}.redirect("/api");"#
         ))
         .to_string();
         assert!(
@@ -987,7 +1174,7 @@ fn a_setting_a_redirect_leaves_nothing_to_act_on_is_refused_either_way_round() {
 fn a_service_wide_setting_is_ignored_on_a_redirect_route_rather_than_refused() {
     let app = run_test_script_app(
         r#"
-        let web = app.service("web").http(80)
+        let web = app.service("web", 80).http()
             .compress(true)
             .rate_limit(#{ max_events: 10, window: "1s" })
             .headers(#{ request: #{ replace: #{ "Host": "internal" } } });
@@ -1002,7 +1189,7 @@ fn a_service_wide_setting_is_ignored_on_a_redirect_route_rather_than_refused() {
 fn a_redirect_route_takes_response_header_operations_and_no_others() {
     let app = run_test_script_app(
         r#"
-        let web = app.service("web").http(80);
+        let web = app.service("web", 80).http();
         web.route("/v1/login")
             .redirect("/api/login", 308)
             .headers(#{ response: #{ replace: #{ "Cache-Control": "no-store" } } });
@@ -1020,9 +1207,9 @@ fn a_redirect_route_takes_response_header_operations_and_no_others() {
 
     // A redirect sends no request onward, so there is nothing to shape.
     for script in [
-        r#"app.service("web").http(80).route("/v1").redirect("/api")
+        r#"app.service("web", 80).http().route("/v1").redirect("/api")
                .headers(#{ request: #{ replace: #{ "Host": "internal" } } });"#,
-        r#"app.service("web").http(80).route("/v1")
+        r#"app.service("web", 80).http().route("/v1")
                .headers(#{ request: #{ replace: #{ "Host": "internal" } } }).redirect("/api");"#,
     ] {
         let e = run_test_script_err(script).to_string();
@@ -1032,9 +1219,9 @@ fn a_redirect_route_takes_response_header_operations_and_no_others() {
     // `Location` is the target the redirect computed, so an operation naming
     // it would leave the route not serving what `to` declares.
     for script in [
-        r#"app.service("web").http(80).route("/v1").redirect("/api")
+        r#"app.service("web", 80).http().route("/v1").redirect("/api")
                .headers(#{ response: #{ replace: #{ "location": "/elsewhere" } } });"#,
-        r#"app.service("web").http(80).route("/v1")
+        r#"app.service("web", 80).http().route("/v1")
                .headers(#{ response: #{ remove: ["Location"] } }).redirect("/api");"#,
     ] {
         let e = run_test_script_err(script).to_string();
@@ -1048,7 +1235,7 @@ fn a_redirect_route_takes_response_header_operations_and_no_others() {
 fn a_redirect_route_reports_its_target_and_carries_no_settings() {
     let app = run_test_script_app(
         r#"
-        let web = app.service("web").http(80)
+        let web = app.service("web", 80).http()
             .rate_limit(#{ max_events: 10, window: "1s" });
         web.route("/v1/login").redirect("/api/login", 308);
         app.deployment("api").image("ghcr.io/example/api:1").http(8080, web.route("/"));
@@ -1094,7 +1281,7 @@ fn a_target_composing_into_another_host_is_refused() {
     // Written as rhai source: the backslash case needs it escaped there too.
     for target in [r#""//evil.example.com""#, r#""/\\evil.example.com""#] {
         let e = run_test_script_err(&format!(
-            r#"app.service("web").http(80).route("/v1").redirect(#{{ to: {target} }});"#
+            r#"app.service("web", 80).http().route("/v1").redirect(#{{ to: {target} }});"#
         ))
         .to_string();
         assert!(e.contains("names another host"), "{target}: {e}");
@@ -1103,7 +1290,7 @@ fn a_target_composing_into_another_host_is_refused() {
     // A tab is stripped by a client before the target is read, so `/<tab>/host`
     // reaches where `//host` does while walking past the check above.
     let e = run_test_script_err(
-        r#"app.service("web").http(80).route("/v1").redirect(#{ to: "/\tevil.example.com" });"#,
+        r#"app.service("web", 80).http().route("/v1").redirect(#{ to: "/\tevil.example.com" });"#,
     )
     .to_string();
     assert!(e.contains("tab"), "{e}");
@@ -1116,19 +1303,19 @@ fn a_target_composing_into_another_host_is_refused() {
 #[test]
 fn a_literal_running_into_a_tokens_own_separator_is_refused() {
     let slash = run_test_script_err(
-        r#"app.service("web").http(80).route("/v1").redirect(#{ to: "/<tail>" });"#,
+        r#"app.service("web", 80).http().route("/v1").redirect(#{ to: "/<tail>" });"#,
     )
     .to_string();
     assert!(slash.contains("doubled `/`"), "{slash}");
 
     let nested = run_test_script_err(
-        r#"app.service("web").http(80).route("/v1").redirect(#{ to: "/api/<tail>" });"#,
+        r#"app.service("web", 80).http().route("/v1").redirect(#{ to: "/api/<tail>" });"#,
     )
     .to_string();
     assert!(nested.contains("doubled `/`"), "{nested}");
 
     let query = run_test_script_err(
-        r#"app.service("web").http(80).route("/v1").redirect(#{ to: "/api?<query>" });"#,
+        r#"app.service("web", 80).http().route("/v1").redirect(#{ to: "/api?<query>" });"#,
     )
     .to_string();
     assert!(query.contains("doubled `?`"), "{query}");
@@ -1140,7 +1327,7 @@ fn a_literal_running_into_a_tokens_own_separator_is_refused() {
 #[test]
 fn the_positional_form_refuses_a_target_that_names_a_request_part() {
     let e = run_test_script_err(
-        r#"app.service("web").http(80).route("/v1").redirect("/api/login<tail>");"#,
+        r#"app.service("web", 80).http().route("/v1").redirect("/api/login<tail>");"#,
     )
     .to_string();
     assert!(e.contains("names a part of the request"), "{e}");
@@ -1156,7 +1343,7 @@ fn the_positional_form_refuses_a_target_that_names_a_request_part() {
 fn a_prefix_is_the_same_prefix_however_its_trailing_slash_is_written() {
     let app = run_test_script_app(
         r#"
-        let web = app.service("web").http(80);
+        let web = app.service("web", 80).http();
         web.route("/v1/login/").redirect("/api/login", 308);
     "#,
     );
@@ -1164,7 +1351,7 @@ fn a_prefix_is_the_same_prefix_however_its_trailing_slash_is_written() {
 
     let clash = run_test_script_err(
         r#"
-        let web = app.service("web").http(80);
+        let web = app.service("web", 80).http();
         web.route("/v1/login/").redirect("/api/login");
         app.deployment("api").image("ghcr.io/example/api:1").http(8080, web.route("/v1/login"));
     "#,
@@ -1180,7 +1367,7 @@ fn a_prefix_is_the_same_prefix_however_its_trailing_slash_is_written() {
 fn every_spelling_of_the_root_is_refused_a_redirect() {
     for prefix in ["/", "//", "///"] {
         let e = run_test_script_err(&format!(
-            r#"app.service("web").http(80).route("{prefix}").redirect("/api");"#
+            r#"app.service("web", 80).http().route("{prefix}").redirect("/api");"#
         ))
         .to_string();
         assert!(e.contains("whole hostname"), "{prefix}: {e}");
@@ -1195,7 +1382,7 @@ fn every_spelling_of_the_root_is_refused_a_redirect() {
 fn a_service_level_location_operation_does_not_reach_a_redirect_route() {
     let app = run_test_script_app(
         r#"
-        let web = app.service("web").http(80)
+        let web = app.service("web", 80).http()
             .headers(#{ response: #{ replace: #{ "Location": "https://elsewhere.example" } } });
         web.route("/v1/login").redirect("/api/login", 308);
         app.deployment("api").image("ghcr.io/example/api:1").http(8080, web.route("/"));
@@ -1234,7 +1421,7 @@ fn a_service_level_location_operation_does_not_reach_a_redirect_route() {
 fn external_service_unknown_in_action_throws() {
     let msg = run_action_err(
         r#"
-        app.external_service("postgres");
+        app.external_service("postgres", 5432);
         app.on_action("run-it", |rt, _param| {
             app.external_service("postgers");
         });
@@ -1249,10 +1436,10 @@ fn external_service_unknown_in_action_throws() {
 fn external_service_static_resolves_in_action() {
     let result = run_action(
         r#"
-        app.external_service("postgres");
+        app.external_service("postgres", 5432);
         app.on_action("run-it", |rt, _param| {
-            let db = app.external_service("postgres");
-            db.port(5432);
+            app.external_service("postgres", 5432).port();
+            app.external_service("postgres").port();
         });
     "#,
         "run-it",
@@ -1271,12 +1458,12 @@ fn external_service_static_resolves_in_action() {
 #[test]
 fn external_service_static_is_immutable_in_action() {
     for body in [
-        r#"app.external_service("postgres").description("x");"#,
+        r#"app.external_service("postgres", 5432).description("x");"#,
         r#"db.description("x");"#,
     ] {
         let source = format!(
             r#"
-            let db = app.external_service("postgres");
+            let db = app.external_service("postgres", 5432);
             app.on_action("run-it", |rt, _param| {{ {body} }});
         "#
         );
@@ -1318,7 +1505,7 @@ fn service_port_is_an_instance_method_a_static_service_offers_in_an_action() {
         r#"
         app.service("database");
         app.on_action("run-it", |rt, _param| {
-            app.service("database").port(5432);
+            app.service("database").port();
         });
     "#,
         "run-it",
@@ -1370,11 +1557,11 @@ fn static_ref_reports_an_undeclared_name_as_missing() {
 #[test]
 fn binding_a_pod_to_an_external_service_throws() {
     for binding in [
-        r#"app.deployment("web").tcp(5432, ext.port(5432))"#,
-        r#"app.deployment("web").udp(53, ext.port(53))"#,
+        r#"app.deployment("web").tcp(5432, ext)"#,
+        r#"app.deployment("web").udp(53, ext)"#,
     ] {
         let err = run_test_script_err(&format!(
-            r#"let ext = app.external_service("upstream"); {binding};"#
+            r#"let ext = app.external_service("upstream", 5432); {binding};"#
         ));
         assert!(
             err.to_string().contains("external service"),

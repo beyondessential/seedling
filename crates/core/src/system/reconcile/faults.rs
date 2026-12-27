@@ -4,8 +4,11 @@ use jiff::Timestamp;
 use seedling_protocol::names::AppName;
 
 use super::{Reconciler, pods, volumes};
-use crate::runtime::{
-    db::Db, faults, identity::ResourceInstance, site_services::resolve::UnroutableReason,
+use crate::{
+    runtime::{
+        db::Db, faults, identity::ResourceInstance, site_services::resolve::UnroutableReason,
+    },
+    system::types::HttpServiceRef,
 };
 
 impl Reconciler {
@@ -118,55 +121,53 @@ impl Reconciler {
     pub(super) fn file_service_degraded_faults(
         &self,
         apps: &[super::AppSnapshot],
-        degraded_by_app: &std::collections::HashMap<AppName, std::collections::BTreeSet<String>>,
+        degraded_by_app: &std::collections::HashMap<AppName, super::phases::DegradedServices>,
     ) {
-        // Snapshot what we need into owned data so the closure can move.
-        let updates: Vec<(AppName, std::collections::BTreeSet<String>)> = apps
+        let current: Vec<_> = apps
             .iter()
             .map(|app| {
+                let degraded = degraded_by_app.get(&app.name);
                 (
                     app.name.clone(),
-                    degraded_by_app.get(&app.name).cloned().unwrap_or_default(),
+                    service_degraded_faults(&app.name, degraded),
                 )
             })
             .collect();
         self.db.call(move |db| {
-            for (app, degraded) in &updates {
-                // File new degraded faults that aren't already active.
-                for svc in degraded {
-                    let already = faults::list_active_faults(db, Some(app))
-                        .unwrap_or_default()
-                        .iter()
-                        .any(|f| {
-                            f.kind == "service_degraded"
-                                && f.resource_name.as_deref() == Some(svc.as_str())
-                        });
-                    if !already
-                        && let Err(e) = faults::file_fault(
-                            db,
-                            app,
-                            Some("service"),
-                            Some(svc.as_str()),
-                            None,
-                            "service_degraded",
-                            &format!(
-                                "service '{svc}' has no healthy backend; routing to running-but-unhealthy backends"
-                            ),
-                        )
-                    {
-                        tracing::warn!(app = %app, service = %svc, "failed to file service_degraded fault: {e}");
-                    }
+            for (app, faults) in &current {
+                let scope = faults::FaultScope::AppKind(app.clone(), SERVICE_DEGRADED.to_owned());
+                if let Err(e) = faults::sync_faults(db, &scope, faults) {
+                    tracing::warn!(app = %app, "failed to sync service_degraded faults: {e}");
                 }
-                // Clear degraded faults for services no longer in the set.
-                let active = faults::list_active_faults(db, Some(app)).unwrap_or_default();
-                for f in active {
-                    if f.kind == "service_degraded"
-                        && let Some(svc) = f.resource_name.as_deref()
-                        && !degraded.contains(svc)
-                        && let Err(e) = faults::clear_fault(db, &f.id, app)
-                    {
-                        tracing::warn!(app = %app, fault_id = %f.id, "failed to clear service_degraded fault: {e}");
-                    }
+            }
+        });
+    }
+
+    /// Hold an `http_service_unserved` fault for each of `unserved`, and clear
+    /// it for every other service of `apps`.
+    // spec: PRX#http-service-serving
+    // spec: FLT#ingress-and-service-faults
+    pub(super) fn reconcile_unserved_http_services(
+        &self,
+        apps: &[super::AppSnapshot],
+        unserved: &[HttpServiceRef],
+    ) {
+        for service in unserved {
+            tracing::error!(%service, "no port is left for the proxy to serve this HTTP service at");
+        }
+        let current: Vec<_> = apps
+            .iter()
+            .map(|app| {
+                let faults = unserved_http_service_faults(&app.name, unserved);
+                (app.name.clone(), faults)
+            })
+            .collect();
+        self.db.call(move |db| {
+            for (app, faults) in &current {
+                let scope =
+                    faults::FaultScope::AppKind(app.clone(), HTTP_SERVICE_UNSERVED.to_owned());
+                if let Err(e) = faults::sync_faults(db, &scope, faults) {
+                    tracing::warn!(app = %app, "failed to sync http_service_unserved faults: {e}");
                 }
             }
         });
@@ -1039,6 +1040,7 @@ impl Reconciler {
         &self,
         app_ingresses: Vec<(AppName, String)>,
         site_ingress_names: Vec<String>,
+        http_services: Vec<HttpServiceRef>,
         description: &str,
     ) {
         let description = description.to_owned();
@@ -1066,6 +1068,14 @@ impl Reconciler {
                     &description,
                 ) {
                     tracing::warn!(app = %app, ingress = %ingress_name, "failed to file proxy_apply_failed fault: {e}");
+                }
+            }
+            for HttpServiceRef { app, service } in &http_services {
+                let service = service.to_string();
+                let key = faults::FaultKey::new(app, "proxy_apply_failed", format!("service {service}"));
+                let meta = faults::FaultMeta::resource("service", &service);
+                if let Err(e) = faults::file_once(db, &key, &meta, &description) {
+                    tracing::warn!(app = %app, service = %service, "failed to file proxy_apply_failed fault: {e}");
                 }
             }
             for site_name in &site_ingress_names {
@@ -1496,6 +1506,102 @@ mod health_check_tests;
 
 #[cfg(test)]
 mod cert_acquisition_tests;
+
+const HTTP_SERVICE_UNSERVED: &str = "http_service_unserved";
+
+/// The faults to hold for `app`: one per HTTP service of it in `unserved`.
+// spec: PRX#http-service-serving
+// spec: FLT#ingress-and-service-faults
+fn unserved_http_service_faults(
+    app: &AppName,
+    unserved: &[HttpServiceRef],
+) -> BTreeMap<faults::FaultKey, (faults::FaultMeta, String)> {
+    unserved
+        .iter()
+        .filter(|service| service.app == *app)
+        .map(|HttpServiceRef { service, .. }| {
+            let service = service.to_string();
+            (
+                faults::FaultKey::new(app, HTTP_SERVICE_UNSERVED, service.as_str()),
+                (
+                    faults::FaultMeta::resource("service", &service),
+                    format!(
+                        "HTTP service '{service}' is not served: the proxy has no port left to \
+                         tell its traffic apart by"
+                    ),
+                ),
+            )
+        })
+        .collect()
+}
+
+const SERVICE_DEGRADED: &str = "service_degraded";
+
+/// The faults to hold for `app`: one per service with a routing pool that has
+/// fallen back, naming those pools.
+// spec: FLT#ingress-and-service-faults
+fn service_degraded_faults(
+    app: &AppName,
+    degraded: Option<&super::phases::DegradedServices>,
+) -> BTreeMap<faults::FaultKey, (faults::FaultMeta, String)> {
+    degraded
+        .into_iter()
+        .flatten()
+        .map(|(service, pools)| {
+            (
+                faults::FaultKey::new(app, SERVICE_DEGRADED, service.as_str()),
+                (
+                    faults::FaultMeta::resource("service", service),
+                    format!(
+                        "service '{service}' has no healthy backend for {}; routing to \
+                         running-but-unhealthy backends",
+                        pools.join(", ")
+                    ),
+                ),
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod service_degraded_tests {
+    use super::*;
+
+    // spec: FLT#ingress-and-service-faults
+    #[test]
+    fn a_fault_names_the_pools_that_fell_back_and_follows_them() {
+        let db = crate::runtime::db::Db::open_in_memory().unwrap();
+        let app = AppName::new_unchecked("shop");
+        let sync = |pools: &[&str]| {
+            let degraded = (!pools.is_empty()).then(|| {
+                BTreeMap::from([(
+                    "web".to_owned(),
+                    pools.iter().map(|p| (*p).to_owned()).collect(),
+                )])
+            });
+            let scope = faults::FaultScope::AppKind(app.clone(), SERVICE_DEGRADED.to_owned());
+            faults::sync_faults(
+                &db,
+                &scope,
+                &service_degraded_faults(&app, degraded.as_ref()),
+            )
+            .unwrap();
+            faults::list_active_faults(&db, Some(&app))
+                .unwrap()
+                .into_iter()
+                .map(|f| f.description)
+                .collect::<Vec<_>>()
+        };
+        let one = sync(&["route /api"]);
+        assert!(one.len() == 1 && one[0].contains("route /api"), "{one:?}");
+        let both = sync(&["route /", "route /api"]);
+        assert!(
+            both.len() == 1 && both[0].contains("route /, route /api"),
+            "{both:?}"
+        );
+        assert!(sync(&[]).is_empty());
+    }
+}
 
 /// How long after a refused session its ingress holds a `dtls_session_refused`
 /// fault.

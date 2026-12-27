@@ -67,9 +67,9 @@ let socat = "docker.io/alpine/socat:1.8.1.3";
 
 // External services: slots the operator maps to another app's service or to a
 // site service. The description is what operators see listed against the slot.
-let upstream = app.external_service("upstream")
+let upstream = app.external_service("upstream", 80)
     .description("An HTTP server on port 80; map it to paired-provider/api");
-let echo = app.external_service("echo")
+let echo = app.external_service("echo", 7000)
     .description("A TCP echo server on port 7000; map it to paired-provider/echo");
 
 // An external volume: storage the operator supplies by mapping it, here to
@@ -95,7 +95,7 @@ let page = app.volume("page")
     .write("/volume.txt", "Nothing read yet: the reader starts once the external volume `shared` is mapped.\n")
     .write("/services.txt", "Nothing read yet: the caller has not finished its first round.\n");
 
-let site = app.service("site").http(80);
+let site = app.service("site", 80).http();
 
 site.ingress(hostname.value(), 443)
     .tls(Terminate.Https, Output.Http1)
@@ -131,8 +131,8 @@ while true; do
   wait
 done
 `])
-    .mount(upstream.port(80))
-    .mount(echo.port(7000))
+    .mount(upstream)
+    .mount(echo)
     .mount("/www", page);
 
 // Mounting the external volume is what holds this deployment back while the

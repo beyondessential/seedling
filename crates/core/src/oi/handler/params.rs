@@ -304,13 +304,36 @@ pub(crate) fn sensitive_after_change(
         .ok()
 }
 
-fn param_is_secret(state: &OiState, app: &AppName, name: &ParamName) -> bool {
-    state
-        .registry
-        .read()
-        .get(app.as_str())
-        .and_then(|e| e.app.def.load().params.get(name).map(|d| d.is_secret()))
-        .unwrap_or(false)
+/// Whether the app declares `name` secret, or `None` where what it declares
+/// is unknown: it is no longer registered, or a record it needs could not be
+/// read, when a parameter it does not declare and one it declares secret
+/// cannot be told apart.
+// spec: APPS#unreadable-records
+// spec: SEC#storage
+fn param_is_secret(state: &OiState, app: &AppName, name: &ParamName) -> Option<bool> {
+    let registry = state.registry.read();
+    let entry = registry.get(app.as_str())?;
+    if entry.declarations_unknown().is_some() {
+        return None;
+    }
+    Some(
+        entry
+            .app
+            .def
+            .load()
+            .params
+            .get(name)
+            .is_some_and(|d| d.is_secret()),
+    )
+}
+
+/// The refusal of a change to an app whose declarations are unknown.
+// spec: PRM#parameter-changes
+// spec: APPS#unreadable-records
+fn declarations_unknown(app: &AppName, why: impl std::fmt::Display) -> OiError {
+    OiError::internal(format!(
+        "the parameters of '{app}' cannot be changed while what it declares is unknown: {why}"
+    ))
 }
 
 // spec: OPS#changes-to-an-app
@@ -429,7 +452,7 @@ pub(crate) fn rejections_of(
                 &values,
                 proposed,
                 seed,
-                super::apps::postgres_names(state, app)?,
+                super::apps::allocations(state, app)?,
                 &state.script_limits,
             );
             if fallback.failure.is_some() {
@@ -469,14 +492,14 @@ pub(crate) fn rejections_of(
 
 /// Validate the values a parameter change would leave the app with, before
 /// anything is persisted, giving what the evaluation with them proposed of
-/// the app's Postgres names for the change's commit to record.
+/// the app's allocations for the change's commit to record.
 // spec: PRM#validation
 // spec: PGDA#allocation
 fn validate_proposed(
     state: &OiState,
     app: &AppName,
     proposed: &BTreeMap<String, SuppliedValue>,
-) -> Result<crate::runtime::postgres::databases::Recording, OiError> {
+) -> Result<crate::runtime::allocations::Recording, OiError> {
     let (bundle, seed, last_good, not_installed) = {
         let reg = state.registry.read();
         let entry = reg.get(app.as_str()).expect("confirmed registered");
@@ -500,7 +523,7 @@ fn validate_proposed(
         &values,
         proposed,
         &seed,
-        super::apps::postgres_names(state, app)?,
+        super::apps::allocations(state, app)?,
         &state.script_limits,
     );
     let rejections = rejections_of(
@@ -513,7 +536,7 @@ fn validate_proposed(
         not_installed,
     )?;
     if rejections.is_empty() {
-        Ok(crate::runtime::postgres::databases::Recording::of(
+        Ok(crate::runtime::allocations::Recording::of(
             &proposed_app,
             validation.failure.is_none(),
         ))
@@ -533,8 +556,16 @@ pub(crate) fn set_params(
 
     {
         let reg = state.registry.read();
-        if !reg.is_registered(app.as_str()) {
+        let Some(entry) = reg.get(app.as_str()) else {
             return Err(OiError::not_found(format!("app not found: {app}")));
+        };
+        // spec: PRM#parameter-changes
+        // spec: APPS#unreadable-records
+        // Which parameters the app declares, and which of them are secret,
+        // are unknown: a value stored under them would be validated against
+        // nothing and could land in the wrong storage.
+        if let Some(why) = entry.declarations_unknown() {
+            return Err(declarations_unknown(app, why));
         }
     }
 
@@ -555,10 +586,21 @@ pub(crate) fn set_params(
 
     let recording = validate_proposed(state, app, &params.params.proposed(&current))?;
 
+    // spec: APPS#unreadable-records
+    // Refused above, and again here: nothing may be stored under
+    // declarations that went unknown while the change was validated.
     let secret: BTreeMap<ParamName, bool> = edits
         .iter()
-        .map(|e| (e.name.clone(), param_is_secret(state, app, &e.name)))
-        .collect();
+        .map(|e| {
+            let is_secret = param_is_secret(state, app, &e.name).ok_or_else(|| {
+                declarations_unknown(
+                    app,
+                    "the app is no longer registered, or a record it needs could not be read",
+                )
+            })?;
+            Ok((e.name.clone(), is_secret))
+        })
+        .collect::<Result<_, OiError>>()?;
     let provisional = state
         .registry
         .read()
@@ -569,13 +611,13 @@ pub(crate) fn set_params(
 
     // spec: PGDA#mappings
     let changes = state.driver.postgres_tuner.hold_changes();
-    if let Some(declared) = &recording.declarations {
+    if let Some(declared) = &recording.postgres.declarations {
         super::postgres::databases::admit_declarations(state, app, declared)?;
     }
     let (generation, stored) = state
         .db
         .call(
-            move |db| -> Result<_, crate::runtime::postgres::databases::RecordError> {
+            move |db| -> Result<_, crate::runtime::allocations::RecordError> {
                 // spec: GEN#generation-numbers — the stored values commit with their bump.
                 let tx = db.conn.unchecked_transaction()?;
                 let stored = store_edits(

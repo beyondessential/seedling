@@ -41,6 +41,7 @@ pub(crate) fn list_exported(state: &OiState) -> HandlerResult {
                     let mut item = json!({
                         "app": app_name,
                         "service_name": id.name.as_str(),
+                        "port": svc.port.get(),
                         "http": svc_def.http.is_some(),
                     });
                     if let Some(desc) = &export_opts.description {
@@ -83,6 +84,7 @@ pub(crate) fn list_app_services(state: &OiState) -> HandlerResult {
                 let mut item = json!({
                     "app": app_name,
                     "service_name": id.name.as_str(),
+                    "port": svc.port.get(),
                     "http": svc_def.http.is_some(),
                     "exported": svc_def.exported.is_some(),
                 });
@@ -732,7 +734,7 @@ pub(crate) fn list_external_mappings(
 }
 
 pub(crate) fn list_declared_external_services(state: &OiState) -> HandlerResult {
-    use crate::defs::resource::{Resource, ResourceKind};
+    use crate::defs::resource::Resource;
 
     let reg = state.registry.read();
     let mut items: Vec<serde_json::Value> = reg
@@ -741,15 +743,19 @@ pub(crate) fn list_declared_external_services(state: &OiState) -> HandlerResult 
             let def = entry.app.def.load();
             def.resources
                 .iter()
-                .filter(|(id, _)| id.kind == ResourceKind::ExternalService)
-                .map(|(id, resource)| {
-                    let mut item = json!({ "app": entry.name, "name": id.name.as_str() });
-                    if let Resource::ExternalService(es) = resource
-                        && let Some(desc) = es.def.lock().description.clone()
-                    {
+                .filter_map(|(id, resource)| {
+                    let Resource::ExternalService(es) = resource else {
+                        return None;
+                    };
+                    let mut item = json!({
+                        "app": entry.name,
+                        "name": id.name.as_str(),
+                        "port": es.port.get(),
+                    });
+                    if let Some(desc) = es.def.lock().description.clone() {
                         item["description"] = json!(desc);
                     }
-                    item
+                    Some(item)
                 })
                 .collect::<Vec<_>>()
         })
@@ -1040,6 +1046,7 @@ mod tests {
         assert_eq!(status["entries"], json!([]));
     }
 
+    // spec: SVCM#app-service-listing
     #[test]
     fn app_and_exported_service_lists_reflect_registered_apps() {
         let oi = TestOi::new();
@@ -1053,8 +1060,8 @@ mod tests {
             &oi,
             "svc-app",
             r#"
-            let api = app.service("api").exported(#{ description: "main API" });
-            api.http(8080);
+            let api = app.service("api", 8080).exported(#{ description: "main API" });
+            api.http();
             let metrics = app.service("metrics");
             "#,
         );
@@ -1066,7 +1073,12 @@ mod tests {
         assert_eq!(api["exported"], true);
         assert_eq!(api["http"], true);
         assert_eq!(api["description"], "main API");
+        assert_eq!(api["port"], 8080);
         let metrics = all.iter().find(|s| s["service_name"] == "metrics").unwrap();
+        assert!(
+            metrics["port"].as_u64().is_some_and(|port| port >= 49152),
+            "the one it was assigned: {metrics}"
+        );
         assert_eq!(metrics["exported"], false);
         assert_eq!(metrics["http"], false);
 
@@ -1075,6 +1087,7 @@ mod tests {
         assert_eq!(exported.len(), 1);
         assert_eq!(exported[0]["service_name"], "api");
         assert_eq!(exported[0]["app"], "svc-app");
+        assert_eq!(exported[0]["port"], 8080);
     }
 
     // spec: SITE#external-mappings
@@ -1160,7 +1173,7 @@ mod tests {
         register_app(
             &oi,
             "web-app",
-            r#"let auth = app.external_service("auth");"#,
+            r#"let auth = app.external_service("auth", 5432);"#,
         );
         oi.call("/services/site/create", json!({ "name": "sso" }))
             .unwrap();
@@ -1170,6 +1183,7 @@ mod tests {
         assert_eq!(declared.len(), 1);
         assert_eq!(declared[0]["app"], "web-app");
         assert_eq!(declared[0]["name"], "auth");
+        assert_eq!(declared[0]["port"], 5432);
 
         oi.call(
             "/services/external/map",

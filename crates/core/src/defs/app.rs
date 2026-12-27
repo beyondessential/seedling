@@ -82,9 +82,8 @@ pub(crate) fn capture_closures(
         .as_ref()
         .map(crate::runtime::seeds::AppSeedFrame::enter);
     // spec: PGDB#connection-details
-    let _names = app.postgres.as_ref().map(|held| {
-        crate::runtime::postgres::names::NamesFrame::install(std::rc::Rc::new(held.names()))
-    });
+    // spec: SVC#assigned-ports
+    let _allocations = app.allocations.as_ref().map(|held| held.install());
     let app_name = app.def.load().name.clone();
     fresh_app.def.rcu(|d| {
         let mut d = (**d).clone();
@@ -705,11 +704,12 @@ pub struct App {
     /// app's resources were declared with.
     // spec: RND#seeds
     pub(crate) seed: Option<crate::runtime::seeds::AppSeed>,
-    /// What the evaluation held of the app's Postgres names and passwords,
-    /// which evaluating its script again is given too, and which the commit
-    /// adopting it records the proposals of.
+    /// What the evaluation held of the app's allocations, which evaluating its
+    /// script again is given too, and which the commit adopting it records the
+    /// proposals of.
     // spec: PGDA#allocation
-    pub(crate) postgres: Option<crate::runtime::postgres::names::Held>,
+    // spec: SVC#assigned-ports
+    pub(crate) allocations: Option<crate::runtime::allocations::Held>,
     /// The evaluation this app is declared by, which holds the selections
     /// its script gives its gates.
     evaluation: EvaluationId,
@@ -728,13 +728,23 @@ pub(crate) struct ParamReads {
 }
 
 impl App {
+    /// The port of each service the evaluation assigned one to, those it
+    /// proposes included.
+    // spec: SVC#assigned-ports
+    pub(crate) fn assigned_ports(&self) -> std::collections::BTreeMap<String, u16> {
+        self.allocations
+            .as_ref()
+            .map(|held| held.ports.all())
+            .unwrap_or_default()
+    }
+
     pub fn with_bundle(bundle: Arc<Bundle>) -> Self {
         Self {
             def: Arc::new(arc_swap::ArcSwap::new(Arc::new(AppDef::default()))),
             stored: Arc::new(parking_lot::Mutex::new(BTreeMap::new())),
             bundle,
             seed: None,
-            postgres: None,
+            allocations: None,
             evaluation: EvaluationId::fresh(),
             reads: Arc::default(),
         }

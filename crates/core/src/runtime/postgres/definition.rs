@@ -37,7 +37,7 @@ pub const DEPLOYMENT: &str = "postgres";
 const TEMPLATE: &str = r#"
 app.description("Postgres cluster");
 
-let postgres = app.service("postgres");
+let postgres = app.service("postgres", @PORT@);
 let data = app.external_volume("@DATA_VOLUME@");
 let run = app.external_volume("@SOCKET_VOLUME@");
 let conf = app.external_volume("@CONF_VOLUME@");
@@ -46,7 +46,7 @@ app.deployment("@DEPLOYMENT@")
     .image(@BASE_IMAGE@)
     .user(@USER@)
     .command(["/bin/sh", "-c", @ENTRY@])
-    .tcp(@PORT@, postgres.port(@PORT@))
+    .tcp(@PORT@, postgres)
     .mount("@DATA_MOUNT@", data)
     .mount("@SOCKET_MOUNT@", run)
     .mount("@CONF_MOUNT@", conf)@EXT_MOUNTS@
@@ -197,7 +197,7 @@ mod tests {
             &bundle,
             &BTreeMap::new(),
             &crate::runtime::seeds::AppSeed::for_tests(),
-            crate::runtime::postgres::names::Names::placeholders(),
+            crate::runtime::allocations::Allocations::placeholders(),
             &crate::ScriptLimits::default(),
         );
         assert!(error.is_none(), "{error:?}");
@@ -270,7 +270,7 @@ mod tests {
             &bundle(&record),
             &BTreeMap::new(),
             &crate::runtime::seeds::AppSeed::for_tests(),
-            crate::runtime::postgres::names::Names::placeholders(),
+            crate::runtime::allocations::Allocations::placeholders(),
             &crate::ScriptLimits::default(),
         );
         assert!(error.is_none(), "{error:?}");
@@ -311,7 +311,7 @@ mod tests {
             r##"
 app.description("Postgres cluster");
 
-let postgres = app.service("postgres");
+let postgres = app.service("postgres", 5432);
 let data = app.external_volume("data");
 let run = app.external_volume("run");
 let conf = app.external_volume("conf");
@@ -320,7 +320,7 @@ app.deployment("postgres")
     .image("ghcr.io/cloudnative-pg/postgresql:18.1-minimal-trixie")
     .user("26:26")
     .command(["/bin/sh", "-c", "set -eu\nexport PATH=\"/usr/lib/postgresql/18/bin:$PATH\"\npgdata=/var/lib/postgresql/data/pgdata\nif [ ! -s \"$pgdata/PG_VERSION\" ]; then\n  initdb --pgdata=\"$pgdata\" --username=postgres --encoding=UTF8 --locale=C \\\n    --locale-provider=builtin --builtin-locale=C.UTF-8 \\\n    --auth-local=trust --auth-host=reject\nfi\nexec postgres -D \"$pgdata\" \\\n  -c config_file=/run/seedling/postgresql.conf \\\n  -c hba_file=/run/seedling/pg_hba.conf \\\n  -c listen_addresses='*' \\\n  -c port=5432 \\\n  -c unix_socket_directories=/run/postgresql \\\n  -c password_encryption=scram-sha-256 \\\n  -c allow_alter_system=off \\\n  -c logging_collector=off \\\n  -c log_destination=stderr \\\n  -c superuser_reserved_connections=3 \\\n  -c reserved_connections=0 \\\n  -c wal_level=replica \\\n  -c max_wal_senders=10\n"])
-    .tcp(5432, postgres.port(5432))
+    .tcp(5432, postgres)
     .mount("/var/lib/postgresql/data", data)
     .mount("/run/postgresql", run)
     .mount("/run/seedling", conf)

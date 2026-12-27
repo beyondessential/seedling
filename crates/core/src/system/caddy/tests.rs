@@ -63,6 +63,7 @@ fn http_only_vhost_goes_in_http_server() {
         virtual_hosts: vec![http_vhost("example.com", "[fd5e::1]:3000")],
         l4_routes: vec![],
         dtls_routes: vec![],
+        service_listeners: vec![],
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
@@ -89,6 +90,7 @@ fn https_vhost_goes_in_https_server_redirect_in_http() {
         virtual_hosts: vec![https_vhost("example.com", "[fd5e::1]:3000")],
         l4_routes: vec![],
         dtls_routes: vec![],
+        service_listeners: vec![],
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
@@ -139,6 +141,7 @@ fn tls_acme_subjects_appear_in_automation() {
         }],
         l4_routes: vec![],
         dtls_routes: vec![],
+        service_listeners: vec![],
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
@@ -194,6 +197,7 @@ fn warm_cert_skipped_when_already_routed() {
         }],
         l4_routes: vec![],
         dtls_routes: vec![],
+        service_listeners: vec![],
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
@@ -244,6 +248,7 @@ fn dial_strips_http_scheme() {
         }],
         l4_routes: vec![],
         dtls_routes: vec![],
+        service_listeners: vec![],
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
@@ -284,6 +289,7 @@ fn https_server_includes_quic_listener() {
         }],
         l4_routes: vec![],
         dtls_routes: vec![],
+        service_listeners: vec![],
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
@@ -316,6 +322,7 @@ fn cert_endpoint_url_is_emitted_inside_automation_policy() {
         virtual_hosts: vec![https_vhost("example.com", "[fd5e::1]:3000")],
         l4_routes: vec![],
         dtls_routes: vec![],
+        service_listeners: vec![],
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: Some("http://[fd5e::ff:1]:8443/get".to_string()),
         renewal_ratios: Default::default(),
@@ -364,6 +371,7 @@ fn internal_hostnames_pin_caddy_internal_issuer() {
         ],
         l4_routes: vec![],
         dtls_routes: vec![],
+        service_listeners: vec![],
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
@@ -403,6 +411,7 @@ fn only_internal_hostnames_emit_just_internal_policy() {
         virtual_hosts: vec![https_vhost("node.localhost", "[fd5e::1]:3000")],
         l4_routes: vec![],
         dtls_routes: vec![],
+        service_listeners: vec![],
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
@@ -452,13 +461,13 @@ fn vhost_with_multiple_prefixes_emits_per_prefix_routes_longest_first() {
         }],
         l4_routes: vec![],
         dtls_routes: vec![],
+        service_listeners: vec![],
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
     };
     let json = build_caddy_config(&config);
-    let routes = &json["apps"]["http"]["servers"]["seedling_https_443"]["routes"];
-    let routes = routes.as_array().unwrap();
+    let routes = own_routes(&json["apps"]["http"]["servers"]["seedling_https_443"]);
     assert_eq!(routes.len(), 2);
     // Each route's match should carry the right host + path.
     assert_eq!(routes[0]["match"][0]["path"][0], "/api*");
@@ -480,6 +489,7 @@ fn cert_endpoint_url_without_subjects_emits_no_tls_app() {
         virtual_hosts: vec![],
         l4_routes: vec![],
         dtls_routes: vec![],
+        service_listeners: vec![],
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: Some("http://[fd5e::ff:1]:8443/get".to_string()),
         renewal_ratios: Default::default(),
@@ -493,6 +503,7 @@ fn tls_route(port: u16, hostname: &str, upstream: &str) -> crate::system::types:
         port,
         proto: crate::system::types::L4Proto::Tcp,
         upstreams: vec![upstream.to_string()],
+        http_service: None,
         terminate_tls: true,
         hostname: Some(hostname.to_string()),
     }
@@ -507,6 +518,7 @@ fn pass_through_route(
         port,
         proto,
         upstreams: vec![upstream.to_string()],
+        http_service: None,
         terminate_tls: false,
         hostname: None,
     }
@@ -757,6 +769,7 @@ fn l4_routes_emit_layer4_servers_per_port_and_proto() {
                 port: 5432,
                 proto: L4Proto::Tcp,
                 upstreams: vec!["[fd5e::1]:5432".to_string()],
+                http_service: None,
                 terminate_tls: false,
                 hostname: None,
             },
@@ -764,11 +777,13 @@ fn l4_routes_emit_layer4_servers_per_port_and_proto() {
                 port: 514,
                 proto: L4Proto::Udp,
                 upstreams: vec!["[fd5e::2]:514".to_string(), "[fd5e::3]:514".to_string()],
+                http_service: None,
                 terminate_tls: false,
                 hostname: None,
             },
         ],
         dtls_routes: vec![],
+        service_listeners: vec![],
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
@@ -840,6 +855,7 @@ fn redirect_handler_emits_static_response_with_and_without_path_preservation() {
         }],
         l4_routes: vec![],
         dtls_routes: vec![],
+        service_listeners: vec![],
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
@@ -890,6 +906,7 @@ fn http_to_https_redirect_targets_nonstandard_https_port() {
         virtual_hosts: vec![vhost],
         l4_routes: vec![],
         dtls_routes: vec![],
+        service_listeners: vec![],
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
@@ -983,11 +1000,12 @@ fn plaintext_ingress(hostname: &str, port: u16) -> crate::defs::ingress::Ingress
 
 fn service_upstream(port: u16) -> crate::system::translate::proxy::ServiceUpstream {
     crate::system::translate::proxy::ServiceUpstream {
-        routes: vec![],
+        routes: vec![crate::system::translate::proxy::HttpForwardRoute {
+            prefix: "/".to_owned(),
+            upstreams: vec![format!("[fd5e:ed12:3456:200::1]:{port}")],
+            proxy: default_proxy(),
+        }],
         redirects: vec![],
-        service_ip: "fd5e:ed12:3456:200::1".parse().unwrap(),
-        service_port: port,
-        proxy: default_proxy(),
     }
 }
 
@@ -1002,6 +1020,7 @@ fn plaintext_only_config_requests_no_certificate() {
         virtual_hosts: vec![http_vhost("clinic.local", "[fd5e::1]:80")],
         l4_routes: vec![],
         dtls_routes: vec![],
+        service_listeners: vec![],
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
@@ -1026,14 +1045,13 @@ fn plaintext_vhost_gets_no_redirect_route() {
         virtual_hosts: vec![http_vhost("clinic.local", "[fd5e::1]:80")],
         l4_routes: vec![],
         dtls_routes: vec![],
+        service_listeners: vec![],
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
     };
     let json = build_caddy_config(&config);
-    let routes = json["apps"]["http"]["servers"]["seedling_http_80"]["routes"]
-        .as_array()
-        .expect("routes");
+    let routes = own_routes(&json["apps"]["http"]["servers"]["seedling_http_80"]);
 
     // A redirect is a route answering for itself; the forwarding guard's
     // refusal sits inside a proxied route, behind a matcher.
@@ -1081,6 +1099,54 @@ fn plaintext_ingress_is_served_end_to_end() {
     );
 }
 
+/// The routes of a server ahead of the one that answers what none claims.
+// spec: PRX#route-selection
+fn own_routes(server: &serde_json::Value) -> &[serde_json::Value] {
+    let (last, own) = server["routes"]
+        .as_array()
+        .and_then(|routes| routes.split_last())
+        .expect("a server has routes");
+    assert_eq!(
+        *last,
+        serde_json::json!({ "handle": [{ "handler": "static_response", "status_code": 404 }] }),
+        "a request no route claims is answered 404"
+    );
+    own
+}
+
+// spec: PRX#route-selection
+#[test]
+fn an_ingress_with_no_routes_still_answers_404_on_its_port() {
+    let nothing = || crate::system::translate::proxy::ServiceUpstream {
+        routes: vec![],
+        redirects: vec![],
+    };
+    let mut secure = plaintext_ingress("clinic.local", 443);
+    secure.tls = true;
+    let proxy = build_proxy_config(
+        &[
+            (plaintext_ingress("clinic.local", 80), nothing()),
+            (secure, nothing()),
+        ],
+        &[],
+    );
+    let rendered = super::config::render(&proxy);
+    let servers = &rendered.json["apps"]["http"]["servers"];
+
+    for server in ["seedling_http_80", "seedling_https_443"] {
+        assert!(
+            own_routes(&servers[server]).is_empty(),
+            "{server}: {}",
+            rendered.json
+        );
+    }
+    assert_eq!(
+        servers["seedling_https_443"]["tls_connection_policies"][0]["match"],
+        serde_json::json!({ "sni": ["clinic.local"] })
+    );
+    assert!(rendered.conflicting_binds().is_empty());
+}
+
 // spec: PRX#plaintext-ingresses
 #[test]
 fn mixed_termination_on_one_hostname_serves_each_from_its_own_listener() {
@@ -1108,10 +1174,8 @@ fn mixed_termination_on_one_hostname_serves_each_from_its_own_listener() {
     );
     assert_eq!(servers["seedling_http_80"]["listen"][0], ":80");
     assert_eq!(
-        servers["seedling_https_443"]["routes"]
-            .as_array()
-            .map(|r| r.len()),
-        Some(1),
+        own_routes(&servers["seedling_https_443"]).len(),
+        1,
         "only the TLS-terminating vhost belongs in the HTTPS server"
     );
 }
@@ -2233,15 +2297,14 @@ fn an_ingress_redirect_answers_ahead_of_a_redirect_route_on_the_plaintext_vhost(
         }],
         l4_routes: vec![],
         dtls_routes: vec![],
+        service_listeners: vec![],
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
     };
     let json = build_caddy_config(&config);
 
-    let http = json["apps"]["http"]["servers"]["seedling_http_80"]["routes"]
-        .as_array()
-        .expect("the plaintext server has routes");
+    let http = own_routes(&json["apps"]["http"]["servers"]["seedling_http_80"]);
     assert_eq!(http.len(), 1, "the redirect route must not be emitted here");
     assert_eq!(
         http[0]["handle"][0]["headers"]["Location"][0],
@@ -2302,6 +2365,7 @@ fn a_hostname_held_back_from_renewing_gets_a_policy_of_its_own() {
         ],
         l4_routes: vec![],
         dtls_routes: vec![],
+        service_listeners: vec![],
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: Some("http://[fd5e::ff:1]:8443/get".to_string()),
         renewal_ratios: std::collections::BTreeMap::from([
@@ -2358,6 +2422,7 @@ fn a_ratio_for_a_hostname_the_proxy_does_not_serve_is_ignored() {
         virtual_hosts: vec![https_vhost("plain.example.com", "[fd5e::1]:3000")],
         l4_routes: vec![],
         dtls_routes: vec![],
+        service_listeners: vec![],
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: std::collections::BTreeMap::from([("gone.example.com".to_owned(), 0.1)]),
@@ -2445,7 +2510,7 @@ fn tls_ingresses_on_two_ports_get_their_own_servers() {
         ("seedling_https_443", ":3000"),
         ("seedling_https_8443", ":4000"),
     ] {
-        let routes = servers[server]["routes"].as_array().expect("routes");
+        let routes = own_routes(&servers[server]);
         assert_eq!(routes.len(), 1, "{server} serves only its own ingress");
         assert!(routes[0].to_string().contains(upstream), "{server}");
     }
@@ -2578,6 +2643,7 @@ fn a_proxied_route_with_no_upstreams_answers_503() {
         virtual_hosts: vec![vhost],
         l4_routes: vec![],
         dtls_routes: vec![],
+        service_listeners: vec![],
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),

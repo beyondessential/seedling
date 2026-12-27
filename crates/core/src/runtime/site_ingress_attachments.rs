@@ -29,9 +29,6 @@ pub enum AttachmentProtocol {
     /// HTTP/1.1 reverse-proxy (TLS termination decided by the parent
     /// site ingress's TLS provider).
     Http,
-    /// HTTP/2 reverse-proxy (TLS termination decided by the parent
-    /// site ingress's TLS provider).
-    Http2,
 }
 
 impl AttachmentProtocol {
@@ -40,7 +37,6 @@ impl AttachmentProtocol {
             Self::Tcp => "tcp",
             Self::Udp => "udp",
             Self::Http => "http",
-            Self::Http2 => "http2",
         }
     }
 }
@@ -58,9 +54,8 @@ impl FromStr for AttachmentProtocol {
             "tcp" => Ok(Self::Tcp),
             "udp" => Ok(Self::Udp),
             "http" => Ok(Self::Http),
-            "http2" => Ok(Self::Http2),
             other => Err(format!(
-                "invalid attachment protocol {other:?}, expected \"tcp\", \"udp\", \"http\", or \"http2\""
+                "invalid attachment protocol {other:?}, expected \"tcp\", \"udp\", or \"http\""
             )),
         }
     }

@@ -12,7 +12,7 @@ let hostname = app.param("hostname")
     .default_value("hello-world.demo.internal")
     .description("Hostname the echo server answers on");
 
-let web = app.service("web").http(80);
+let web = app.service("web", 80).http();
 
 web.ingress(hostname.value(), 443)
     .tls(Terminate.Https, Output.Http1)

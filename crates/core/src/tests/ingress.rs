@@ -11,10 +11,10 @@ fn ingress_builder_chain() {
     let app = run_test_script_app(
         r#"
         let domain = "example.com";
-        let traffic = app.service("public")
+        let traffic = app.service("public", 80)
             .ingress(domain, 443).tls(Terminate.Https, Output.Http1)
             .service()
-            .http(80);
+            .http();
     "#,
     );
     let def = app.def.load();
@@ -52,11 +52,17 @@ fn ingress_terminate_dtls_to_udp() {
 // spec: ING#termination
 // spec: ING#output
 #[test]
-fn ingress_terminate_https_to_http2() {
-    run_test_script_app(
+fn an_output_that_does_not_exist_throws_naming_the_valid_pairings() {
+    let err = run_test_script_err(
         r#"
-        let ing = app.service("web").ingress("example.com", 443).tls(Terminate.Https, Output.Http2);
+        app.service("web").ingress("example.com", 443).tls(Terminate.Https, Output.Http2);
     "#,
+    );
+    let message = err.to_string();
+    assert!(message.contains("a member of Output"), "{message}");
+    assert!(
+        message.contains("Terminate.Https + Output.Http1"),
+        "{message}"
     );
 }
 
@@ -64,8 +70,7 @@ fn ingress_terminate_https_to_http2() {
 #[test]
 fn invalid_termination_combo_throws() {
     // Terminate.Https + Output.Tcp is nonsense — HTTPS termination
-    // implies the ingress understands HTTP, so the output must be one
-    // of the HTTP variants.
+    // implies the ingress understands HTTP, so the output must be HTTP.
     let err = run_test_script_err(
         r#"
         app.service("web").ingress("example.com", 443).tls(Terminate.Https, Output.Tcp);
@@ -84,7 +89,6 @@ fn invalid_termination_combo_throws() {
         "Terminate.Tls + Output.Tcp",
         "Terminate.Dtls + Output.Udp",
         "Terminate.Https + Output.Http1",
-        "Terminate.Https + Output.Http2",
     ] {
         assert!(message.contains(valid), "valid pairing {valid}: {message}");
     }
@@ -95,7 +99,7 @@ fn invalid_termination_combo_throws() {
 fn ingress_redirect_defaults() {
     run_test_script_app(
         r#"
-        app.service("web").ingress("example.com", 443).tls(Terminate.Https, Output.Http1).redirect();
+        app.service("web").http().ingress("example.com", 443).tls(Terminate.Https, Output.Http1).redirect();
     "#,
     );
 }
@@ -105,7 +109,7 @@ fn ingress_redirect_defaults() {
 fn ingress_redirect_custom_port_and_code() {
     run_test_script_app(
         r#"
-        app.service("web").ingress("example.com", 443).tls(Terminate.Https, Output.Http1).redirect(8080, 301);
+        app.service("web").http().ingress("example.com", 443).tls(Terminate.Https, Output.Http1).redirect(8080, 301);
     "#,
     );
 }
@@ -143,7 +147,7 @@ fn a_redirect_on_an_ingress_whose_final_termination_is_not_https_fails_evaluatio
 fn a_redirect_declared_before_the_https_termination_is_accepted() {
     assert!(
         evaluate(
-            r#"app.service("web").ingress("example.com", 443).redirect().tls(Terminate.Https, Output.Http1);"#
+            r#"app.service("web").http().ingress("example.com", 443).redirect().tls(Terminate.Https, Output.Http1);"#
         )
         .is_none()
     );
@@ -154,7 +158,7 @@ fn a_redirect_declared_before_the_https_termination_is_accepted() {
 fn ingress_certificates_implied_by_https() {
     let _ = run_test_script_app(
         r#"
-        app.service("web").ingress("example.com", 443).tls(Terminate.Https, Output.Http1);
+        app.service("web").http().ingress("example.com", 443).tls(Terminate.Https, Output.Http1);
     "#,
     );
 }
@@ -164,7 +168,7 @@ fn ingress_certificates_implied_by_https() {
 fn a_hostname_is_held_in_one_form_whatever_case_it_is_written_in() {
     let app = run_test_script_app(
         r#"
-        app.service("web").ingress("Shop.Example.COM", 443).tls(Terminate.Https, Output.Http1);
+        app.service("web").http().ingress("Shop.Example.COM", 443).tls(Terminate.Https, Output.Http1);
     "#,
     );
     let def = app.def.load();
@@ -337,7 +341,7 @@ fn http_service_can_declare_ingress() {
     // of the service, not a separate resource.
     let app = run_test_script_app(
         r#"
-        let api = app.service("api").http(8080);
+        let api = app.service("api", 8080).http();
         api.ingress("api.example.com", 443).tls(Terminate.Https, Output.Http1);
         api.ingress("api.localhost", 443).tls(Terminate.Https, Output.Http1);
     "#,
@@ -362,9 +366,9 @@ fn http_service_ingress_conflicts_with_service_ingress() {
     // collide regardless of which surface declared them.
     let err = run_test_script_err(
         r#"
-        let svc = app.service("web");
+        let svc = app.service("web", 8080);
         svc.ingress("example.com", 443).tls(Terminate.Https, Output.Http1);
-        svc.http(8080).ingress("example.com", 443).tls(Terminate.Https, Output.Http1);
+        svc.http().ingress("example.com", 443).tls(Terminate.Https, Output.Http1);
     "#,
     );
     assert!(
@@ -448,7 +452,7 @@ fn ingress_on_anonymous_http_service_throws() {
     let msg = run_action_err(
         r#"
         app.on_action("run-it", |rt, _param| {
-            app.service().http(8080).ingress("example.com", 443);
+            app.service(8080).http().ingress("example.com", 443);
         });
     "#,
         "run-it",
@@ -464,10 +468,10 @@ fn ingresses_of_one_kind_for_different_hostnames_share_a_port() {
         r#"let s = app.service("web");
         s.ingress("a.example.com", 443).tls(Terminate.Tls, Output.Tcp);
         s.ingress("b.example.com", 443).tls(Terminate.Tls, Output.Tcp);"#,
-        r#"let s = app.service("web");
+        r#"let s = app.service("web").http();
         s.ingress("a.example.com", 443).tls(Terminate.Tls, Output.Tcp);
         s.ingress("b.example.com", 443).tls(Terminate.Https, Output.Http1);"#,
-        r#"let s = app.service("web");
+        r#"let s = app.service("web").http();
         s.ingress("a.example.com", 443).tls(Terminate.Https, Output.Http1).redirect();
         s.ingress("b.example.com", 443).tls(Terminate.Https, Output.Http1).redirect();"#,
     ] {
@@ -490,9 +494,8 @@ fn conflicting_claims_on_a_port_fail_evaluation_naming_both_ingresses() {
         ),
         // DTLS takes its whole UDP port, which HTTP/3 on the same port needs.
         (
-            r#"let s = app.service("web");
-            s.ingress("a.example.com", 443).tls(Terminate.Dtls, Output.Udp);
-            s.ingress("b.example.com", 443).tls(Terminate.Https, Output.Http1);"#,
+            r#"app.service("raw").ingress("a.example.com", 443).tls(Terminate.Dtls, Output.Udp);
+            app.service("web").http().ingress("b.example.com", 443).tls(Terminate.Https, Output.Http1);"#,
             "a.example.com:443",
             "b.example.com:443",
         ),
@@ -506,7 +509,7 @@ fn conflicting_claims_on_a_port_fail_evaluation_naming_both_ingresses() {
         ),
         // Plaintext HTTP and TLS are different kinds of claim on a TCP port.
         (
-            r#"let s = app.service("web");
+            r#"let s = app.service("web").http();
             s.ingress("a.example.com", 443).tls(Terminate.Https, Output.Http1);
             s.ingress("b.example.com", 80).tls(Terminate.Https, Output.Http1).redirect(443);"#,
             "a.example.com:443",
@@ -549,11 +552,42 @@ fn a_pass_through_ingress_and_a_dtls_ingress_claim_different_transports() {
 #[test]
 fn a_redirect_on_the_ingresses_own_port_fails_evaluation() {
     let err = evaluate(
-        r#"app.service("web").ingress("example.com", 443).tls(Terminate.Https, Output.Http1).redirect(443);"#,
+        r#"app.service("web").http().ingress("example.com", 443).tls(Terminate.Https, Output.Http1).redirect(443);"#,
     )
     .expect("the definition fails to evaluate");
     assert!(
         err.message().contains("example.com:443"),
         "names the ingress: {err}"
     );
+}
+
+// spec: ING#termination
+// spec: HTTP#http-service-traffic
+#[test]
+fn a_termination_the_service_cannot_carry_fails_evaluation_whichever_is_declared_first() {
+    for script in [
+        r#"app.service("web").ingress("a.example.com", 443).tls(Terminate.Https, Output.Http1);"#,
+        r#"let s = app.service("web");
+        s.http();
+        s.ingress("a.example.com", 5684).tls(Terminate.Dtls, Output.Udp);"#,
+        r#"let s = app.service("web");
+        s.ingress("a.example.com", 5684).tls(Terminate.Dtls, Output.Udp);
+        s.http();"#,
+    ] {
+        let err = evaluate(script).unwrap_or_else(|| panic!("fails: {script}"));
+        assert!(
+            err.message().contains("ingress 'a.example.com:") && err.message().contains("'web'"),
+            "names the ingress and the service: {err}"
+        );
+    }
+    for script in [
+        r#"let s = app.service("web");
+        s.ingress("a.example.com", 443).tls(Terminate.Https, Output.Http1);
+        s.http();"#,
+        r#"let s = app.service("web").http();
+        s.ingress("a.example.com", 443).tls(Terminate.Tls, Output.Tcp);
+        s.ingress("b.example.com", 80);"#,
+    ] {
+        assert!(evaluate(script).is_none(), "evaluates: {script}");
+    }
 }

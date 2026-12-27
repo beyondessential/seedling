@@ -3,7 +3,7 @@ use snafu::ResultExt;
 
 use crate::{
     defs::{
-        container::VolumeMount, enums::OnExit, resource::ResourceKind, service::ServicePort,
+        container::VolumeMount, enums::OnExit, resource::ResourceKind, service::BoundService,
         volume::VolumeDef,
     },
     runtime::{
@@ -352,20 +352,21 @@ impl Actuator {
     pub(crate) fn resolve_service_mounts(
         &self,
         instance: &ResourceInstance,
-        mounts: &[ServicePort],
+        mounts: &[BoundService],
     ) -> Result<Vec<(u16, std::net::Ipv6Addr, u16)>, RegistryError> {
         mounts
             .iter()
-            .map(|sp| {
+            .map(|mount| {
                 let svc_instance = self.registry.get_or_create_singleton(
                     &instance.app,
                     ResourceKind::Service,
-                    Some(sp.service.name().as_str()),
+                    Some(mount.name().as_str()),
                 )?;
                 let service_ip = self
                     .registry
                     .service_address(&self.node_prefix, &svc_instance)?;
-                Ok((sp.port.get(), service_ip, sp.port.get()))
+                let port = mount.port().get();
+                Ok((port, service_ip, port))
             })
             .collect::<Result<Vec<_>, _>>()
     }
@@ -380,7 +381,7 @@ impl Actuator {
         &self,
         instance: &ResourceInstance,
         image: &str,
-        raw_mounts: &[ServicePort],
+        raw_mounts: &[BoundService],
         restart: TransientRestart,
         volumes: &[ContainerVolume],
         kill_signal: Option<String>,

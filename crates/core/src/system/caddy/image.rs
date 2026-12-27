@@ -169,12 +169,15 @@ pub(super) const RATE_LIMIT_ZONE_FIELDS: &[&str] =
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
+    use seedling_protocol::names::AppName;
+
     use super::*;
+    use crate::defs::service::ServiceId;
     use crate::system::caddy::config::build_caddy_config;
     use crate::system::types::{
-        DtlsRoute, HttpRedirect, L4Proto, L4Route, ProxyConfig, ProxyListener, ProxyListenerProto,
-        ProxyRoute, ProxyRouteHandler, RedirectSegment, RouteCompress, RouteHeaderOps,
-        RouteHeaders, RouteProxy, RouteZone, VirtualHost,
+        DtlsRoute, HttpRedirect, HttpServiceRef, L4Proto, L4Route, ProxyConfig, ProxyListener,
+        ProxyListenerProto, ProxyRoute, ProxyRouteHandler, RedirectSegment, RouteCompress,
+        RouteHeaderOps, RouteHeaders, RouteProxy, RouteZone, ServiceListener, VirtualHost,
     };
 
     /// Default proxy settings, with a rate limit added: limiting is off by
@@ -284,6 +287,12 @@ mod tests {
         );
         admin.port = 8443;
 
+        let web = HttpServiceRef {
+            app: AppName::new_unchecked("demo"),
+            service: ServiceId::named("web"),
+        };
+        let routes = app.routes.clone();
+
         ProxyConfig {
             listeners: vec![
                 ProxyListener {
@@ -348,6 +357,7 @@ mod tests {
                     port: 5432,
                     proto: L4Proto::Tcp,
                     upstreams: vec!["[fd5e::2]:5432".to_owned()],
+                    http_service: None,
                     terminate_tls: true,
                     hostname: Some("db.example.com".to_owned()),
                 },
@@ -357,6 +367,7 @@ mod tests {
                     port: 443,
                     proto: L4Proto::Tcp,
                     upstreams: vec!["[fd5e::2]:6432".to_owned()],
+                    http_service: None,
                     terminate_tls: true,
                     hostname: Some("stream.example.com".to_owned()),
                 },
@@ -364,6 +375,19 @@ mod tests {
                     port: 5353,
                     proto: L4Proto::Udp,
                     upstreams: vec!["[fd5e::2]:5353".to_owned()],
+                    http_service: None,
+                    terminate_tls: false,
+                    hostname: None,
+                },
+                // Handed to the service's own listener, with the client, as
+                // the applied document has it: the route is built with no
+                // upstream and given the listener's address before it is
+                // emitted.
+                L4Route {
+                    port: 8000,
+                    proto: L4Proto::Tcp,
+                    upstreams: vec!["[::1]:61000".to_owned()],
+                    http_service: Some(web.clone()),
                     terminate_tls: false,
                     hostname: None,
                 },
@@ -373,6 +397,12 @@ mod tests {
                 hostname: "voip.example.com".to_owned(),
                 upstream: "[fd5e::2]:5684".to_owned(),
                 ingress: "voip.example.com:5684".to_owned(),
+            }],
+            service_listeners: vec![ServiceListener {
+                service: web,
+                port: 61000,
+                service_port: 80,
+                routes,
             }],
             warm_cert_hostnames: BTreeSet::from(["warm.example.com".to_owned()]),
             cert_endpoint_url: Some("http://[fd5e::3]:8080/get_certificate".to_owned()),
@@ -398,6 +428,63 @@ mod tests {
              docker/caddy/required-modules.txt: {undeclared:?}. The image is \
              checked against that file, so an undeclared module makes the \
              whole configuration unappliable once it is emitted."
+        );
+    }
+
+    /// Every layer 4 `proxy` handler in `config`, by the path it sits at.
+    fn layer4_proxies(config: &serde_json::Value) -> Vec<(String, &serde_json::Value)> {
+        fn walk<'a>(
+            at: String,
+            value: &'a serde_json::Value,
+            found: &mut Vec<(String, &'a serde_json::Value)>,
+        ) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    if map.get("handler") == Some(&serde_json::json!("proxy")) {
+                        found.push((at.clone(), value));
+                    }
+                    for (key, child) in map {
+                        walk(format!("{at}.{key}"), child, found);
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    for (index, child) in items.iter().enumerate() {
+                        walk(format!("{at}[{index}]"), child, found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        walk(String::new(), &config["apps"]["layer4"], &mut found);
+        found
+    }
+
+    // spec: PRX#proxy-image
+    #[test]
+    fn no_emitted_layer4_route_is_left_without_an_upstream() {
+        let config = build_caddy_config(&everything_on());
+        let proxies = layer4_proxies(&config);
+        assert!(!proxies.is_empty(), "fixture emitted no layer 4 proxies");
+
+        let empty: Vec<&String> = proxies
+            .iter()
+            .filter(|(_, proxy)| {
+                proxy["upstreams"]
+                    .as_array()
+                    .is_none_or(|upstreams| upstreams.is_empty())
+            })
+            .map(|(at, _)| at)
+            .collect();
+
+        assert!(
+            empty.is_empty(),
+            "layer 4 proxy handlers emitted with no upstream, at {empty:?}. The \
+             module refuses to provision one, and the proxy rejects the whole \
+             document when any module fails, so a single route left without an \
+             address drops ingress for every vhost on the host. A route for an \
+             HTTP service is built with no upstream and is given its listener's \
+             address, or left out, before the document is emitted."
         );
     }
 

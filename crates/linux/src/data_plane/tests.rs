@@ -353,16 +353,25 @@ fn pod_traffic_to_the_translator_takes_the_pod_or_mount_source_and_leaves_masque
 
 // spec: INFRA#forwarding-policy
 #[test]
-fn proxy_traffic_into_a_pod_network_keeps_its_source() {
+fn traffic_between_the_proxy_and_a_pod_network_keeps_its_source() {
     let rules: Vec<_> = proxy_source_rules().iter().map(|r| rule_json(r)).collect();
     assert_eq!(
         rules,
-        [json!([
-            nfproto(10),
-            {"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "sdl-proxy"}},
-            {"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": "sdp-*"}},
-            {"snat": {"addr": {"payload": {"protocol": "ip6", "field": "saddr"}}, "family": "ip6"}},
-        ])],
+        [
+            json!([
+                nfproto(10),
+                {"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "sdl-proxy"}},
+                {"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": "sdp-*"}},
+                {"snat": {"addr": {"payload": {"protocol": "ip6", "field": "saddr"}}, "family": "ip6"}},
+            ]),
+            json!([
+                nfproto(10),
+                {"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "sdp-*"}},
+                {"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": "sdl-proxy"}},
+                ct_translated(),
+                {"snat": {"addr": {"payload": {"protocol": "ip6", "field": "saddr"}}, "family": "ip6"}},
+            ])
+        ],
         "the source is translated to itself, binding the connection's source translation before the \
          container network backend's masquerade can"
     );

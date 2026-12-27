@@ -505,9 +505,11 @@ fn evaluate(
         &apps::supplied_values(samples),
         &AppSeed::throwaway(),
         // spec: PGDB#connection-details
+        // spec: SVC#assigned-ports
         // A check has no host to allocate from, so every Postgres connection
-        // detail it reads is a placeholder of the same form.
-        seedling_core::runtime::postgres::names::Names::placeholders(),
+        // detail it reads is a placeholder of the same form, and it assigns
+        // ports as a host with none recorded would.
+        seedling_core::runtime::allocations::Allocations::placeholders(),
         limits,
     );
     let mut rejections = match evaluated.failure {

@@ -17,7 +17,7 @@ use ipnet::Ipv6Net;
 use seedling_protocol::names::AppName;
 
 use crate::{
-    defs::service::ServicePort,
+    defs::service::BoundService,
     runtime::db::DbHandle,
     system::{
         BoxError, ContainerRuntime, DataPlane, SessionTable,
@@ -33,7 +33,7 @@ pub struct SessionMount {
     pub app: AppName,
     /// The session's pod network prefix.
     pub prefix: Ipv6Net,
-    pub mounts: Vec<ServicePort>,
+    pub mounts: Vec<BoundService>,
     /// The Postgres databases the session's job mounts.
     pub postgres: Vec<crate::defs::postgres::PostgresMount>,
 }
@@ -51,10 +51,11 @@ struct State {
     backends: Option<Arc<BackendView>>,
     live: BTreeMap<String, Live>,
     /// Sessions that have ended but whose translations the data plane failed
-    /// to remove. Their pod network prefixes stay allocated until the
-    /// translations are gone, so no other pod network is given a prefix that
-    /// stale translations still match.
-    withdrawn: BTreeSet<String>,
+    /// to remove, with the translations it may still hold for each. Their pod
+    /// network prefixes stay allocated until the translations are gone, so no
+    /// other pod network is given a prefix that stale translations still
+    /// match, and the proxy goes on serving the listeners they reach.
+    withdrawn: BTreeMap<String, Vec<MountRule>>,
     /// Whether rebuilding the translations from the latest backends failed,
     /// leaving the live sessions on older ones.
     behind: bool,
@@ -100,7 +101,7 @@ impl State {
     /// withdrawn sessions are freed. A withdrawn session's network that a live
     /// session uses again keeps its prefix, which the live session now holds.
     fn replaced(&mut self, db: &DbHandle) {
-        for net_name in std::mem::take(&mut self.withdrawn) {
+        for (net_name, _) in std::mem::take(&mut self.withdrawn) {
             if !self.live.contains_key(&net_name) {
                 release_prefix(db, &net_name);
             }
@@ -132,6 +133,28 @@ impl SessionMounts {
 
     fn settle(&self, state: &State) {
         *self.failure.lock() = state.failure();
+    }
+
+    /// The ports of the proxy at `proxy` that the mount translations the data
+    /// plane holds for shell sessions still send traffic to, those of a
+    /// session whose removal failed included.
+    ///
+    /// These translations are written apart from the packet-filtering rules
+    /// and stay as they are while a write fails, so the rules alone do not say
+    /// which of the proxy's listener ports a session may still reach.
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    pub(crate) async fn proxy_ports_held(&self, proxy: std::net::Ipv6Addr) -> BTreeSet<u16> {
+        let state = self.state.lock().await;
+        state
+            .live
+            .values()
+            .map(|live| &live.held)
+            .chain(state.withdrawn.values())
+            .flatten()
+            .flat_map(|rule| &rule.backends)
+            .filter(|(addr, _)| *addr == proxy)
+            .map(|(_, port)| *port)
+            .collect()
     }
 
     /// Give the session on `net_name` the translations of `mount`, built from
@@ -171,9 +194,9 @@ impl SessionMounts {
     // spec: INFRA#mount-endpoint-addressing
     async fn deregister(&self, data_plane: &dyn DataPlane, db: &DbHandle, net_name: &str) -> bool {
         let mut state = self.state.lock().await;
-        if state.live.remove(net_name).is_none() {
-            return !state.withdrawn.contains(net_name);
-        }
+        let Some(ended) = state.live.remove(net_name) else {
+            return !state.withdrawn.contains_key(net_name);
+        };
         let removed = match data_plane.write_sessions(&state.held()).await {
             Ok(()) => {
                 state.replaced(db);
@@ -184,7 +207,7 @@ impl SessionMounts {
                     &format!("removing the mount translations of the shell session on {net_name}"),
                     &e,
                 );
-                state.withdrawn.insert(net_name.to_owned());
+                state.withdrawn.insert(net_name.to_owned(), ended.held);
                 false
             }
         };
@@ -271,7 +294,10 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::{
-        defs::resource::{Resource, ResourceKind},
+        defs::{
+            resource::{Resource, ResourceKind},
+            service::ServiceId,
+        },
         runtime::site_services::resolve::{EmptyLookup, ResolveCtx},
         system::{stub::StubDataPlane, types::ForwardProto},
     };
@@ -287,8 +313,8 @@ pub(crate) mod tests {
     pub(crate) fn tools_job(mount: &str) -> crate::defs::job::JobDef {
         let def = crate::tests::run_test_script_app(&format!(
             r#"
-            let db = app.service("database");
-            app.deployment("postgres").image("docker.io/library/postgres:16").tcp(5432, db.port(5432));
+            let db = app.service("database", 5432);
+            app.deployment("postgres").image("docker.io/library/postgres:16").tcp(5432, db);
             app.job("tools").image("docker.io/library/busybox:1.37"){mount};
             "#
         ))
@@ -305,8 +331,8 @@ pub(crate) mod tests {
         job.def.lock().clone()
     }
 
-    /// The service ports the `tools` job mounts.
-    pub(crate) fn tools_mounts(mount: &str) -> Vec<ServicePort> {
+    /// The services the `tools` job mounts.
+    pub(crate) fn tools_mounts(mount: &str) -> Vec<BoundService> {
         tools_job(mount).pod.lock().service_mounts.clone()
     }
 
@@ -319,7 +345,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// Backends of the `demo` app's `database` service at port 5432 over TCP.
+    /// Backends of the `demo` app's `database` service over TCP.
     pub(crate) fn backends(addrs: &[&str]) -> Arc<BackendView> {
         let pool = addrs
             .iter()
@@ -327,7 +353,7 @@ pub(crate) mod tests {
             .collect();
         let by_app = HashMap::from([(
             app(),
-            HashMap::from([(("database".to_owned(), 5432, ForwardProto::Tcp), pool)]),
+            HashMap::from([((ServiceId::named("database"), ForwardProto::Tcp), pool)]),
         )]);
         Arc::new(BackendView::new(
             by_app,
@@ -384,7 +410,7 @@ pub(crate) mod tests {
             .await;
 
         mounts
-            .register(&plane, &db, NET, session(".mount(db.port(5432))"))
+            .register(&plane, &db, NET, session(".mount(db)"))
             .await
             .unwrap();
         let rules = &plane.session_mounts()[NET];
@@ -418,7 +444,7 @@ pub(crate) mod tests {
         let backends = || backends(&["fd5e:ed11:9000:4001::2"]);
         mounts.follow(&plane, &db, backends()).await;
         mounts
-            .register(&plane, &db, NET, session(".mount(db.port(5432))"))
+            .register(&plane, &db, NET, session(".mount(db)"))
             .await
             .unwrap();
         let held = plane.session_mounts()[NET].clone();
@@ -475,7 +501,7 @@ pub(crate) mod tests {
         plane.refuse_sessions(true);
         assert!(
             mounts
-                .register(&plane, &db, NET, session(".mount(db.port(5432))"))
+                .register(&plane, &db, NET, session(".mount(db)"))
                 .await
                 .is_err()
         );
@@ -500,7 +526,7 @@ pub(crate) mod tests {
             .follow(&plane, &db, backends(&["fd5e:ed11:9000:4001::2"]))
             .await;
         mounts
-            .register(&plane, &db, NET, session(".mount(db.port(5432))"))
+            .register(&plane, &db, NET, session(".mount(db)"))
             .await
             .unwrap();
         allocated(&db);
@@ -550,7 +576,7 @@ pub(crate) mod tests {
             .follow(&plane, &db, backends(&["fd5e:ed11:9000:4001::2"]))
             .await;
         mounts
-            .register(&plane, &db, NET, session(".mount(db.port(5432))"))
+            .register(&plane, &db, NET, session(".mount(db)"))
             .await
             .unwrap();
         allocated(&db);
@@ -568,7 +594,7 @@ pub(crate) mod tests {
 
         plane.refuse_sessions(false);
         mounts
-            .register(&plane, &db, NET, session(".mount(db.port(5432))"))
+            .register(&plane, &db, NET, session(".mount(db)"))
             .await
             .unwrap();
         assert!(prefix_held(&db), "the new session on the network holds it");
@@ -585,6 +611,110 @@ pub(crate) mod tests {
         assert!(!prefix_held(&db), "freed once that session ends");
     }
 
+    /// Backends of the `demo` app's `database` service, served by the proxy at
+    /// `PROXY` on one of its listener ports.
+    fn proxy_backends(port: u16) -> Arc<BackendView> {
+        let by_app = HashMap::from([(
+            app(),
+            HashMap::from([(
+                (ServiceId::named("database"), ForwardProto::Tcp),
+                vec![(PROXY, port)],
+            )]),
+        )]);
+        Arc::new(BackendView::new(
+            by_app,
+            None,
+            &ResolveCtx {
+                nat64_active: false,
+                has_ipv6_egress: true,
+                resolver: &EmptyLookup,
+            },
+        ))
+    }
+
+    const PROXY: std::net::Ipv6Addr =
+        std::net::Ipv6Addr::new(0xfd5e, 0xed11, 0x9000, 0xff00, 0, 0, 0, 2);
+
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    // The translations are written apart from the rules, so a failed write
+    // leaves a live session reaching a listener port the rules have left: the
+    // proxy goes on serving it, and nothing else is given it, while it does.
+    #[tokio::test]
+    async fn the_listener_ports_live_sessions_still_reach_are_reported() {
+        let plane = StubDataPlane::default();
+        let db = DbHandle::open_in_memory().unwrap();
+        let mounts = SessionMounts::default();
+        assert!(mounts.proxy_ports_held(PROXY).await.is_empty());
+
+        mounts.follow(&plane, &db, proxy_backends(61000)).await;
+        mounts
+            .register(&plane, &db, NET, session(".mount(db)"))
+            .await
+            .unwrap();
+        assert_eq!(
+            mounts.proxy_ports_held(PROXY).await,
+            BTreeSet::from([61000])
+        );
+        assert!(
+            mounts
+                .proxy_ports_held("fd5e:ed11:9000:4001::2".parse().unwrap())
+                .await
+                .is_empty(),
+            "a backend that is not the proxy is not one of its listeners"
+        );
+
+        // The service moved, and writing the new translations failed.
+        plane.refuse_sessions(true);
+        mounts.follow(&plane, &db, proxy_backends(61001)).await;
+        assert_eq!(
+            mounts.proxy_ports_held(PROXY).await,
+            BTreeSet::from([61000]),
+            "the session still reaches the port it was given"
+        );
+
+        plane.refuse_sessions(false);
+        mounts.follow(&plane, &db, proxy_backends(61001)).await;
+        assert_eq!(
+            mounts.proxy_ports_held(PROXY).await,
+            BTreeSet::from([61001])
+        );
+    }
+
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    // A session whose translations could not be removed is gone, and the data
+    // plane may still send its traffic to the listener they name.
+    #[tokio::test]
+    async fn a_withdrawn_sessions_listener_ports_are_reported_until_they_are_gone() {
+        let plane = StubDataPlane::default();
+        let db = DbHandle::open_in_memory().unwrap();
+        let mounts = SessionMounts::default();
+        mounts.follow(&plane, &db, proxy_backends(61000)).await;
+        mounts
+            .register(&plane, &db, NET, session(".mount(db)"))
+            .await
+            .unwrap();
+        allocated(&db);
+
+        plane.refuse_sessions(true);
+        mounts
+            .remove_session_network(
+                &crate::system::unavailable::UnavailableContainerRuntime,
+                &plane,
+                &db,
+                NET,
+            )
+            .await;
+        assert_eq!(
+            mounts.proxy_ports_held(PROXY).await,
+            BTreeSet::from([61000]),
+            "its translations are still in the data plane"
+        );
+
+        plane.refuse_sessions(false);
+        mounts.follow(&plane, &db, proxy_backends(61000)).await;
+        assert!(mounts.proxy_ports_held(PROXY).await.is_empty());
+    }
+
     // spec: INFRA#mount-endpoint-addressing
     #[tokio::test]
     async fn a_failed_rebuild_is_reported_and_tried_again_after_the_next_apply() {
@@ -595,7 +725,7 @@ pub(crate) mod tests {
             .follow(&plane, &db, backends(&["fd5e:ed11:9000:4001::2"]))
             .await;
         mounts
-            .register(&plane, &db, NET, session(".mount(db.port(5432))"))
+            .register(&plane, &db, NET, session(".mount(db)"))
             .await
             .unwrap();
 

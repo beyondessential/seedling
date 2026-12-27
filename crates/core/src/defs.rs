@@ -132,7 +132,6 @@ pub fn register(engine: &mut Engine) {
     engine.build_type::<service::Service>();
     engine.build_type::<service::HttpService>();
     engine.build_type::<service::HttpServiceRoute>();
-    engine.build_type::<service::ServicePort>();
     engine.build_type::<service::ExternalService>();
     engine.build_type::<ingress::Ingress>();
     engine.build_type::<action::Action>();
@@ -238,6 +237,7 @@ pub fn compile_closure_call(
 pub fn finish_evaluation(app: &app::App, limits: &crate::ScriptLimits) -> Result<(), String> {
     gate::resolve_exclusive_selections(app)?;
     let def = app.def.load();
+    service::check_http_traffic(&def)?;
     ingress::check_redirect_terminations(&def)?;
     ingress::check_claim_conflicts(&def)?;
     container::check_images_declared(&def)?;

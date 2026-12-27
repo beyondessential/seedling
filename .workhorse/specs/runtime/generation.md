@@ -52,6 +52,7 @@ Values of a secret parameter are protected in history entries as [secret history
 The runtime MUST store definition bundles by their content hash, and a history entry MUST reference its bundle by that hash.
 Generations whose bundles are identical MUST share one stored bundle.
 The runtime MUST NOT use a stored bundle whose contents do not hash to the hash it is stored under.
+Storing a bundle already stored under its content hash MUST write its contents again, so that supplying a definition whose stored contents cannot be read replaces them.
 
 ## Reconstruction
 

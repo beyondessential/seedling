@@ -94,6 +94,9 @@ jobs:
       # connections shows only against a real one, in networks of the test's own.
       - name: Loopback reply tests, in a user namespace
         run: podman unshare cargo test -p seedling-linux --locked --lib loopback_replies -- --ignored
+      # Whose address the proxy sees, and who can reach it at all, likewise.
+      - name: HTTP service mount tests, in a user namespace
+        run: podman unshare cargo test -p seedling-linux --locked --lib http_service_mounts -- --ignored
       - name: Check the example definitions
         run: cargo build -p seedling-ctl --locked && etc/ci/check-definitions.sh
 

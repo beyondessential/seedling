@@ -244,7 +244,7 @@ ${uses.reduce(|all, line| all + "<li>" + escape_html(line) + "</li>\n", "")}</ul
 </body></html>
 `;
 
-let web = app.service("web").http(80);
+let web = app.service("web", 80).http();
 
 let ingress = web.ingress(hostname.parsed(), 443)
     .tls(Terminate.Https, Output.Http1);

@@ -55,6 +55,10 @@ fn tracked(state: &Engine, name: Option<&AppName>) -> Vec<Tracked> {
         .filter(|n| name.is_none_or(|only| only == n))
         .filter_map(|n| reg.get(n.as_str()))
         .filter(|entry| *entry.phase.lock() == AppPhase::Installed)
+        // spec: APPS#unreadable-records
+        // Which gates the app declares is unknown: judged on none, it would
+        // lose its gate faults and be recorded as set up.
+        .filter(|entry| entry.declarations_unknown().is_none())
         .map(|entry| Tracked {
             name: entry.name.clone(),
             def: entry.app.def.load_full(),

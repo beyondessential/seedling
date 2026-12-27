@@ -3,6 +3,7 @@
 #![allow(dead_code, unused_imports)]
 
 pub mod action_params;
+pub mod allocations;
 pub mod anonymous_volumes;
 pub mod apps;
 pub mod audit;
@@ -53,6 +54,7 @@ pub mod schedules;
 pub mod secrets;
 pub mod seeds;
 pub mod service_addresses;
+pub mod service_ports;
 pub mod site_ingress_attachments;
 pub mod site_ingresses;
 pub mod site_services;
