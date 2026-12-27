@@ -321,6 +321,8 @@ impl Process {
                     Some(Event::Connected(connection)) => {
                         debug!(peer = %connection.peer(), "connected");
                     }
+                    // Nothing is offered yet.
+                    Some(Event::Requested(_) | Event::TurnedAway(_)) => {}
                     None => return,
                 },
                 Ok(()) = changes.changed() => self.stir(),

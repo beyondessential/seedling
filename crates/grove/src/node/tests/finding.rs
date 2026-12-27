@@ -10,11 +10,11 @@ use crate::{
     testing::Datagram,
 };
 
-const HOUR: Duration = Duration::from_secs(60 * 60);
+pub(super) const HOUR: Duration = Duration::from_secs(60 * 60);
 const LAN: u32 = 2;
 
 /// Where a node was once reached.
-fn reached(seed: u8, address: SocketAddr, local: bool) -> Change {
+pub(super) fn reached(seed: u8, address: SocketAddr, local: bool) -> Change {
     Change::Contact {
         node: id(seed),
         contact: Contact {
@@ -36,7 +36,7 @@ fn heard(seed: u8, at: Duration) -> Change {
 
 impl Mesh {
     /// A host that goes looking for the others.
-    fn finder(&self, seed: u8) -> Setup {
+    pub(super) fn finder(&self, seed: u8) -> Setup {
         Setup {
             finds_hosts: true,
             ..self.setup(seed)

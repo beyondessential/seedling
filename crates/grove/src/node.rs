@@ -39,7 +39,9 @@ use crate::{
     trust::{NodeType, Standing},
 };
 
-use self::{admission::Joining, beacons::Called, dial::ConnectError, finding::Silences};
+use self::{
+    admission::Joining, beacons::Called, dial::ConnectError, finding::Silences, services::Services,
+};
 #[cfg(fuzzing)]
 pub(crate) use self::{
     admission::{AdmissionAnswer, AdmissionRequest, Head},
@@ -52,6 +54,10 @@ pub use self::{
     finding::Unanswered,
     invites::{InviteError, Offer},
     lookup::{Looking, Resolver, SystemResolver},
+    services::{
+        Connected, Local, NotConnected, Open, Request, TcpTraffic, TurnedAway, UdpSender,
+        UdpTraffic, Volume,
+    },
     trusting::{ChangeError, Left},
     view::{About, HeldRemoval, Peer, RemovalState, Route},
 };
@@ -64,6 +70,7 @@ mod finding;
 mod held;
 mod invites;
 mod lookup;
+mod services;
 mod streams;
 mod trusting;
 mod view;
@@ -148,6 +155,13 @@ pub enum Event {
     /// time the other machine shows itself.
     // spec: MIDN#shared-identities
     IdentityShared(NodeId),
+    /// A peer wants a connection to a service it may use.
+    // spec: MWIR#connection-requests
+    Requested(Request),
+    /// A peer asked for a service it may not use, or that there isn't, and has
+    /// been refused.
+    // spec: MSVC#connection-log
+    TurnedAway(TurnedAway),
 }
 
 /// The things a node has to tell, in the order they happen. A node waits for
@@ -183,6 +197,9 @@ struct Inner {
     silences: Mutex<Silences>,
     connections_so_far: AtomicU64,
     networks: watch::Sender<Vec<LocalAddress>>,
+    /// Taken only after what is changing, where both are.
+    services: Mutex<Services>,
+    finds_hosts: bool,
     /// Goes off when who is within reach, or who is to be, may have changed.
     stirred: watch::Sender<()>,
     /// The revision of the book, for those that pass on what is in it.
@@ -266,6 +283,8 @@ impl Node {
             }),
             called: Mutex::default(),
             silences: Mutex::default(),
+            services: Mutex::default(),
+            finds_hosts: config.finds_hosts,
             networks: watch::Sender::new(config.networks),
             stirred: watch::Sender::new(()),
             resolver: config.resolver,

@@ -215,6 +215,7 @@ impl Inner {
                 self.follow(&mut changing, &connection);
             }
         }
+        self.close_disallowed();
         self.changed();
         self.retire_ended();
         self.retire_outdated();

@@ -73,26 +73,26 @@ Each section leaves clippy, fmt, the tests it touches and both spec checks passi
 
 ### Grove: the wire format
 
-- [ ] `crates/grove/src/service.rs`: requests, answers, result codes, service datagrams, large UDP packets and queries, encoded and decoded with `cbor.rs` under MWIR's limits. An unknown result reads as 3, a name that breaks the rules as null, and extra array items are ignored
-- [ ] The rules for an exposed service (name, port, protocol, at most 16 tags, access, compression) as one type there, for a node's own services and for what a peer offers
-- [ ] `crates/grove/src/service/compression.rs`: blocks of at most 65,536 bytes with `zstd`, a 1 MiB window and no dictionary, flushed at every block. A block that doesn't shrink goes as it is and the next compressed one begins a new frame. Back off after several in a row, and try again later in the connection
-- [ ] The decoder there: refuse a larger window, a dictionary, an unknown kind or a bad length, and decompress only as fast as the reader takes it
-- [ ] Known-answer tests for each format, and property tests that any mix of blocks comes back as it was sent
-- [ ] Add the new decoders to `crates/grove/src/fuzzing.rs` and `fuzz/fuzz_targets/decode.rs`
+- [x] `crates/grove/src/service.rs`: requests, answers, result codes, service datagrams, large UDP packets and queries, encoded and decoded with `cbor.rs` under MWIR's limits. An unknown result reads as 3, a name that breaks the rules as null, and extra array items are ignored
+- [x] The rules for an exposed service (name, port, protocol, at most 16 tags, access, compression) as one type there, for a node's own services and for what a peer offers
+- [x] `crates/grove/src/service/compression.rs`: blocks of at most 65,536 bytes with `zstd`, a 1 MiB window and no dictionary, flushed at every block. A block that doesn't shrink goes as it is and the next compressed one begins a new frame. Back off after several in a row, and try again later in the connection
+- [x] The decoder there: refuse a larger window, a dictionary, an unknown kind or a bad length, and decompress only as fast as the reader takes it
+- [x] Known-answer tests for each format, and property tests that any mix of blocks comes back as it was sent
+- [x] Add the new decoders to `crates/grove/src/fuzzing.rs` and `fuzz/fuzz_targets/decode.rs`
 
 ### Grove: carrying connections
 
-- [ ] `transport.rs`: the stream and window limits above, and datagrams on. Check that statements still pass while 200 service streams are stalled
-- [ ] `node/streams.rs`: kinds 6 to 9, on trusted connections only, with 6, 7 and 9 on streams of both directions beside admission
-- [ ] `node/services.rs`: `Node::offer` takes the exposed services whole, as `announce` does, and an `Event` hands each allowed request to the program with a way to answer it. Grove answers 1 by itself, alike for no such service and no access, and applies the rule on device nodes
-- [ ] `Node::connect_service(node, port, protocol)`: opens the stream on the newest connection to that node, tries again on the next where one is lost before the answer, and resets where the caller gives up
-- [ ] TCP: copy each direction by itself, with finish and reset carried separately, compression as agreed, and bytes counted before compression
-- [ ] UDP: numbers by stream ID, a datagram where it fits, kind 8 where it doesn't, the first packet held until the answer, a second between tries after a refusal, and closing after 2 quiet minutes
-- [ ] Echo requests answered in datagrams, with the checksum over both mesh addresses. Other ICMPv6 types dropped
-- [ ] Close a peer's connections when it loses access, when the service goes, and when the node stops trusting it. `offer` returns how many each service had
-- [ ] Queries: answer with what the asking node can use, ask with a time limit, and filter the answer by what was asked however widely the peer answered
-- [ ] `finding.rs`: `needless` leaves out connections that carry services, and looks again once the last has closed
-- [ ] Tests in `node/tests/services.rs` on the simulated network: held handshake, each result, half-close, reset both ways, 20 s and 10 s limits, loss of access mid-stream, two hosts that connected at the same moment, a lost mesh connection, and an older peer that ignores narrowing
+- [x] `transport.rs`: the stream and window limits above, and datagrams on. Check that statements still pass while 200 service streams are stalled
+- [x] `node/streams.rs`: kinds 6 to 9, on trusted connections only, with 6, 7 and 9 on streams of both directions beside admission
+- [x] `node/services.rs`: `Node::offer` takes the exposed services whole, as `announce` does, and an `Event` hands each allowed request to the program with a way to answer it. Grove answers 1 by itself, alike for no such service and no access, and applies the rule on device nodes
+- [x] `Node::connect_service(node, port, protocol)`: opens the stream on the newest connection to that node, tries again on the next where one is lost before the answer, and resets where the caller gives up
+- [x] TCP: copy each direction by itself, with finish and reset carried separately, compression as agreed, and bytes counted before compression
+- [x] UDP: numbers by stream ID, a datagram where it fits, kind 8 where it doesn't, and closing after 2 quiet minutes. Holding the first packet, and waiting a second between tries after a refusal, are for the mesh process
+- [x] Echo requests answered in datagrams, with the checksum over both mesh addresses. Other ICMPv6 types dropped
+- [x] Close a peer's connections when it loses access, when the service goes, and when the node stops trusting it. `offer` returns how many each service had
+- [x] Queries: answer with what the asking node can use, ask with a time limit, and filter the answer by what was asked however widely the peer answered
+- [x] `finding.rs`: `needless` leaves out connections that carry services, and looks again once the last has closed
+- [x] Tests in `node/tests/services.rs` on the simulated network: held handshake, each result, half-close, reset both ways, 20 s and 10 s limits, loss of access mid-stream, two hosts that connected at the same moment, a lost mesh connection, and an older peer that ignores narrowing
 
 ### The device and packet rules
 
