@@ -40,7 +40,8 @@
 //!   the issuance coordinator's.
 
 /// One way of obtaining a hostname's certificate, in the order a chain tries
-/// them.
+/// them. Declared in that order: a chain is sorted by it, and a strategy that
+/// has left one is placed by comparing.
 // spec: CHAIN#strategy-identifiers
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Strategy {
@@ -261,6 +262,10 @@ pub fn resolve(inputs: &Inputs<'_>) -> Cycle {
         force,
     } = *inputs;
     assert!(!chain.is_empty(), "a chain has at least one strategy");
+    assert!(
+        chain.is_sorted(),
+        "a chain is in the order it tries its strategies"
+    );
 
     if let Some(serving) = serving {
         let row = row.filter(|r| r.identity == serving.identity);
@@ -513,6 +518,26 @@ mod tests {
             Cycle::Running(r) => r,
             other => panic!("expected a running cycle, got {other:?}"),
         }
+    }
+
+    // spec: CHAIN#default-chain
+    #[test]
+    fn strategies_are_ordered_as_a_chain_tries_them() {
+        assert!(
+            [
+                Strategy::Tailscale,
+                Strategy::Internal,
+                Strategy::Canopy,
+                Strategy::Acme,
+                Strategy::Http01,
+            ]
+            .is_sorted()
+        );
+        let default = chain_for(NameKind::Public, None, Admission::Admits, Admission::Admits);
+        assert_eq!(
+            default,
+            [Strategy::Canopy, Strategy::Acme, Strategy::Http01]
+        );
     }
 
     // spec: CHAIN#cycles
