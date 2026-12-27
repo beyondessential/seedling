@@ -662,7 +662,7 @@ fn trouble(snap: &Snapshot, st: &HostnameState<'_>, c: &ChainDecision) -> Option
         return None;
     };
     if c.serving.is_none()
-        && let Some(reason) = last_failure_of(responsible, st, c)
+        && let Some(reason) = last_failure_of(responsible, snap, c, hostname)
     {
         return Some(format!(
             "no certificate could be obtained for {hostname} over {responsible}: {reason}"
@@ -688,18 +688,28 @@ fn trouble(snap: &Snapshot, st: &HostnameState<'_>, c: &ChainDecision) -> Option
     None
 }
 
-/// Why the strategy responsible for a hostname last failed, where that is known:
-/// nothing is, of an attempt the proxy makes.
+/// Why the strategy responsible for a hostname last failed, where that is known
+/// and it has not succeeded since: nothing is, of an attempt the proxy makes.
+///
+/// An attempt still running, or one of another strategy, says nothing of it.
+// spec: TCAN#faults
 fn last_failure_of<'a>(
     responsible: Strategy,
-    st: &HostnameState<'a>,
+    snap: &'a Snapshot,
     c: &'a ChainDecision,
+    hostname: &str,
 ) -> Option<&'a str> {
     match responsible {
         Strategy::Canopy => c.last_error.as_deref(),
-        Strategy::Acme | Strategy::Tailscale => st
-            .last_attempt
-            .filter(|a| a.strategy == Some(responsible) && a.outcome == AttemptOutcome::Failure)
+        Strategy::Acme | Strategy::Tailscale => snap
+            .attempts
+            .iter()
+            .find(|a| {
+                a.hostname == hostname
+                    && a.strategy == Some(responsible)
+                    && a.outcome != AttemptOutcome::Pending
+            })
+            .filter(|a| a.outcome == AttemptOutcome::Failure)
             .and_then(|a| a.error.as_deref()),
         Strategy::Internal | Strategy::Http01 => None,
     }
@@ -764,6 +774,70 @@ mod tests {
             )
             .unwrap();
         });
+    }
+
+    // spec: TCAN#faults
+    #[test]
+    fn a_strategys_recorded_failure_stands_until_it_finishes_another_attempt() {
+        const HOST: &str = "shop.example.com";
+        // Not enrolled, so Canopy is skipped and the hostname is ACME's.
+        let oi = TestOi::new();
+        shop(&oi, TYPED);
+        oi.state.db.call(|db| {
+            let config = r#"{"access_key_id":"AKIA","secret_access_key":"s","region":"r"}"#;
+            store::upsert_dns_provider(
+                db,
+                &crate::runtime::secrets::Cipher::for_tests(),
+                "p",
+                crate::runtime::tls::DnsProviderKind::Route53,
+                &config.to_owned().into(),
+            )
+            .unwrap();
+            let raw = store::get_dns_provider_raw(db, "p").unwrap().unwrap();
+            let zones = ["example.com".to_owned()];
+            store::set_dns_provider_zones(db, "p", &raw.config_ciphertext, &zones).unwrap();
+        });
+        let attempt = |strategy, outcome: Option<(AttemptOutcome, Option<&'static str>)>| {
+            oi.state.db.call(move |db| {
+                let id =
+                    store::insert_attempt(db, HOST, strategy, AttemptTrigger::OnDemand).unwrap();
+                if let Some((outcome, error)) = outcome {
+                    store::finalize_attempt(db, id, outcome, None, error).unwrap();
+                }
+            });
+        };
+        let faulted = || {
+            oi.block_on(async { sync_all_faults(&oi.state) });
+            active_faults(&oi)
+        };
+
+        attempt(
+            Strategy::Acme,
+            Some((AttemptOutcome::Failure, Some("the challenge timed out"))),
+        );
+        let filed = faulted();
+        assert_eq!(filed.len(), 1);
+        assert!(
+            filed[0].description.contains("the challenge timed out"),
+            "{}",
+            filed[0].description
+        );
+
+        attempt(
+            Strategy::Canopy,
+            Some((AttemptOutcome::Failure, Some("no"))),
+        );
+        let standing = faulted();
+        assert_eq!(standing.len(), 1, "another strategy's attempt ends nothing");
+        assert_eq!(standing[0].id, filed[0].id);
+
+        attempt(Strategy::Acme, None);
+        let standing = faulted();
+        assert_eq!(standing.len(), 1, "an attempt that runs has ended nothing");
+        assert_eq!(standing[0].id, filed[0].id);
+
+        attempt(Strategy::Acme, Some((AttemptOutcome::Success, None)));
+        assert!(faulted().is_empty());
     }
 
     // spec: TCAN#hostnames-pinned-to-canopy
