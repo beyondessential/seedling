@@ -151,6 +151,17 @@ impl Ledger {
         self.recorded = true;
     }
 
+    /// A proxy an iteration started without reporting what came of it was
+    /// found running, so it was given no configuration and serves nothing.
+    ///
+    /// Whether the record holds what the proxy serves is not settled by this:
+    /// a configuration this run applied and could not record is still
+    /// unrecorded, and the hold that follows from it stands.
+    // spec: INFRA#what-the-proxy-serves
+    pub fn proxy_found_given_nothing(&mut self) {
+        self.served = Some(BTreeSet::new());
+    }
+
     /// The proxy took `config`, serving each of `serving`'s services at its
     /// port. What it took is not recorded until [`Ledger::configuration_recorded`].
     pub fn proxy_took(&mut self, config: &ProxyConfig, serving: &BTreeMap<HttpServiceRef, u16>) {

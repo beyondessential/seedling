@@ -2538,20 +2538,40 @@ impl Reconciler {
         // A proxy started or replaced is found already running from the next
         // iteration on, which says nothing about what it was given, so what it
         // was given is held until the ledger has taken it up.
-        if let caddy::ProxyServing::Given {
-            listeners,
-            from_record,
-        } = serving
-        {
-            self.proxy_given = Some(GivenToProxy {
-                listeners: listeners.clone(),
-                from_record: *from_record,
-            });
+        let found_given_nothing = matches!(serving, caddy::ProxyServing::StartedUnreported);
+        match serving {
+            caddy::ProxyServing::Given {
+                listeners,
+                from_record,
+            } => {
+                self.proxy_given = Some(GivenToProxy {
+                    listeners: listeners.clone(),
+                    from_record: *from_record,
+                });
+            }
+            // spec: INFRA#what-the-proxy-serves
+            // Found running, started by an iteration that never reported what
+            // came of it: it was given no configuration, whatever the record
+            // holds, and the record is still the one thing naming the
+            // listeners the rules in force may send a service's traffic to.
+            caddy::ProxyServing::StartedUnreported => {
+                self.proxy_given = Some(GivenToProxy {
+                    listeners: Vec::new(),
+                    from_record: false,
+                });
+            }
+            caddy::ProxyServing::FromBefore => {}
         }
         if let Some(ledger) = self.listener_ledger.as_mut() {
             // spec: INFRA#what-the-proxy-serves
             if let Some(given) = self.proxy_given.take() {
-                ledger.proxy_restarted(&given.listeners);
+                match found_given_nothing {
+                    // Whether the record holds what the proxy serves is the
+                    // ledger's own: this run may have applied a configuration
+                    // it could not record, and that hold stands until it does.
+                    true => ledger.proxy_found_given_nothing(),
+                    false => ledger.proxy_restarted(&given.listeners),
+                }
             }
             return;
         }
@@ -4379,6 +4399,13 @@ async fn apply_proxy_then_rules(
         let written = caddy::write_cached_proxy_config(data_dir, config);
         if written.is_ok() {
             ledger.configuration_recorded();
+            // spec: INFRA#what-the-proxy-serves
+            // The record describes what the proxy serves again, so a runtime
+            // that starts next may take it for what the proxy it finds serves.
+            // This is the one place the proxy a run started is taken up: the
+            // iteration that started it may never have got as far as reading
+            // what came of it.
+            caddy::clear_proxy_started_unreported(data_dir);
         }
         cached = Some(written);
     }
@@ -10784,6 +10811,132 @@ mod tests {
         let first = iterate();
         assert_eq!(first.len(), 1);
         assert_eq!(iterate(), first);
+    }
+
+    /// What the record of the proxy a run started holds, as the iteration
+    /// that finds that proxy running reads it.
+    fn proxy_started_unreported(data_dir: &std::path::Path) -> Option<String> {
+        rusqlite::Connection::open(data_dir.join("seedling.db"))
+            .unwrap()
+            .query_row(
+                "SELECT started_unreported FROM caddy_state WHERE singleton = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// The bring-up records the slot before starting a proxy in it.
+    fn mark_proxy_starting(data_dir: &std::path::Path) {
+        rusqlite::Connection::open(data_dir.join("seedling.db"))
+            .unwrap()
+            .execute(
+                "INSERT INTO caddy_state (singleton, active_container, started_unreported)
+                 VALUES (1, ?1, ?1)
+                 ON CONFLICT(singleton) DO UPDATE SET
+                     started_unreported = excluded.started_unreported",
+                [caddy::CADDY_BLUE],
+            )
+            .unwrap();
+    }
+
+    // spec: INFRA#what-the-proxy-serves
+    // The record of the proxy a run started is taken up where this run has
+    // applied a configuration and recorded it, never when the bring-up
+    // returns: an iteration that fails before reading what the bring-up
+    // reports would otherwise drop it, and a runtime starting again would take
+    // a proxy that was given nothing for one serving the record.
+    #[test]
+    fn the_proxy_a_run_started_is_taken_up_once_a_configuration_is_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let (oi, planes, mut reconciler) = resuming_reconciler(dir.path());
+        mark_proxy_starting(dir.path());
+        reconciler.listener_ledger = Some(listeners::tests::started());
+
+        // The iteration that finds the proxy running reads the record and
+        // leaves it: it says nothing of what this run has given the proxy.
+        oi.block_on(reconciler.resume_listener_ledger(&caddy::ProxyServing::StartedUnreported));
+        assert_eq!(
+            proxy_started_unreported(dir.path()).as_deref(),
+            Some(caddy::CADDY_BLUE)
+        );
+
+        let mut iterate = || {
+            let ledger = reconciler.listener_ledger.as_mut().unwrap();
+            oi.block_on(apply_proxy_then_rules(
+                &*planes,
+                &*planes,
+                dir.path(),
+                (&Default::default(), &BTreeMap::new(), Coverage::Complete),
+                (&Default::default(), Coverage::Complete),
+                ledger,
+            ))
+        };
+
+        planes
+            .refuse_proxy
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(iterate().proxy, Some(Err(_))));
+        assert_eq!(
+            proxy_started_unreported(dir.path()).as_deref(),
+            Some(caddy::CADDY_BLUE),
+            "an apply that failed records nothing, so the record still overstates the proxy"
+        );
+
+        planes
+            .refuse_proxy
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(iterate().cached, Some(Ok(()))));
+        assert_eq!(
+            proxy_started_unreported(dir.path()),
+            None,
+            "the record holds what the proxy serves again"
+        );
+    }
+
+    // spec: INFRA#what-the-proxy-serves
+    // The proxy took a configuration this run could not record, so the record
+    // of the proxy it started stands. Finding that proxy again must not say
+    // the proxy serves a configuration the record holds: the hold on the rules
+    // is this run's own, and lifting it would let rules follow listeners no
+    // restarted runtime could learn of.
+    #[test]
+    fn a_proxy_found_started_unreported_does_not_lift_the_unrecorded_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let (oi, planes, mut reconciler) = resuming_reconciler(dir.path());
+        rusqlite::Connection::open(dir.path().join("seedling.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER refuse_record BEFORE INSERT ON caddy_proxy_config
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END",
+            )
+            .unwrap();
+        mark_proxy_starting(dir.path());
+        reconciler.listener_ledger = Some(listeners::tests::started());
+
+        let applied = {
+            let ledger = reconciler.listener_ledger.as_mut().unwrap();
+            oi.block_on(apply_proxy_then_rules(
+                &*planes,
+                &*planes,
+                dir.path(),
+                (&Default::default(), &BTreeMap::new(), Coverage::Complete),
+                (&Default::default(), Coverage::Complete),
+                ledger,
+            ))
+        };
+        assert!(matches!(applied.proxy, Some(Ok(()))), "the proxy took it");
+        assert!(
+            matches!(applied.cached, Some(Err(_))),
+            "nothing recorded it"
+        );
+        assert!(!reconciler.listener_ledger.as_ref().unwrap().is_recorded());
+
+        oi.block_on(reconciler.resume_listener_ledger(&caddy::ProxyServing::StartedUnreported));
+        assert!(
+            !reconciler.listener_ledger.as_ref().unwrap().is_recorded(),
+            "the configuration the proxy holds is still unrecorded"
+        );
     }
 
     // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy

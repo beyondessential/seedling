@@ -180,20 +180,24 @@ pub(crate) fn mark_slot_starting(
     Ok(())
 }
 
-/// Take up the record of a proxy started in `started`, what came of it being
-/// reported now. A record naming another container is left as it is.
-fn clear_slot_started(data_dir: &Path, started: &str) {
+/// Take up the record of the proxy a run started, this run having applied a
+/// configuration to the proxy and recorded it, so that the record describes
+/// what the proxy serves once more.
+///
+/// It is not taken up when the bring-up returns: the iteration may not get as
+/// far as reading what the bring-up reports, and a runtime that starts again
+/// has only this to tell a proxy given nothing from one serving the record.
+// spec: INFRA#what-the-proxy-serves
+pub(crate) fn clear_proxy_started_unreported(data_dir: &Path) {
     let cleared = caddy_db_open(data_dir).and_then(|conn| {
         conn.execute(
-            "UPDATE caddy_state SET started_unreported = NULL
-             WHERE singleton = 1 AND started_unreported = ?1",
-            rusqlite::params![started],
+            "UPDATE caddy_state SET started_unreported = NULL WHERE singleton = 1",
+            [],
         )
     });
     if let Err(e) = cleared {
         tracing::warn!(
             error = %e,
-            container = %started,
             "could not take up the record of the proxy started; it is reported as serving \
              nothing again until the record is taken up"
         );
@@ -207,10 +211,6 @@ fn clear_slot_started(data_dir: &Path, started: &str) {
 /// given nothing, whatever the record holds.
 // spec: INFRA#what-the-proxy-serves
 fn serving_of_running(data_dir: &Path, container: &str) -> ProxyServing {
-    let given_nothing = ProxyServing::Given {
-        listeners: Vec::new(),
-        from_record: false,
-    };
     match caddy_db_open(data_dir).and_then(|conn| read_started_unreported(&conn)) {
         Ok(Some(started)) if started == container => {
             tracing::info!(
@@ -218,8 +218,7 @@ fn serving_of_running(data_dir: &Path, container: &str) -> ProxyServing {
                 "this proxy was started by an iteration that did not report what came of it; \
                  it was given no configuration, so it serves nothing"
             );
-            clear_slot_started(data_dir, container);
-            given_nothing
+            ProxyServing::StartedUnreported
         }
         Ok(_) => ProxyServing::FromBefore,
         // Which it is cannot be told, so the proxy is taken to serve nothing:
@@ -233,7 +232,7 @@ fn serving_of_running(data_dir: &Path, container: &str) -> ProxyServing {
                 "could not read whether this proxy was started without its outcome reported; \
                  taking it to serve nothing"
             );
-            given_nothing
+            ProxyServing::StartedUnreported
         }
     }
 }
@@ -644,6 +643,15 @@ pub(crate) enum ProxyServing {
         // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
         from_record: bool,
     },
+    /// The proxy was found already running, started by an iteration that never
+    /// reported what came of it, so it was given no configuration and serves
+    /// nothing, whatever the record holds.
+    ///
+    /// Unlike a proxy this run has just started, this says nothing about the
+    /// record: a configuration this run applied and could not record is still
+    /// unrecorded, and the hold on the rules that follows stands.
+    // spec: INFRA#what-the-proxy-serves
+    StartedUnreported,
     /// The proxy was already running, from a run of the runtime before this
     /// one, and serves whatever that run last gave it.
     FromBefore,
@@ -976,8 +984,10 @@ pub(crate) async fn ensure_caddy_running(
                 // Record the new active slot.
                 let conn = caddy_db_open(data_dir).context(DbSnafu)?;
                 write_active_container(&conn, other).context(DbSnafu)?;
-                // What came of the proxy started is reported below.
-                clear_slot_started(data_dir, other);
+                // spec: INFRA#what-the-proxy-serves
+                // The record of the proxy started stands until this run has
+                // applied a configuration and recorded it: the iteration may
+                // not get as far as reading what is reported here.
 
                 return Ok(EnsuredCaddy {
                     addrs: new_addrs,
@@ -1039,8 +1049,9 @@ pub(crate) async fn ensure_caddy_running(
 
     let conn = caddy_db_open(data_dir).context(DbSnafu)?;
     write_active_container(&conn, &active).context(DbSnafu)?;
-    // What came of the proxy started is reported below.
-    clear_slot_started(data_dir, &active);
+    // spec: INFRA#what-the-proxy-serves
+    // The record of the proxy started stands until this run has applied a
+    // configuration and recorded it, as for a replacement above.
 
     Ok(EnsuredCaddy {
         addrs,
@@ -1288,6 +1299,11 @@ mod db_tests {
     // already running and serving the configuration last recorded: the ledger
     // would otherwise keep listeners it does not serve, and rules naming them
     // could be applied after a later failed apply.
+    //
+    // The record is what a runtime that starts again reads, so the fact stands
+    // until this run has applied a configuration and recorded it. Taking it up
+    // on the first read would leave it in memory alone, and lose it where the
+    // iteration never gets as far as reading it.
     #[test]
     fn a_proxy_started_whose_outcome_was_never_reported_is_given_nothing() {
         use super::ProxyServing;
@@ -1325,31 +1341,28 @@ mod db_tests {
         // ends without reporting what came of the proxy.
         super::mark_slot_starting(data_dir, super::CADDY_BLUE, super::CADDY_BLUE).unwrap();
 
-        match super::serving_of_running(data_dir, super::CADDY_BLUE) {
-            ProxyServing::Given {
-                listeners,
-                from_record,
-            } => {
-                assert!(listeners.is_empty(), "it was given no configuration");
-                assert!(
-                    !from_record,
-                    "and the record holds listeners it was never given"
-                );
-            }
-            other => panic!("the proxy this run started: {other:?}"),
+        for _ in 0..2 {
+            assert!(
+                matches!(
+                    super::serving_of_running(data_dir, super::CADDY_BLUE),
+                    ProxyServing::StartedUnreported
+                ),
+                "the proxy this run started, reported for as long as the record overstates it"
+            );
         }
         assert_eq!(
             super::read_active_container(&conn).unwrap().as_deref(),
             Some(super::CADDY_BLUE),
             "which the record of the active slot is untouched by"
         );
-        assert!(
-            matches!(
-                super::serving_of_running(data_dir, super::CADDY_BLUE),
-                ProxyServing::FromBefore
-            ),
-            "reported once, it is the proxy of the run before from then on"
-        );
+
+        // This run applies a configuration and records it, so the record holds
+        // what the proxy serves again.
+        super::clear_proxy_started_unreported(data_dir);
+        assert!(matches!(
+            super::serving_of_running(data_dir, super::CADDY_BLUE),
+            ProxyServing::FromBefore
+        ));
 
         // A slot started in the other half of an upgrade says nothing about
         // the proxy that is active.
@@ -1360,7 +1373,7 @@ mod db_tests {
         ));
         assert!(matches!(
             super::serving_of_running(data_dir, super::CADDY_GREEN),
-            ProxyServing::Given { .. }
+            ProxyServing::StartedUnreported
         ));
     }
 

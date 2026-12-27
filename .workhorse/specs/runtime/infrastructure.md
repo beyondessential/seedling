@@ -226,6 +226,7 @@ The runtime MUST leave out of the rules an HTTP service that it [cannot have the
 
 The runtime MUST take a proxy it has started or replaced to serve the configuration it gave that proxy, and to serve nothing where it gave it none, whichever iteration it did so in.
 It MUST take a proxy that was already running when the run began to serve the configuration [last recorded](proxy.md#proxy-upgrades) for it, and to serve nothing where no configuration has been recorded.
+Where an iteration started a proxy and did not report what came of that, the runtime MUST take that proxy to have been given no configuration rather than to serve the configuration last recorded, and MUST go on doing so, across a restart of the runtime included, until it has applied a configuration to the proxy and recorded it.
 Where such a proxy's recorded configuration cannot be read at all, the runtime MUST read it again on a later iteration rather than conclude anything from the failure, and MUST withhold both the proxy's configuration and the rules meanwhile.
 Where it has read the configuration and cannot parse it, the runtime MUST NOT conclude what the proxy serves.
 
