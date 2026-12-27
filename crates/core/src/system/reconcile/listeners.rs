@@ -174,6 +174,33 @@ impl Ledger {
         }
     }
 
+    /// Whether the proxy is known to serve an HTTP service's listener at any
+    /// of `ports`, which are to be redirected to it for an ingress.
+    ///
+    /// The proxy answers a redirected port with whatever it has bound there,
+    /// so a port it serves a listener at would carry the network to that
+    /// service as though the request had come from the host.
+    // spec: INFRA#ingress-redirection
+    pub fn serves_a_listener_at(&self, ports: &BTreeSet<u16>) -> bool {
+        self.served
+            .as_ref()
+            .is_some_and(|served| served.iter().any(|(_, port)| ports.contains(port)))
+    }
+
+    /// Whether the rules in force already redirect every one of `redirected`,
+    /// so that applying them directs no port to the proxy that is not directed
+    /// there now. Withdrawing a redirection takes nothing new to the proxy.
+    // spec: INFRA#ports-the-data-plane-may-direct-to-the-proxy
+    pub fn redirection_is_in_force(&self, redirected: &BTreeSet<u16>) -> bool {
+        match &self.redirected {
+            Some(in_force) => redirected.is_subset(in_force),
+            // Before this run has applied rules of its own, what the rules in
+            // force redirect is not established, so only redirecting nothing
+            // is known to take nothing new to the proxy.
+            None => redirected.is_empty(),
+        }
+    }
+
     /// Give each of `wanted` a port, and keep the listeners the data plane in
     /// force may still direct traffic to.
     ///

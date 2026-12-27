@@ -4352,6 +4352,31 @@ async fn apply_proxy_then_rules(
             rules: None,
         };
     }
+    // spec: INFRA#ingress-redirection
+    // A port is redirected only where the proxy serves the claim on it. The
+    // proxy answers a redirected port with whatever it has bound there, so one
+    // it serves an HTTP service's listener at would carry the network to that
+    // service as though the request had come from the host, with the client's
+    // own forwarding fields passed to its pods.
+    //
+    // A proxy that has not taken this tick's configuration serves the claims
+    // of an earlier one, so a port this tick would newly redirect is a port
+    // whose claim it does not serve: those wait for an apply that succeeds,
+    // while a redirection already in force is as the proxy was left.
+    let redirected: BTreeSet<u16> = rules.ingress.iter().map(|r| r.external_port).collect();
+    let claims_not_taken =
+        !matches!(proxy_res, Some(Ok(()))) && !ledger.redirection_is_in_force(&redirected);
+    if ledger.serves_a_listener_at(&redirected) || claims_not_taken {
+        warn!(
+            "the proxy has not taken a configuration serving the claims this tick's nftables \
+             rules redirect to it; holding the previous rules"
+        );
+        return ProxyThenRules {
+            proxy: proxy_res,
+            cached,
+            rules: None,
+        };
+    }
     // spec: INFRA#what-the-proxy-serves
     // The hold lasts until a configuration is recorded, not just the tick the
     // recording failed in: a later tick whose apply fails or is withheld
@@ -10422,6 +10447,93 @@ mod tests {
             "the previous rules stay for all of them"
         );
         assert_eq!(planes.rules.lock().len(), 3);
+    }
+
+    // spec: INFRA#ingress-redirection
+    // spec: INFRA#what-the-proxy-serves
+    // The proxy answers a redirected port with whatever it has bound there.
+    // The rules of a tick whose proxy apply failed follow a proxy serving an
+    // earlier configuration, so an ingress given the port of a listener that
+    // proxy still serves would carry the network to that service, as though
+    // the request had arrived from the host.
+    #[test]
+    fn rules_redirecting_a_port_the_proxy_serves_a_listener_at_are_withheld() {
+        let oi = crate::oi::test_support::TestOi::new();
+        let empty_lookup = crate::runtime::site_services::resolve::EmptyLookup;
+        let resolve_ctx = ResolveCtx {
+            nat64_active: false,
+            has_ipv6_egress: true,
+            resolver: &empty_lookup,
+        };
+        let planes = RecordingPlanes::default();
+        let dir = tempfile::tempdir().unwrap();
+        crate::runtime::db::Db::open(&dir.path().join("seedling.db")).unwrap();
+        let mut ledger = listeners::tests::started();
+        let mut tick = |script: &str, rules_coverage: Coverage, refuse: bool| {
+            planes
+                .refuse_proxy
+                .store(refuse, std::sync::atomic::Ordering::SeqCst);
+            let apps = [snapshot_with_priorities(
+                "shop",
+                AppPriority::default(),
+                script,
+            )];
+            let proxy = proxy_config_for(&apps, &ledger);
+            let nft = phases::compute_nftables_rules(
+                &apps,
+                &HashMap::new(),
+                &services::AppServices::of_apps(&apps, &HashMap::new()),
+                std::net::Ipv6Addr::LOCALHOST,
+                std::net::Ipv4Addr::LOCALHOST,
+                &"fd5e:ed11:9000::/48".parse().unwrap(),
+                &crate::runtime::registry::EphemeralInstanceRegistry::new(),
+                Some(&Default::default()),
+                &resolve_ctx,
+                &proxy,
+            );
+            let redirected: Vec<u16> = nft.rules.ingress.iter().map(|r| r.external_port).collect();
+            let applied = oi.block_on(apply_proxy_then_rules(
+                &planes,
+                &planes,
+                dir.path(),
+                (&proxy.config, &proxy.service_ports, proxy.coverage),
+                (&nft.rules, rules_coverage),
+                &mut ledger,
+            ));
+            (
+                proxy.service_ports.values().copied().collect::<Vec<_>>(),
+                redirected,
+                applied.rules.is_some(),
+            )
+        };
+
+        // The proxy takes the service's listener; the rules naming it are
+        // withheld, so nothing in the data plane sends traffic to that port.
+        let (ports, _, applied) = tick(
+            r#"app.service("web", 80).http();"#,
+            Coverage::Partial,
+            false,
+        );
+        assert_eq!(ports, [61000]);
+        assert!(!applied, "the rules of this tick are withheld");
+
+        // The service is gone the next tick and an ingress claims the port it
+        // was served at. The proxy refuses this tick's configuration, so it
+        // goes on serving the listener there.
+        let claiming = r#"let raw = app.service("raw", 5432);
+               raw.ingress("shop.example.com", 61000);"#;
+        let (ports, redirected, applied) = tick(claiming, Coverage::Complete, true);
+        assert!(ports.is_empty(), "the service is gone");
+        assert_eq!(redirected, [61000], "and the ingress has its port");
+        assert!(
+            !applied,
+            "the rules wait for a proxy that serves the claim rather than the listener"
+        );
+
+        // Once the proxy has taken the configuration, the port is its own.
+        let (_, redirected, applied) = tick(claiming, Coverage::Complete, false);
+        assert_eq!(redirected, [61000]);
+        assert!(applied, "the proxy serves the claim now");
     }
 
     /// A reconciler over its own data directory, with a recording proxy and
