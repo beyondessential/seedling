@@ -33,9 +33,9 @@ pub(super) enum TlsCommand {
     /// Per-hostname rollup of TLS state for every hostname an app or a site
     /// ingress takes a certificate for.
     ///
-    /// Combines what pins it, its chain of strategies, active certificate, latest attempt outcome, retry
-    /// blocks, and expected next issuance into a single view. Optionally
-    /// filtered to a single app's ingresses.
+    /// Combines what pins it, its chain of strategies, active certificate,
+    /// latest attempt outcome, retry blocks, and expected next issuance into a
+    /// single view. Optionally filtered to a single app's ingresses.
     Hostnames {
         /// Filter to a single app's ingress hostnames
         #[arg(long)]
@@ -190,7 +190,7 @@ pub(super) enum CertsCommand {
     ///
     /// Both `--cert` and `--key` accept a PEM file path (or `-` to read
     /// from stdin). On success the cert is stored and the new row id is
-    /// printed; bind the cert to a hostname with `tls policies set-manual`.
+    /// printed; it serves every hostname it covers from then on.
     UploadManual {
         hostname: String,
         /// PEM-encoded certificate chain (leaf + optional intermediates),
