@@ -241,8 +241,8 @@ pub struct ChainEnv {
     /// by no app with a Canopy type.
     pub canopy_types: BTreeMap<String, BTreeSet<String>>,
     /// What the proxy holds, by hostname. A hostname missing from the map was
-    /// not looked at, which is not the same as the proxy holding nothing for
-    /// it.
+    /// not looked at, which decides as [`ProxyHolding::Unreadable`] does and not
+    /// as the proxy holding nothing for it.
     pub proxy: BTreeMap<String, ProxyHolding>,
 }
 
@@ -513,6 +513,8 @@ pub struct ChainDecision {
     replacing_when_idle: chain::Identity,
     /// What the proxy's cache holds, when it was looked at.
     pub proxy: Option<ProxyHolding>,
+    /// What is recorded of the hostname's position.
+    pub row: Option<chain::Row>,
     /// Why Canopy last failed to produce a certificate.
     pub last_error: Option<String>,
     /// The last answer Canopy gave for the hostname rejected the runtime's
@@ -1191,8 +1193,8 @@ struct ChainContext<'a> {
     row: Option<chain::Row>,
     last_error: Option<String>,
     csr_rejected: bool,
-    /// The proxy's cache holds something for this hostname that could not be
-    /// read. Not a certificate, and not an absence either.
+    /// What the proxy's cache holds for this hostname could not be read, or was
+    /// not looked at. Not a certificate, and not an absence either.
     proxy_unreadable: bool,
     proxy: Option<ProxyHolding>,
     staged_from: Option<i64>,
@@ -1297,7 +1299,7 @@ impl<'a> ChainContext<'a> {
             last_error: chain_row.and_then(|r| r.last_error.clone()),
             csr_rejected: chain_row.is_some_and(|r| r.csr_rejected),
             proxy: proxy.cloned(),
-            proxy_unreadable: matches!(proxy, Some(ProxyHolding::Unreadable)),
+            proxy_unreadable: matches!(proxy, Some(ProxyHolding::Unreadable) | None),
             staged_from,
             retry_block: retry_block.map(|b| b.reason.clone()),
             force,
@@ -1356,7 +1358,7 @@ fn decide(ctx: &ChainContext<'_>) -> ChainDecision {
             open_order,
         },
         // spec: CHAIN#cycles
-        // The proxy holds something for the hostname that could not be read.
+        // What the proxy holds for the hostname could not be read.
         // That is not an absence: starting a cycle on it would have Canopy
         // asked to replace a certificate the proxy may be serving perfectly
         // well, which is the early replacement a cycle exists to avoid. An
@@ -1469,6 +1471,7 @@ fn decide(ctx: &ChainContext<'_>) -> ChainDecision {
         serving: ctx.serving.map(|(_, source, _)| source),
         renewal: ctx.serving.map(|(s, _, source)| (s.renewal_point, source)),
         proxy: ctx.proxy.clone(),
+        row: ctx.row.clone(),
         last_error: ctx.last_error.clone(),
         csr_rejected: ctx.csr_rejected,
     }
@@ -1652,6 +1655,22 @@ mod tests {
         }
     }
 
+    /// The hostnames the tests decide for.
+    const HOSTNAMES: [&str; 5] = [
+        "host.example.com",
+        "shop.example.com",
+        "app.example.com",
+        "servedir.localhost",
+        "host.tail1234.ts.net",
+    ];
+
+    fn proxy_holding_nothing(hostnames: &[&str]) -> BTreeMap<String, ProxyHolding> {
+        hostnames
+            .iter()
+            .map(|hostname| ((*hostname).to_owned(), ProxyHolding::Nothing))
+            .collect()
+    }
+
     /// Each DNS provider a policy names holds `example.com`, and there is no
     /// other.
     fn snap(
@@ -1685,6 +1704,7 @@ mod tests {
             },
             env: ChainEnv {
                 known: true,
+                proxy: proxy_holding_nothing(&HOSTNAMES),
                 ..ChainEnv::none()
             },
             now,
@@ -1845,7 +1865,7 @@ mod tests {
                 hostname.to_owned(),
                 types.iter().map(|t| (*t).to_owned()).collect(),
             )]),
-            proxy: BTreeMap::new(),
+            proxy: proxy_holding_nothing(&[hostname]),
         }
     }
 
@@ -1965,14 +1985,12 @@ mod tests {
             ChainAct::AskCanopy
         );
 
-        // And one that was never looked at, because the proxy's cache could not
-        // be located at all, still gets a first certificate: the alternative is
-        // that nothing is ever issued while it cannot be found.
+        // One that was not looked at is not a hostname the proxy holds nothing
+        // for either.
         s.env.proxy.remove("host.example.com");
-        assert_eq!(
-            chain_of(&compute_state(&s, "host.example.com")).act,
-            ChainAct::AskCanopy
-        );
+        let st = compute_state(&s, "host.example.com");
+        assert!(matches!(chain_of(&st).cycle, chain::Cycle::Idle { .. }));
+        assert_eq!(chain_of(&st).act, ChainAct::Wait);
     }
 
     // spec: TLS#retry-blocks-and-retries
@@ -2017,12 +2035,10 @@ mod tests {
         let c = chain_of(&st);
         assert_eq!(c.strategies, vec![Strategy::Canopy]);
         assert_eq!(c.act, ChainAct::CannotAsk(Obstacle::NotEnrolled));
-        assert_eq!(certificate_status(&s, &st), None, "the proxy was not read");
-        s.env
-            .proxy
-            .insert("host.example.com".to_owned(), ProxyHolding::Nothing);
-        let st = compute_state(&s, "host.example.com");
         assert_eq!(certificate_status(&s, &st), Some(CertStatus::Error));
+        s.env.proxy.remove("host.example.com");
+        let st = compute_state(&s, "host.example.com");
+        assert_eq!(certificate_status(&s, &st), None, "the proxy was not read");
     }
 
     // spec: CHAIN#pinned-chains

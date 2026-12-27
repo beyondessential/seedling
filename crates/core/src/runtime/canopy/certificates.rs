@@ -225,29 +225,34 @@ fn snapshot(state: &Arc<OiState>, managed: &[ManagedIngress]) -> Option<Snapshot
 
 /// What to say to Canopy for a hostname whose decision is `c`, or `None` when
 /// Canopy is not to be asked about it.
-fn ask_for(hostname: &str, c: &ChainDecision, forced: bool, now: i64) -> Option<Ask> {
+fn ask_for(hostname: &str, c: &ChainDecision, forced: bool) -> Option<Ask> {
     let CanopyStanding::Applies { app_type } = &c.canopy else {
         return None;
     };
-    let replacing = c.replacing();
-    let (strategy, since, running) = match &c.cycle {
-        chain::Cycle::Running(running) => (running.responsible, running.since, true),
+    let (replacing, strategy, since, running) = match (&c.cycle, &c.row) {
+        (chain::Cycle::Running(running), _) => {
+            (running.identity, running.responsible, running.since, true)
+        }
+        // spec: CHAIN#cycles
+        // Nothing known serves the hostname, so where the order was recorded is
+        // where the hostname still stands.
+        (
+            chain::Cycle::Idle {
+                open_order: true, ..
+            },
+            Some(row),
+        ) if c.replacing().is_none() => (row.identity, row.strategy, row.since, false),
         // spec: TCAN#collection
         // An order open ahead of the cycle it is for, which starts at the
         // renewal point of what serves the hostname meanwhile.
-        chain::Cycle::Idle {
-            next_cycle_at,
-            open_order: true,
-        } => (
-            *c.strategies.first()?,
-            if replacing.is_none() {
-                now
-            } else {
-                *next_cycle_at
+        (
+            chain::Cycle::Idle {
+                next_cycle_at,
+                open_order: true,
             },
-            false,
-        ),
-        chain::Cycle::Idle { .. } => return None,
+            _,
+        ) => (c.replacing(), *c.strategies.first()?, *next_cycle_at, false),
+        (chain::Cycle::Idle { .. }, _) => return None,
     };
     let trigger = if forced {
         AttemptTrigger::Manual
@@ -378,7 +383,7 @@ fn revocation_ask(hostname: &str, c: &ChainDecision, now: i64) -> Option<Ask> {
         return None;
     }
     match &c.cycle {
-        chain::Cycle::Running(_) => ask_for(hostname, c, false, now),
+        chain::Cycle::Running(_) => ask_for(hostname, c, false),
         chain::Cycle::Idle { .. } => {
             let CanopyStanding::Applies { app_type } = &c.canopy else {
                 return None;
@@ -459,7 +464,7 @@ async fn ask_canopy<R: CertificateRelay>(
                     chain::Cycle::Running(running) => Some((running.identity, running.responsible)),
                     chain::Cycle::Idle { .. } => None,
                 },
-                ask_for(hostname, c, false, snap.now),
+                ask_for(hostname, c, false),
             )
         };
         if !due {
@@ -500,7 +505,7 @@ async fn ask_canopy<R: CertificateRelay>(
             let Decision::Chain(c) = &st.decision else {
                 continue;
             };
-            ask_for(hostname, c, true, snap.now)
+            ask_for(hostname, c, true)
         } else {
             unforced
         };
@@ -1233,6 +1238,56 @@ mod tests {
             &mut Budget::new(),
         )
         .await;
+    }
+
+    // spec: CHAIN#cycles
+    // spec: TCAN#revocation
+    #[test]
+    fn asking_while_the_proxys_cache_is_unreadable_leaves_the_position_as_recorded() {
+        let oi = TestOi::new();
+        register(&oi, "shop", &script_for("tamanu", "shop.example.com", 443));
+        let now = jiff::Timestamp::now().as_second();
+        // What a revocation leaves behind: the replacement is outstanding and
+        // the proxy is responsible meanwhile.
+        let recorded = chain::Row {
+            identity: Identity {
+                cert_id: Some(7),
+                not_after: Some(now + 30 * 86_400),
+            },
+            strategy: Strategy::Http01,
+            since: now - 3600,
+            open_order_since: Some(now - 3600),
+            retry_not_before: None,
+        };
+        let row = recorded.clone();
+        oi.state.db.call(move |db| {
+            store::put_chain_row(db, "shop.example.com", &row, None).unwrap();
+        });
+
+        let recorder = Recorder::default();
+        let managed = managed_in(&oi);
+        oi.block_on(async {
+            let mut snap = snapshot(&oi.state, &managed).expect("the state can be read");
+            snap.env.proxy = crate::runtime::tls::env::proxy_holdings(&managed, None);
+            snap.env.canopy_not_enrolled = false;
+            ask_canopy(
+                &oi.state,
+                &engine(&oi, &recorder),
+                &managed,
+                &snap,
+                &BTreeSet::new(),
+                &mut Budget::new(),
+            )
+            .await;
+        });
+
+        assert_eq!(recorder.0.lock().len(), 1, "the open order is asked about");
+        let after = oi
+            .state
+            .db
+            .call(|db| store::get_chain_row(db, "shop.example.com").unwrap())
+            .unwrap();
+        assert_eq!(after.row, recorded);
     }
 
     // spec: TCAN#requests

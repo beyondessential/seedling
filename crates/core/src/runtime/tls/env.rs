@@ -71,21 +71,18 @@ pub fn proxy_holding(caddy_data: Option<&Path>, hostname: &str) -> ProxyHolding 
 /// thread serialises every database call in the daemon, and a directory walk and
 /// a certificate parse per hostname on it would be paid by every unrelated
 /// query. `caddy_data` is where the cache lives, and `None` when it could not be
-/// located, which leaves every hostname out of the map: not looked at, which is
-/// not the same as the proxy holding nothing.
+/// located, which leaves every hostname [`ProxyHolding::Unreadable`]: that is
+/// not the proxy holding nothing.
+// spec: CHAIN#cycles
 pub fn proxy_holdings(
     managed: &[ManagedIngress],
     caddy_data: Option<&Path>,
 ) -> BTreeMap<String, ProxyHolding> {
-    let mut proxy = BTreeMap::new();
-    let Some(path) = caddy_data else {
-        return proxy;
-    };
     let hostnames: BTreeSet<&str> = managed.iter().map(|m| m.hostname.as_str()).collect();
-    for hostname in hostnames {
-        proxy.insert(hostname.to_owned(), proxy_holding(Some(path), hostname));
-    }
-    proxy
+    hostnames
+        .into_iter()
+        .map(|hostname| (hostname.to_owned(), proxy_holding(caddy_data, hostname)))
+        .collect()
 }
 
 /// Build the [`ChainEnv`] for `managed` ingresses.
@@ -271,9 +268,11 @@ mod tests {
     use super::*;
     use crate::runtime::tls::{
         KeyType, TlsCertOrigin, TlsCertState, chain,
+        state::Declarer,
         store::{self, CertMetadata, NewCertificate},
         test_support,
     };
+    use seedling_protocol::names::AppName;
 
     fn insert(db: &Db, hostname: &str, state: TlsCertState, not_after: i64) {
         store::insert_certificate(
@@ -298,6 +297,28 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    // spec: CHAIN#cycles
+    #[test]
+    fn a_proxy_cache_that_cannot_be_located_is_unreadable_for_every_hostname() {
+        let managed: Vec<ManagedIngress> = ["a.example.com", "b.example.com"]
+            .into_iter()
+            .map(|hostname| ManagedIngress {
+                declarer: Declarer::Ingress {
+                    app: AppName::new_unchecked("shop"),
+                    name: "web".to_owned(),
+                },
+                hostname: hostname.to_owned(),
+            })
+            .collect();
+        assert_eq!(
+            proxy_holdings(&managed, None),
+            BTreeMap::from([
+                ("a.example.com".to_owned(), ProxyHolding::Unreadable),
+                ("b.example.com".to_owned(), ProxyHolding::Unreadable),
+            ])
+        );
     }
 
     // spec: TCAN#serving-and-observation
