@@ -147,6 +147,7 @@ Each link had its own connection between neighbours, and the end-to-end connecti
 
 - **Nesting costs little on a clean network,** about 3% with Cubic at one link or four.
 - **Loss matters far more than nesting.** Cubic, the default, collapses on lossy links with or without nesting. BBR3 at both layers was between about 2 and 7 times faster than nested Cubic there. BBR3 for the hops with Cubic inside gained nothing.
+- **BBR3 everywhere, at both layers,** is what the mesh uses, as [Open questions](#open-questions) records.
 - **BBR3 costs some speed when nested,** between 7% and 22% on a clean network, and more than half over four links with 1% loss. The spread between runs was wide with loss, so those figures are rough.
 - **Acknowledgements don't pile up.** Nesting raised return packets on each link by about 2 times, and by up to about 2.5. They didn't multiply with each hop.
 - **Packet size.** Each link has to carry at least 1,247 bytes of UDP payload, with 9 bytes allowed for a mesh header. That is an MTU of 1,275 over IPv4 or 1,295 over IPv6. A link with an MTU of 1,280, such as one over Tailscale or WireGuard, just fits over IPv4 and doesn't over IPv6. Near the limit, `noq`'s MTU discovery has to search in smaller steps than its default.
@@ -454,7 +455,7 @@ A spec change to any modelled rule changes its model in the same commit. Félix 
 - [ ] What fallback do users' devices need on networks we don't control?
 - [x] Which web address do invite links use, and who runs the page? `https://canopy.bes.au/mesh/join`, run by Canopy, which also hosts the app. The app has the address built in, so it can't change after the first release
 - [ ] How does a phone get the app on a LAN with no internet, where it can't load the page?
-- [ ] Should the mesh use BBR3 everywhere, or only on links that lose packets?
+- [x] Should the mesh use BBR3 everywhere, or only on links that lose packets? Everywhere, and at both layers, since BBR3 on the hops alone gained nothing. `noq` builds each path's controller from the connection's configuration, so a link cannot be switched once its loss is known, and the choice has to be made before the first packet. What it costs on a clean network is far less than what Cubic costs on one that loses packets
 - [ ] Why did one nested transfer stall completely in testing?
 - [ ] What happens on a link too small for nested QUIC, such as Tailscale over IPv6?
 
