@@ -818,7 +818,8 @@ The receiver MUST answer on the same stream with a CBOR array of a result from t
 | 5 | the node is relaying for as many paths as it can |
 
 A relay MUST answer 0 only once the node after it has, and MUST otherwise pass back the answer it was given.
-It MUST answer 2 where the next node has not answered within 10 seconds.
+It MUST answer 2 where it cannot connect to the next node, or loses its hop to that node before the answer comes.
+The node the path starts at MUST reset its stream where it has no answer after 10 seconds, and a relay MUST NOT set a limit of its own on the wait.
 A node MUST answer 3 to a request that names it, or names any node twice.
 A node MUST reset the stream where a request or an answer is one it cannot decode or is longer than 65,536 bytes, and MUST take a stream reset before it is answered, and a result it does not know, as 2.
 
@@ -831,6 +832,7 @@ A relay that sees one of its two streams end MUST end the other.
 A relay MUST close a path when its relaying is turned off, when it loses the hop on either side, and when it stops trusting the next node or a node at either end.
 
 > [!NOTE]
+> Relays that each timed the wait would give up in order from the first, before one further along could say what was wrong.
 > A relay further along takes the word of the one before it for where a path starts.
 > It goes by that only to refuse a node it has removed and to show an operator [what is relayed](relaying.md#relay-activity).
 > The two ends prove who they are to each other, as they do on any connection.
