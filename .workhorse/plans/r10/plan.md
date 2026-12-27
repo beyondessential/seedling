@@ -169,6 +169,8 @@ The connection survived, and moved back to the direct path with no noticeable pa
 - Apply the same choice at each end. `noq` doesn't copy a path's status to the other end, and in an early run without this the relay path was dropped as well and the connection failed.
 - Try a closed direct path again.
 
+Only the end that opened a connection can add a path to it, and `noq` refuses one from the other end. Where central opened a connection to a facility through a relay, and only the facility can reach central directly, the facility opens a new direct connection instead. Streams begun after that use it, in either direction, and those already open finish over the relay, so nothing is dropped. The relayed connection closes once nothing is left on it. A long-lived stream, such as a linked Postgres connection, stays on the relay until the app ends it. `noq`'s own NAT traversal extension might move it too, but it is not a standard and has not been tried.
+
 ### Turning delay and loss into cost
 
 Every node adds its own link's measured quality to the path costs it is told, so the formula is the same everywhere, Canopy's node included, and goes in the relaying spec. The scale is a host's relay cost of 1: a relay is worth taking when it saves about that much.
