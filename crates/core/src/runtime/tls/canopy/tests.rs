@@ -1289,6 +1289,66 @@ async fn a_flagged_renewal_is_stored_and_the_new_key_asked_about_from_then_on() 
     );
 }
 
+// spec: TCAN#key-replacement
+// spec: TCAN#attempt-log-entries
+#[tokio::test]
+async fn a_new_keys_order_is_open_though_its_first_request_goes_unanswered() {
+    enum End {
+        Answer(Reply),
+        Deregistration,
+    }
+    let n = now();
+    for end in [
+        End::Answer(Reply::Fail(status(403, "name-not-entitled"))),
+        End::Answer(Reply::OrderFailed("no zone".to_owned())),
+        End::Deregistration,
+    ] {
+        let fake = Fake::new([]);
+        let (engine, db, old) = serving(&fake, n - 60 * DAY, n + 30 * DAY).await;
+        fake.push(Reply::Flagged(Box::new(Reply::Issue {
+            not_before: n - DAY,
+            not_after: n + 89 * DAY,
+        })));
+        fake.push(Reply::Fail(RelayFailure::Unreachable(
+            "timed out".to_owned(),
+        )));
+        engine.ask(renewing(&db)).await.unwrap();
+        assert_eq!(canopy_rows(&db).len(), 2, "the new key was made");
+
+        let row = chain_row(&db).unwrap().row;
+        assert_eq!(row.identity.cert_id, Some(old));
+        assert!(row.open_order_since.is_some(), "so it is asked about again");
+        let logged = attempts(&db).len();
+
+        let again = Ask {
+            replacing: row.identity,
+            since: row.since,
+            canopy_responsible: false,
+            ..ask(AttemptTrigger::Renewal)
+        };
+        for _ in 0..2 {
+            fake.push(Reply::Pending);
+            engine.ask(again.clone()).await.unwrap();
+            let attempts = attempts(&db);
+            assert_eq!(attempts.len(), logged + 1, "one entry for the order");
+            assert_eq!(attempts[0].0, AttemptOutcome::Pending);
+        }
+
+        match end {
+            End::Answer(reply) => {
+                fake.push(reply);
+                engine.ask(again).await.unwrap();
+            }
+            End::Deregistration => db.call(|db| store::discard_canopy_orders(db)).unwrap(),
+        }
+        assert_eq!(chain_row(&db).unwrap().row.open_order_since, None);
+        let attempts = attempts(&db);
+        assert_eq!(attempts.len(), logged + 1);
+        assert_eq!(attempts[0].0, AttemptOutcome::Failure);
+        assert_eq!(served(&db), Some(old));
+    }
+}
+
 /// A retired key's certificate is neither revoked nor refused: it goes on
 /// serving while a new key is asked about.
 // spec: TCAN#key-replacement

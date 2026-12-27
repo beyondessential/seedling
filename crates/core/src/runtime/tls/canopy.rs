@@ -687,7 +687,7 @@ fn apply(
     }
     let (next, done) = match applied {
         ApplyResult::Done(done @ Outcome::Issued { cert_id }) => {
-            (ahead_of_the_cycle(db, ask, cert_id)?, done)
+            (ahead_of_the_cycle(db, ask, cert_id, now)?, done)
         }
         ApplyResult::Done(done) => (ask.clone(), done),
         // A revocation replaces the key on its own terms.
@@ -711,7 +711,7 @@ fn apply(
 /// would have been, and no strategy has become responsible meanwhile.
 // spec: TCAN#key-replacement
 // spec: CHAIN#cycles
-fn ahead_of_the_cycle(db: &Db, ask: &Ask, cert_id: i64) -> rusqlite::Result<Ask> {
+fn ahead_of_the_cycle(db: &Db, ask: &Ask, cert_id: i64, now: i64) -> rusqlite::Result<Ask> {
     let stored = store::get_certificate(db, cert_id)?;
     let identity = Identity {
         cert_id: Some(cert_id),
@@ -726,7 +726,7 @@ fn ahead_of_the_cycle(db: &Db, ask: &Ask, cert_id: i64) -> rusqlite::Result<Ask>
             identity,
             strategy: first,
             since,
-            open_order_since: None,
+            open_order_since: Some(now),
             retry_not_before: None,
         },
         None,
