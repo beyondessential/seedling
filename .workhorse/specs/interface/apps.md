@@ -42,7 +42,7 @@ If a stored definition fails to evaluate when it is loaded, other than by awaiti
 
 ### Unreadable records
 
-An app has an unreadable record when a record it needs in order to be evaluated cannot be read as it is loaded: its definition, the [provenance](definitions.md#provenance-reporting) of that definition, its stored [parameter values](params.md#parameter-storage), its [seed](../runtime/secrets.md#app-seeds), or the [ports assigned](services.md#assigned-ports) to its services.
+An app has an unreadable record when a record it needs in order to be evaluated cannot be read as it is loaded: its definition, the [provenance](definitions.md#provenance-reporting) of that definition, its stored [parameter values](params.md#parameter-storage), its [seed](../runtime/secrets.md#app-seeds), or the [ports assigned](../language/service.md#assigned-ports) to its services.
 It also has one when what its definition is allotted cannot be read or recorded as it is loaded.
 
 The runtime MUST keep such an app registered, and MUST report it as failing to evaluate, with what could not be read as the failure.
