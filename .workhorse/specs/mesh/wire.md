@@ -778,7 +778,8 @@ A node MUST send a route again when its relays change, and when its cost has cha
 It MUST send word of a route it no longer has as soon as it knows, and MAY gather other changes for up to one second.
 A node whose relaying is turned off MUST withdraw every route it has sent.
 
-A node MUST disregard a route that names itself, that names any node twice, or that leads to or through a node it does not trust.
+A node MUST disregard a route that names itself or names any node twice.
+It MUST NOT use a route that leads to or through a node it does not trust, but MUST hold it, and MUST judge it again whenever [which nodes it trusts](trust.md#trusted-nodes) changes.
 It MUST take a route to cost no less than the [default relay costs](relaying.md#path-choice) of the relays on it, and the sender's relay cost to be no less than the default for its kind of node.
 What a path through the sender costs the receiver is the hop between them, the sender's relay cost and the route's cost together.
 
@@ -786,6 +787,7 @@ A node MUST forget the routes a node has sent once its connection with that node
 A node MUST refuse the rest of a stream that it cannot decode or on which one map is longer than 1,048,576 bytes, and MUST then forget the routes it had from it.
 
 > [!NOTE]
+> A route to a node that has just joined can arrive before the admission of that node does, and would not be sent again.
 > Naming the relays keeps a route from ever going round in a circle, and lets each node check the cost it is told.
 > Routes are not signed statements: each is one node's own word to its neighbour, over a connection that already proves whose word it is, and a signature many times its size would have to be made each time a hop went up or down.
 > A node that lies about its routes gains only traffic it cannot read, and the two ends find out that a path does not work when they try it.
