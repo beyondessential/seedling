@@ -32,7 +32,7 @@ A node summary is an object with these members, which every object below that de
 ## Refusals
 
 The server MUST answer every method here, other than `/mesh/status` and `/mesh/process/replace`, with `mesh_unavailable` while the runtime cannot reach the [mesh process](../mesh/overview.md#mesh-process).
-While the mesh process [cannot read its keys or state](../mesh/process.md#unreadable-state), or the state is [unusable](../mesh/process.md#mesh-state-migrations), the server MUST do the same for every method but `/mesh/status`, `/mesh/discard` and `/mesh/process/replace`.
+While the mesh process [cannot read its keys or state](../mesh/process.md#unreadable-state), or the state is [unusable](../mesh/process.md#mesh-state-migrations), the server MUST do the same for every method but `/mesh/status`, `/mesh/connections/list`, `/mesh/discard` and `/mesh/process/replace`.
 The server MUST refuse with `mesh_refused` a request for what the [node type](../mesh/overview.md#node-types) of the host's [primary identity](../mesh/identity.md#primary-identity) does not allow.
 Wherever this spec speaks of a host signer or a host member, it is by the primary identity's type.
 It MUST refuse with `not_found` a node, removal, invite or identity that the host does not hold.

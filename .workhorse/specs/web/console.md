@@ -396,6 +396,7 @@ It MUST list the services the host exposes, each with its name, port, protocol, 
 While the host is in a [mesh of one](../mesh/joining.md#mesh-of-one), the page MUST offer issuing an invite and joining with a ticket in place of the lists of nodes.
 While the runtime cannot reach the [mesh process](../mesh/overview.md#mesh-process-lifetime), or the mesh process cannot read an [identity key](../mesh/identity.md#identity-keys) or the membership statements and stealth secrets kept beside it, the page MUST say so, with the reason, in place of everything else.
 It MUST do the same while the mesh state is [unusable](../mesh/process.md#mesh-state-migrations), and MUST NOT offer to discard the identity then.
+While the runtime can reach the mesh process, the page MUST lead to the [connection log](#connection-log) all the same.
 
 The console MUST let the operator:
 
