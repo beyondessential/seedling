@@ -91,7 +91,9 @@ It MUST NOT spread traffic over a path that has a device node as a relay.
 
 ### Changing paths
 
-While its traffic to a peer uses one path, a node MUST hold the next best path open as a backup where one exists.
+While a node's connection with a peer carries an app's connection to a [service](services.md) over one path, the node MUST hold the next best path open as a backup where one exists.
+It MUST open the backup as soon as the app's connection begins, without waiting for the path in use to fail.
+It MUST NOT open a backup for anything else that the two nodes send each other, and MUST close one once there has been no app's connection for 5 minutes.
 A node MUST notice that a path in use has stopped working, and MUST move the connections on it to the backup without closing them.
 It SHOULD do so within one second.
 A node MUST go on trying a direct path that has failed, and MUST move connections back to it once it works and costs less than the path in use by the margin below.
@@ -104,5 +106,7 @@ The margin MUST NOT hold back a move off a path that has stopped working.
 
 > [!NOTE]
 > An app sees a pause, not a dropped connection.
+> Two hosts with no app connected keep [one path](connections.md#open-connections) to each other, and look for another when it fails.
+> An app that connects just then waits for the new path, and what the hosts had to tell each other goes on over it.
 > The margin is each node's own because the node that [opened the connection](wire.md#connections-over-several-paths) chooses the paths for both ends, so no two nodes have to arrive at the same answer.
 > A connection that an app holds open for a long time, such as one to a database, therefore stays on the relays until the app ends it, which is accepted because the alternative is cutting it.

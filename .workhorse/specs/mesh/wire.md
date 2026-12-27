@@ -865,7 +865,7 @@ The acceptor MUST give each path the status that the opener last gave it, and MU
 The opener MUST tell each relay on a path the same.
 
 Either end MUST abandon a path that has stopped working, unless the connection has no other.
-The opener MUST then put the backup in use.
+The opener MUST then put the backup in use, or where there is none, MUST at once open the next best path it knows of and put that in use.
 While a connection has no direct path, whether it lost one or never had one, the opener MUST go on trying to add one.
 
 Only the opener of a connection can add a path to it.
