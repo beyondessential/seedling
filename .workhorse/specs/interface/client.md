@@ -393,10 +393,12 @@ Without it, the CLI MUST send no request that changes anything, and MUST report 
 
 ## Mesh
 
-`mesh status` MUST show the [mesh status](mesh.md#status), and `mesh nodes` MUST [list the nodes](mesh.md#listing-nodes) of the mesh, each with its description, mesh name, node type, route and the node that admitted it, showing an `idle` node with when it was last connected and not as out of reach, marking those admitted by a revoked signer and those that are [dormant](../mesh/trust.md#dormant-node), with when each was last heard from.
+`mesh status` MUST show the [mesh status](mesh.md#status), and `mesh nodes` MUST [list the nodes](mesh.md#listing-nodes) of the mesh, each with its description, mesh name, node type, route, the relays it is reached through and the node that admitted it, showing an `idle` node with when it was last connected and not as out of reach, marking those admitted by a revoked signer and those that are [dormant](../mesh/trust.md#dormant-node), with when each was last heard from.
 `mesh nodes` MUST also mark a node that the host has an [excluded connection](../mesh/process.md#excluded-connection) with, and one that is not reached directly while the host [leaves out addresses](mesh.md#listing-nodes) it holds for it.
 For a node not reached directly for that reason, `mesh nodes` MUST show the command that would give it an address.
 `mesh removals` MUST [list the removals](mesh.md#listing-removals) the host holds, each with its state and signers, and for one awaiting an operator the options that would start from its signer's choices.
+
+`mesh relaying` MUST show [how the host relays](mesh.md#status), with its rate now and its limit, and [each pair of nodes](mesh.md#listing-what-is-relayed) it is relaying for.
 
 `mesh join [<ticket>]` MUST [redeem](mesh.md#joining) the ticket given, or the ticket read from standard input when none is.
 `mesh invite` MUST [issue a ticket](mesh.md#issuing-an-invite), writing the ticket alone to standard output, with `--days` choosing how long it lasts, and when it expires to standard error.
@@ -408,6 +410,10 @@ For a node not reached directly for that reason, `mesh nodes` MUST show the comm
 | `mesh describe <description>`, `mesh describe --clear` | `/mesh/describe` |
 | `mesh addresses <node> [<address>...]` | `/mesh/nodes/addresses` |
 | `mesh names [<name>...]` | `/mesh/names` |
+| `mesh relaying` | `/mesh/status`, `/mesh/relaying/list` |
+| `mesh relaying on` | `/mesh/relaying/set` |
+| `mesh relaying off` | `/mesh/relaying/list`, `/mesh/relaying/set` |
+| `mesh relaying limit <Mbit/s>`, `mesh relaying limit --clear` | `/mesh/relaying/set` |
 | `mesh invite [--member] [--address <address>]... [--days <days>]` | `/mesh/invites/issue` |
 | `mesh invites list` | `/mesh/invites/list` |
 | `mesh invites cancel <id>` | `/mesh/invites/cancel` |
@@ -431,7 +437,7 @@ For a node not reached directly for that reason, `mesh nodes` MUST show the comm
 | `mesh discard` | `/mesh/discard` |
 | `mesh replace-process` | `/mesh/process/replace` |
 
-These commands MUST send the request that makes the change only when given `--yes`: `mesh services unexpose`, `mesh services change` where it takes a service away from any node, `mesh invites cancel`, `mesh remove`, `mesh removals dismiss`, `mesh leave`, `mesh identities give-up`, `mesh discard`, `mesh replace-process` and `mesh end-former-secrets`.
+These commands MUST send the request that makes the change only when given `--yes`: `mesh services unexpose`, `mesh services change` where it takes a service away from any node, `mesh relaying off`, `mesh invites cancel`, `mesh remove`, `mesh removals dismiss`, `mesh leave`, `mesh identities give-up`, `mesh discard`, `mesh replace-process` and `mesh end-former-secrets`.
 Without it, the CLI MUST send no request that changes anything, and MUST report the consequence.
 For `mesh remove`, the CLI MUST ask for the [review](mesh.md#reviewing-a-removal) with the choices given, and MUST report, with or without `--yes`, everything it shows.
 Given `--yes`, it MUST also be given `--review <review>`, the `review` value that the report without `--yes` showed, and MUST pass that value on.
@@ -443,6 +449,7 @@ For `mesh services change`, `--allow` and `--disallow` MUST add to and take from
 `mesh services expose` MUST say, on success, that no node can use the service yet where that is so.
 `mesh connections export` MUST write the [export](mesh.md#connection-log-export) to standard output.
 
+`mesh relaying off` MUST report, with or without `--yes`, each pair of nodes the host is relaying for, and that a pair with no other path is cut off from each other.
 `mesh leave` and `mesh identities give-up` MUST show the peers [told of the departure](mesh.md#leaving), or that none was.
 `mesh end-former-secrets` MUST report, with or without `--yes`, every node not known to hold the current secret and what [ending them](mesh.md#rotating-the-stealth-secret) means for it.
 `--keep-all` MUST keep every node that the review lists as admitted, and `--undo-all` MUST undo every removal it lists.

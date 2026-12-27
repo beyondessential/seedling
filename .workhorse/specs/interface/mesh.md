@@ -4,7 +4,7 @@ id: MSHM
 
 # Mesh management
 
-Applies to the [Operator Interface](../overview.md#operator-interface) methods by which an operator sees the [mesh](../overview.md#mesh) their [host](../overview.md#host) is in, admits other hosts to it, joins and leaves one, decides whom the host trusts, and exposes services to it.
+Applies to the [Operator Interface](../overview.md#operator-interface) methods by which an operator sees the [mesh](../overview.md#mesh) their [host](../overview.md#host) is in, admits other hosts to it, joins and leaves one, decides whom the host trusts, exposes services to it, and sees and sets what the host relays.
 
 ## Shared forms
 
@@ -55,6 +55,7 @@ While the host is [leaving its mesh](../mesh/joining.md#leaving), it MUST refuse
 | `names` | array or null | the [DNS names](../mesh/connections.md#finding-peers) an operator gave the host to announce |
 | `secret_behind` | array or null | a node summary of each node not known to hold the current [stealth secret](../mesh/connections.md#rotation), empty where no other secret is accepted |
 | `canopy_nodes` | array or null | a node summary of each [Canopy node](../mesh/joining.md#canopy-nodes) the host trusts, whose description names the environment the mesh is of |
+| `relaying` | object or null | how the host [relays](../mesh/relaying.md#relaying), with `enabled`, a boolean, `limit`, the fastest it may in bits per second or `null` for no limit, and `rate`, how fast it is [relaying now](#listing-what-is-relayed) for every pair together |
 | `former_secrets` | integer or null | how many former stealth secrets the host still accepts |
 | `secret_changed_at` | string or null | when the host came to hold the current stealth secret |
 
@@ -70,7 +71,8 @@ Each entry is a node summary that also has these members.
 | member | type | meaning |
 | --- | --- | --- |
 | `mesh_address` | string | the node's [mesh address](../mesh/addresses.md#mesh-address) |
-| `route` | string | `direct` while a connection with the node is open, `idle` while none is because the last was closed for being [out of use](../mesh/connections.md#open-connections) and the host has not failed to reach the node since, otherwise `none` |
+| `route` | string | `direct` while a connection with the node is open that has a direct [path](../mesh/relaying.md#path) in use, `relayed` while one is open that has not, `idle` while none is because the last was closed for being [out of use](../mesh/connections.md#open-connections) and the host has not failed to reach the node since, otherwise `none` |
+| `relays` | array | a node summary of each relay on the path of lowest cost in use, in order from the host, empty unless `route` is `relayed` |
 | `route_excluded` | boolean | whether the host has an [excluded connection](../mesh/process.md#excluded-connection) with the node |
 | `addresses_left_out` | boolean | whether the node is a host node that the host has no direct connection with, and the host [leaves out](../mesh/connections.md#finding-peers) any address it holds for it because of an [excluded interface](../mesh/process.md#excluded-interfaces) |
 | `last_connected_at` | string or null | when a connection with the node was last open, `null` where none has been |
@@ -118,6 +120,41 @@ The server MUST take an address that the host would send to by an [excluded inte
 
 > [!NOTE]
 > Giving a peer such an address is how an operator has the mesh use that route.
+
+## Setting how the host relays
+
+`/mesh/relaying/set` turns the host's [relaying](../mesh/relaying.md#relaying) on or off, and sets the limit on how fast it relays.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `enabled` | boolean | no | whether the host relays |
+| `limit` | integer or null | no | the most it may relay in bits per second, or `null` for no limit |
+
+A setting whose member is absent MUST stay as it was.
+The result is `{}`.
+A host relays without a limit until an operator sets one.
+The server MUST refuse the request with `requirements_invalid` where `limit` is less than 1, or where neither member is given.
+A client MUST show the operator the pairs of nodes the host is [relaying for](#listing-what-is-relayed) before it turns relaying off.
+
+> [!NOTE]
+> A pair with no other path is cut off from each other when a relay is turned off, and the relay cannot tell whether they have one.
+
+## Listing what is relayed
+
+`/mesh/relaying/list` takes no parameters and returns an array of the pairs of nodes that the host is [relaying for](../mesh/relaying.md#relay-activity), the fastest now first.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `nodes` | array | a node summary of each of the two nodes |
+| `use` | string | `in_use` where the pair is using any path through the host, and otherwise `backup` |
+| `rate` | integer | how fast the host has relayed for them over the last 10 seconds, in bits per second |
+| `carried` | integer | how many bytes it has relayed for them over the last 24 hours |
+
+`rate` and `carried` MUST count the [relayed packets](../mesh/wire.md#relayed-packets) that the host passed on, in both directions, each of them once.
+A pair MUST be listed once, however many paths it has through the host, and only while it has one open.
+
+> [!NOTE]
+> A relay sees only what the two nodes put on the wire, which for [compressed](../mesh/services.md#compression) traffic is less than their apps sent.
 
 ## Issuing an invite
 
