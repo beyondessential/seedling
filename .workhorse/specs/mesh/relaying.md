@@ -70,10 +70,15 @@ The two ends of a connection MUST agree on which paths it uses.
 
 ### Measured quality
 
-A node MUST measure the delay and loss of each path it holds open, and MUST raise the path's cost gradually as they worsen.
+A node MUST measure the round-trip delay of each [link](wire.md#link) it holds open, and the proportion of the packets it sends there that are lost.
+It MUST add to the link's cost 1 for each 200 ms of that delay and 1 for each 2% of those packets, in proportion, and a path's cost MUST include that of every link on it.
+Every node MUST work this out in the same way, since each adds the cost of its own link to the cost it is [told](wire.md#routes).
+A node MUST smooth what it measures, so that a single sample out of keeping with the others does not change a path's cost.
 
 > [!NOTE]
 > A direct link that is barely working can then lose to a good relay.
+> Loss weighs as much as it does because a link that loses 1% of packets carries about as much as a clean path through one relay, so the two are about to change places there.
+> Smoothing also keeps a node from telling its peers of a change that the next sample takes back.
 
 ### Sharing paths
 
@@ -87,5 +92,9 @@ A node MUST notice that a path in use has stopped working, and MUST move the con
 It SHOULD do so within one second.
 A node MUST go on trying a direct path that has failed, and MUST move connections back to it once it works and is again the path of lowest cost.
 
+A node that moves its traffic to another path because that path now costs less MUST do so only where it costs less by a margin of the node's own choosing, which MUST be wide enough that two paths of nearly equal cost do not trade places as what is measured changes.
+This margin MUST NOT hold back a move off a path that has stopped working.
+
 > [!NOTE]
 > An app sees a pause, not a dropped connection.
+> The margin is each node's own because the node that [opened the connection](wire.md#connections-over-several-paths) chooses the paths for both ends, so no two nodes have to arrive at the same answer.

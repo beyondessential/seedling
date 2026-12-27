@@ -18,12 +18,13 @@ Checked on 28 December 2026: upstream issues 904 and 807 are both still open, an
 - **The opener of a connection chooses its paths,** and the acceptor follows the path status that QUIC multipath already carries. `noq` does not copy a status to the other end by itself.
 - **Relayed amounts are saved every 5 minutes,** and are the one part of the mesh state not saved before it is acted on.
 - **"Turn off" is inside the relaying dialog,** since R10's Mesh page has only an edit button there. It needs the `dangerous` mode while the rest of the dialog needs `write`. While relaying is off, the row says "Off" and its button turns it on.
+- **A link's quality costs 1 for each 200 ms of round trip and 1 for each 2% of packets lost,** in proportion, which R10 settled. Loss weighs that much because a link losing 1% carries about as much as a clean path through one relay, so the two change places a little above 1%. Loss above 2% was never measured, so the weight is a starting point. Keep the formula in one place in grove, since retuning it means every node agreeing at once.
+- **Measurements are smoothed, and a move to a cheaper path needs a margin.** Without the margin, two paths of nearly equal cost trade places with each sample, and each change is told to the neighbours. The margin is each node's own, because the node that opened a connection chooses the paths for both ends, so no two nodes have to arrive at the same answer.
 
 ## Asked of R10
 
 Each is assumed as below until R10 answers.
 
-- **How measured quality becomes cost.** Assumed: 1 for each 200 ms of round-trip delay, and 1 for each 5% of packets lost. Nodes add up each other's costs, so all of them have to use the same formula.
 - **The default limit.** Assumed: none. The mockup of a mesh of one shows 10 Mbit/s.
 - **Moving back to a direct path that only the acceptor can open.** Only the end that opened a QUIC connection can add a path to it. Assumed: a new direct connection takes everything begun after it, and what was already open finishes over the relay.
 
