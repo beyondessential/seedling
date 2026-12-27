@@ -7,7 +7,7 @@ use seedling_protocol::names::AppName;
 
 use crate::runtime::{
     db::{Db, DbHandle},
-    faults::{self, FaultKey, FaultMeta},
+    faults::{self, FaultKey, FaultMeta, FaultRecord},
 };
 
 // spec: FLT#certificate-faults
@@ -63,36 +63,52 @@ pub(super) struct IssueFaults {
     pub needing: BTreeSet<String>,
     /// Those that have been issued one since the latest attempt that failed.
     pub issued: BTreeSet<String>,
+    /// When the certificate serving a hostname was obtained, at the earliest.
+    pub obtained: BTreeMap<String, i64>,
+    /// Those a DNS provider they may use holds a zone covering.
+    pub covered: BTreeSet<String>,
     /// Those that cannot be issued one as things stand, and why.
     pub held: BTreeMap<String, String>,
+}
+
+impl IssueFaults {
+    /// Whether a clearing condition of `fault` holds.
+    fn over(&self, fault: &FaultRecord) -> bool {
+        let hostname = &fault.subject;
+        if !self.needing.contains(hostname) {
+            return true;
+        }
+        if fault.description != no_zone(hostname) {
+            return self.issued.contains(hostname);
+        }
+        // A cover that is undetermined ends nothing, and neither does a
+        // certificate the hostname already had when it was found to have no cover.
+        self.held.get(hostname) != Some(&fault.description)
+            && (self.covered.contains(hostname)
+                || self
+                    .obtained
+                    .get(hostname)
+                    .is_some_and(|at| *at > fault.timestamp.as_second()))
+    }
 }
 
 /// Bring the faults into line with the decisions.
 ///
 /// A fault for a failed issuance stands until one succeeds or none is needed.
-/// One filed for want of a zone also clears once a provider holds one.
+/// One filed for want of a zone also clears once a provider holds one. A
+/// hostname whose fault clears while another is due has that one filed by the
+/// next tick, since one tick neither files nor clears what the other does.
 // spec: FLT#certificate-faults
+// spec: FLT#filing-and-clearing
 pub(super) fn sync(db: &Db, now: &IssueFaults) -> rusqlite::Result<()> {
-    let active: BTreeMap<String, String> =
-        faults::list_active_faults(db, Some(&AppName::system()))?
-            .into_iter()
-            .filter(|f| f.kind == KIND)
-            .map(|f| (f.subject, f.description))
-            .collect();
-    let mut standing = BTreeSet::new();
-    for (hostname, description) in active {
-        let wants_a_zone = description == no_zone(&hostname);
-        let over = !now.needing.contains(&hostname)
-            || now.issued.contains(&hostname)
-            || (wants_a_zone && now.held.get(&hostname) != Some(&description));
-        if over {
-            faults::clear_fault_by_key(db, &key(&hostname))?;
-        } else {
-            standing.insert(hostname);
-        }
+    let mut active = faults::list_active_faults(db, Some(&AppName::system()))?;
+    active.retain(|f| f.kind == KIND);
+    for fault in active.iter().filter(|f| now.over(f)) {
+        faults::clear_fault_by_key(db, &key(&fault.subject))?;
     }
+    let active: BTreeSet<&str> = active.iter().map(|f| f.subject.as_str()).collect();
     for (hostname, description) in &now.held {
-        if !standing.contains(hostname) && file(db, hostname, description)? {
+        if !active.contains(hostname.as_str()) && file(db, hostname, description)? {
             tracing::error!(%hostname, "{description}");
         }
     }

@@ -468,6 +468,96 @@ async fn a_hostname_pinned_to_acme_with_no_zone_is_faulted_until_one_covers_it()
 }
 
 // spec: FLT#certificate-faults
+// spec: FLT#filing-and-clearing
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fault_for_want_of_a_zone_stands_while_an_earlier_certificate_serves() {
+    let bed = Bed::new();
+    bed.pin(Strategy::Acme);
+    bed.cert(TlsCertOrigin::Manual, now() - DAY, now() + 89 * DAY);
+    bed.fake.holds(Ok(&["example.org"]));
+    bed.read_zones().await;
+    bed.tick().await;
+    let filed = bed.faults("cert_issue_failed");
+    assert_eq!(filed.len(), 1);
+
+    bed.tick().await;
+    assert_eq!(bed.faults("cert_issue_failed")[0].id, filed[0].id);
+}
+
+// spec: FLT#certificate-faults
+// spec: FLT#filing-and-clearing
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fault_for_want_of_a_zone_stands_while_the_cover_is_undetermined() {
+    for certified in [false, true] {
+        let bed = Bed::new();
+        bed.pin(Strategy::Acme);
+        if certified {
+            bed.cert(TlsCertOrigin::Manual, now() - DAY, now() + 89 * DAY);
+        }
+        bed.fake.holds(Ok(&["example.org"]));
+        bed.read_zones().await;
+        bed.tick().await;
+        let filed = bed.faults("cert_issue_failed");
+        assert_eq!(filed.len(), 1, "certified: {certified}");
+
+        bed.db.call(|db| add_provider(db, "another secret"));
+        assert_eq!(bed.decision(HOST).dns, DnsCover::Unread);
+        bed.tick().await;
+        let standing = bed.faults("cert_issue_failed");
+        assert_eq!(standing.len(), 1, "certified: {certified}");
+        assert_eq!(standing[0].id, filed[0].id);
+
+        bed.fake.holds(Ok(&["example.com"]));
+        bed.read_zones().await;
+        bed.tick().await;
+        assert!(
+            bed.faults("cert_issue_failed").is_empty(),
+            "certified: {certified}"
+        );
+    }
+}
+
+// spec: FLT#certificate-faults
+#[tokio::test(flavor = "multi_thread")]
+async fn a_certificate_from_another_strategy_ends_the_fault_filed_before_it() {
+    let later = |bed: &Bed| {
+        bed.cert(TlsCertOrigin::Canopy, now() - DAY, now() + 89 * DAY);
+        bed.db
+            .call(|db| {
+                db.conn.execute(
+                    "UPDATE tls_certificates SET created_at = created_at + 60",
+                    [],
+                )
+            })
+            .unwrap();
+    };
+
+    let failed = Bed::new();
+    failed.read_zones().await;
+    failed.fake.failures.lock().push("the challenge timed out");
+    failed.tick().await;
+    assert_eq!(failed.faults("cert_issue_failed").len(), 1);
+    later(&failed);
+    failed.tick().await;
+    assert!(failed.faults("cert_issue_failed").is_empty());
+
+    let uncovered = Bed::new();
+    uncovered.pin(Strategy::Acme);
+    uncovered.fake.holds(Ok(&["example.org"]));
+    uncovered.read_zones().await;
+    uncovered.tick().await;
+    uncovered.db.call(|db| {
+        store::clear_policy(db, HOST).unwrap();
+        add_provider(db, "another secret");
+    });
+    uncovered.tick().await;
+    assert_eq!(uncovered.faults("cert_issue_failed").len(), 1);
+    later(&uncovered);
+    uncovered.tick().await;
+    assert!(uncovered.faults("cert_issue_failed").is_empty());
+}
+
+// spec: FLT#certificate-faults
 #[tokio::test(flavor = "multi_thread")]
 async fn an_issuance_with_no_contact_email_is_faulted_until_the_hostname_needs_none() {
     let bed = Bed::new();

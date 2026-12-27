@@ -245,6 +245,12 @@ fn note_faults(held: &mut IssueFaults, now: i64, st: &HostnameState<'_>, c: &Cha
     if matches!(c.cycle, Cycle::Idle { .. }) && issued_since_the_last_failure(now, st, c) {
         held.issued.insert(hostname.clone());
     }
+    if let Some((earliest, _)) = obtained(now, st, c) {
+        held.obtained.insert(hostname.clone(), earliest);
+    }
+    if matches!(c.dns, DnsCover::Provider(_)) {
+        held.covered.insert(hostname.clone());
+    }
     if c.strategies == [Strategy::Acme] && c.dns == DnsCover::None {
         held.held
             .insert(hostname.clone(), faults::no_zone(hostname));
@@ -254,22 +260,29 @@ fn note_faults(held: &mut IssueFaults, now: i64, st: &HostnameState<'_>, c: &Cha
     }
 }
 
-/// Whether the certificate serving the hostname came after its latest failed
-/// attempt, whichever strategy it came by.
-fn issued_since_the_last_failure(now: i64, st: &HostnameState<'_>, c: &ChainDecision) -> bool {
-    let obtained = match (c.serving, st.active_cert, &c.proxy) {
-        (Some(ServingSource::Store { .. }), Some(cert), _) => Some(cert.created_at),
-        (Some(ServingSource::Proxy), _, Some(state::ProxyHolding::Holds(cert))) => {
-            cert.not_before.map(|at| (at + BACKDATING_SECS).min(now))
+/// The earliest and the latest the certificate serving the hostname can have
+/// been obtained, whichever strategy it came by.
+fn obtained(now: i64, st: &HostnameState<'_>, c: &ChainDecision) -> Option<(i64, i64)> {
+    match (c.serving, st.active_cert, &c.proxy) {
+        (Some(ServingSource::Store { .. }), Some(cert), _) => {
+            Some((cert.created_at, cert.created_at))
         }
+        (Some(ServingSource::Proxy), _, Some(state::ProxyHolding::Holds(cert))) => cert
+            .not_before
+            .map(|at| (at, (at + BACKDATING_SECS).min(now))),
         _ => None,
-    };
+    }
+}
+
+/// Whether the certificate serving the hostname came after its latest failed
+/// attempt.
+fn issued_since_the_last_failure(now: i64, st: &HostnameState<'_>, c: &ChainDecision) -> bool {
     let failed = st
         .last_attempt
         .filter(|a| a.outcome == AttemptOutcome::Failure)
         .map(|a| a.started_at);
-    match (obtained, failed) {
-        (Some(obtained), Some(failed)) => obtained > failed,
+    match (obtained(now, st, c), failed) {
+        (Some((_, latest)), Some(failed)) => latest > failed,
         (Some(_), None) => true,
         (None, _) => false,
     }
