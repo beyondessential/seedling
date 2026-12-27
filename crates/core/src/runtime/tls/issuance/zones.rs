@@ -8,6 +8,7 @@ use tokio::{sync::Notify, task::JoinSet};
 
 use super::Coordinator;
 use crate::runtime::{
+    canopy::tidy,
     db::Db,
     faults::{self, FaultKey, FaultMeta},
     tls::{DnsProviderEntry, store},
@@ -134,6 +135,7 @@ impl Coordinator {
                     .unwrap_or_else(|_| {
                         Err(format!("no answer within {} seconds", TIMEOUT.as_secs()))
                     })
+                    .map_err(tidy)
             }
             Err(e) => Err(format!("its credentials cannot be decrypted: {e}")),
         };

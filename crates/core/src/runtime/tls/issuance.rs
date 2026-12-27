@@ -34,7 +34,7 @@ use super::{
     state::{self, ChainAct, ChainDecision, Decision, DnsCover, Obstacle, ProxyIssuer},
     store, tailscale_issuer,
 };
-use crate::runtime::{db::DbHandle, secrets::Cipher};
+use crate::runtime::{canopy::tidy, db::DbHandle, secrets::Cipher};
 
 pub use zones::delete_provider;
 
@@ -642,8 +642,12 @@ impl Coordinator {
                     .await
             }
         };
-        let result = result
-            .map_err(|e| format!("obtaining a certificate for {hostname} over {strategy}: {e}"));
+        let result = result.map_err(|e| {
+            format!(
+                "obtaining a certificate for {hostname} over {strategy}: {}",
+                tidy(e)
+            )
+        });
 
         let (outcome, cert_id, error) = match &result {
             Ok(issued) => (AttemptOutcome::Success, Some(issued.cert_id), None),

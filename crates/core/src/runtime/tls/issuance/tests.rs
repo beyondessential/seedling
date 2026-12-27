@@ -484,6 +484,30 @@ async fn a_failed_issuance_is_faulted_and_not_repeated_until_the_interval_ends()
     assert!(bed.faults("cert_issue_failed").is_empty());
 }
 
+// spec: TLS#attempt-log
+// spec: FLT#certificate-faults
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_authority_answers_is_tidied_before_it_is_recorded() {
+    let bed = Bed::new();
+    bed.read_zones().await;
+    let answer: &'static str = format!("no\nroot: \u{1b}[31m{}", "x".repeat(10_000)).leak();
+    bed.fake.failures.lock().push(answer);
+    let told = bed.coordinator.issue_now(HOST).await.err().unwrap();
+    bed.fake.holds(Err(answer));
+    bed.read_zones().await;
+
+    for recorded in [
+        told.to_string(),
+        bed.attempts()[0].error.clone().unwrap(),
+        bed.faults("cert_issue_failed")[0].description.clone(),
+        bed.faults("dns_provider_unreadable")[0].description.clone(),
+    ] {
+        assert!(!recorded.contains(char::is_control), "{recorded:?}");
+        assert!(recorded.contains("no root:"), "{recorded:?}");
+        assert!(recorded.len() < 1000, "{}", recorded.len());
+    }
+}
+
 // spec: FLT#certificate-faults
 // spec: CHAIN#pinned-chains
 #[tokio::test(flavor = "multi_thread")]
