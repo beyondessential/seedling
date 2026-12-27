@@ -772,8 +772,9 @@ A route is a CBOR array of:
 2. the node IDs of the relays between the sender and that node, in order from the sender, an array of byte strings, empty where the sender reaches the node directly;
 3. what the path costs from the sender on, an unsigned integer: its hops and those relays, with the sender's own relay cost left out.
 
-A node MUST send its route of lowest cost to each node it trusts, including one it has no connection open with but takes to be [within reach](connections.md#open-connections).
-It MUST leave out a route to the receiver or through it, and MUST send a [device node](overview.md#host-node-and-device-node) only the routes that lead to host nodes.
+To each node it has a stream of routes to, a node MUST send one route to every other node that it trusts and has a path to, including one it has no connection open with but takes to be [within reach](connections.md#open-connections).
+That route MUST be the one of lowest cost among those that do not go through the receiver, and where every route does, the node MUST send none.
+A node MUST send a [device node](overview.md#host-node-and-device-node) only the routes that lead to host nodes.
 A node MUST send a route again when its relays change, and when its cost has changed since it was last sent by more than a tenth and by more than 100.
 It MUST send word of a route it no longer has as soon as it knows, and MAY gather other changes for up to one second.
 A node whose relaying is turned off MUST withdraw every route it has sent.
