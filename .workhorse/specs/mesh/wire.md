@@ -865,10 +865,11 @@ The acceptor MUST give each path the status that the opener last gave it, and MU
 The opener MUST tell each relay on a path the same.
 
 Either end MUST abandon a path that has stopped working, unless the connection has no other.
-The opener MUST then put the backup in use, and MUST go on trying the direct path.
+The opener MUST then put the backup in use.
+While a connection has no direct path, whether it lost one or never had one, the opener MUST go on trying to add one.
 
 Only the opener of a connection can add a path to it.
-An acceptor that has no direct path to the opener, and finds that it can reach the opener directly, MUST open a new connection to it.
+Once a connection has had no direct path for 30 seconds, the acceptor MUST go on trying to open a new connection to the opener directly.
 Both ends MUST then begin everything on the new connection, and MUST close the older one once nothing on it is [in use](connections.md#open-connections).
 
 > [!NOTE]
