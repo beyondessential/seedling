@@ -2,7 +2,10 @@
 
 use std::{net::IpAddr, time::Duration};
 
-use grove::node::{Routes, Routing};
+use grove::{
+    address::Excluded,
+    node::{Routes, Routing},
+};
 use ipnet::IpNet;
 use seedling_core::runtime::retry::Backoff;
 use seedling_linux::mesh_networks::{Changes, Networks, read, sends_by};
@@ -18,6 +21,18 @@ pub struct Held {
     /// The networks whose interfaces were excluded.
     pub besides: Vec<IpNet>,
     pub networks: Networks,
+}
+
+impl Held {
+    /// What a node is to leave alone.
+    // spec: MPRC#excluded-interfaces
+    pub fn excluded(&self) -> Excluded {
+        let excluded = self.networks.excluded.clone();
+        Excluded {
+            interfaces: excluded.interfaces,
+            addresses: excluded.addresses,
+        }
+    }
 }
 
 /// The routes of this host, as they stand each time they are asked.

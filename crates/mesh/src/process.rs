@@ -534,15 +534,9 @@ impl Process {
             .collect()
     }
 
-    // spec: MPRC#excluded-interfaces
     fn excluded(&self) -> Excluded {
         let held = self.held.borrow();
-        let excluded = held.as_ref().map(|held| held.networks.excluded.clone());
-        let excluded = excluded.unwrap_or_default();
-        Excluded {
-            interfaces: excluded.interfaces,
-            addresses: excluded.addresses,
-        }
+        held.as_ref().map(Held::excluded).unwrap_or_default()
     }
 
     // spec: MPRC#network-changes
