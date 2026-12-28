@@ -1,11 +1,12 @@
 //! Checks that containers can reach the addresses at which the runtime itself
-//! listens, and the fault for one they cannot.
+//! listens, and that the proxy can reach apps, and the fault for one that
+//! cannot be reached.
 //!
-//! These connections end at the host, so a host firewall can drop them whatever
-//! the runtime's own packet rules accept, and nothing else notices: the proxy
-//! waits for a certificate, lookups time out. A connection made on the host
-//! passes over loopback and meets none of those rules, so a check connects from
-//! inside a container's network.
+//! These connections end at the host or are forwarded by it, so a host firewall
+//! can drop them whatever the runtime's own packet rules accept, and nothing
+//! else notices: the proxy waits for a certificate, lookups time out. A
+//! connection made on the host meets none of those rules, so a check connects
+//! from inside a container's network.
 //!
 //! The checks have a task of their own, so they take no time from the
 //! reconciler, and they hold nothing back.
@@ -20,6 +21,7 @@ use std::{
 };
 
 use ipnet::Ipv6Net;
+use parking_lot::Mutex;
 use seedling_protocol::names::AppName;
 use tokio::{net::UdpSocket, task::JoinHandle, time};
 
@@ -29,7 +31,9 @@ use super::{
     caddy::PROXY_NETWORK,
     metadata_endpoint, proxy_bridge_gateway,
     resolver::{DNS_RELAY_PORT, RESOLVER_NETWORK, resolver_gateway_addr},
-    types::INSTANCE_LABEL,
+    types::{
+        DataPlaneRules, ForwardProto, INSTANCE_LABEL, L4Proto, ProxyConfig, ProxyRouteHandler,
+    },
 };
 use crate::runtime::{
     db::DbHandle,
@@ -59,6 +63,11 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 /// not be carried out.
 const MAX_CONTAINERS: usize = 5;
 
+/// How many apps' addresses are tried before a check is given up as one that
+/// could not be carried out. Each may take [`ANSWER_TIMEOUT`], and together they
+/// have to fit in [`CHECK_TIMEOUT`].
+const MAX_APP_ADDRS: usize = 3;
+
 /// What is sent to the DNS relay, which answers a datagram too short for a DNS
 /// query by sending it back.
 const DATAGRAM: &[u8] = b"seedling";
@@ -68,6 +77,9 @@ enum Endpoint {
     Certificates,
     Dns,
     Metadata,
+    /// The pods the proxy sends traffic to, rather than an address of the
+    /// runtime's.
+    Apps,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,7 +98,7 @@ impl fmt::Display for Protocol {
 }
 
 impl Endpoint {
-    const ALL: [Self; 3] = [Self::Certificates, Self::Dns, Self::Metadata];
+    const ALL: [Self; 4] = [Self::Certificates, Self::Dns, Self::Metadata, Self::Apps];
 
     // spec: FLT#host-faults
     fn subject(self) -> &'static str {
@@ -94,12 +106,14 @@ impl Endpoint {
             Self::Certificates => "certificates",
             Self::Dns => "dns",
             Self::Metadata => "metadata",
+            Self::Apps => "apps",
         }
     }
 
+    /// Where it is, but for apps, whose pods come and go.
     // spec: INFRA#runtime-endpoints
-    fn addr(self, node_prefix: &Ipv6Net) -> SocketAddr {
-        match self {
+    fn addr(self, node_prefix: &Ipv6Net) -> Option<SocketAddr> {
+        Some(match self {
             Self::Certificates => SocketAddr::new(
                 IpAddr::V6(proxy_bridge_gateway(node_prefix)),
                 CERTIFICATE_ENDPOINT_PORT,
@@ -109,12 +123,13 @@ impl Endpoint {
                 DNS_RELAY_PORT,
             ),
             Self::Metadata => metadata_endpoint::endpoint_addr(node_prefix).into(),
-        }
+            Self::Apps => return None,
+        })
     }
 
     fn protocols(self) -> &'static [Protocol] {
         match self {
-            Self::Certificates | Self::Metadata => &[Protocol::Tcp],
+            Self::Certificates | Self::Metadata | Self::Apps => &[Protocol::Tcp],
             Self::Dns => &[Protocol::Tcp, Protocol::Udp],
         }
     }
@@ -125,13 +140,22 @@ impl Endpoint {
             Self::Certificates => ("certificate endpoint", "the proxy"),
             Self::Dns => ("DNS relay", "the resolver"),
             Self::Metadata => ("metadata endpoint", "pods"),
+            Self::Apps => ("app", "the proxy"),
+        }
+    }
+
+    /// What listens at it.
+    fn listener(self) -> &'static str {
+        match self {
+            Self::Certificates | Self::Dns | Self::Metadata => "The runtime",
+            Self::Apps => "The app",
         }
     }
 
     /// The host interface its connections arrive on.
     fn interface(self) -> String {
         match self {
-            Self::Certificates => PROXY_BRIDGE.to_owned(),
+            Self::Certificates | Self::Apps => PROXY_BRIDGE.to_owned(),
             Self::Dns => RESOLVER_BRIDGE.to_owned(),
             Self::Metadata => format!("{POD_BRIDGE_PREFIX}*"),
         }
@@ -144,6 +168,7 @@ impl Endpoint {
             }
             Self::Dns => "containers cannot resolve names outside the host",
             Self::Metadata => "apps cannot use the metadata endpoint",
+            Self::Apps => "the proxy cannot pass requests on to any app",
         }
     }
 }
@@ -196,6 +221,55 @@ trait Probe: Send + Sync + 'static {
         addr: SocketAddr,
         protocols: &'a [Protocol],
     ) -> BoxFuture<'a, Probed>;
+
+    /// Where the proxy sends apps' traffic, or `None` while that is not known.
+    fn app_addrs(&self) -> Option<Vec<SocketAddr>>;
+}
+
+/// The addresses the proxy sends apps' traffic to over TCP, by the
+/// configuration and rules last applied.
+#[derive(Debug, Default)]
+pub struct AppAddrs(Mutex<Option<Vec<SocketAddr>>>);
+
+impl AppAddrs {
+    /// Take the addresses from a configuration and rules just applied.
+    pub(crate) fn follow(&self, config: &ProxyConfig, rules: &DataPlaneRules) {
+        let routes = config
+            .virtual_hosts
+            .iter()
+            .flat_map(|host| &host.routes)
+            .chain(config.service_listeners.iter().flat_map(|l| &l.routes))
+            .filter_map(|route| match &route.handler {
+                ProxyRouteHandler::ReverseProxy { upstreams, .. } => Some(upstreams),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|upstream| upstream.strip_prefix("http://")?.parse().ok());
+        // The proxy gives a service's address for these, which the rules
+        // translate to its pods. One pod is always the same to a check, where
+        // the service's address may lead to a different one each time.
+        let translated = config
+            .l4_routes
+            .iter()
+            .filter(|route| route.proto == L4Proto::Tcp && route.http_service.is_none())
+            .flat_map(|route| &route.upstreams)
+            .filter_map(|upstream| upstream.parse::<SocketAddr>().ok())
+            .flat_map(|service| {
+                rules.service_dnat.iter().filter(move |rule| {
+                    rule.proto != ForwardProto::Udp
+                        && SocketAddr::from((rule.service_ip, rule.service_port)) == service
+                })
+            })
+            .flat_map(|rule| &rule.backends)
+            .map(|backend| SocketAddr::from(*backend));
+        let mut addrs = Vec::new();
+        for addr in routes.chain(translated) {
+            if !addrs.contains(&addr) {
+                addrs.push(addr);
+            }
+        }
+        *self.0.lock() = Some(addrs);
+    }
 }
 
 /// The checks of every runtime endpoint.
@@ -237,7 +311,8 @@ impl EndpointChecks {
 /// How the checks of one endpoint have gone.
 struct Watch {
     endpoint: Endpoint,
-    addr: SocketAddr,
+    /// See [`Endpoint::addr`].
+    addr: Option<SocketAddr>,
     /// Failures since the last success.
     failures: u32,
     /// Checks in a row that could not be carried out.
@@ -275,23 +350,73 @@ impl Watch {
                 return Checked::Undetermined(format!("the containers could not be listed: {e}"));
             }
         };
+        let Some(addr) = self.addr else {
+            return self.check_apps(probe, &users).await;
+        };
+        match self.reach(probe, &users, addr).await {
+            Probed::Reachable => Checked::Reachable,
+            Probed::Unreachable(failures) => {
+                let listening = self.listening(probe, addr, &failures).await;
+                Checked::Unreachable(self.describe(addr, &failures, &listening))
+            }
+            Probed::Undetermined(reason) => Checked::Undetermined(reason),
+        }
+    }
+
+    /// Whether the proxy, running as any of `proxies`, reaches an app. The
+    /// first that answers the host itself settles it: one that does not is down,
+    /// and says nothing of the way there.
+    async fn check_apps(&self, probe: &dyn Probe, proxies: &[String]) -> Checked {
+        let addrs = match probe.app_addrs() {
+            Some(addrs) if addrs.is_empty() => return Checked::NotInUse,
+            Some(addrs) => addrs,
+            None => {
+                return Checked::Undetermined(
+                    "where the proxy sends traffic is not known until its configuration and \
+                     the packet rules are applied"
+                        .to_owned(),
+                );
+            }
+        };
+        let mut why = Vec::new();
+        for &addr in addrs.iter().take(MAX_APP_ADDRS) {
+            // Both at once, so that an app that starts or stops answering is
+            // not met by one before and the other after.
+            let (from_proxy, from_host) = tokio::join!(
+                self.reach(probe, proxies, addr),
+                probe.connect(Origin::Host, addr, self.endpoint.protocols()),
+            );
+            match (from_proxy, &from_host) {
+                (Probed::Reachable, _) => return Checked::Reachable,
+                (Probed::Unreachable(failures), Probed::Reachable) => {
+                    return Checked::Unreachable(self.describe(addr, &failures, &from_host));
+                }
+                (Probed::Unreachable(_), Probed::Unreachable(_)) => {
+                    why.push(format!("{addr} does not answer the host either"));
+                }
+                (Probed::Unreachable(_), Probed::Undetermined(reason)) => {
+                    why.push(format!(
+                        "{addr} could not be connected to from the host: {reason}"
+                    ));
+                }
+                (Probed::Undetermined(reason), _) => return Checked::Undetermined(reason),
+            }
+        }
+        Checked::Undetermined(why.join(", "))
+    }
+
+    /// Connect to `addr` from the network of the first of `users` that has one.
+    async fn reach(&self, probe: &dyn Probe, users: &[String], addr: SocketAddr) -> Probed {
         // One that is just starting or ending may have no network to connect
         // from, so the next is tried.
         let mut why = Vec::new();
         for name in users.iter().take(MAX_CONTAINERS) {
             let from = Origin::Container(name);
-            match probe
-                .connect(from, self.addr, self.endpoint.protocols())
-                .await
-            {
-                Probed::Reachable => return Checked::Reachable,
-                Probed::Unreachable(failures) => {
-                    let listening = self.listening(probe, &failures).await;
-                    return Checked::Unreachable(self.describe(&failures, &listening));
-                }
+            match probe.connect(from, addr, self.endpoint.protocols()).await {
                 // Every container's reason. The last one tried stands for
                 // itself alone, and which it was is the listing's order.
                 Probed::Undetermined(reason) => why.push(format!("{name}: {reason}")),
+                answered => return answered,
             }
         }
         let mut undetermined = format!("could not connect from {}", why.join(", "));
@@ -301,27 +426,27 @@ impl Watch {
                 ", and {untried} further containers were not tried"
             ));
         }
-        Checked::Undetermined(undetermined)
+        Probed::Undetermined(undetermined)
     }
 
     /// Whether the runtime listens at the endpoint over each protocol that
     /// failed, found by connecting from the host itself.
-    async fn listening(&self, probe: &dyn Probe, failures: &[Failure]) -> Probed {
+    async fn listening(&self, probe: &dyn Probe, addr: SocketAddr, failures: &[Failure]) -> Probed {
         // The metadata endpoint takes no connection from the host. It is only
         // checked while the runtime serves it.
         if self.endpoint == Endpoint::Metadata {
             return Probed::Reachable;
         }
         let protocols: Vec<Protocol> = failures.iter().map(|f| f.protocol).collect();
-        probe.connect(Origin::Host, self.addr, &protocols).await
+        probe.connect(Origin::Host, addr, &protocols).await
     }
 
     // spec: FLT#host-faults
-    fn describe(&self, failures: &[Failure], listening: &Probed) -> String {
+    fn describe(&self, addr: SocketAddr, failures: &[Failure], listening: &Probed) -> String {
         let (endpoint, containers) = self.endpoint.names();
-        let addr = self.addr;
         let interface = self.endpoint.interface();
         let effect = self.endpoint.effect();
+        let listener = self.endpoint.listener();
         let failed = failures
             .iter()
             .map(|f| format!("{} {}", f.protocol, f.reason))
@@ -329,11 +454,11 @@ impl Watch {
             .join(", ");
         let cause = |over: &str| {
             format!(
-                "The runtime is listening there{over}, so the host's firewall is likely to be \
+                "{listener} is listening there{over}, so the host's firewall is likely to be \
                  dropping what arrives on {interface}."
             )
         };
-        let not_listening = |over: &str| format!("The runtime is not listening there{over}.");
+        let not_listening = |over: &str| format!("{listener} is not listening there{over}.");
         let standing = match listening {
             Probed::Reachable => cause(""),
             Probed::Unreachable(silent) => {
@@ -352,7 +477,8 @@ impl Watch {
                 }
             }
             Probed::Undetermined(reason) => {
-                format!("Whether the runtime is listening there is not known: {reason}.")
+                let listener = listener.to_lowercase();
+                format!("Whether {listener} is listening there is not known: {reason}.")
             }
         };
         format!(
@@ -451,7 +577,7 @@ impl Probe for HostProbe {
     fn users(&self, endpoint: Endpoint) -> BoxFuture<'_, Result<Vec<String>, BoxError>> {
         Box::pin(async move {
             let filter = match endpoint {
-                Endpoint::Certificates => ContainerFilter {
+                Endpoint::Certificates | Endpoint::Apps => ContainerFilter {
                     network: Some(PROXY_NETWORK),
                     running: true,
                     ..Default::default()
@@ -496,6 +622,10 @@ impl Probe for HostProbe {
                 Err(e) => Probed::Undetermined(e.to_string()),
             }
         })
+    }
+
+    fn app_addrs(&self) -> Option<Vec<SocketAddr>> {
+        self.system.app_addrs.0.lock().clone()
     }
 }
 

@@ -6,6 +6,10 @@ use super::*;
 use crate::system::{
     backends::Backends,
     stub::{StubContainerRuntime, StubNetworkProxy, StubProcessManager},
+    types::{
+        HttpServiceRef, L4Route, ProxyRoute, RouteProxy, ServiceDnatRule, ServiceListener,
+        VirtualHost,
+    },
 };
 
 fn prefix() -> Ipv6Net {
@@ -25,6 +29,9 @@ struct FakeProbe {
     users: Mutex<Option<Vec<String>>>,
     from_containers: Mutex<HashMap<String, Probed>>,
     from_host: Mutex<Probed>,
+    /// Addresses that answer nobody, whatever `from_host` says.
+    down: Mutex<Vec<SocketAddr>>,
+    apps: Mutex<Option<Vec<SocketAddr>>>,
 }
 
 impl FakeProbe {
@@ -33,6 +40,8 @@ impl FakeProbe {
             users: Mutex::new(Some(vec!["one".to_owned()])),
             from_containers: Mutex::new([("one".to_owned(), from_container)].into()),
             from_host: Mutex::new(Probed::Reachable),
+            down: Mutex::default(),
+            apps: Mutex::new(Some(vec![app(1)])),
         }
     }
 
@@ -52,15 +61,25 @@ impl Probe for FakeProbe {
     fn connect<'a>(
         &'a self,
         from: Origin<'a>,
-        _: SocketAddr,
+        addr: SocketAddr,
         _: &'a [Protocol],
     ) -> BoxFuture<'a, Probed> {
         let answer = match from {
+            _ if self.down.lock().contains(&addr) => blocked(),
             Origin::Host => self.from_host.lock().clone(),
             Origin::Container(name) => self.from_containers.lock()[name].clone(),
         };
         Box::pin(async move { answer })
     }
+
+    fn app_addrs(&self) -> Option<Vec<SocketAddr>> {
+        self.apps.lock().clone()
+    }
+}
+
+/// The address of the pod in the `n`th pod network.
+fn app(n: u16) -> SocketAddr {
+    format!("[fd5e:1234:5678:{n:x}::2]:8080").parse().unwrap()
 }
 
 fn blocked() -> Probed {
@@ -162,6 +181,9 @@ async fn a_check_that_never_ends_is_one_that_could_not_be_carried_out() {
         ) -> BoxFuture<'a, Probed> {
             Box::pin(std::future::pending())
         }
+        fn app_addrs(&self) -> Option<Vec<SocketAddr>> {
+            None
+        }
     }
     let db = DbHandle::open_in_memory().unwrap();
     let mut watch = Watch::new(Endpoint::Dns, &prefix());
@@ -193,12 +215,12 @@ async fn a_fault_left_by_an_earlier_run_is_cleared_and_another_endpoints_is_not(
 
     let mut watch = Watch::new(Endpoint::Dns, &prefix());
     steps(&mut watch, &probe, &db, 1).await;
-    assert_eq!(subjects(&db).len(), 3, "one failure clears nothing");
+    assert_eq!(subjects(&db).len(), 4, "one failure clears nothing");
     probe.set(Probed::Reachable);
     steps(&mut watch, &probe, &db, 1).await;
     let mut left = subjects(&db);
     left.sort();
-    assert_eq!(left, ["certificates", "metadata"]);
+    assert_eq!(left, ["apps", "certificates", "metadata"]);
 }
 
 // spec: FLT#host-faults
@@ -231,14 +253,19 @@ async fn the_fault_says_what_fails_what_it_stops_and_the_likely_cause() {
 fn the_dns_fault_tells_its_protocols_apart() {
     let watch = Watch::new(Endpoint::Dns, &prefix());
     let both = [refused(Protocol::Tcp), refused(Protocol::Udp)];
-    let description = watch.describe(&both, &Probed::Unreachable(vec![refused(Protocol::Udp)]));
+    let addr = watch.addr.unwrap();
+    let description = watch.describe(
+        addr,
+        &both,
+        &Probed::Unreachable(vec![refused(Protocol::Udp)]),
+    );
     assert!(description.contains("[fd5e:1234:5678:fd00::1]:53"));
     assert!(description.contains("(TCP failed: refused, UDP failed: refused)"));
     assert!(description.contains(
         "The runtime is not listening there over UDP. The runtime is listening there over TCP, \
          so the host's firewall"
     ));
-    let description = watch.describe(&both, &Probed::Unreachable(both.to_vec()));
+    let description = watch.describe(addr, &both, &Probed::Unreachable(both.to_vec()));
     assert!(description.ends_with("The runtime is not listening there."));
 }
 
@@ -255,6 +282,124 @@ async fn the_metadata_fault_does_not_ask_the_host() {
     };
     assert!(description.contains("[fd5e:1234:5678:fffe::2]:7895"));
     assert!(description.contains("The runtime is listening there"));
+}
+
+// spec: INFRA#runtime-endpoint-checks
+// spec: FLT#host-faults
+#[tokio::test]
+async fn an_app_the_host_can_reach_and_the_proxy_cannot_is_a_fault() {
+    let db = DbHandle::open_in_memory().unwrap();
+    let probe = FakeProbe::answering(blocked());
+    // The first is down, so the second is what tells.
+    *probe.apps.lock() = Some(vec![app(1), app(2)]);
+    probe.down.lock().push(app(1));
+    let mut watch = Watch::new(Endpoint::Apps, &prefix());
+    steps(&mut watch, &probe, &db, 3).await;
+    assert_eq!(
+        faults(&db),
+        [(
+            "apps".to_owned(),
+            "the proxy cannot reach the app at [fd5e:1234:5678:2::2]:8080 through the host \
+             interface sdl-proxy (TCP failed: refused); until it can be reached, the proxy cannot \
+             pass requests on to any app. The app is listening there, so the host's firewall is \
+             likely to be dropping what arrives on sdl-proxy."
+                .to_owned()
+        )]
+    );
+    probe.set(Probed::Reachable);
+    steps(&mut watch, &probe, &db, 1).await;
+    assert!(subjects(&db).is_empty());
+}
+
+// An app that is down looks the same from the proxy as one a firewall cuts off.
+// spec: INFRA#runtime-endpoint-checks
+#[tokio::test]
+async fn apps_that_are_down_or_not_known_yet_neither_file_nor_clear_the_fault() {
+    let db = DbHandle::open_in_memory().unwrap();
+    let probe = FakeProbe::answering(blocked());
+    let mut watch = Watch::new(Endpoint::Apps, &prefix());
+    probe.down.lock().push(app(1));
+    steps(&mut watch, &probe, &db, 4).await;
+    assert!(subjects(&db).is_empty());
+
+    probe.down.lock().clear();
+    steps(&mut watch, &probe, &db, 3).await;
+    assert_eq!(subjects(&db), ["apps"]);
+    probe.down.lock().push(app(1));
+    steps(&mut watch, &probe, &db, 1).await;
+    *probe.apps.lock() = None;
+    steps(&mut watch, &probe, &db, 1).await;
+    assert_eq!(subjects(&db), ["apps"]);
+
+    *probe.apps.lock() = Some(vec![]);
+    steps(&mut watch, &probe, &db, 1).await;
+    assert!(subjects(&db).is_empty(), "the proxy serves no app");
+}
+
+// spec: INFRA#runtime-endpoint-checks
+#[test]
+fn the_apps_checked_are_the_pods_the_proxy_sends_tcp_to() {
+    let route = |n| ProxyRoute {
+        prefix: "/".to_owned(),
+        handler: ProxyRouteHandler::ReverseProxy {
+            upstreams: vec![format!("http://{}", app(n))],
+            proxy: Box::new(RouteProxy::unlimited(Default::default())),
+        },
+    };
+    let service_ip = |n: u16| Ipv6Addr::new(0xfd5e, 0x1234, 0x5678, 0x100, 0, 0, 0, n);
+    let l4 = |n: u16, proto, http_service| L4Route {
+        port: n,
+        proto,
+        upstreams: vec![SocketAddr::from((service_ip(n), 5432)).to_string()],
+        http_service,
+        terminate_tls: false,
+        hostname: None,
+    };
+    let http = HttpServiceRef {
+        app: AppName::new_unchecked("demo"),
+        service: crate::defs::service::ServiceId::named("web"),
+    };
+    let config = ProxyConfig {
+        virtual_hosts: vec![VirtualHost {
+            hostname: "demo.internal".to_owned(),
+            port: 443,
+            tls_acme: true,
+            redirect: None,
+            routes: vec![route(1)],
+        }],
+        service_listeners: vec![ServiceListener {
+            service: http.clone(),
+            port: 61000,
+            service_port: 80,
+            routes: vec![route(1), route(2)],
+        }],
+        l4_routes: vec![
+            l4(3, L4Proto::Tcp, None),
+            l4(4, L4Proto::Udp, None),
+            l4(5, L4Proto::Tcp, Some(http)),
+        ],
+        ..Default::default()
+    };
+    let dnat = |n: u16, proto| ServiceDnatRule {
+        service_ip: service_ip(n),
+        service_port: 5432,
+        backends: vec![(format!("fd5e:1234:5678:{n:x}::2").parse().unwrap(), 8080)],
+        proto,
+    };
+    let rules = DataPlaneRules {
+        service_dnat: vec![
+            dnat(3, ForwardProto::Udp),
+            dnat(3, ForwardProto::Tcp),
+            dnat(4, ForwardProto::Udp),
+            dnat(5, ForwardProto::Tcp),
+            dnat(6, ForwardProto::Tcp),
+        ],
+        ..Default::default()
+    };
+    let addrs = AppAddrs::default();
+    assert_eq!(*addrs.0.lock(), None);
+    addrs.follow(&config, &rules);
+    assert_eq!(*addrs.0.lock(), Some(vec![app(1), app(2), app(3)]));
 }
 
 // spec: INFRA#runtime-endpoint-checks
@@ -360,6 +505,7 @@ async fn an_endpoint_is_in_use_while_a_container_that_connects_to_it_runs() {
         ["proxy"]
     );
     assert_eq!(probe.users(Endpoint::Dns).await.unwrap(), ["resolver"]);
+    assert_eq!(probe.users(Endpoint::Apps).await.unwrap(), ["proxy"]);
     assert!(
         probe.users(Endpoint::Metadata).await.unwrap().is_empty(),
         "the runtime does not serve it yet"

@@ -1487,10 +1487,11 @@ Containers connect to the runtime at three addresses on the host: the
 certificate endpoint, the DNS forwarder and the metadata endpoint. A host
 firewall can drop these connections whatever the isolation table accepts,
 so the runtime checks each of them every 20 seconds
-(`system/endpoint_checks.rs`).
+(`system/endpoint_checks.rs`). It checks the proxy's way to apps as well, as
+a firewall that denies forwarded traffic drops that.
 
-A connection from the host arrives over loopback and meets none of the
-rules that apply to a container's, so a check connects from a container's
+A connection from the host is neither incoming nor forwarded, and meets none
+of the rules that apply to a container's, so a check connects from a container's
 own network: the proxy's, the resolver's, or that of any one running pod.
 The runtime opens the container's network namespace on a thread made for
 it, creates the sockets there, and uses them from its own.
@@ -1500,12 +1501,16 @@ it, creates the sockets there, and uses them from its own.
 - An endpoint is checked only while something uses it: a running proxy; a
   running resolver, unless `--dns-upstreams` is given; or a running
   workload container while the metadata endpoint is served.
+- For apps, the check connects from the proxy's network and from the host to
+  a pod the proxy sends TCP traffic to, by the configuration and rules last
+  applied. It fails only where the host gets through and the proxy does not:
+  a pod that answers neither may be down, so the next is tried, up to three.
 - A check that cannot be carried out, such as one whose container
   restarts meanwhile, counts neither way.
 
 Three failures in a row file `runtime_endpoint_unreachable` on `_system`,
-with the subject `certificates`, `dns` or `metadata`. One success, or the
-endpoint going out of use, clears it. For the first two, the runtime also
+with the subject `certificates`, `dns`, `metadata` or `apps`. One success, or the
+endpoint going out of use, clears it. For `certificates` and `dns`, the runtime also
 connects from the host, to say whether it is listening there at all. If it
 is, the host's firewall is the likely cause. The fault holds back no
 workload.

@@ -72,21 +72,31 @@ expect_warning() {
 proxy="allow in on sdl-proxy to any port 7892 proto tcp comment 'Seedling: certificates for the proxy'"
 resolver="allow in on sdl-resolver to any port 53 comment 'Seedling: DNS for the resolver'"
 metadata="allow in on sdp-+ to any port 7895 proto tcp comment 'Seedling: metadata endpoint for pods'"
+forwarded="route allow out on sdl-proxy comment 'Seedling: requests to the proxy'
+route allow in on sdl-proxy comment 'Seedling: the proxy to apps and beyond the host'
+route allow in on sdp-+ out on sdl-resolver comment 'Seedling: pods to the resolver'
+route allow in on sdp-+ out on sdp-+ comment 'Seedling: pods to services of other pods'
+route allow in on sdp-+ comment 'Seedling: pods to beyond the host'
+route allow in on sdl-resolver comment 'Seedling: the resolver to beyond the host'
+route allow in on sdl-nat64 comment 'Seedling: pods to IPv4 beyond the host'"
 
 reset
 install_deb old.deb
 expect "a first install adds the rules" <<< "$proxy
 $resolver
-$metadata"
+$metadata
+$forwarded"
 if ! grep -qx 'ENABLED=no' /etc/ufw/ufw.conf; then
   echo "FAILED: installing the package enabled ufw" >&2
   failed=1
 fi
 "$real_ufw" delete allow in on sdp-+ to any port 7895 proto tcp > /dev/null 2>&1
+"$real_ufw" route delete allow in on sdl-proxy > /dev/null 2>&1
 install_deb new.deb
 expect "an upgrade adds a missing rule and repeats none" <<< "$proxy
 $resolver
-$metadata"
+$metadata
+$forwarded"
 "$real_ufw" allow 443/tcp > /dev/null 2>&1
 remove_deb
 expect "a removal deletes the package's rules alone" <<< "allow 443/tcp"
@@ -95,8 +105,15 @@ reset
 "$real_ufw" deny in on sdl-proxy to any port 7892 proto tcp comment 'no certificates' > /dev/null 2>&1
 "$real_ufw" allow in on sdl-resolver to any port 53 > /dev/null 2>&1
 "$real_ufw" deny in on sdp-+ log to any port 7895 proto tcp > /dev/null 2>&1
+"$real_ufw" route reject out on sdl-proxy > /dev/null 2>&1
+"$real_ufw" route deny in on sdl-proxy > /dev/null 2>&1
+"$real_ufw" route allow in on sdp-+ out on sdl-resolver > /dev/null 2>&1
+"$real_ufw" route limit in on sdp-+ out on sdp-+ > /dev/null 2>&1
+"$real_ufw" route deny in on sdp-+ log comment 'no internet' > /dev/null 2>&1
+"$real_ufw" route deny in on sdl-resolver > /dev/null 2>&1
+"$real_ufw" route deny in on sdl-nat64 > /dev/null 2>&1
 operators="$(rules)"
-if [ "$(wc -l <<< "$operators")" -ne 3 ]; then
+if [ "$(wc -l <<< "$operators")" -ne 10 ]; then
   printf 'FAILED: ufw did not take the operator'"'"'s rules:\n%s\n' "$operators" >&2
   failed=1
 fi
@@ -108,9 +125,10 @@ remove_deb
 expect "a removal leaves the operator's rules for the same traffic" <<< "$operators"
 
 reset
-# A deny of the operator's that names Seedling in its comment, so only the rule
+# Denies of the operator's that name Seedling in their comments, so only a rule
 # being an allow tells ours from theirs.
 "$real_ufw" deny in on sdp-+ to any port 7895 proto tcp comment 'Seedling: blocked on purpose' > /dev/null 2>&1
+"$real_ufw" route deny in on sdp-+ comment 'Seedling: no internet' > /dev/null 2>&1
 theirs="$(rules)"
 install_deb old.deb
 # The resolver rule as an earlier release worded its comment.
@@ -133,7 +151,8 @@ fi
 install_deb new.deb
 expect "an upgrade deletes a rule only an earlier release needed" <<< "$proxy
 $resolver
-$metadata"
+$metadata
+$forwarded"
 # shellcheck disable=SC2086
 "$real_ufw" $superseded comment 'Seedling: metadata endpoint for pods' > /dev/null 2>&1
 remove_deb
@@ -149,9 +168,13 @@ expect "the operator's rule for the same traffic as a superseded one is kept" <<
 # A ufw that fails at the command named in /tmp/ufw-fails, and works otherwise.
 cat > /usr/local/sbin/ufw << STUB
 #!/bin/sh
-if [ "\$1" = "\$(cat /tmp/ufw-fails 2> /dev/null)" ]; then
-  echo "ERROR: refused" >&2
-  exit 1
+if [ -e /tmp/ufw-fails ]; then
+  case " \$* " in
+    *" \$(cat /tmp/ufw-fails) "*)
+      echo "ERROR: refused" >&2
+      exit 1
+      ;;
+  esac
 fi
 exec $real_ufw "\$@"
 STUB
@@ -162,6 +185,7 @@ echo allow > /tmp/ufw-fails
 install_deb old.deb
 expect "rules that cannot be added do not fail the install" < /dev/null
 expect_warning "rules that cannot be added" "could not add the firewall rule 'ufw allow in on sdl-proxy"
+expect_warning "a forwarding rule that cannot be added" "could not add the firewall rule 'ufw route allow in on sdl-proxy'"
 echo show > /tmp/ufw-fails
 install_deb new.deb
 expect "rules that cannot be listed are not added to" < /dev/null
@@ -172,8 +196,10 @@ echo delete > /tmp/ufw-fails
 remove_deb
 expect "rules that cannot be deleted do not fail the removal" <<< "$proxy
 $resolver
-$metadata"
+$metadata
+$forwarded"
 expect_warning "rules that cannot be deleted" "could not delete the firewall rule 'ufw allow in on sdl-proxy"
+expect_warning "a forwarding rule that cannot be deleted" "could not delete the firewall rule 'ufw route allow in on sdl-proxy'"
 rm /tmp/ufw-fails /usr/local/sbin/ufw
 
 reset

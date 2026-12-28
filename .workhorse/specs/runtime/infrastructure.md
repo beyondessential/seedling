@@ -403,16 +403,22 @@ The check of the DNS relay MUST cover both TCP and UDP, and fails when either do
 The check of the metadata endpoint MUST NOT send a request over the connection it makes.
 
 A check fails when the endpoint refuses the connection or gives no answer within a bounded time.
+While the proxy is running and sends traffic to a pod over TCP, the runtime MUST check as often that the proxy can reach pods, by connecting to one from the network of the proxy without sending a request over the connection.
+Such a check fails when the pod gives the proxy no answer, or refuses the connection, and accepts one from the host itself.
+A check that finds no pod accepting connections from either cannot be carried out.
+
 A check of the DNS relay MUST NOT fail because the system resolver, or a server beyond it, does not answer.
 A check that cannot be carried out MUST count as neither a success nor a failure.
 
 A check MUST NOT delay the rest of a [reconciliation](reconciliation.md#reconciliation-loop) iteration.
 
-When three consecutive checks of an endpoint have failed, the runtime MUST file a [`runtime_endpoint_unreachable`](faults.md#host-faults) fault.
+When three consecutive checks of an endpoint, or of the proxy's way to pods, have failed, the runtime MUST file a [`runtime_endpoint_unreachable`](faults.md#host-faults) fault.
 The runtime MUST NOT hold back or stop a workload because a check fails.
 
 > [!NOTE]
 > A connection to the metadata endpoint is attributed to the pod whose network it arrives on, so a request made by a check would be taken for the app's.
-> A check from the host itself proves nothing, as the host's own traffic to its addresses does not pass the rules that apply to a container's network.
+> The proxy's connections to pods are forwarded by the host, so a host firewall that denies forwarded traffic drops them, while the host's own connections to pods are not forwarded.
+> A pod that answers the host and not the proxy is therefore cut off from the proxy, where one that answers neither may only be down.
+> A check of a runtime endpoint from the host itself proves nothing, as the host's own traffic to its addresses does not pass the rules that apply to a container's network.
 > The proxy asks the certificate endpoint about each hostname it does not hold a certificate for, whichever way that certificate is obtained, so while the endpoint is unreachable an app answers over HTTPS only if the proxy already holds its certificate.
 > Other apps keep working, so the fault reports the block without stopping anything.
