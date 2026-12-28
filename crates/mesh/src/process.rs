@@ -88,12 +88,8 @@ pub struct Process {
     /// Nothing until they have been read.
     held: watch::Receiver<Option<Held>>,
     excluded_networks: watch::Sender<Vec<IpNet>>,
-    /// The local networks that the running node was last given. Held while
-    /// another node comes to be the running one, and taken before the state is
-    /// read.
-    given_networks: Mutex<Vec<LocalAddress>>,
-    /// Goes off when a node has started without all of the host's networks
-    /// having been taken up.
+    /// Goes off when a node has started, for what changed while it was being
+    /// made.
     owed: Notify,
     /// The peers whose hosts answer at an address where their mesh ports don't.
     blocked: Mutex<BTreeMap<NodeId, SocketAddr>>,
@@ -146,7 +142,6 @@ impl Process {
             told: Mutex::default(),
             held,
             excluded_networks,
-            given_networks: Mutex::default(),
             owed: Notify::new(),
             blocked: Mutex::default(),
             stirred: watch::Sender::new(()),
@@ -300,13 +295,12 @@ impl Process {
         keys: Vec<IdentityKey>,
     ) -> Result<(), Fault> {
         *self.refused.lock().unwrap() = store.store.refused_links().map_err(Fault::of_state)?;
-        let networks = self.networks();
         let config = Config {
             identities: keys,
             announces: self.announces(),
             state: store.clone(),
             resolver: Arc::new(SystemResolver),
-            networks: networks.clone(),
+            networks: self.networks(),
             excluded: self.excluded(),
             routes: Arc::new(HostRoutes),
             finds_hosts: true,
@@ -315,18 +309,11 @@ impl Process {
         self.directory.sweep(&store.store);
         node.try_also(self.given());
         info!(node = %node.identities()[0], alone = node.is_alone(), "in a mesh");
-        // Until the state has turned to this node, what is given would be given
-        // to the one before it, and recorded as this one's.
-        let mut given = self.given_networks.lock().unwrap();
-        *given = networks;
         let live = Arc::new(Live { store, node });
         self.offer(&live);
         self.become_(State::Running(live.clone()));
-        drop(given);
         // What changed while the node was being made reached none.
-        if !self.give_networks() {
-            self.owed.notify_one();
-        }
+        self.owed.notify_one();
         tokio::spawn(self.clone().follow(live.clone(), events));
         tokio::spawn(self.clone().see_through(live));
         Ok(())
@@ -577,23 +564,16 @@ impl Process {
     /// Have the running node, where there is one, go by the host's networks as
     /// they are now held, and say whether nothing is left for it to take up.
     fn give_networks(&self) -> bool {
-        let mut given = self.given_networks.lock().unwrap();
         let State::Running(live) = self.state() else {
             return true;
         };
-        let networks = self.networks();
         let mut taken = true;
         // spec: MPRC#excluded-interfaces
         if let Err(error) = live.node.exclude(self.excluded()) {
             error!("could not announce this host's addresses anew: {error}");
             taken = false;
         }
-        // Containers' interfaces come and go all the time, and the peers are no
-        // nearer for it.
-        if *given != networks {
-            given.clone_from(&networks);
-            live.node.network_changed(networks);
-        }
+        live.node.network_changed(self.networks());
         if let Err(error) = live.node.announce(self.announces()) {
             error!("could not announce this host's addresses: {error}");
             taken = false;
