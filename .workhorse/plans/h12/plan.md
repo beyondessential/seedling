@@ -4,7 +4,7 @@ The runtime tells the mesh process which interfaces the mesh doesn't use: those 
 
 ## Order with the other cards
 
-- **F12 is nearly finished and changes the same files**: `finding.rs`, `connection.rs` and `node.rs` in `crates/grove`, `process.rs`, `answers.rs` and `watching.rs` in `crates/mesh`, and `control.rs`, `store.rs` and `stub.rs` in the runtime. Steps 1 and 2 barely touch what it changes. Update this branch once F12 has merged into R10's, and before step 3.
+- **F12 has merged into R10's branch and changes the same files**: `finding.rs`, `connection.rs` and `node.rs` in `crates/grove`, `process.rs`, `answers.rs` and `watching.rs` in `crates/mesh`, and `control.rs`, `store.rs` and `stub.rs` in the runtime. Steps 1 and 2 barely touch what it changes. Update this branch from R10's before step 3. Expect conflicts in `crates/mesh/src/process.rs` and in the Direction list of the mesh process control spec, where F12 added exposed services and links to what the runtime tells the mesh process.
 - **G12 brings several paths to one connection, and relays.** Until then a connection has one path, so this card can't move one off an excluded interface without closing it. It opens a second connection by a proper route and lets the older one go (step 4). Putting an unasked excluded path last in Path choice, and moving a connection between paths, are G12's, using the check built in step 4.
 
 ## Decisions
@@ -20,7 +20,7 @@ The runtime tells the mesh process which interfaces the mesh doesn't use: those 
 
 ## Design
 
-**What `crates/linux` gives.** `mesh_networks` returns the addresses the host can be reached at, as now, and beside them the excluded interfaces: their indexes, and every address they hold. An interface is excluded when it holds an address in the networks told, when it is a port of such a bridge, or when it is the NAT64 translator's. The translator stays recognised by its reserved name, since it holds no address to go by.
+**What `crates/linux` gives.** `mesh_networks` returns the addresses the host can be reached at, as now, and beside them the excluded interfaces: their indexes, and every address they hold. An interface is excluded when it holds an address in the networks told, when it is a port of such a bridge, or when it is the NAT64 translator's or F12's mesh link device (`sdl-mesh`). Those two stay recognised by their reserved names, which F12 already leaves out of the beacon networks and the host's addresses, since neither holds an address in the networks told.
 
 **What `crates/grove` is given.** Grove is also for devices, so it has no knowledge of netlink. `Config` gains a `Routes` trait beside `Resolver`, answering which interface the host would send to an address by, and its `networks` watch carries the excluded interfaces with the local networks. `crates/mesh` supplies the Linux one, and tests supply a table.
 
@@ -39,7 +39,7 @@ Each section leaves the workspace building and its tests passing.
 ### 1. The excluded interfaces and the route, in `crates/linux`
 
 - [ ] `mesh_networks.rs`: `select` and `read` return the held addresses and an `Excluded` with interface indexes and all their addresses, deprecated and temporary ones included
-- [ ] Count as excluded the ports of an excluded bridge and the translator's link, and leave loopback out of it
+- [ ] Count as excluded the ports of an excluded bridge, the translator's link and the mesh link device, and leave loopback out of it
 - [ ] Add the route lookup through rtnetlink's `route().get(…)` with the exact destination: an interface index, no route, or an error, as three separate answers. A link-local address goes by the interface in its scope
 - [ ] Change `interfaces_made_for_containers_are_left_out`, which expects `100.64.0.9` to be kept: it is kept while nothing names it, and left out once the told networks hold it. Test a carrier's `100.64.0.0/10` address on an uplink beside a tailnet one
 - [ ] Test the lookup's reading of route messages, and the real lookup for a loopback address

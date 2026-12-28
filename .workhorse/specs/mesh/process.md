@@ -127,7 +127,7 @@ While it cannot read the exposed services, the runtime MUST hold a [`mesh_servic
 
 ### Excluded interfaces
 
-The runtime MUST exclude the interfaces that are its own, made for containers, the [NAT64 translator's](../runtime/nat64.md#translator) among them, and the interface that holds the host's tailnet addresses, which the [Linux platform](../platform/linux.md#tailnet-interface) settles how to recognise.
+The runtime MUST exclude the interfaces that are its own, made for containers, among them the [NAT64 translator's](../runtime/nat64.md#translator) and the one by which the mesh process takes containers' traffic for [links](services.md#links), and the interface that holds the host's tailnet addresses, which the [Linux platform](../platform/linux.md#tailnet-interface) settles how to recognise.
 It MUST NOT exclude any other.
 The mesh process MUST treat every excluded interface alike, whatever the runtime excluded it for.
 
