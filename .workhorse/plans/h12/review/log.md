@@ -58,19 +58,42 @@ way); the left-out set riding on the error type; container churn re-judging conn
 Fixers: grove's node (Opus, the tricky area), the control interface and the edges (Sonnet),
 the specs (Sonnet). Partitioned so no two share a file.
 
-### Round 1, stopped partway
+### Round 1, closed
 
-The client had to restart for an update while the grove fixer was still working, so the round
-is unfinished. What landed is committed; the rest is still to do.
+The client restarted for an update partway through the grove fixes, and the round was finished
+in the next turn. All 15 are fixed.
 
-**Landed (11 of the 15).** The critical (`REVISION` 3 with `own_networks` kept as an alias);
-the stored direction caught up when a node starts; the `Excluded` conversion at one seam; the
-spec changes and the citations; the exclusion change hurrying the peer search; `exclude`
-rolling back when announcing fails; `given_anew` drained below the sought loop; the race no
-longer overwriting a peer's left-out set; `led_to` bounded; the judged way recorded with the
-address it was told of.
+- The grace for an unresolved given name now runs from the name's first failed lookup. A name
+  that leads somewhere for the first time has every connection judged again, since the poll
+  that used to notice that is gone.
+- Checking the fixes turned up one of their own: an address that a node had stopped announcing
+  stayed among its left-out ones for ever. A search that goes through everywhere the node could
+  be now speaks for all of its addresses.
+- `Config`'s two members for exclusion stay apart, and the docs on them say what each needs.
 
-**Still to do.** The grace for an unresolved given name (`d4d964a8`), whose half-made edit was
-backed out and kept as a patch in the card's work directory; the `Found` shape (`58534279`);
-`before` advanced while the node is not running (`fab12aab`); the `AnyRoute` default's note
-(`f66260e0`). Then the round-1 checkpoint, the dispositions for what landed, and round 2.
+## Round 2
+
+The same five lenses and models, given what round 1 fixed and settled, and told to break the
+fixes. Every one found something, so none is clean yet.
+
+**Found:** 1 critical, 4 suggestions, 4 nits.
+
+**The critical** came of a round 1 fix. A judged way no longer stands once a connection has
+moved to another address, and nothing made a new judgement, so the connection read as not
+excluded until some unrelated event. Three lenses found it.
+
+**Also from round 1's fixes:** the search for peers beginning again with every container that
+comes or goes; `exclude` putting the former set back when announcing fails, with nothing to try
+again. The second is decided the other way now: the new set stays in force, and the announcement
+is tried again with a back-off.
+
+**The rest:** a peer able to grow the set of its left-out addresses; a failed join naming what
+was left out as tried; networks recorded as given to a node that never had them; one large DNS
+answer passing the bound; two spec sentences; a test of this card's that failed two times in
+five, found by the checkpoint.
+
+Nothing skipped. Fixers: grove and the join's refusal (Opus), the mesh process and the specs
+(Sonnet).
+
+Workhorse had ended the run by the time this round was reported, most likely with the client's
+restart, so rounds 2 and 3 are in this log and not on the card. The cap of 3 still holds.
