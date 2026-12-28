@@ -6,9 +6,10 @@ use std::{
 };
 
 use bytes::Bytes;
+use noq::SendStream;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncWriteExt, BufReader},
     time::Instant,
 };
 
@@ -18,6 +19,7 @@ use super::{
     *,
 };
 use crate::{
+    node::streams::{self, Reader},
     relaying::{
         PathUse,
         wire::{MAX_REQUEST, Outcome, PathAnswer, PathRequest, Refusal},
@@ -610,6 +612,62 @@ async fn a_route_waits_for_the_admission_of_its_node() {
     drop(stream);
 }
 
+/// Writes these bytes to a fresh stream of routes, as the second node.
+async fn tells_routes(two: &Running, maps: &[&[u8]]) -> (SendStream, Connection) {
+    let connection = two.node.connections().remove(0);
+    let mut stream = streams::open(connection.quic(), streams::kind::ROUTES)
+        .await
+        .unwrap();
+    for map in maps {
+        stream.write_all(map).await.unwrap();
+    }
+    (stream, connection)
+}
+
+// spec: MWIR#routes
+#[tokio::test(start_paused = true)]
+async fn a_stream_of_routes_that_makes_no_sense_is_forgotten() {
+    let good = crate::relaying::wire::Change {
+        relay_cost: Some(1_000),
+        routes: vec![crate::relaying::wire::Route {
+            node: id(4),
+            relays: vec![],
+            cost: 0,
+        }],
+        gone: vec![],
+    };
+    // Undecodable, and a map that says it is larger than one may be.
+    for bad in [&b"\x82\x80\x03"[..], &[0x5a, 0x00, 0x20, 0x00, 0x00]] {
+        let mesh = hosts(4, &[]);
+        let (one, two) = (mesh.host(1), mesh.host(2));
+        one.reach(&two).await.unwrap();
+        settle().await;
+        let to_four = || {
+            one.node
+                .inner
+                .relaying
+                .next_path(id(4))
+                .map(|path| path.relays)
+        };
+        let maps = good.encode();
+        let first: Vec<&[u8]> = maps.iter().map(Vec::as_slice).collect();
+        let (mut said, connection) = tells_routes(&two, &first).await;
+        settle().await;
+        assert_eq!(to_four(), Ok(vec![id(2)]));
+
+        said.write_all(bad).await.unwrap();
+        settle().await;
+        assert_eq!(to_four(), Err(None), "{bad:?}");
+        assert!(!connection.is_closed());
+
+        // The connection goes on, and takes what is said next.
+        let (again, _) = tells_routes(&two, &first).await;
+        settle().await;
+        assert_eq!(to_four(), Ok(vec![id(2)]));
+        drop((said, again));
+    }
+}
+
 /// Send as fast as it goes for as long as the app is held, and count what
 /// arrives.
 fn floods(client: App, target: App) -> (tokio::task::JoinHandle<()>, Arc<AtomicU64>) {
@@ -757,6 +815,76 @@ async fn a_limit_is_shared_evenly_between_pairs() {
     assert!(of_many > 5.5, "{of_many}");
 }
 
+/// Opens a path from one node to another through relays and holds it open,
+/// which `open_path` does only for one in use.
+async fn holds(from: &Running, relays: &[u8], end: u8, usage: PathUse) -> (SendStream, Reader) {
+    let first = id(relays[0]);
+    let connection = from.node.connections();
+    let connection = connection
+        .into_iter()
+        .find(|open| open.peer() == first && open.is_direct())
+        .expect("a connection to the first relay");
+    let within: Vec<_> = relays.iter().copied().map(id).collect();
+    let request = PathRequest {
+        nodes: [&[from.id()], &within[..], &[id(end)]].concat(),
+        usage,
+    };
+    let (mut send, receive) = connection.quic().open_bi().await.unwrap();
+    let asked = [&[10][..], &request.encode()].concat();
+    send.write_all(&asked).await.unwrap();
+    let mut receive = BufReader::new(receive);
+    let answer = crate::cbor::read_item(&mut receive, MAX_REQUEST).await;
+    let answer = PathAnswer::decode(&answer.unwrap().unwrap()).unwrap();
+    assert_eq!(answer.outcome, Outcome::Open);
+    (send, receive)
+}
+
+// spec: MRLY#relaying
+#[tokio::test(start_paused = true)]
+async fn a_pair_held_only_as_a_backup_takes_no_share_of_the_limit() {
+    let mesh = hosts(5, &[]);
+    let link = Link {
+        rate: Some(20 * MEGABIT),
+        delay: Duration::from_millis(5),
+        ..Link::default()
+    };
+    for other in [1, 3, 4, 5] {
+        mesh.link(2, other, link);
+    }
+    let mut nodes: Vec<_> = (1..=5).map(|seed| mesh.node(seed)).collect();
+    for seed in [1, 3, 4, 5] {
+        nodes[seed - 1].reach(&nodes[1]).await.unwrap();
+    }
+    settle().await;
+    nodes[1].node.set_relaying(limited(Some(8 * MEGABIT)));
+    nodes[2].node.offer(vec![sync()]);
+    let spare = [nodes[3].id(), nodes[4].id()];
+
+    // The fourth and fifth hold a path they send nothing on.
+    let held = holds(&nodes[3], &[2], 5, PathUse::Backup).await;
+
+    let (first, rest) = nodes.split_at_mut(2);
+    let (one, two, three) = (&first[0], &first[1], &mut rest[0]);
+    let path = one.node.inner.open_path(three.id(), &[id(2)]).await;
+    let path = path.ok().unwrap();
+    let at = [path.address()];
+    let connection = one.node.connect(Some(three.id()), &at).await.unwrap();
+    path.hold_for(&connection);
+    mesh.network.stop_recording();
+    let (client, target, _) = joined(one, three).await;
+    let (_sending, arrived) = floods(client, target);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    let [rate] = rates([&arrived]).await;
+    assert!((6.0..8.0).contains(&rate), "{rate} Mbit/s");
+    let relayed = two.node.relayed();
+    let backup = relayed.iter().find(|pair| pair.usage == PathUse::Backup);
+    let backup = backup.expect("the pair that sends nothing");
+    assert_eq!(BTreeSet::from(backup.nodes), spare.into());
+    assert_eq!(backup.rate, 0);
+    drop(held);
+}
+
 // spec: MWIR#routes
 // spec: MWIR#paths-through-relays
 #[tokio::test(start_paused = true)]
@@ -863,6 +991,23 @@ async fn new_work_begins_on_a_direct_connection_and_old_work_ends_on_the_relays(
     assert!(relayed.is_closed());
     assert_eq!(two.node.relayed(), []);
     newer.says(b"and this", &mut newer_target).await;
+}
+
+// spec: MCON#open-connections
+#[tokio::test(start_paused = true)]
+async fn a_relay_keeps_the_connections_a_path_is_carried_on() {
+    let (_mesh, one, two, mut three) = relayed_by_one().await;
+    three.node.offer(vec![sync()]);
+    let (mut client, mut target, _) = joined(&one, &mut three).await;
+    client.says(b"through you", &mut target).await;
+    let carrying = two.node.connections();
+    assert_eq!(carrying.len(), 2);
+
+    // Far longer than either neighbour leaves a connection that is out of use.
+    tokio::time::sleep(HOUR).await;
+    assert!(carrying.iter().all(|open| !open.is_closed()));
+    assert_eq!(two.node.relayed().len(), 1);
+    client.says(b"still here", &mut target).await;
 }
 
 // spec: MWIR#connections-over-several-paths
