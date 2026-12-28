@@ -686,6 +686,28 @@ async fn a_name_whose_answers_rotate_leads_only_so_far_back() {
     assert!(led().iter().all(is_latest));
 }
 
+// spec: MPRC#excluded-connection
+#[tokio::test(start_paused = true)]
+async fn whatever_a_given_name_is_tried_at_counts_as_given() {
+    let mesh = Mesh::on_tailnet();
+    let names = Arc::new(Names::default());
+    let one = mesh.start(Setup {
+        resolver: names.clone(),
+        ..mesh.setup(1).routed()
+    });
+    let many: Vec<_> = (0..40)
+        .map(|nth| SocketAddr::from(([10, 2, 0, nth], MESH_PORT)))
+        .collect();
+    names.point("many.example.org", many);
+    let name = name("many.example.org");
+    one.gives(2, &[Place::Name(name.clone())]);
+
+    let found = one.node.inner.look_up_given(&name).await;
+    assert_eq!(found.len(), 32);
+    let changing = one.node.inner.changing.lock().unwrap();
+    assert!(found.iter().all(|at| changing.is_given(id(2), *at)));
+}
+
 /// Finds the same for every name, but only after a while.
 struct Slow(Vec<SocketAddr>);
 

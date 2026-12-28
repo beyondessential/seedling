@@ -216,14 +216,16 @@ impl Changing {
 
 impl Inner {
     /// Look up a name that an operator gave, and remember where it led if it is
-    /// still given by then.
+    /// still given by then. Of a longer answer than can be remembered, the rest
+    /// is left aside.
     // spec: MPRC#excluded-connection
     pub(super) async fn look_up_given(&self, name: &NamedPort) -> Vec<SocketAddr> {
-        let found = self.look_up(name).await;
-        let ips: BTreeSet<_> = found
-            .iter()
-            .map(|address| address.ip().to_canonical())
-            .collect();
+        let mut found = self.look_up(name).await;
+        let ips = found.iter().map(|address| address.ip().to_canonical());
+        let ips: BTreeSet<_> = ips.collect();
+        // One that is not remembered would be tried without counting as given.
+        let ips: BTreeSet<_> = ips.into_iter().take(LED_TO_MOST).collect();
+        found.retain(|address| ips.contains(&address.ip().to_canonical()));
         let is_first = {
             let changing = &mut *self.changing.lock().unwrap();
             if !changing.is_name_given(name) {
@@ -234,13 +236,13 @@ impl Inner {
             match before {
                 _ if ips.is_empty() => false,
                 LookedUp::Failing(_) => {
-                    *before = LookedUp::LedTo(ips.into_iter().take(LED_TO_MOST).collect());
+                    *before = LookedUp::LedTo(ips);
                     true
                 }
                 LookedUp::LedTo(led) => {
                     led.extend(ips.iter().copied());
                     if led.len() > LED_TO_MOST {
-                        *led = ips.into_iter().take(LED_TO_MOST).collect();
+                        *led = ips;
                     }
                     false
                 }
