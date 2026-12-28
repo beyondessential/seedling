@@ -32,6 +32,8 @@ const MAX_CONNECTIONS: usize = 65_536;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Stage {
     Opening,
+    /// Another connection has its ends, so it was never begun.
+    Taken,
     Open,
     /// Both ends have finished.
     Finished,
@@ -339,8 +341,11 @@ impl Connections {
     fn connect(&mut self, tcp: Arc<Tcp>) {
         let Ends { there, here } = tcp.ends;
         let of = |end: SocketAddrV6| IpEndpoint::new((*end.ip()).into(), end.port());
-        let is_free = !self.held.contains_key(&tcp.ends);
-        let connects = is_free && {
+        if self.held.contains_key(&tcp.ends) {
+            tcp.stage.send_replace(Stage::Taken);
+            return;
+        }
+        let connects = {
             let held = &mut *tcp.held.lock().unwrap();
             let context = self.interface.context();
             held.socket().connect(context, of(there), of(here)).is_ok()
@@ -429,6 +434,7 @@ impl LinkStream {
         let reached = stage.wait_for(|stage| *stage != Stage::Opening).await;
         match reached.map(|stage| *stage) {
             Ok(Stage::Open) => Ok(stream),
+            Ok(Stage::Taken) => Err(io::ErrorKind::AddrInUse.into()),
             _ => Err(io::ErrorKind::ConnectionRefused.into()),
         }
     }

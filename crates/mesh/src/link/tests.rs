@@ -122,6 +122,17 @@ async fn a_client_is_refused_at_once() {
 
 // spec: MSVC#traffic
 #[tokio::test]
+async fn a_port_that_is_taken_is_drawn_again() {
+    let mut ends = joined().await;
+    let ports = [40_000, 40_000];
+    ends.app.0.next_ports.lock().unwrap().extend(ports);
+    let _first = ends.open().await;
+    let _second = ends.open().await;
+    assert!(ends.app.0.next_ports.lock().unwrap().is_empty());
+}
+
+// spec: MSVC#traffic
+#[tokio::test]
 async fn each_direction_carries_everything_and_ends_by_itself() {
     let mut ends = joined().await;
     let (mut app, mut mesh) = ends.open().await;

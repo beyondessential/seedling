@@ -54,6 +54,10 @@ const ARRIVED: usize = 256;
 /// The ports that connections are made from, as the kernel has them.
 const PORTS: std::ops::Range<u16> = 32_768..61_000;
 
+/// How many ports to draw for a connection before giving up on finding one that
+/// is free.
+const DRAWS: usize = 16;
+
 /// A container's client that has sent something to a link.
 pub enum Arrived {
     Tcp(Asked),
@@ -83,6 +87,9 @@ struct Shared {
     next_id: AtomicU32,
     /// Why nothing passes over the device, while nothing does.
     problem: watch::Sender<Option<String>>,
+    /// Ports to draw before any at random.
+    #[cfg(test)]
+    next_ports: Mutex<std::collections::VecDeque<u16>>,
 }
 
 /// Something for the device's thread to do.
@@ -122,6 +129,8 @@ impl Link {
             device: RwLock::default(),
             next_id: AtomicU32::new(rand::rng().random()),
             problem: watch::Sender::new(Some("it has not been attached to yet".into())),
+            #[cfg(test)]
+            next_ports: Mutex::default(),
         });
         // A thread of its own, so that a great deal of traffic doesn't hold up
         // what nodes say to each other.
@@ -149,10 +158,15 @@ impl Link {
     /// as long as there is no answer.
     // spec: MSVC#traffic
     pub async fn connect(&self, from: Ipv6Addr, to: SocketAddrV6) -> io::Result<LinkStream> {
-        let ends = self.ends(from, to);
-        let tcp = Tcp::new(self.0.clone(), ends);
-        self.0.order(Order::Connect(tcp.clone()));
-        LinkStream::opened(tcp).await
+        for _ in 0..DRAWS {
+            let tcp = Tcp::new(self.0.clone(), self.ends(from, to));
+            self.0.order(Order::Connect(tcp.clone()));
+            match LinkStream::opened(tcp).await {
+                Err(error) if error.kind() == io::ErrorKind::AddrInUse => {}
+                done => return done,
+            }
+        }
+        Err(io::ErrorKind::AddrInUse.into())
     }
 
     /// Send UDP packets from a mesh address to a service of this host, and get
@@ -177,6 +191,14 @@ impl Link {
 
     fn ends(&self, from: Ipv6Addr, to: SocketAddrV6) -> Ends {
         let port = rand::rng().random_range(PORTS);
+        #[cfg(test)]
+        let port = self
+            .0
+            .next_ports
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(port);
         Ends {
             there: to,
             here: SocketAddrV6::new(from, port, 0, 0),
