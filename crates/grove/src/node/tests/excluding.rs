@@ -92,6 +92,38 @@ impl Running {
         peer.clone()
     }
 
+    /// The addresses of another node that are noted as left out.
+    fn leaves_out(&self, other: u8) -> BTreeSet<SocketAddr> {
+        let changing = self.node.inner.changing.lock().unwrap();
+        let left_out = changing.left_out.get(&id(other));
+        left_out.cloned().unwrap_or_default()
+    }
+
+    /// Take in that another node says it is at this address alone.
+    fn hears_where(&self, other: u8, address: SocketAddr, sequence: u64) {
+        let changing = &mut *self.node.inner.changing.lock().unwrap();
+        let said = Content::Announcement(Announcement {
+            number: AnnouncementNumber {
+                counter: 1,
+                sequence,
+            },
+            addresses: vec![address],
+            learned: vec![],
+            names: vec![],
+            description: None,
+            latest_secret: changing.book.current_secret().unwrap().latest(),
+        });
+        let said = vec![Signed::by(&identity(other), said)];
+        changing.book.hold_announcements(said, None).unwrap();
+    }
+
+    /// Try another node everywhere that it could be.
+    async fn tries_all(&self, other: u8) -> Result<Connection, ConnectError> {
+        let inner = &self.node.inner;
+        let all = inner.changing.lock().unwrap().places_of(id(other));
+        inner.connect(Some(id(other)), &all).await
+    }
+
     fn says_nothing_of_where_it_is(&self) {
         self.node.announce(Announces::default()).unwrap();
     }
@@ -530,24 +562,20 @@ async fn trying_one_address_says_nothing_of_the_others_left_out() {
     });
     let _two = mesh.node(2);
     let other = SocketAddr::from(([100, 64, 1, 2], MESH_PORT));
-    let left_out = || {
-        let changing = one.node.inner.changing.lock().unwrap();
-        changing.left_out.get(&id(2)).cloned().unwrap_or_default()
-    };
 
     one.node
         .connect(Some(id(2)), &[tailnet(2), other])
         .await
         .unwrap_err();
-    assert_eq!(left_out(), BTreeSet::from([tailnet(2), other]));
+    assert_eq!(one.leaves_out(2), BTreeSet::from([tailnet(2), other]));
 
     one.node.connect(Some(id(2)), &[other]).await.unwrap_err();
-    assert_eq!(left_out(), BTreeSet::from([tailnet(2), other]));
+    assert_eq!(one.leaves_out(2), BTreeSet::from([tailnet(2), other]));
 
     // One that is tried is left out no longer.
     routes.lead(other, Ok(Some(LAN)));
     one.node.connect(Some(id(2)), &[other]).await.unwrap_err();
-    assert_eq!(left_out(), BTreeSet::from([tailnet(2)]));
+    assert_eq!(one.leaves_out(2), BTreeSet::from([tailnet(2)]));
 }
 
 // spec: MSHM#listing-nodes
@@ -557,18 +585,67 @@ async fn an_address_that_a_node_is_no_longer_known_at_is_not_left_out() {
     let known = [reached(2, tailnet(2), false)];
     let one = mesh.start(mesh.setup(1).knowing(known).keeping_off());
     let gone = SocketAddr::from(([100, 64, 1, 2], MESH_PORT));
-    let left_out = || {
-        let changing = one.node.inner.changing.lock().unwrap();
-        changing.left_out.get(&id(2)).cloned().unwrap_or_default()
-    };
 
     let both = [tailnet(2), gone];
     one.node.connect(Some(id(2)), &both).await.unwrap_err();
-    assert_eq!(left_out(), BTreeSet::from(both));
+    assert_eq!(one.leaves_out(2), BTreeSet::from(both));
 
-    let all = one.node.inner.changing.lock().unwrap().places_of(id(2));
-    one.node.inner.connect(Some(id(2)), &all).await.unwrap_err();
-    assert_eq!(left_out(), BTreeSet::from([tailnet(2)]));
+    one.tries_all(2).await.unwrap_err();
+    assert_eq!(one.leaves_out(2), BTreeSet::from([tailnet(2)]));
+}
+
+// spec: MSHM#listing-nodes
+#[tokio::test(start_paused = true)]
+async fn what_was_left_out_of_a_node_goes_by_how_the_last_try_ended() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);
+    // Somebody else is now where it was.
+    let known = [reached(2, address(3), false)];
+    let one = mesh.start(mesh.setup(1).knowing(known).keeping_off());
+    one.hears_where(2, tailnet(2), 1);
+    let _two = mesh.node(2);
+    let _three = mesh.node(3);
+    let gone = SocketAddr::from(([100, 64, 1, 2], MESH_PORT));
+
+    // It went through everywhere, and found another there.
+    one.node.connect(Some(id(2)), &[gone]).await.unwrap_err();
+    let refused = one.tries_all(2).await.unwrap_err();
+    assert!(matches!(refused, ConnectError::Refused { .. }), "{refused}");
+    assert_eq!(one.leaves_out(2), BTreeSet::from([tailnet(2)]));
+
+    one.node.connect(Some(id(2)), &[address(2)]).await.unwrap();
+    assert_eq!(one.leaves_out(2), BTreeSet::new());
+
+    // One that was cut short says nothing of what it had yet to do.
+    let _stranger = mesh.stranger(9);
+    let both = [address(9), tailnet(9)];
+    let refused = one.node.connect(Some(id(9)), &both).await.unwrap_err();
+    assert!(
+        matches!(refused, ConnectError::NotTrusted { .. }),
+        "{refused}"
+    );
+    assert_eq!(one.leaves_out(9), BTreeSet::new());
+}
+
+// spec: MSHM#listing-nodes
+#[tokio::test(start_paused = true)]
+async fn a_node_that_moves_all_the_time_adds_nothing_to_what_is_left_out() {
+    let mesh = Mesh::on_tailnet();
+    let known = [reached(2, address(2), false)];
+    let one = mesh.start(mesh.setup(1).knowing(known).keeping_off());
+    let mut said = BTreeSet::new();
+    for nth in 1..=5 {
+        let tries = one.tries_all(2);
+        let next = SocketAddr::from(([100, 64, nth, 2], MESH_PORT));
+        // It says so while it is being tried where it was before.
+        let moves = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            one.hears_where(2, next, nth.into());
+        };
+        let (tried, ()) = tokio::join!(tries, moves);
+        tried.unwrap_err();
+        assert_eq!(one.leaves_out(2), said);
+        said = BTreeSet::from([next]);
+    }
 }
 
 // spec: MPRC#excluded-connection

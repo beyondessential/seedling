@@ -50,6 +50,9 @@ impl Lead {
 /// What came of trying several places.
 pub(super) struct Raced<T> {
     pub(super) outcome: Result<T, Failure>,
+    /// Whether it went on until nothing was left to try, and not only until one
+    /// of them settled it.
+    pub(super) is_through: bool,
     /// Every address that was dialled.
     pub(super) tried: BTreeSet<SocketAddr>,
     /// What was not tried, for leading over an excluded interface.
@@ -133,17 +136,18 @@ impl Inner {
             tokio::time::sleep(RECOVERING * attempt).await;
             let inner = self.clone();
             let open = move |address, secret| inner.clone().open(address, secret, node);
-            let Raced {
-                outcome,
-                tried,
-                left_out,
-            } = self.race(secrets, node, leads, open).await;
+            // A node that says it is somewhere else in the meantime is tried
+            // there by the next race.
+            let is_everywhere = node.is_some_and(|node| {
+                let places = self.changing.lock().unwrap().places_of(node);
+                let mut places = places.iter();
+                places.all(|at| leads.iter().any(|lead| lead.place == at.place))
+            });
+            let raced = self.race(secrets, node, leads, open).await;
             if let Some(node) = node {
-                // One that has no answer went through every lead to the end.
-                let through = matches!(outcome, Err(Failure::NoAnswer)).then_some(leads);
-                self.note_left_out(node, through.unwrap_or_default(), &tried, &left_out);
+                self.note_left_out(node, is_everywhere, &raced);
             }
-            let connection = match outcome {
+            let connection = match raced.outcome {
                 Ok(opened) => opened.take(),
                 Err(Failure::CounterBehind { .. }) => continue,
                 Err(failure) => return Err(failure.into()),
@@ -236,7 +240,7 @@ impl Inner {
         let (mut answered, mut left_out) = (BTreeSet::new(), BTreeSet::new());
         let mut open = Vec::new();
         let mut failed = Failure::NoAnswer;
-        let outcome = loop {
+        let (outcome, is_through) = loop {
             for (address, given) in found.drain(..) {
                 if given {
                     open.push(address);
@@ -265,7 +269,7 @@ impl Inner {
             }
             let Some(step) = steps.join_next().await else {
                 self.note_silence(&tried - &answered);
-                break Err(failed);
+                break (Err(failed), true);
             };
             match step {
                 Ok(Step::Found(addresses, given)) => {
@@ -275,9 +279,11 @@ impl Inner {
                     left_out.insert(address);
                 }
                 Ok(Step::Led(address, false)) => open.push(address),
-                Ok(Step::Tried(_, Ok(opened))) => break Ok(opened),
+                Ok(Step::Tried(_, Ok(opened))) => break (Ok(opened), false),
                 Ok(Step::Tried(_, Err(Failure::NoAnswer))) => {}
-                Ok(Step::Tried(_, Err(failure))) if failure.is_final(node) => break Err(failure),
+                Ok(Step::Tried(_, Err(failure))) if failure.is_final(node) => {
+                    break (Err(failure), false);
+                }
                 Ok(Step::Tried(address, Err(failure))) => {
                     answered.insert(address);
                     failed = failure;
@@ -294,37 +300,41 @@ impl Inner {
         }
         Raced {
             outcome,
+            is_through,
             tried,
             left_out,
         }
     }
 
-    /// Remember which addresses of a node were left out, in place of what the
-    /// same race tried. It says nothing of any other address of that node,
-    /// which another race may be looking at this moment, unless it went through
-    /// everywhere that the node could be.
+    /// Remember which addresses of a node were left out, for as long as it is
+    /// out of reach. A race for everywhere that the node could be says so of
+    /// each of its addresses. Any other says so of those it was for, since
+    /// another race may be looking at the rest at this moment.
     // spec: MSHM#listing-nodes
-    fn note_left_out(
-        &self,
-        node: NodeId,
-        through: &[Lead],
-        tried: &BTreeSet<SocketAddr>,
-        left_out: &BTreeSet<SocketAddr>,
-    ) {
+    fn note_left_out<T>(&self, node: NodeId, is_everywhere: bool, raced: &Raced<T>) {
         let is_changed = {
-            let changing = &mut *self.changing.lock().unwrap();
-            let mut places = changing.places_of(node).into_iter();
-            let is_all = places.all(|at| through.iter().any(|lead| lead.place == at.place));
-            let noted = &mut changing.left_out;
+            let noted = &mut self.changing.lock().unwrap().left_out;
             let before = noted.get(&node).cloned().unwrap_or_default();
-            let mut now = before.clone();
-            now.retain(|address| !is_all && !tried.contains(address));
-            now.extend(left_out.iter().copied());
+            let now = match raced {
+                Raced { outcome: Ok(_), .. } => BTreeSet::new(),
+                // It was cut short before it could say.
+                Raced {
+                    is_through: false, ..
+                } => return,
+                Raced { left_out, .. } if is_everywhere => left_out.clone(),
+                Raced {
+                    tried, left_out, ..
+                } => {
+                    let others = before.difference(tried).copied();
+                    others.chain(left_out.iter().copied()).collect()
+                }
+            };
+            let is_changed = before != now;
             match now.is_empty() {
                 true => noted.remove(&node),
-                false => noted.insert(node, now.clone()),
+                false => noted.insert(node, now),
             };
-            before != now
+            is_changed
         };
         if is_changed {
             self.stir();
