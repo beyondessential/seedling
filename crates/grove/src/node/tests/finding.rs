@@ -65,6 +65,13 @@ impl Mesh {
 }
 
 impl Running {
+    /// Have the first node find its local network to be another than it was.
+    fn is_on_a_wider_network(&self, mesh: &Mesh) {
+        let mut networks = mesh.on_lan(1).networks;
+        networks[0].prefix = 16;
+        self.node.network_changed(networks);
+    }
+
     fn reaches(&self, other: u8) -> usize {
         let connections = self.node.connections().into_iter();
         connections
@@ -321,7 +328,7 @@ async fn a_beacon_from_elsewhere_or_a_stray_answer_gets_nothing() {
 
     // An answer to a beacon of this node's own, but too late.
     mesh.network.forget();
-    one.node.network_changed(mesh.on_lan(1).networks);
+    one.is_on_a_wider_network(&mesh);
     settle().await;
     let own = mesh.beacons().remove(0).bytes.try_into().unwrap();
     let Some(Beacon::Call(value)) = Beacon::open(&first_secret(), &own) else {
@@ -426,7 +433,7 @@ async fn a_change_of_network_keeps_what_still_works() {
         panic!("expected one connection");
     };
     mesh.network.forget();
-    one.node.network_changed(mesh.on_lan(1).networks);
+    one.is_on_a_wider_network(&mesh);
     minutes(2).await;
     assert!(!kept.is_closed());
     assert_eq!(one.reaches(2), 1);

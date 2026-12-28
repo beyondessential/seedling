@@ -131,10 +131,18 @@ fn hurry_all(search: &mut Search) {
 
 impl Node {
     /// Take in a change to the addresses of this machine and the local networks
-    /// it's on. Every connection that still works is kept.
+    /// it's on. Every connection that still works is kept. The same networks as
+    /// before are no change.
     // spec: MPRC#network-changes
     pub fn network_changed(&self, networks: Vec<LocalAddress>) {
-        self.inner.networks.send_replace(networks);
+        let is_changed = self.inner.networks.send_if_modified(|now| {
+            let is_changed = *now != networks;
+            *now = networks;
+            is_changed
+        });
+        if !is_changed {
+            return;
+        }
         self.inner.transport.network_changed();
         // spec: MPRC#excluded-interfaces
         self.inner.rerouted.send_replace(());

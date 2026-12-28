@@ -338,7 +338,8 @@ async fn a_connection_is_not_excluded_once_a_name_that_leads_to_it_is_given() {
     assert_eq!(one.peer().excluded_at, None);
     // It has led there, wherever it leads later.
     names.point("two.example.org", [address(2)]);
-    one.node.network_changed(vec![]);
+    let elsewhere = Place::Address(address(9));
+    one.gives(2, &[Place::Name(name("two.example.org")), elsewhere]);
     minutes(1).await;
     assert_eq!(one.peer().excluded_at, None);
 }
