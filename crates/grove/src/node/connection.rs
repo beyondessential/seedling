@@ -19,7 +19,7 @@ use tracing::{debug, error, warn};
 use super::{
     Event, Inner,
     held::{Asks, Buckets, Ends, Named, Summary},
-    services::Packets,
+    services::{LargePackets, Packets},
     streams,
 };
 use crate::{
@@ -109,6 +109,7 @@ struct Shared {
     /// How many connections to services it carries.
     carries: AtomicUsize,
     packets: Packets,
+    large_packets: LargePackets,
 }
 
 /// An open connection with a node that is trusted.
@@ -207,6 +208,10 @@ impl Connection {
 
     pub(super) fn packets(&self) -> &Packets {
         &self.0.packets
+    }
+
+    pub(super) fn large_packets(&self) -> &LargePackets {
+        &self.0.large_packets
     }
 
     pub(super) fn is_opener(&self) -> bool {
@@ -463,6 +468,7 @@ impl Inner {
             compared: watch::Sender::default(),
             carries: AtomicUsize::new(0),
             packets: Packets::default(),
+            large_packets: LargePackets::default(),
         }));
         let refuse = || {
             connection.close_as(Closing::Refused);

@@ -14,7 +14,7 @@ use bytes::Bytes;
 use noq::{RecvStream, SendStream, VarInt};
 use tokio::{
     io::{AsyncReadExt, BufReader},
-    sync::{mpsc, watch},
+    sync::{Semaphore, mpsc, watch},
     time::{Instant, timeout},
 };
 use tracing::debug;
@@ -719,7 +719,7 @@ impl Connection {
         // As the stream has it, but for the kind the datagram began with.
         let packet = [&encode_kind(kind::LARGE_PACKET), &datagram[1..]].concat();
         let quic = self.quic().clone();
-        tokio::spawn(async move {
+        self.large_packets().send(async move {
             let send = async {
                 let mut stream = quic.open_uni().await?;
                 let _ = stream.set_priority(PRIORITY);
@@ -730,6 +730,31 @@ impl Connection {
             if let Err(error) = send.await {
                 debug!("could not send a packet: {error}");
             }
+        });
+    }
+}
+
+/// How many packets too large for a datagram are on their way at once over a
+/// connection, each on a stream of its own.
+const LARGE_PACKETS: usize = 64;
+
+pub(super) struct LargePackets(Arc<Semaphore>);
+
+impl Default for LargePackets {
+    fn default() -> Self {
+        Self(Arc::new(Semaphore::new(LARGE_PACKETS)))
+    }
+}
+
+impl LargePackets {
+    /// Send a packet, or drop it where too many are still being sent.
+    fn send(&self, send: impl Future<Output = ()> + Send + 'static) {
+        let Ok(place) = self.0.clone().try_acquire_owned() else {
+            return;
+        };
+        tokio::spawn(async move {
+            send.await;
+            drop(place);
         });
     }
 }
@@ -747,5 +772,50 @@ impl Counted {
 
     fn get(&self) -> u64 {
         self.0.load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::sync::oneshot;
+
+    use super::*;
+
+    /// Begin a send that lasts until it is told to finish, and say whether it
+    /// was taken on.
+    fn begin(large: &LargePackets) -> (bool, oneshot::Sender<()>) {
+        let (finish, finished) = oneshot::channel();
+        large.send(async move {
+            let _ = finished.await;
+        });
+        // One that is dropped drops what would have told it to finish.
+        (!finish.is_closed(), finish)
+    }
+
+    // spec: MWIR#udp-connections
+    #[tokio::test]
+    async fn only_so_many_large_packets_are_on_their_way_at_once() {
+        let large = LargePackets::default();
+        let mut sending: Vec<_> = (0..LARGE_PACKETS)
+            .map(|_| {
+                let (taken, finish) = begin(&large);
+                assert!(taken);
+                finish
+            })
+            .collect();
+        assert!(!begin(&large).0, "there is no room for another");
+
+        let _ = sending.pop().unwrap().send(());
+        let room = timeout(Duration::from_secs(5), async {
+            loop {
+                let (taken, finish) = begin(&large);
+                if taken {
+                    break finish;
+                }
+                tokio::task::yield_now().await;
+            }
+        });
+        let _one = room.await.unwrap();
+        assert!(!begin(&large).0);
     }
 }
