@@ -76,11 +76,21 @@ EOF
 # The rules the maintainer scripts keep in ufw and how they delete one, written
 # into both of them, so that a removal looks for exactly what an install adds.
 cat > "$work/firewall-rules" << 'EOF'
-# Runs "$1" with each rule: what it is for, then the rule as ufw lists it.
+# Runs "$1" with each rule: what it is for, then the traffic as ufw lists it,
+# which begins with "route" where the host forwards it. ufw goes by the first
+# rule that matches, so the one for everything else from pods comes after those
+# for what they need on the host: an operator can deny it and keep the others.
 each_firewall_rule() {
   "$1" "certificates for the proxy" "in on sdl-proxy to any port 7892 proto tcp"
   "$1" "DNS for the resolver" "in on sdl-resolver to any port 53"
   "$1" "metadata endpoint for pods" "in on sdp-+ to any port 7895 proto tcp"
+  "$1" "requests to the proxy" "route out on sdl-proxy"
+  "$1" "the proxy to apps and beyond the host" "route in on sdl-proxy"
+  "$1" "pods to the resolver" "route in on sdp-+ out on sdl-resolver"
+  "$1" "pods to services of other pods" "route in on sdp-+ out on sdp-+"
+  "$1" "pods to beyond the host" "route in on sdp-+"
+  "$1" "the resolver to beyond the host" "route in on sdl-resolver"
+  "$1" "pods to IPv4 beyond the host" "route in on sdl-nat64"
 }
 
 # The same for each rule an earlier release added and this one does not.
@@ -88,10 +98,30 @@ each_superseded_firewall_rule() {
   "$1" "metadata endpoint for pods" "in on sdp-+ to any port 80 proto tcp"
 }
 
+# Runs ufw on the allow rule for the traffic "$2", with the command "$1" where
+# there is one, and any further arguments after the rule.
+ufw_allow() {
+  command="$1" traffic="$2"
+  shift 2
+  route=
+  case "$traffic" in "route "*) route=route traffic="${traffic#route }" ;; esac
+  # Unquoted, as each word of the rule is an argument.
+  # shellcheck disable=SC2086
+  ufw $route $command allow $traffic "$@" >/dev/null
+}
+
+# The command that "ufw_allow" runs for the traffic "$1", to tell an operator.
+allow_rule() {
+  case "$1" in
+    "route "*) echo "ufw route allow ${1#route }" ;;
+    *) echo "ufw allow $1" ;;
+  esac
+}
+
 # The traffic of each rule in "$1", ufw's listing, that allows it and is
 # commented as ours.
 our_traffic() {
-  printf '%s\n' "$1" | sed -nE "s/^ufw allow (.*) comment 'Seedling: .*'\$/\\1/p"
+  printf '%s\n' "$1" | sed -nE "s/^ufw (route )?allow (.*) comment 'Seedling: .*'\$/\\1\\2/p"
 }
 
 # Delete the rule $2 from ufw if an allow of that traffic is one of ours. ours
@@ -103,9 +133,8 @@ delete_firewall_rule() {
   if ! printf '%s\n' "$ours" | grep -qxF -e "$2"; then
     return 0
   fi
-  # shellcheck disable=SC2086
-  ufw delete allow $2 >/dev/null \
-    || echo "WARNING: could not delete the firewall rule 'ufw allow $2'" >&2
+  ufw_allow delete "$2" \
+    || echo "WARNING: could not delete the firewall rule '$(allow_rule "$2")'" >&2
 }
 EOF
 
@@ -160,10 +189,8 @@ add_firewall_rule() {
   if printf '%s\n' "$rule_traffic" | grep -qxF -e "$2"; then
     return 0
   fi
-  # Unquoted, as each word of the rule is an argument.
-  # shellcheck disable=SC2086
-  ufw allow $2 comment "Seedling: $1" >/dev/null \
-    || echo "WARNING: could not add the firewall rule 'ufw allow $2'; without it, a firewall that denies incoming traffic blocks $1" >&2
+  ufw_allow "" "$2" comment "Seedling: $1" \
+    || echo "WARNING: could not add the firewall rule '$(allow_rule "$2")'; without it, a firewall that denies this traffic blocks $1" >&2
 }
 
 if [ "$1" = configure ]; then
@@ -187,7 +214,7 @@ if [ "$1" = configure ]; then
   # operator's deny, so nothing is added.
   if command -v ufw >/dev/null 2>&1; then
     if rules="$(ufw show added)"; then
-      rule_traffic="$(printf '%s\n' "$rules" | sed -nE "s/ comment '.*'\$//; s/ log(-all)?( |\$)/\\2/; s/^ufw (allow|deny|reject|limit) //p")"
+      rule_traffic="$(printf '%s\n' "$rules" | sed -nE "s/ comment '.*'\$//; s/ log(-all)?( |\$)/\\2/; s/^ufw (route )?(allow|deny|reject|limit) /\\1/p")"
       each_firewall_rule add_firewall_rule
       # shellcheck disable=SC2034 # read by delete_firewall_rule
       ours="$(our_traffic "$rules")"

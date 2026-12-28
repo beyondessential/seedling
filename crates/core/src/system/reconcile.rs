@@ -2276,6 +2276,8 @@ impl Reconciler {
                 // the rules applied, and stay on the last applied ones while
                 // an apply is withheld or fails, as pods' do.
                 if matches!(rules_res, Some(Ok(()))) {
+                    // spec: INFRA#runtime-endpoint-checks
+                    self.driver.app_addrs.follow(&proxy_config, &dp_rules);
                     self.driver
                         .session_mounts
                         .follow(&*self.driver.data_plane, &self.db, Arc::new(rule_backends))

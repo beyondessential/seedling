@@ -65,17 +65,37 @@ impl Server {
             .spawn()
             .ok()?;
         let server = Self { dir, child };
+        let ready = binary("pg_isready");
         let socket = server.sockets().join(".s.PGSQL.5432");
         let deadline = Instant::now() + Duration::from_secs(30);
-        while !socket.exists() {
+        // The socket appears before the server accepts connections, and a
+        // loaded machine takes longer over the rest of the start-up than a
+        // wait of a fixed length can be set to cover.
+        while !(socket.exists() && server.accepts(ready.as_deref())) {
             if Instant::now() > deadline {
                 return None;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        // The socket appears before the server accepts connections.
-        std::thread::sleep(Duration::from_millis(300));
         Some(server)
+    }
+
+    /// Whether the server answers, rather than refusing while it starts up.
+    fn accepts(&self, ready: Option<&Path>) -> bool {
+        let Some(ready) = ready else {
+            // Without pg_isready, how long the rest of the start-up takes can
+            // only be guessed at.
+            std::thread::sleep(Duration::from_millis(300));
+            return true;
+        };
+        Command::new(ready)
+            .arg("-h")
+            .arg(self.sockets())
+            .args(["-p", "5432"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
     }
 
     /// The directory holding the server's socket.

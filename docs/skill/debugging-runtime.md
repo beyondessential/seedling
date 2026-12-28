@@ -137,11 +137,16 @@ directly — the CLI and DB should agree but it rules out display bugs.
 
 Where apps do not answer over HTTPS, or containers cannot resolve outside
 names, look for `runtime_endpoint_unreachable` in `seedling-ctl faults --app
-_system`. It means a container cannot reach the daemon on the host. If the
-fault says the daemon is listening, look for `[UFW BLOCK]` lines naming
-`sdl-proxy`, `sdl-resolver` or `sdp-*` in `journalctl -k`, and see "Host
-firewall" in `docs/deploying.md`. If it says the daemon is not listening, look
-for "cannot bind cert serve endpoint" in the daemon's log.
+_system`. It means a container cannot reach the daemon on the host or, with the
+subject `apps`, that the proxy cannot reach apps, which then answer with a 502.
+If the fault says the runtime or the app is listening, look for `[UFW BLOCK]`
+lines naming `sdl-proxy`, `sdl-resolver` or `sdp-*` in `journalctl -k`, and see
+"Host firewall" in `docs/deploying.md`. If it says the runtime is not listening,
+look for "cannot bind cert serve endpoint" in the daemon's log.
+
+A firewall can also drop forwarded traffic that no fault reports: requests from
+the network to the proxy (`OUT=sdl-proxy`), and containers' own connections
+(`IN=sdp-*`), lookups included.
 
 ### 3. Inspect instance observations
 

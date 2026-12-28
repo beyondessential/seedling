@@ -545,6 +545,9 @@ pub struct System {
     pub metadata: metadata_endpoint::MetadataEndpoint,
     /// The mount translations of live shell sessions.
     pub session_mounts: session_mounts::SessionMounts,
+    /// Where the proxy sends apps' traffic, for checking that it can.
+    // spec: INFRA#runtime-endpoint-checks
+    pub app_addrs: endpoint_checks::AppAddrs,
     /// The current declared writes of the named tmpfs volumes, and the keyed
     /// digests their records are compared by.
     // spec: ACTU#tmpfs-declared-write-changes
@@ -908,6 +911,7 @@ impl System {
             nat64_seen: translator::Observed::default(),
             metadata,
             session_mounts,
+            app_addrs: endpoint_checks::AppAddrs::default(),
             networks_checked: AtomicBool::new(networks_checked),
             postgres_tuner: Default::default(),
             postgres_databases: Default::default(),
@@ -973,6 +977,7 @@ impl System {
             nat64_seen: translator::Observed::default(),
             metadata: stub::StubMetadataSockets::endpoint(),
             session_mounts: session_mounts::SessionMounts::default(),
+            app_addrs: endpoint_checks::AppAddrs::default(),
             // No network here predates an upgrade.
             networks_checked: AtomicBool::new(true),
             postgres_tuner: Default::default(),
@@ -1017,6 +1022,7 @@ impl System {
             nat64_seen: translator::Observed::default(),
             metadata: stub::StubMetadataSockets::endpoint(),
             session_mounts: session_mounts::SessionMounts::default(),
+            app_addrs: endpoint_checks::AppAddrs::default(),
             // No network here predates an upgrade.
             networks_checked: AtomicBool::new(true),
             postgres_tuner: Default::default(),
@@ -1059,6 +1065,7 @@ impl System {
             nat64_seen: translator::Observed::default(),
             metadata: stub::StubMetadataSockets::endpoint(),
             session_mounts: session_mounts::SessionMounts::default(),
+            app_addrs: endpoint_checks::AppAddrs::default(),
             // No network here predates an upgrade.
             networks_checked: AtomicBool::new(true),
             postgres_tuner: Default::default(),

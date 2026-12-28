@@ -267,7 +267,7 @@ The runtime MUST file and clear the faults below against `_system`, with an empt
 | `routes_failed` | applying the host's routes fails | the routes are next applied | condition |
 | `packet_filter_failed` | applying the host's packet-filtering rules fails | the rules are next applied | condition |
 | `metadata_endpoint_failed` | the runtime cannot serve the [metadata endpoint](infrastructure.md#metadata-endpoint-addressing) | the runtime next serves it | condition |
-| `runtime_endpoint_unreachable` | three consecutive [checks](infrastructure.md#runtime-endpoint-checks) of a [runtime endpoint](infrastructure.md#runtime-endpoint) fail; the subject is the endpoint | a check of the endpoint succeeds, or the endpoint is no longer in use | condition |
+| `runtime_endpoint_unreachable` | three consecutive [checks](infrastructure.md#runtime-endpoint-checks) of a [runtime endpoint](infrastructure.md#runtime-endpoint), or of the proxy's way to pods, fail; the subject is what was checked | a check of it succeeds, or it is no longer in use | condition |
 | `proxy_failed` | applying the proxy configuration fails or does not finish in time, the configuration the proxy took cannot be recorded, or [what an already running proxy serves](infrastructure.md#what-the-proxy-serves) cannot be established | a proxy configuration is next applied and recorded | condition |
 | `tailscale_unreachable` | the Tailscale discovery provider has failed 5 consecutive polls | a poll succeeds | condition |
 | `postgres_catalog_fetch_failed` | 5 consecutive fetches of the published [image catalog](postgres/clusters.md#host-catalog) fail | a fetch succeeds | condition |
@@ -295,10 +295,10 @@ A `confinement_policy_undetermined` fault MUST say what could not be established
 Either MUST state what confines containers meanwhile: the container runtime's default policy, under which programs whose processes signal each other can hang, or the runtime's own policy denying them nothing.
 An `id_ranges_unpublished` fault MUST name each range concerned and the container it belongs or belonged to.
 A `resolver_failed` or `caddy_failed` fault MUST name the failure.
-The subject of a `runtime_endpoint_unreachable` fault MUST be `certificates` for the certificate endpoint, `dns` for the DNS relay, and `metadata` for the metadata endpoint.
-The fault MUST name the endpoint, the containers that cannot reach it, the host network interface their connections arrive on, and the address, port and protocol that failed.
-It MUST say what stops working while the endpoint is unreachable, and whether the runtime is listening at the endpoint.
-Where the runtime is listening, the fault MUST name the host's firewall as a likely cause.
+The subject of a `runtime_endpoint_unreachable` fault MUST be `certificates` for the certificate endpoint, `dns` for the DNS relay, `metadata` for the metadata endpoint, and `apps` for the proxy's way to pods.
+The fault MUST name the endpoint, or say that it is an app, the containers that cannot reach it, the host network interface their connections arrive on, and the address, port and protocol that failed.
+It MUST say what stops working while the endpoint is unreachable, and whether the runtime, or for `apps` the app, is listening there.
+Where it is listening, the fault MUST name the host's firewall as a likely cause.
 
 ## Reporting faults
 

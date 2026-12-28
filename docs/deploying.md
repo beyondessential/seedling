@@ -61,7 +61,7 @@ running beside Seedling — see [bestool's daemon](#bestools-daemon).
   authorised with the daemon (see [Host tooling](#host-tooling-bestool)).
 - A drop-in, `/usr/lib/systemd/system/bestool-alertd.service.d/seedling.conf`,
   that stops bestool's daemon starting (see [bestool's daemon](#bestools-daemon)).
-- Three ufw rules, where ufw is installed (see [Host firewall](#host-firewall)).
+- Ten ufw rules, where ufw is installed (see [Host firewall](#host-firewall)).
 - Licences: `/usr/share/doc/seedling/copyright`, with the licence of Seedling and
   of every third-party package in it, and the licences of the software it runs
   in its own containers.
@@ -106,6 +106,21 @@ adds these rules on install and on every upgrade, whether or not ufw is enabled:
 | `ufw allow in on sdl-resolver to any port 53` | DNS for the resolver | containers cannot resolve names outside the host |
 | `ufw allow in on sdp-+ to any port 7895 proto tcp` | the metadata endpoint for pods | apps cannot use the metadata endpoint |
 
+Everything else to and from a container is forwarded by the host, requests to
+apps included. The BES image lets forwarded traffic through, but ufw's own default
+is to deny it (`deny (routed)` in `ufw status verbose`), so the package adds these
+as well:
+
+| Rule | For | Without it, where routed traffic is denied |
+| --- | --- | --- |
+| `ufw route allow out on sdl-proxy` | requests to the proxy | no app answers from outside the host |
+| `ufw route allow in on sdl-proxy` | the proxy to apps and beyond the host | the proxy answers for every app with an error |
+| `ufw route allow in on sdp-+ out on sdl-resolver` | pods to the resolver | containers cannot resolve any name |
+| `ufw route allow in on sdp-+ out on sdp-+` | pods to services of other pods | apps cannot reach the services they mount |
+| `ufw route allow in on sdp-+` | pods to beyond the host | apps cannot reach the network or the internet |
+| `ufw route allow in on sdl-resolver` | the resolver to beyond the host | servers given with `--dns-upstreams` cannot be reached |
+| `ufw route allow in on sdl-nat64` | pods to IPv4 beyond the host | apps cannot reach IPv4 addresses |
+
 Each carries a comment beginning `Seedling:`, which `ufw status` shows. Removing
 the package deletes them. An upgrade also deletes a rule an earlier release added
 that is no longer needed, such as the one for the metadata endpoint at port 80.
@@ -116,26 +131,43 @@ that is no longer needed, such as the one for the metadata endpoint at port 80.
 - **To keep one of these paths blocked**, replace the rule with a `deny` of the
   same traffic, such as `ufw deny in on sdl-resolver to any port 53`. The package
   adds nothing where ufw has a rule for the same traffic, but adds back a rule
-  that is only deleted.
-- **With another firewall**, add the equivalent rules to it. All three addresses
-  are IPv6.
+  that is only deleted. To keep apps off the internet and the local network, but
+  leave them everything on the host, use `ufw route deny in on sdp-+` once the
+  package's rules are there: ufw then changes the package's rule where it sits,
+  after the narrower ones. A deny added before Seedling was installed, or with
+  `ufw route prepend`, comes before them, as does one in place when an upgrade
+  adds back a narrower rule you deleted. It then also cuts containers off from
+  the resolver or the services they mount, which no fault reports.
+- **To block some of the traffic a rule allows**, put your rule ahead of it, as ufw
+  goes by the first that matches: `ufw route prepend deny in on sdp-+ to 2001:db8::/32`.
+- **With another firewall**, add the equivalent rules to it. The first table's
+  addresses are all IPv6, and forwarded traffic is IPv4 as well. A firewall that
+  denies forwarded traffic also has to let replies back.
 - **With `IPV6=no` in `/etc/default/ufw`**, ufw drops all IPv6 but loopback, and
-  these rules have no effect. Set it to `yes`.
+  these rules have an effect on IPv4 alone, which leaves containers cut off. Set
+  it to `yes`.
 
-The rules do not open these ports to anyone else. Seedling's own packet rules
-drop connections to them from any other interface, with or without a firewall on
-the host.
+The rules open nothing to the network but the ports apps publish. Seedling's own
+packet rules drop connections to the first table's ports from any other interface,
+and those from the network to anything of an app's that it does not publish, with
+or without a firewall on the host.
+
+Requests to apps are forwarded to the proxy, so ufw's rules for incoming traffic,
+such as `ufw allow 443/tcp`, do not decide who reaches them. To limit that, use a
+`route` rule ahead of the package's:
+`ufw route prepend deny in on eth0 out on sdl-proxy to any port 443 proto tcp`.
 
 A site service that runs on the host itself needs a rule of its own, as the
 package cannot know its port. For one on port 5432, that is
 `ufw allow in on sdp-+ to any port 5432 proto tcp`, or `in on sdl-nat64` where
 the site service's endpoint is one of the host's IPv4 addresses.
 
-The daemon checks all three paths from inside a container's network, three times
-a minute. When one fails three times in a row, it files a
-`runtime_endpoint_unreachable` fault that says which path it is and whether the
-daemon is listening. The fault clears once the path works. Dropped packets show
-as `[UFW BLOCK]` in the kernel log (`journalctl -k`).
+The daemon checks the paths in the first table, and the proxy's to apps, from
+inside a container's network, three times a minute. When one fails three times in
+a row, it files a `runtime_endpoint_unreachable` fault that says which path it is
+and whether the daemon or the app is listening. The fault clears once the path
+works. No fault reports the other paths in the second table. Packets dropped on
+any of them show as `[UFW BLOCK]` in the kernel log (`journalctl -k`).
 
 ### Secret key
 

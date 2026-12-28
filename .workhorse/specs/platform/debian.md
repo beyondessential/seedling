@@ -95,11 +95,25 @@ Where ufw is installed, the package MUST ensure on install and on every upgrade 
 | DNS relay | `sdl-resolver` |
 | metadata endpoint | every interface whose name begins `sdp-` |
 
+The package MUST likewise ensure that ufw has a rule allowing the host to forward each of these, where `sdp-` stands for every interface whose name begins with it:
+
+| traffic | from | to |
+| --- | --- | --- |
+| requests to the [proxy](../runtime/proxy.md), from the network and from pods | any interface | `sdl-proxy` |
+| the proxy's own connections, to pods and beyond the host | `sdl-proxy` | any interface |
+| pods' lookups | `sdp-` | `sdl-resolver` |
+| pods' connections to the [services](../runtime/infrastructure.md#mount-endpoint-addressing) of other pods | `sdp-` | `sdp-` |
+| pods' other connections, which lead beyond the host | `sdp-` | any interface |
+| the [resolver](../runtime/resolver.md)'s connections beyond the host | `sdl-resolver` | any interface |
+| pods' connections to IPv4 addresses, once [translated](../runtime/nat64.md) | `sdl-nat64` | any interface |
+
+The package MUST add each rule for traffic between two of these interfaces before any rule it adds for traffic from the same interface to any interface.
+
 The package MUST add the rules whether or not ufw is enabled, and MUST NOT enable or disable ufw.
 On a first install, the package MUST add the rules before it starts the daemon.
 Each rule the package adds MUST carry a comment that names Seedling and what the rule is for.
 
-On upgrade, the package MUST delete a rule that an earlier release of it added for traffic no runtime endpoint receives.
+On upgrade, the package MUST delete a rule that an earlier release of it added for traffic none of the rules above allows.
 
 The package MUST NOT change, remove or take precedence over a rule it did not add.
 Where ufw already has a rule for exactly the same traffic, whether it allows or denies it, the package MUST leave that rule as it is.
@@ -108,9 +122,15 @@ A failure to add or delete a rule MUST NOT fail the install, upgrade or removal.
 On such a failure, the package MUST print a warning naming the rule.
 
 > [!NOTE]
-> A firewall that denies incoming traffic otherwise drops these connections.
-> Containers then do not resolve outside names, and an app does not answer over HTTPS unless the proxy already holds its certificate.
-> The [interface names](linux.md#network-interfaces) are Seedling's own, so the rules open nothing to the network.
+> A firewall that denies incoming or forwarded traffic otherwise drops these connections.
+> Where it denies incoming traffic, containers do not resolve outside names, and an app does not answer over HTTPS unless the proxy already holds its certificate.
+> Where it denies forwarded traffic, no app answers the network, and containers reach neither the resolver, nor each other's services, nor anything beyond the host.
+> The [interface names](linux.md#network-interfaces) are Seedling's own, and the runtime's [forwarding policy](../runtime/infrastructure.md#forwarding-policy) still applies, so the rules open nothing to the network but the ports the proxy serves.
+> A rule for incoming traffic does not decide who reaches those ports, since requests to the proxy are forwarded.
+> ufw applies the first rule that matches, so the order of two rules decides which governs the traffic both cover.
+> With the narrower rules first, an operator can deny pods' connections beyond the host and leave those they need on it.
+> A rule ufw already holds keeps its place, which the order the package adds its own rules in does not change.
+> A broader rule an operator added before Seedling was installed therefore governs the traffic of the narrower rules below it, as does one ufw holds when the package adds again a narrower rule the operator deleted.
 > ufw treats an allow and a deny of the same traffic as one rule, so adding an allow replaces an operator's deny.
 > A rule of the package's that an operator deletes returns with the next upgrade, while a deny put in its place stays.
 > Where ufw is installed or reset after Seedling, the rules are missing until the next upgrade, and the runtime's [endpoint checks](../runtime/infrastructure.md#runtime-endpoint-checks) report what that blocks.
