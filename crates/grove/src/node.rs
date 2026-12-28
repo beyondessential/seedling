@@ -16,7 +16,7 @@ use rand::RngExt;
 use rustls::sign::CertifiedKey;
 use snafu::{OptionExt, ResultExt, Snafu, ensure};
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{Semaphore, mpsc, watch},
     task::AbortHandle,
     time::Instant,
 };
@@ -45,6 +45,7 @@ use self::{
     dial::ConnectError,
     excluding::{Destination, LookedUp, Way},
     finding::Silences,
+    lookup::ROUTES_ASKED,
     services::Services,
 };
 #[cfg(fuzzing)]
@@ -224,6 +225,8 @@ struct Inner {
     silences: Mutex<Silences>,
     connections_so_far: AtomicU64,
     routes: Arc<dyn Routes>,
+    /// Has room for as many as may ask after a route at once.
+    asking_routes: Semaphore,
     networks: watch::Sender<Vec<LocalAddress>>,
     /// The interfaces that the node leaves alone, as it was last told them.
     // spec: MPRC#excluded-interfaces
@@ -325,6 +328,7 @@ impl Node {
             networks: watch::Sender::new(config.networks),
             excluded: watch::Sender::new(config.excluded),
             routes: config.routes,
+            asking_routes: Semaphore::new(ROUTES_ASKED),
             rerouted: watch::Sender::new(()),
             stirred: watch::Sender::new(()),
             resolver: config.resolver,

@@ -15,6 +15,11 @@ use crate::address::{NamedPort, can_be_announced};
 
 const LOOKUP_LIMIT: Duration = Duration::from_secs(10);
 
+/// How many times over to ask the machine at once which way it sends. Each asks
+/// over a socket of its own, and it is for a peer to say how many addresses it
+/// is at.
+pub(super) const ROUTES_ASKED: usize = 32;
+
 /// What a [`Resolver`] is to find in its own time.
 pub type Looking = Pin<Box<dyn Future<Output = Vec<SocketAddr>> + Send>>;
 
@@ -103,7 +108,10 @@ impl Inner {
         let interface = match address {
             // A link-local address says which way it leads.
             SocketAddr::V6(address) if address.scope_id() != 0 => Ok(Some(address.scope_id())),
-            _ => self.routes.sends_by(address.ip().to_canonical()).await,
+            _ => {
+                let _asking = self.asking_routes.acquire().await;
+                self.routes.sends_by(address.ip().to_canonical()).await
+            }
         };
         match interface {
             Ok(Some(by)) if self.excluded.borrow().interfaces.contains(&by) => {

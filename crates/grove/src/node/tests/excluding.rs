@@ -246,6 +246,44 @@ async fn an_address_is_tried_where_nobody_can_say_which_way_it_leads() {
     assert_eq!(one.peer().excluded_at, Some(tailnet(2)));
 }
 
+/// Takes a while to say which way each address leads, and counts how many it
+/// is asked about at once.
+#[derive(Default)]
+struct Counting {
+    asked: Arc<AtomicUsize>,
+    most: Arc<AtomicUsize>,
+}
+
+impl Routes for Counting {
+    fn sends_by(&self, _ip: IpAddr) -> Routing {
+        let (asked, most) = (self.asked.clone(), self.most.clone());
+        Box::pin(async move {
+            let now = asked.fetch_add(1, Ordering::Relaxed) + 1;
+            most.fetch_max(now, Ordering::Relaxed);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            asked.fetch_sub(1, Ordering::Relaxed);
+            Ok(Some(TAILNET))
+        })
+    }
+}
+
+// spec: MCON#finding-peers
+#[tokio::test(start_paused = true)]
+async fn only_so_many_routes_are_asked_after_at_once() {
+    let mesh = Mesh::on_tailnet();
+    let routes = Arc::new(Counting::default());
+    let one = mesh.start(Setup {
+        routes: routes.clone(),
+        ..mesh.setup(1).keeping_off()
+    });
+    let many: Vec<_> = (0..100)
+        .map(|nth| SocketAddr::from(([10, 1, 0, nth], MESH_PORT)))
+        .collect();
+    one.node.connect(Some(id(2)), &many).await.unwrap_err();
+    assert_eq!(one.leaves_out(2), many.into_iter().collect());
+    assert_eq!(routes.most.load(Ordering::Relaxed), 32);
+}
+
 // spec: MCON#finding-peers
 #[tokio::test(start_paused = true)]
 async fn a_lan_address_reached_by_an_excluded_interface_is_left_out() {
