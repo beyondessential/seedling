@@ -17,7 +17,7 @@ A [node type](../mesh/overview.md#node-type) is one of `host_signer`, `host_memb
 An address is an IP address, or an IP address and a UDP port written as `<IPv4 address>:<port>` or `[<IPv6 address>]:<port>`.
 Wherever a request takes an address, the server MUST also take a [DNS name](../mesh/connections.md#finding-peers), with or without a port in the same form.
 An address or name given without a port has the [mesh port](../mesh/connections.md#mesh-port).
-The server MUST refuse with `requirements_invalid` an address or name that a node may not [announce](../mesh/wire.md#announcements).
+The server MUST refuse with `requirements_invalid` an address or name that the host itself may not [announce](../mesh/wire.md#announcements).
 
 A node summary is an object with these members, which every object below that describes a node carries:
 
@@ -112,6 +112,10 @@ The server MUST refuse with `requirements_invalid` more than 8 names, and an IP 
 | `addresses` | array of string | yes | the addresses, empty for none |
 
 The result is `{}`.
+The server MUST take an address that the host would send to by an [excluded interface](../mesh/process.md#excluded-interfaces), such as the peer's address on the tailnet.
+
+> [!NOTE]
+> Giving a peer such an address is how an operator has the mesh use that route.
 
 ## Issuing an invite
 
