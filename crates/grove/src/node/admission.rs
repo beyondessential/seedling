@@ -10,7 +10,7 @@ use self::wire::{Answer, Grant, Request, Side, read_map};
 use super::{
     ChangeError, Changing, Inner, Node, NodeError,
     connection::{End, Failure, Shaken},
-    dial::{ATTEMPTS, Lead, RECOVERING, Raced},
+    dial::{ATTEMPTS, Lead, RECOVERING},
     streams::{self, Passed},
 };
 use crate::{
@@ -62,6 +62,17 @@ pub enum Outcome {
     Unconfirmed,
 }
 
+/// Where a node looked for the one that issued a ticket, going by the ticket.
+// spec: MSHM#joining
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sought {
+    /// A name is among these where one of the addresses it led to was tried, or
+    /// where it led to none.
+    pub tried: Vec<Place>,
+    /// The addresses not tried, for leading over an excluded interface.
+    pub left_out: Vec<SocketAddr>,
+}
+
 /// Why redeeming a ticket came to nothing.
 #[derive(Debug, Snafu)]
 #[non_exhaustive]
@@ -69,12 +80,9 @@ pub enum JoinError {
     #[snafu(display("the ticket is one that this node issued"))]
     Own,
     #[snafu(display("nothing answered at any address in the ticket"))]
-    NoAnswer {
-        /// Those not tried, for leading over an excluded interface.
-        left_out: Vec<SocketAddr>,
-    },
+    NoAnswer { sought: Sought },
     #[snafu(display("the connection was lost before both nodes were done"))]
-    CutOff,
+    CutOff { sought: Sought },
     #[snafu(display("the other node refused"))]
     RefusedByPeer { refusal: Refusal },
     #[snafu(display("this node refused"))]
@@ -85,6 +93,23 @@ pub enum JoinError {
     State { source: StateError },
     #[snafu(display("{source}"), context(false))]
     Node { source: NodeError },
+}
+
+impl JoinError {
+    /// Being cut off, before it is known here where the other node was sought.
+    fn cut_off() -> Self {
+        Self::CutOff {
+            sought: Sought::default(),
+        }
+    }
+
+    /// The same, with where the other node was sought put in.
+    fn having(mut self, sought: Sought) -> Self {
+        if let Self::NoAnswer { sought: at } | Self::CutOff { sought: at } = &mut self {
+            *at = sought;
+        }
+        self
+    }
 }
 
 /// An admission under way, which a node does one at a time.
@@ -467,6 +492,19 @@ impl Inner {
             self.start_joining(changing, None)
         };
 
+        let mut sought = Sought::default();
+        let redeemed = self.seek_issuer(&redeeming, &mut sought).await;
+        redeemed.map_err(|error| error.having(sought))
+    }
+
+    /// Redeem a ticket wherever it says that its issuer is, and tell where that
+    /// was sought last.
+    async fn seek_issuer(
+        self: &Arc<Self>,
+        redeeming: &Redeeming<'_>,
+        sought: &mut Sought,
+    ) -> Result<Redeemed, JoinError> {
+        let ticket = redeeming.ticket;
         let addresses = ticket.addresses.iter().copied().map(Place::Address);
         let names = ticket.names.iter().cloned().map(Place::Name);
         let leads: Vec<_> = addresses.chain(names).map(Lead::found).collect();
@@ -482,16 +520,12 @@ impl Inner {
                     Ok(Candidate(shaken))
                 }
             };
-            let Raced {
-                outcome, left_out, ..
-            } = self.race(&secrets, Some(node), &leads, open).await;
-            let candidate = match outcome {
-                Err(Failure::NoAnswer) => {
-                    let left_out = left_out.into_iter().collect::<Vec<_>>();
-                    return NoAnswerSnafu { left_out }.fail();
-                }
-                outcome => outcome?,
+            let raced = self.race(&secrets, Some(node), &leads, open).await;
+            *sought = Sought {
+                tried: raced.places,
+                left_out: raced.left_out.into_iter().collect(),
             };
+            let candidate = raced.outcome?;
             match self.check_counter(&candidate.0).await {
                 Ok(()) => {}
                 Err(Failure::CounterBehind { .. }) => continue,
@@ -499,7 +533,7 @@ impl Inner {
             }
 
             let tried = tokio::select! {
-                tried = self.ask(&redeeming, &candidate) => tried,
+                tried = self.ask(redeeming, &candidate) => tried,
                 () = self.counter_refused(&candidate) => Ok(Tried::CounterBehind),
             };
             match tried {
@@ -511,7 +545,7 @@ impl Inner {
                 }
             }
         }
-        CutOffSnafu.fail()
+        Err(JoinError::cut_off())
     }
 
     /// Present a ticket, and go on from what the other end answers.
@@ -542,12 +576,12 @@ impl Inner {
             .await
             .ok()
             .and_then(Result::ok)
-            .context(CutOffSnafu)?;
+            .ok_or_else(JoinError::cut_off)?;
         let answer = timeout(SILENCE, read_map(&mut receive))
             .await
             .ok()
             .flatten();
-        let answer = Answer::decode(&answer.context(CutOffSnafu)?);
+        let answer = Answer::decode(&answer.ok_or_else(JoinError::cut_off)?);
         let (theirs, node_type) =
             match answer.ok().context(UnacceptableSnafu { reason: MISPOKE })? {
                 Answer::Refused(refusal) => {
@@ -572,9 +606,9 @@ impl Inner {
             (agreed, Grant::to(&changing, peer, secret))
         };
         let sent = write_grant(&grant, &mut send).await;
-        sent.context(CutOffSnafu)?;
+        sent.ok_or_else(JoinError::cut_off)?;
         let given = Grant::read(&mut receive, Some([peer, redeeming.local])).await;
-        let given = given.context(CutOffSnafu)?;
+        let given = given.ok_or_else(JoinError::cut_off)?;
         redeemed.removed = {
             let changing = &mut *self.changing.lock().unwrap();
             let secret = changing.taken_from_issuer(&grant, &given, peer, &theirs)?;
@@ -950,9 +984,9 @@ impl From<Failure> for JoinError {
     fn from(failure: Failure) -> Self {
         match failure {
             Failure::NoAnswer => Self::NoAnswer {
-                left_out: Vec::new(),
+                sought: Sought::default(),
             },
-            Failure::Lost { .. } | Failure::CounterBehind { .. } => Self::CutOff,
+            Failure::Lost { .. } | Failure::CounterBehind { .. } => Self::cut_off(),
             Failure::State { source } => source.into(),
             Failure::Certificate { .. }
             | Failure::WeakAlgorithm

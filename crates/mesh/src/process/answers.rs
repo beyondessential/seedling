@@ -545,7 +545,7 @@ impl Process {
             redeemed = node
                 .redeem(&ticket, &confirmed, asked_by)
                 .await
-                .map_err(|error| of_join(error, &ticket))?;
+                .map_err(of_join)?;
             // Which nodes a name is of is only known once the other host has
             // said whom it trusts.
             // spec: MSHM#shared-forms
@@ -753,7 +753,7 @@ impl Process {
             }
             Some(ticket) => {
                 let redeemed = node.redeem_for(key, ticket, asked_by).await;
-                redeemed.map(drop).map_err(|error| of_join(error, ticket))
+                redeemed.map(drop).map_err(of_join)
             }
         };
         if let Err(error) = admitted {

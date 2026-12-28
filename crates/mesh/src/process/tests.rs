@@ -1,7 +1,7 @@
 use std::net::{IpAddr, UdpSocket};
 
 use grove::{
-    node::JoinError,
+    node::{JoinError, Sought},
     state::{Change, State as _},
     statement::{Admission, Content, Environment, Membership, Signed},
     trust::NodeType,
@@ -516,38 +516,51 @@ async fn what_makes_no_sense_is_refused() {
 }
 
 // spec: MSHM#joining
-#[tokio::test]
-async fn a_ticket_nobody_answers_says_what_was_tried() {
-    let host = Host::new().await;
-    let issued: mesh::IssuedInvite = host
-        .ask(
-            "/mesh/invites/issue",
-            json!({"addresses": ["192.0.2.7", "clinic.example"]}),
-        )
-        .await;
-    let ticket = issued.ticket.0.parse().unwrap();
-    let no_answer = |left_out| refusals::of_join(JoinError::NoAnswer { left_out }, &ticket);
-    let refused = no_answer(vec![]);
+#[test]
+fn a_ticket_nobody_answers_says_what_was_tried() {
+    let sought = |tried: &[&str], left_out: &[&str]| Sought {
+        tried: tried.iter().map(|place| place.parse().unwrap()).collect(),
+        left_out: left_out.iter().map(|at| at.parse().unwrap()).collect(),
+    };
+    let no_answer = |sought| refusals::of_join(JoinError::NoAnswer { sought });
+    let refused = no_answer(sought(&["192.0.2.7", "clinic.example"], &[]));
     assert_eq!(refused.code, ErrorCode::MeshUnreachable);
     for said in [
-        "192.0.2.7:6374",
-        "clinic.example",
+        "nothing answered at 192.0.2.7:6374, clinic.example:6374.",
         "UDP port 6374",
         "expired",
     ] {
         assert!(refused.message.contains(said), "{}", refused.message);
     }
-    assert!(!refused.message.contains(&issued.ticket.0));
     assert!(!refused.message.contains("another route"));
 
-    let message = no_answer(vec!["192.0.2.7:6374".parse().unwrap()]).message;
+    let left_out = &["192.0.2.7:6374"];
+    let some_left_out = sought(&["clinic.example"], left_out);
+    let unanswered = no_answer(some_left_out.clone()).message;
+    let cut_off = JoinError::CutOff {
+        sought: some_left_out,
+    };
+    let cut_off = refusals::of_join(cut_off).message;
+    for (message, what) in [
+        (unanswered, "nothing answered at"),
+        (cut_off, "cut off with the server at"),
+    ] {
+        let tried = format!("{what} clinic.example:6374.");
+        for said in [
+            &tried,
+            "did not try 192.0.2.7:6374,",
+            "another route",
+            "expired",
+        ] {
+            assert!(message.contains(said), "{message}");
+        }
+    }
+
+    let message = no_answer(sought(&[], left_out)).message;
     assert!(
-        message.contains("nothing answered at clinic.example:6374."),
+        message.starts_with("This server did not try 192.0.2.7:6374,"),
         "{message}"
     );
-    for said in ["did not try 192.0.2.7:6374", "another route", "expired"] {
-        assert!(message.contains(said), "{message}");
-    }
 }
 
 // spec: MSHM#shared-forms

@@ -1,5 +1,10 @@
 use std::{
-    collections::BTreeSet, future::Future, net::SocketAddr, pin::Pin, sync::Arc, time::Duration,
+    collections::{BTreeSet, HashMap},
+    future::Future,
+    net::SocketAddr,
+    pin::Pin,
+    sync::Arc,
+    time::Duration,
 };
 
 use snafu::Snafu;
@@ -11,7 +16,11 @@ use super::{
     connection::{ADMISSIONS_LIMIT, Connection, Failure, Opened, Reception, Shaken},
 };
 use crate::{
-    address::Place, id::NodeId, secret::StealthSecret, state::StateError, transport::Closing,
+    address::{NamedPort, Place},
+    id::NodeId,
+    secret::StealthSecret,
+    state::StateError,
+    transport::Closing,
 };
 
 /// How long the current stealth secret has to itself before a former one is
@@ -57,6 +66,10 @@ pub(super) struct Raced<T> {
     pub(super) tried: BTreeSet<SocketAddr>,
     /// What was not tried, for leading over an excluded interface.
     pub(super) left_out: BTreeSet<SocketAddr>,
+    /// Those of the places that were tried, as they were given. A name was
+    /// where one of the addresses it led to was, or where it led to none.
+    // spec: MSHM#joining
+    pub(super) places: Vec<Place>,
 }
 
 /// Why a node could not be reached.
@@ -212,7 +225,7 @@ impl Inner {
         F: Future<Output = Result<T, Failure>> + Send + 'static,
     {
         enum Step<T> {
-            Found(Vec<SocketAddr>, bool),
+            Found(NamedPort, Vec<SocketAddr>, bool),
             /// Whether it leads over an excluded interface.
             Led(SocketAddr, bool),
             Tried(SocketAddr, Result<T, Failure>),
@@ -230,7 +243,7 @@ impl Inner {
                             true => inner.look_up_given(&name).await,
                             false => inner.look_up(&name).await,
                         };
-                        Step::Found(found, given)
+                        Step::Found(name, found, given)
                     });
                 }
             }
@@ -238,6 +251,7 @@ impl Inner {
 
         let (mut asked, mut tried) = (BTreeSet::new(), BTreeSet::new());
         let (mut answered, mut left_out) = (BTreeSet::new(), BTreeSet::new());
+        let mut led_to = HashMap::new();
         let mut open = Vec::new();
         let mut failed = Failure::NoAnswer;
         let (outcome, is_through) = loop {
@@ -272,8 +286,9 @@ impl Inner {
                 break (Err(failed), true);
             };
             match step {
-                Ok(Step::Found(addresses, given)) => {
-                    found.extend(addresses.into_iter().map(|address| (address, given)));
+                Ok(Step::Found(name, addresses, given)) => {
+                    found.extend(addresses.iter().map(|address| (*address, given)));
+                    led_to.insert(name, addresses);
                 }
                 Ok(Step::Led(address, true)) => {
                     left_out.insert(address);
@@ -298,9 +313,17 @@ impl Inner {
         for address in &left_out {
             silences.break_at(*address);
         }
+        let places = leads.iter().map(|lead| &lead.place);
+        let places = places.filter(|place| match place {
+            Place::Address(address) => tried.contains(address),
+            Place::Name(name) => led_to.get(name).is_some_and(|led| {
+                led.is_empty() || led.iter().any(|address| tried.contains(address))
+            }),
+        });
         Raced {
             outcome,
             is_through,
+            places: places.cloned().collect(),
             tried,
             left_out,
         }

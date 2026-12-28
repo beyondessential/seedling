@@ -54,7 +54,7 @@ pub(crate) use self::{
     streams::{Signers, decode_retired},
 };
 pub use self::{
-    admission::{Host, JoinError, Outcome, Redeemed, Refusal},
+    admission::{Host, JoinError, Outcome, Redeemed, Refusal, Sought},
     connection::{Connection, End},
     finding::Unanswered,
     invites::{InviteError, Offer},
