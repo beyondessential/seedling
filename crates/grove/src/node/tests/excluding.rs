@@ -403,6 +403,33 @@ async fn a_host_is_tried_again_as_soon_as_it_is_no_longer_left_out() {
     );
 }
 
+// spec: MPRC#excluded-interfaces
+#[tokio::test(start_paused = true)]
+async fn a_host_that_nothing_was_left_out_of_waits_out_its_back_off() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);
+    let known = [2, 3].map(|seed| reached(seed, address(seed), false));
+    let one = mesh.start(mesh.finder(1).knowing(known).routed());
+    let _two = mesh.start(mesh.setup(2));
+    tokio::time::sleep(HOUR).await;
+    assert_eq!(one.runs_to(), [address(2)]);
+
+    // Up to just after the end of a try, which another then follows only in
+    // some minutes.
+    let second = Duration::from_secs(1);
+    minutes(1).await;
+    let before = mesh.sent_to(address(3));
+    while mesh.sent_to(address(3)) == before {
+        tokio::time::sleep(second).await;
+    }
+    tokio::time::sleep(second * 40).await;
+    let before = mesh.sent_to(address(3));
+    one.node.exclude(without_tailnet()).unwrap();
+    minutes(1).await;
+    assert_eq!(mesh.sent_to(address(3)), before);
+    minutes(6).await;
+    assert!(mesh.sent_to(address(3)) > before);
+}
+
 /// A state that can be made to refuse to save anything.
 struct Failing {
     saved: Mutex<Saved>,

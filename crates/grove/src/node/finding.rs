@@ -265,6 +265,23 @@ impl Changing {
         (needless, again)
     }
 
+    /// Begin the search again for each node with addresses that were left out,
+    /// which may be so no longer. Containers that come and go change what is
+    /// excluded all the time, so every other search goes on as it was.
+    // spec: MPRC#excluded-interfaces
+    fn hurry_left_out(&self, search: &mut Search) {
+        for node in self.left_out.keys() {
+            if let Some(seek) = search.hosts.get_mut(node) {
+                seek.hurry();
+            }
+        }
+        if let Some(anybody) = &mut search.anybody
+            && !self.left_out.is_empty()
+        {
+            anybody.hurry();
+        }
+    }
+
     /// How long to wait before connecting to a node, going by how the last
     /// connection with it ended.
     fn delay_for(&mut self, node: NodeId) -> Duration {
@@ -309,7 +326,7 @@ impl Inner {
                 },
                 // spec: MPRC#excluded-interfaces
                 changed = excluded.changed() => match changed {
-                    Ok(()) => hurry_all(&mut search),
+                    Ok(()) => self.changing.lock().unwrap().hurry_left_out(&mut search),
                     Err(_) => return,
                 },
                 Some(tried) = tries.join_next() => match tried {
