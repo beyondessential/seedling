@@ -229,11 +229,13 @@ trait Probe: Send + Sync + 'static {
 
 /// The addresses the proxy sends apps' traffic to over TCP, by the
 /// configuration and rules last applied.
+// spec: INFRA#runtime-endpoint-checks
 #[derive(Debug, Default)]
 pub struct AppAddrs(Mutex<Option<Vec<SocketAddr>>>);
 
 impl AppAddrs {
     /// Take the addresses from a configuration and rules just applied.
+    // spec: INFRA#runtime-endpoint-checks
     pub(crate) fn follow(&self, config: &ProxyConfig, rules: &DataPlaneRules) {
         let unreadable = Cell::new(false);
         let read = |upstream: &str, addr: Option<&str>| {
@@ -378,6 +380,7 @@ impl Watch {
     /// Whether the proxy, running as any of `proxies`, reaches an app. The
     /// first that answers the host itself settles it: one that does not is down,
     /// and says nothing of the way there.
+    // spec: INFRA#runtime-endpoint-checks
     async fn check_apps(&self, probe: &dyn Probe, proxies: &[String]) -> Checked {
         let addrs = match probe.app_addrs() {
             Some(addrs) if addrs.is_empty() => return Checked::NotInUse,
