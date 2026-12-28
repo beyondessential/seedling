@@ -10,7 +10,7 @@ use self::wire::{Answer, Grant, Request, Side, read_map};
 use super::{
     ChangeError, Changing, Inner, Node, NodeError,
     connection::{End, Failure, Shaken},
-    dial::{ATTEMPTS, Lead, RECOVERING},
+    dial::{ATTEMPTS, RECOVERING},
     streams::{self, Passed},
 };
 use crate::{
@@ -507,7 +507,13 @@ impl Inner {
         let ticket = redeeming.ticket;
         let addresses = ticket.addresses.iter().copied().map(Place::Address);
         let names = ticket.names.iter().cloned().map(Place::Name);
-        let leads: Vec<_> = addresses.chain(names).map(Lead::found).collect();
+        let leads: Vec<_> = {
+            let changing = self.changing.lock().unwrap();
+            let places = addresses.chain(names);
+            places
+                .map(|place| changing.lead_to(ticket.node, place))
+                .collect()
+        };
         let secrets = [ticket.secret.clone()];
         for attempt in 0..ATTEMPTS {
             tokio::time::sleep(RECOVERING * attempt).await;

@@ -587,6 +587,42 @@ async fn a_ticket_that_leads_only_by_an_excluded_interface_reaches_nobody() {
     assert!(sent.iter().all(|datagram| datagram.to != tailnet(1)));
 }
 
+// spec: MCON#finding-peers
+#[tokio::test(start_paused = true)]
+async fn a_ticket_from_a_peer_is_redeemed_wherever_that_peer_was_given_to_be() {
+    let names = Names::default();
+    names.point("one.example.org", [tailnet(1)]);
+    let (_network, issuer, joiner) = keeping_off_beside_another(names);
+    joiner.redeem(&issuer.ticket()).await.unwrap();
+
+    let address = Place::Address(tailnet(1));
+    let other_port = Place::Address(SocketAddr::new(tailnet(1).ip(), 7000));
+    let named = Place::Name(name("one.example.org"));
+    for (told, given, is_redeemed) in [
+        (&address, None, false),
+        (&address, Some((1, &address)), true),
+        (&address, Some((1, &other_port)), true),
+        (&address, Some((3, &address)), false),
+        (&named, Some((1, &address)), false),
+        (&named, Some((1, &named)), true),
+        // The name is now known to lead there.
+        (&address, Some((1, &named)), true),
+    ] {
+        let given = given.map(|(node, place)| (id(node), vec![place.clone()]));
+        joiner.node.try_also(given.into_iter().collect());
+        let mut ticket = issuer.ticket();
+        (ticket.addresses, ticket.names) = Place::split([told.clone()]);
+        let redeemed = joiner.redeem(&ticket).await;
+        match is_redeemed {
+            true => assert_eq!(redeemed.unwrap().outcome, Outcome::Renewed, "{told:?}"),
+            false => assert!(
+                matches!(redeemed, Err(JoinError::NoAnswer { .. })),
+                "{told:?}: {redeemed:?}"
+            ),
+        }
+    }
+}
+
 // spec: MSHM#joining
 #[tokio::test(start_paused = true)]
 async fn an_exchange_that_is_cut_off_says_what_was_tried_and_what_was_left_out() {

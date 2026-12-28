@@ -11,7 +11,7 @@ use std::{
 use futures_util::future::join_all;
 use tokio::time::Instant;
 
-use super::{Changing, Connection, Inner, Node, NodeError};
+use super::{Changing, Connection, Inner, Node, NodeError, dial::Lead};
 use crate::{
     address::{Excluded, NamedPort, Place},
     id::NodeId,
@@ -196,6 +196,20 @@ impl Changing {
                 matches!(self.looked_up.get(name), Some(LookedUp::LedTo(led)) if led.contains(&ip))
             }
         })
+    }
+
+    /// A place to try a node at, wherever that was found, as one that was given
+    /// for that node where it was.
+    // spec: MCON#finding-peers
+    pub(super) fn lead_to(&self, node: NodeId, place: Place) -> Lead {
+        let given = match &place {
+            Place::Address(address) => self.is_given(node, *address),
+            Place::Name(_) => {
+                let given = self.given.get(&node);
+                given.is_some_and(|given| given.contains(&place))
+            }
+        };
+        Lead { place, given }
     }
 
     /// Whether an operator still gives a name for any node.

@@ -122,10 +122,8 @@ impl Inner {
         address: SocketAddr,
     ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         Box::pin(async move {
-            let lead = Lead {
-                place: Place::Address(address),
-                given: self.changing.lock().unwrap().is_given(node, address),
-            };
+            let place = Place::Address(address);
+            let lead = self.changing.lock().unwrap().lead_to(node, place);
             match self.connect(Some(node), &[lead]).await {
                 Ok(connection) => self.tell(Event::Connected(connection)).await,
                 Err(error) => debug!(%node, "could not connect again: {error}"),
