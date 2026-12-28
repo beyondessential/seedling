@@ -4,12 +4,12 @@ The runtime tells the mesh process which interfaces the mesh doesn't use: those 
 
 ## Order with the other cards
 
-- **F12 has merged into R10's branch and changes the same files**: `finding.rs`, `connection.rs` and `node.rs` in `crates/grove`, `process.rs`, `answers.rs` and `watching.rs` in `crates/mesh`, and `control.rs`, `store.rs` and `stub.rs` in the runtime. Steps 1 and 2 barely touch what it changes. Update this branch from R10's before step 3. Expect conflicts in `crates/mesh/src/process.rs` and in the Direction list of the mesh process control spec, where F12 added exposed services and links to what the runtime tells the mesh process.
+- **F12 is on this branch**, so every step can start. It gave the runtime a rule that this card's reading of the tailnet has to live with: `survey` in `runtime/mesh.rs` tells the mesh process nothing while part of what it tells can't be read. Tailscale not answering isn't such a failure, since the stored addresses stand in. Failing to read the stored addresses is.
 - **G12 brings several paths to one connection, and relays.** Until then a connection has one path, so this card can't move one off an excluded interface without closing it. It opens a second connection by a proper route and lets the older one go (step 4). Putting an unasked excluded path last in Path choice, and moving a connection between paths, are G12's, using the check built in step 4.
 
 ## Decisions
 
-- **The mesh process is told networks, not interface names.** `Told.own_networks` already says that whichever interface has an address in one of them is the runtime's own. It becomes `excluded_networks`, holding the container networks and each tailnet address as a network of one. The mesh process can't tell which is which. No mesh process has been released, so the member is renamed without a new revision.
+- **The mesh process is told networks, not interface names.** `Told.own_networks` already says that whichever interface has an address in one of them is the runtime's own. It becomes `excluded_networks`, holding the container networks and each tailnet address as a network of one. The mesh process can't tell which is which. No mesh process has been released, so the member is renamed without raising the revision past F12's.
 - **The last tailnet addresses are kept in the daemon's database**, in a table of their own that is no part of the configuration snapshot: a restored host has its own tailnet addresses.
 - **Three answers from Tailscale, kept apart.** Addresses replace what is stored. A definite "none" (stopped, or logged out) clears it. A failed request, an answer that can't be read, or a daemon still starting (`NoState`, `Starting`) leaves it alone.
 - **The route is asked of the kernel at the moment of trying**, by a route lookup for the exact address. That follows policy routing, which is where Tailscale puts its routes, so it covers a LAN subnet reached through a subnet router. Matching against the routing table ourselves would miss it.
@@ -20,7 +20,7 @@ The runtime tells the mesh process which interfaces the mesh doesn't use: those 
 
 ## Design
 
-**What `crates/linux` gives.** `mesh_networks` returns the addresses the host can be reached at, as now, and beside them the excluded interfaces: their indexes, and every address they hold. An interface is excluded when it holds an address in the networks told, when it is a port of such a bridge, or when it is the NAT64 translator's or F12's mesh link device (`sdl-mesh`). Those two stay recognised by their reserved names, which F12 already leaves out of the beacon networks and the host's addresses, since neither holds an address in the networks told.
+**What `crates/linux` gives.** `mesh_networks` returns the addresses the host can be reached at, as now, and beside them the excluded interfaces: their indexes, and every address they hold. An interface is excluded when it holds an address in the networks told, when it is a port of such a bridge, or when it is the NAT64 translator's or the mesh link device (`sdl-mesh`). Those two stay recognised by their reserved names, as `select` does now, since neither holds an address in the networks told.
 
 **What `crates/grove` is given.** Grove is also for devices, so it has no knowledge of netlink. `Config` gains a `Routes` trait beside `Resolver`, answering which interface the host would send to an address by, and its `networks` watch carries the excluded interfaces with the local networks. `crates/mesh` supplies the Linux one, and tests supply a table.
 
@@ -28,7 +28,7 @@ The runtime tells the mesh process which interfaces the mesh doesn't use: those 
 
 **Excluded connections.** A connection with a host is excluded when its remote address goes by an excluded interface, and that address is neither given nor found from a given name. It is worked out when the connection opens, when the excluded interfaces or the host's networks change, and when the given addresses change, then held on the connection. A name given for the peer is looked up at that point. If the look-up fails, the last answer stands, and a connection not yet judged is not called excluded until the look-up has worked.
 
-**Searching while connected.** A host whose only connections with a peer are excluded goes on seeking it, with the same back-off as for one it can't reach. When a proper connection opens, `needless` closes the excluded one after `BOTH_FOR`. After F12 it first waits until no app's connection is on it, which is right here too. New app connections go to the proper one meanwhile, so `needless` and whatever picks a connection for traffic both put excluded ones last.
+**Searching while connected.** A host whose only connections with a peer are excluded goes on seeking it, with the same back-off as for one it can't reach. When a proper connection opens, `needless` closes the excluded one after `BOTH_FOR`, once no app's connection is on it. New app connections go to the proper one meanwhile, so `needless` and `connection_to` in `node/services.rs`, which picks the connection for an app's traffic, both put excluded ones last.
 
 **The blocked port.** `mesh_port_blocked` is raised for hosts that don't answer on the mesh port. An excluded connection hides exactly that, so `unanswered` counts a host connected only by excluded connections. An address left out stops counting as silent, since it was not tried.
 
@@ -68,7 +68,7 @@ Each section leaves the workspace building and its tests passing.
 - [ ] One check for whether an address of a peer is excluded and unasked, for this card and G12 to call
 - [ ] Hold the answer on the connection, worked out at the three moments above, and `stir` when it changes. Only with hosts, never devices
 - [ ] `look`: seek a host connected only by excluded connections
-- [ ] `needless`, and the choice of connection for new traffic: excluded ones last
+- [ ] `needless`, and `connection_to` in `node/services.rs`: excluded ones last
 - [ ] `unanswered`: count hosts connected only by excluded connections
 - [ ] `node/view.rs`: whether the connection is excluded and to which address, and whether addresses are left out, the latter only where the host has no direct connection
 - [ ] Test: excluded on becoming so, cleared when the address or its name is given, still open throughout, replaced when a proper route appears, and not replaced while it carries an app's connection
@@ -85,7 +85,7 @@ Each section leaves the workspace building and its tests passing.
 
 ### 6. The runtime, protocol and CLI
 
-- [ ] `runtime/mesh.rs`: `tell` adds the stored tailnet addresses to the container networks. If they can't be read, it tells nothing and fails as it does for the settings, so that the mesh process goes on by what it was last told
+- [ ] `runtime/mesh.rs`: `survey` adds the stored tailnet addresses to the container networks, and `Around.own_networks` is renamed to say they are only the containers'. If the stored addresses can't be read, it tells nothing and fails as it does for the settings, so that the mesh process goes on by what it was last told
 - [ ] `runtime/mesh/faults.rs`: `mesh_connection_excluded`, a condition keyed on the peer, whose message names the address, then the port to check, then giving the address
 - [ ] `protocol/src/mesh.rs`: the two members of `Node`, false where a mesh process doesn't send them
 - [ ] `runtime/mesh/stub.rs`: a node of each kind, for the CLI and for R10's console card
