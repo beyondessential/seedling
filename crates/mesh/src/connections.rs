@@ -526,19 +526,22 @@ impl Book {
         });
     }
 
-    /// Hold no more than so much of what can't be written, refusals going
-    /// first.
+    /// Hold no more than so much of what is over. What is in the log already
+    /// goes first, and of what can't be written, refusals.
     fn leave_out(&mut self) {
         while self.entries.len() > HELD {
             let mut over = self.entries.iter().filter(|(_, held)| held.ended.is_some());
-            let refused = over
-                .clone()
-                .find(|(_, held)| held.state == ConnectionState::Refused);
-            let Some((&key, _)) = refused.or_else(|| over.next()) else {
+            let written = over.clone().find(|(_, held)| !held.unwritten);
+            let refused = || {
+                over.clone()
+                    .find(|(_, held)| held.state == ConnectionState::Refused)
+            };
+            let Some((&key, _)) = written.or_else(refused).or_else(|| over.next()) else {
                 return;
             };
-            self.entries.remove(&key);
-            self.left_out += 1;
+            if self.entries.remove(&key).is_some_and(|held| held.unwritten) {
+                self.left_out += 1;
+            }
         }
     }
 

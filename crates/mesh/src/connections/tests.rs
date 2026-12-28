@@ -520,3 +520,22 @@ async fn only_so_much_is_held_while_it_cannot_be_written() {
     assert!(host.found(json!({"service": "refused"})).await.is_empty());
     assert_eq!(host.found(json!({"service": "open"})).await.len(), 1);
 }
+
+#[tokio::test]
+async fn what_is_already_in_the_log_is_let_go_of_first_and_not_as_left_out() {
+    let host = Host::new();
+    host.on(|book| {
+        let at = (book.clock)();
+        let written = u64::MAX;
+        book.refuse(written, with(1, "written"), RefusedFor::GivenUp, at);
+        book.flush();
+        for key in 0..HELD as u64 {
+            book.refuse(key, with(1, &key.to_string()), RefusedFor::GivenUp, at);
+        }
+        book.leave_out();
+        assert_eq!(book.left_out, 0);
+        assert!(!book.entries.contains_key(&written));
+        assert_eq!(book.entries.len(), HELD);
+    })
+    .await;
+}
