@@ -124,10 +124,11 @@ A node MUST look a DNS name up afresh each time it tries the peer, and MUST trea
 > The weekly announcement is how nodes that never connect to one another know that each is [still there](trust.md#nodes-not-heard-from).
 
 To reach a peer, a node MUST try, at the same time, every address it holds for that peer from any of these, together with any [beacon](#beacons) answered on its local network.
-A host MUST leave out each address that its routes, as they stand when it tries, would have it send to by an [excluded interface](process.md#excluded-interfaces), whether it holds the address itself or found it from a DNS name.
-It MUST NOT leave out an address or name that an operator gave it for that peer.
 An address is only a hint: a node MUST NOT take having reached an address as evidence of which node is there.
 A node that is trying to reach host nodes and is connected to none MUST also try the addresses and DNS names it holds for host nodes, those that have been removed and those that have departed included, with [no given node in mind](wire.md#first-packets), and MUST then judge the node that answers as it would any other.
+
+Whichever addresses it is trying, a host MUST leave out each one that its routes, as they stand when it tries, would have it send to by an [excluded interface](process.md#excluded-interfaces), whether it holds the address itself or found it from a DNS name.
+It MUST NOT leave out an address that an operator gave it for a peer, or that it found from a DNS name an operator gave it for one.
 
 > [!NOTE]
 > A server that replaces another is a new node, and often has the old one's address or name.
