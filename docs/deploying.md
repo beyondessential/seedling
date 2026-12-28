@@ -139,7 +139,8 @@ that is no longer needed, such as the one for the metadata endpoint at port 80.
   addresses are all IPv6, and forwarded traffic is IPv4 as well. A firewall that
   denies forwarded traffic also has to let replies back.
 - **With `IPV6=no` in `/etc/default/ufw`**, ufw drops all IPv6 but loopback, and
-  these rules have no effect. Set it to `yes`.
+  these rules have an effect on IPv4 alone, which leaves containers cut off. Set
+  it to `yes`.
 
 The rules open nothing to the network but the ports apps publish. Seedling's own
 packet rules drop connections to the first table's ports from any other interface,
@@ -157,10 +158,11 @@ package cannot know its port. For one on port 5432, that is
 the site service's endpoint is one of the host's IPv4 addresses.
 
 The daemon checks the paths in the first table, and the proxy's to apps, from
-inside a container's network, three times a minute. When one fails three times in a row, it files a
-`runtime_endpoint_unreachable` fault that says which path it is and whether the
-daemon or the app is listening. The fault clears once the path works. Dropped packets show
-as `[UFW BLOCK]` in the kernel log (`journalctl -k`).
+inside a container's network, three times a minute. When one fails three times in
+a row, it files a `runtime_endpoint_unreachable` fault that says which path it is
+and whether the daemon or the app is listening. The fault clears once the path
+works. No fault reports the other paths in the second table. Packets dropped on
+any of them show as `[UFW BLOCK]` in the kernel log (`journalctl -k`).
 
 ### Secret key
 
