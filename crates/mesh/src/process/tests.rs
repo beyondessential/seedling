@@ -9,6 +9,7 @@ use grove::{
 use seedling_core::runtime::mesh::control::{
     Request, Standing, TELL, Taken, WATCH, WatchParams, Watched,
 };
+use seedling_linux::mesh_networks::HeldAddress;
 use seedling_protocol::{
     actor::Actor,
     error::{ErrorCode, OiError},
@@ -63,9 +64,13 @@ impl Host {
 
     /// A process on a host whose interfaces hold these.
     fn holding(directory: TempDir, held: Held) -> Self {
+        let (_, held) = watch::channel(Some(held));
+        Self::following(directory, held)
+    }
+
+    fn following(directory: TempDir, held: watch::Receiver<Option<Held>>) -> Self {
         // Free a moment ago, and taken by nothing else that runs here.
         let port = UdpSocket::bind("[::]:0").unwrap().local_addr().unwrap();
-        let (_, held) = watch::channel(Some(held));
         let (device, other) = wire();
         let (link, clients) = over(device);
         let (containers, arriving) = over(other);
@@ -172,6 +177,44 @@ fn operator() -> Actor {
         id: Some("someone".into()),
         ..Actor::default()
     }
+}
+
+// spec: MPRC#network-changes
+#[tokio::test]
+async fn a_change_that_no_node_was_there_for_reaches_it_with_the_next() {
+    let at = |ip: &str| {
+        let mut held = Held::default();
+        held.networks.addresses.push(HeldAddress {
+            interface: 2,
+            ip: ip.parse().unwrap(),
+            prefix: 24,
+        });
+        held
+    };
+    let (held, follows) = watch::channel(Some(at("192.0.2.1")));
+    let host = Host::following(TempDir::new().unwrap(), follows);
+    host.tell(json!({"sealed": false, "begun": false})).await;
+    let State::Running(live) = host.process.state() else {
+        panic!("no node is running");
+    };
+    let settle = || tokio::time::sleep(Duration::from_millis(50));
+    settle().await;
+
+    host.process.become_(State::Waiting);
+    held.send_replace(Some(at("192.0.2.2")));
+    settle().await;
+    host.process.become_(State::Running(live.clone()));
+
+    // What changes next is only what is excluded.
+    let mut next = at("192.0.2.2");
+    let tailnet = "100.64.0.1".parse().unwrap();
+    next.networks.excluded.addresses.insert(tailnet);
+    held.send_replace(Some(next));
+    host.until("the node is given the address that is held", async |host| {
+        let given = host.process.given_networks.lock().unwrap();
+        given.iter().any(|held| held.ip.to_string() == "192.0.2.2")
+    })
+    .await;
 }
 
 // spec: MPRC#unreadable-state

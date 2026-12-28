@@ -88,6 +88,8 @@ pub struct Process {
     /// Nothing until they have been read.
     held: watch::Receiver<Option<Held>>,
     excluded_networks: watch::Sender<Vec<IpNet>>,
+    /// The local networks that the running node was last given.
+    given_networks: Mutex<Vec<LocalAddress>>,
     /// The peers whose hosts answer at an address where their mesh ports don't.
     blocked: Mutex<BTreeMap<NodeId, SocketAddr>>,
     /// Goes off when anything the runtime is told of may have changed.
@@ -139,6 +141,7 @@ impl Process {
             told: Mutex::default(),
             held,
             excluded_networks,
+            given_networks: Mutex::default(),
             blocked: Mutex::default(),
             stirred: watch::Sender::new(()),
             changing: RwLock::new(()),
@@ -291,12 +294,13 @@ impl Process {
         keys: Vec<IdentityKey>,
     ) -> Result<(), Fault> {
         *self.refused.lock().unwrap() = store.store.refused_links().map_err(Fault::of_state)?;
+        let networks = self.networks();
         let config = Config {
             identities: keys,
             announces: self.announces(),
             state: store.clone(),
             resolver: Arc::new(SystemResolver),
-            networks: self.networks(),
+            networks: networks.clone(),
             excluded: self.excluded(),
             routes: Arc::new(HostRoutes),
             finds_hosts: true,
@@ -305,9 +309,12 @@ impl Process {
         self.directory.sweep(&store.store);
         node.try_also(self.given());
         info!(node = %node.identities()[0], alone = node.is_alone(), "in a mesh");
+        *self.given_networks.lock().unwrap() = networks;
         let live = Arc::new(Live { store, node });
         self.offer(&live);
         self.become_(State::Running(live.clone()));
+        // What changed while the node was being made reached none.
+        self.give_networks(&live);
         tokio::spawn(self.clone().follow(live.clone(), events));
         tokio::spawn(self.clone().see_through(live));
         Ok(())
@@ -541,27 +548,30 @@ impl Process {
     // spec: MPRC#network-changes
     async fn follow_networks(&self) {
         let mut held = self.held.clone();
-        let mut before = self.networks();
         while held.changed().await.is_ok() {
-            let networks = self.networks();
-            // Containers' interfaces come and go all the time, and the peers are
-            // no nearer for it.
-            let is_moved = before != networks;
-            before.clone_from(&networks);
-            let State::Running(live) = self.state() else {
-                continue;
-            };
-            // spec: MPRC#excluded-interfaces
-            if let Err(error) = live.node.exclude(self.excluded()) {
-                error!("could not announce this host's addresses anew: {error}");
+            if let State::Running(live) = self.state() {
+                self.give_networks(&live);
+                self.stir();
             }
-            if is_moved {
-                live.node.network_changed(networks);
-            }
-            if let Err(error) = live.node.announce(self.announces()) {
-                error!("could not announce this host's addresses: {error}");
-            }
-            self.stir();
+        }
+    }
+
+    /// Have a node go by the host's networks as they are now held.
+    fn give_networks(&self, live: &Live) {
+        let mut given = self.given_networks.lock().unwrap();
+        let networks = self.networks();
+        // spec: MPRC#excluded-interfaces
+        if let Err(error) = live.node.exclude(self.excluded()) {
+            error!("could not announce this host's addresses anew: {error}");
+        }
+        // Containers' interfaces come and go all the time, and the peers are no
+        // nearer for it.
+        if *given != networks {
+            given.clone_from(&networks);
+            live.node.network_changed(networks);
+        }
+        if let Err(error) = live.node.announce(self.announces()) {
+            error!("could not announce this host's addresses: {error}");
         }
     }
 
