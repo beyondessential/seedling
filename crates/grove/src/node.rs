@@ -213,8 +213,9 @@ struct Inner {
     connections_so_far: AtomicU64,
     routes: Arc<dyn Routes>,
     networks: watch::Sender<Vec<LocalAddress>>,
-    /// Taken after any other lock.
-    excluded: Mutex<Excluded>,
+    /// The interfaces that the node leaves alone, as it was last told them.
+    // spec: MPRC#excluded-interfaces
+    excluded: watch::Sender<Excluded>,
     /// Goes off when a connection may lead another way than it was told to.
     rerouted: watch::Sender<()>,
     /// Taken only after what is changing, where both are.
@@ -310,7 +311,7 @@ impl Node {
             services: Mutex::default(),
             finds_hosts: config.finds_hosts,
             networks: watch::Sender::new(config.networks),
-            excluded: Mutex::new(config.excluded),
+            excluded: watch::Sender::new(config.excluded),
             routes: config.routes,
             rerouted: watch::Sender::new(()),
             stirred: watch::Sender::new(()),
@@ -734,7 +735,7 @@ impl Inner {
             names, description, ..
         } = changing.announces.clone();
         let (addresses, learned) = {
-            let excluded = self.excluded.lock().unwrap();
+            let excluded = self.excluded.borrow();
             (
                 changing.announceable_own(&excluded),
                 changing.announceable_learned(&excluded),

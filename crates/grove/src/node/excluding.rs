@@ -53,12 +53,15 @@ impl Node {
     // spec: MPRC#excluded-interfaces
     pub fn exclude(&self, excluded: Excluded) -> Result<(), NodeError> {
         let inner = &self.inner;
-        {
-            let mut now = inner.excluded.lock().unwrap();
-            if *now == excluded {
-                return Ok(());
+        let is_changed = inner.excluded.send_if_modified(|now| {
+            let is_changed = *now != excluded;
+            if is_changed {
+                now.clone_from(&excluded);
             }
-            now.clone_from(&excluded);
+            is_changed
+        });
+        if !is_changed {
+            return Ok(());
         }
         inner.rerouted.send_replace(());
         {

@@ -26,7 +26,7 @@ pub(super) fn reached(seed: u8, address: SocketAddr, local: bool) -> Change {
 }
 
 /// When a node was last heard from, by how long the one holding it had run.
-fn heard(seed: u8, at: Duration) -> Change {
+pub(super) fn heard(seed: u8, at: Duration) -> Change {
     let clock = Some(SystemTime::now());
     Change::Heard {
         node: id(seed),

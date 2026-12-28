@@ -213,7 +213,7 @@ impl Node {
     /// Every address that others see this node at.
     pub fn learned(&self) -> Vec<LearnedAddress> {
         let changing = self.inner.changing.lock().unwrap();
-        let excluded = self.inner.excluded.lock().unwrap();
+        let excluded = self.inner.excluded.borrow();
         let mut learned = changing.book.learned().to_vec();
         learned.retain(|held| !excluded.holds(held.address));
         learned

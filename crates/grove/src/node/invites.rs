@@ -69,7 +69,7 @@ impl Node {
 
             let (given, mut names) = Place::split(offer.places);
             let announces = &changing.announces;
-            let excluded = self.inner.excluded.lock().unwrap().clone();
+            let excluded = self.inner.excluded.borrow().clone();
             let addresses = given
                 .into_iter()
                 .filter(|address| !excluded.holds(*address))

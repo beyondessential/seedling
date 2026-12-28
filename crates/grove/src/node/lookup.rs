@@ -73,7 +73,7 @@ impl Inner {
     // spec: MWIR#announcements
     pub(super) async fn look_up(&self, name: &NamedPort) -> Vec<SocketAddr> {
         let mut found = self.resolver.look_up(name).await;
-        let excluded = self.excluded.lock().unwrap();
+        let excluded = self.excluded.borrow().clone();
         found.retain(|address| can_be_announced(address.ip()) && !excluded.holds(*address));
         found
     }
@@ -82,7 +82,7 @@ impl Inner {
     /// node does not use by itself, or nothing where that can't be told.
     // spec: MCON#finding-peers
     pub(super) async fn leads_over_excluded(&self, address: SocketAddr) -> Option<bool> {
-        let interfaces = self.excluded.lock().unwrap().interfaces.clone();
+        let interfaces = self.excluded.borrow().interfaces.clone();
         if interfaces.is_empty() {
             return Some(false);
         }

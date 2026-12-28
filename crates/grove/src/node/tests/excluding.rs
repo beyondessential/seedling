@@ -1,7 +1,7 @@
 //! What a node keeps off, and what it does all the same.
 
 use super::{
-    finding::{HOUR, minutes, reached},
+    finding::{HOUR, heard, minutes, reached},
     *,
 };
 use crate::address::MESH_PORT;
@@ -77,7 +77,7 @@ impl Setup {
 }
 
 impl Running {
-    fn gives(&self, other: u8, places: &[Place]) {
+    pub(super) fn gives(&self, other: u8, places: &[Place]) {
         let given = BTreeMap::from([(id(other), places.to_vec())]);
         self.node.try_also(given);
     }
@@ -348,4 +348,27 @@ async fn an_excluded_connection_does_not_hide_a_blocked_port() {
     };
     assert_eq!((silent.node, silent.address), (id(2), address(2)));
     assert!(silent.lasting < HOUR);
+}
+
+// spec: MPRC#excluded-interfaces
+#[tokio::test(start_paused = true)]
+async fn a_host_is_tried_again_as_soon_as_it_is_no_longer_left_out() {
+    let mesh = Mesh::on_tailnet();
+    // It is dormant, so that it would otherwise be tried only in an hour.
+    let known = [
+        reached(2, tailnet(2), false),
+        heard(2, Duration::ZERO),
+        Change::Ran(DAY * 40),
+    ];
+    let one = mesh.start(mesh.finder(1).knowing(known).keeping_off());
+    let _two = mesh.start(mesh.setup(2));
+    minutes(10).await;
+    assert_eq!(one.node.connections().len(), 0);
+
+    one.node.exclude(Excluded::default()).unwrap();
+    settle().await;
+    assert!(
+        one.runs_to().contains(&tailnet(2)),
+        "it waits out its back-off"
+    );
 }

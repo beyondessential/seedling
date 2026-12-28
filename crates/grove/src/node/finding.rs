@@ -122,6 +122,13 @@ enum Target {
     Anybody,
 }
 
+/// Begin every search again, as though each node had only now gone out of
+/// reach.
+fn hurry_all(search: &mut Search) {
+    let seeks = search.hosts.values_mut().chain(&mut search.anybody);
+    seeks.for_each(Seek::hurry);
+}
+
 impl Node {
     /// Take in a change to the addresses of this machine and the local networks
     /// it's on. Every connection that still works is kept.
@@ -281,6 +288,7 @@ impl Inner {
     pub(super) async fn find_hosts(self: Arc<Self>) {
         let mut stirred = self.stirred.subscribe();
         let mut networks = self.networks.subscribe();
+        let mut excluded = self.excluded.subscribe();
         let mut search = Search::default();
         let mut tries = JoinSet::new();
         loop {
@@ -291,13 +299,15 @@ impl Inner {
                 changed = stirred.changed() => if changed.is_err() {
                     return;
                 },
+                // Whatever is being tried goes on, and is tried again straight
+                // after.
                 changed = networks.changed() => match changed {
-                    // Whatever is being tried goes on, and is tried again
-                    // straight after.
-                    Ok(()) => {
-                        let seeks = search.hosts.values_mut().chain(&mut search.anybody);
-                        seeks.for_each(Seek::hurry);
-                    }
+                    Ok(()) => hurry_all(&mut search),
+                    Err(_) => return,
+                },
+                // spec: MPRC#excluded-interfaces
+                changed = excluded.changed() => match changed {
+                    Ok(()) => hurry_all(&mut search),
                     Err(_) => return,
                 },
                 Some(tried) = tries.join_next() => match tried {
@@ -455,7 +465,7 @@ impl Inner {
             if !change(&mut changing.seen_at) {
                 return;
             }
-            let excluded = self.excluded.lock().unwrap().clone();
+            let excluded = self.excluded.borrow().clone();
             changing.learn(&excluded).and_then(|changed| match changed {
                 true => self.announce(&mut changing).map(|()| true),
                 false => Ok(false),
