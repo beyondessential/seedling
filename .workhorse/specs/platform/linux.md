@@ -94,6 +94,7 @@ The runtime MUST NOT recognise it by its name, or by the ranges its addresses ar
 There is no such interface where the daemon reports no address, or where no interface holds one it reports.
 
 While the daemon cannot be asked, or has not finished starting, the runtime MUST go by the addresses it last reported, including those it reported before the runtime restarted.
+Where it has never reported any, the runtime MUST go on as though there were no such interface.
 
 > [!NOTE]
 > [Host reporting](#host-reporting) recognises tailnet addresses by their ranges, where a mistake only leaves an address out of a report.
