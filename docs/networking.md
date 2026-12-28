@@ -1489,6 +1489,11 @@ next best. While a peer is reached through relays, the search for a direct addre
 on. Once a direct connection opens, everything new begins on it, and the relayed
 connection closes when nothing on it is in use.
 
+Each connection has one path. Where the direct path of a connection fails, the
+connection ends with whatever an app had open on it, and the app's next connection
+goes through a relay. Backup paths, which would keep an open connection going, wait
+for a fix in the QUIC library.
+
 ```mermaid
 flowchart LR
   a["Node A"] -->|"QUIC, UDP 6374"| r["Relay"]

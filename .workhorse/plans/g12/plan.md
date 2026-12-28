@@ -2,13 +2,11 @@
 
 R10's specs hold what relaying does, in Mesh relaying (MRLY) and the console's Mesh page. This card adds what they left open: the formats under Relaying in Mesh wire formats (MWIR), the operator's methods in Mesh management (MSHM), what the mesh process keeps and is told (MPRC), an event and the commands. The Nested QUIC section of R10's plan has the measurements behind it.
 
-## Blocked on `noq`
+## Scope
 
-Multipath stays off until upstream issue 904 is fixed in a release: a panic when the first path closes before the handshake is confirmed. On 28 December 2026 it was open, and 1.7.0 was the newest release. R10 watches it and says when it is fixed.
+This card builds one path for each connection, which gives a cut-off site its route back. An app's connection that is open when the direct route fails is lost, and new ones go through a relay.
 
-Issue 807 doesn't hold this card up, as R10 pointed out. It panics only where a node's own configuration turns ACK frequency on, which grove never does, and nothing the other end sends can reach it (checked in the source of 1.7.0). ACK frequency has to stay off until 807 is fixed as well.
-
-The build is in two parts for that reason. The first uses one path for each connection, and would give a cut-off site its route back. The second adds backups and moving live connections, and waits for the fix.
+Backup paths and moving live connections between paths are R10's work card PC-34. They wait for a `noq` release that fixes upstream issue 904, and their design, checklist and test scenarios are in `relaying-second-part.md` in R10's plans. The specs describe both parts.
 
 ## Decisions from drafting the specs
 
@@ -18,49 +16,28 @@ The build is in two parts for that reason. The first uses one path for each conn
 - **The node that starts a path names every relay on it,** and each link carries relayed packets directly. If a link could itself be a relayed path, each crossing would add a layer of encryption, and a path could lead back into itself.
 - **A request to open a path names the whole path,** and each relay passes it on as it came. The far end would otherwise know only the last relay, and MSHM has it show them all.
 - **A path's number is the stream ID of its stream,** as F12 numbers UDP connections, so there is nothing to allocate.
-- **The opener of a connection chooses its paths,** and the acceptor follows the path status that QUIC multipath already carries. `noq` does not copy a status to the other end by itself.
 - **Relayed amounts are saved every 5 minutes,** and are the one part of the mesh state not saved before it is acted on.
 - **"Turn off" is inside the relaying dialog,** since R10's Mesh page has only an edit button there. It needs the `dangerous` mode while the rest of the dialog needs `write`. While relaying is off, the row says "Off" and its button turns it on.
 - **A link's quality costs 1 for each 200 ms of round trip and 1 for each 2% of packets lost,** in proportion, which R10 settled. Loss weighs that much because a link losing 1% carries about as much as a clean path through one relay, so the two change places a little above 1%. Loss above 2% was never measured, so the weight is a starting point. Keep the formula in one place in grove, since retuning it means every node agreeing at once.
-- **Measurements are smoothed, and a move to a cheaper path needs a margin.** Without the margin, two paths of nearly equal cost trade places with each sample, and each change is told to the neighbours. The margin is each node's own, because the node that opened a connection chooses the paths for both ends, so no two nodes have to arrive at the same answer.
-
+- **Measurements are smoothed,** so that one delay far from the others does not change which path is used.
 - **A host relays without a limit until an operator sets one,** which R10 confirmed. A default would throttle a site at the moment it has lost its route, with nobody having chosen it. The console and the CLI therefore show the rate against a limit only where there is one, and the methods take and report no limit as null. The 10 Mbit/s in R10's Mesh page mockups is a limit an operator has set, not a default.
-
-- **A direct connection where the peer cannot add a direct path,** which R10 agreed to. Only the end that opened a QUIC connection can add a path to it, so where the other end is the one that can reach it directly, that end opens a direct connection. Both ends begin everything afterwards on it, in both directions, and the relayed connection closes once nothing on it is in use. What is already open finishes over the relays, so a connection an app holds open for a long time stays there until the app ends it. That cost is accepted because the alternative is cutting it.
 - **Two connections between the same nodes are settled by one rule on both ends:** a direct path first, then the lower opener's node ID, then the newest. grove keeps the newest, so `needless` in `crates/grove/src/node/finding.rs` and `connection_to` in `node/services.rs` have to change.
-- **A backup path is held only while an app is connected,** which R10 settled. It is there so that an app sees a pause and not a dropped connection, and statements can wait for whatever path comes next. If every pair of hosts always held one, a mesh of 20 hosts would have up to 190, most of them through one relay. It is kept for 5 minutes after the last app's connection, as a phone's connection is, so that short requests don't open and close one each time.
 - **A limit is shared evenly between pairs,** which R10 settled. Weighting by node type, or a share for each node, can wait until a real site shows a need.
-- **An open path is measured from end to end,** and one that is not open goes by the sum of what each node was told. A relay at its limit drops packets between two hops, where only the ends can notice.
+- **A path goes by the sum of what each node on it was told.**
 - **A route to a node not trusted yet is held and judged again,** since it is sent once and can arrive before the admission does.
-- **Don't build on `noq`'s NAT traversal extension.** It is not a standard and has not been tried. R10 has recorded it as worth looking at for the research card on replacing the mesh process with no connection dropped, which meets the same limit.
 
 ## Decisions from planning the build
 
-- **Relayed packets get a direct connection of their own between neighbours,** which MWIR calls a hop connection, with multipath off. `noq` sizes every datagram for the smallest path of a connection, backups included, and a new path starts at 1,200 bytes. A shared connection would therefore have no room for a relayed packet once it held a relayed backup, which is the usual case in a mesh of three. It costs one more handshake between two neighbours, the first time a path goes through them.
-- **Until multipath is on, relayed packets use the connection the neighbours already have,** since it has only one path. The choice of connection sits in one function, so that part two changes it there.
+- **Relayed packets use the connection the neighbours already have,** since it has only one path. The choice of connection sits in one function, `hop_with`, which PC-34 changes to give them a hop connection of their own.
 - **A relayed path has an address of its own inside the process,** which grove's socket turns into the hop and path number. `noq` then needs to know nothing of relays, as in R10's prototype. The addresses never leave the process. They come from the mesh prefix, which is never announced, or from 240.0.0.0/4 where the socket is IPv4 only, since `noq` then refuses an IPv6 address.
-- **A dead path is noticed by its silence, whatever its delay.** While an app is connected, each end sends something every 100 ms on the path in use. Arrivals are then spaced by that interval and not by the round trip, so a satellite link needs no longer wait than a fast one, only an allowance for how unevenly packets arrive. Start from 400 ms and four times that variation, and check it on the simulated links.
 - **BBR3 on every mesh connection, at both layers,** which R10 settled. "Only on lossy links" is not on offer: `noq` takes the congestion controller from the configuration as it makes a path, and nothing changes it afterwards, when the loss is known. So the choice is made before the first packet, and R10's measurements make it. BBR3 costs 7% to 22% on a clean nested network and gains between 2 and 7 times on one losing 1%, and the mesh exists for sites whose links are poor. It is one setting in grove's transport configuration, never a choice for each link or service, and it covers the connections of services too. BBR3 on the hops with Cubic inside gained nothing, so the connection carried inside needs it as well.
 - **`noq` 1.7.0's BBR3 is wrapped to put two faults right,** in `transport/congestion.rs`, found on the simulated network. It forgets on every other acknowledgement that the app had little to send, so a connection that carries only keep-alives takes its link to be very slow. After a minute idle, a 20 Mbit/s path through one relay carried under 1 Mbit/s for its first 8 seconds. It also doesn't tell apart the packet numbers of a handshake's stages, and can take a 66 ms round trip to be 2 ms for the first 10 seconds. With both put right, a path through a relay reaches full speed within a second or two of a quiet spell, and 500 KB each way through four relays takes about 1 second, where it took between 5 and 9. An occasional connection still spends a few seconds at reduced speed after it opens. Take the wrapper out once a `noq` release fixes both.
 - **A relayed attempt starts a second after the direct one,** and the first to work is taken. A direct attempt can take 30 seconds to fail.
 - **What relaying is allowed goes by the daemon's settings,** like the description, so it survives a rebuilt mesh state and is in the configuration backup.
-- **Sharing traffic across paths comes last and only if it measures faster,** since MRLY allows it and does not require it.
-
-### Room for a relayed packet
-
-Measured on 28 December 2026 with `noq` 1.7.0, by adding a case to R10's nested prototype. A connection with a direct path opened a backup through a relay. A relayed packet needs 1,209 bytes. Another connection between the same two addresses, with multipath off, was open the whole time.
-
-| UDP payload of each link | room before the backup | just after it opens | how long there is too little |
-| --- | --- | --- | --- |
-| 1,472 bytes | 1,414 | 1,162 | about 40 ms |
-| 1,300 bytes | 1,262 | 1,162 | 1.4 s |
-| 1,252 bytes, as over a VPN with an MTU of 1,280 | 1,214 | 1,162 | still too little after 4 s, when it was refused as too large |
-
-The other connection kept all of its room, and 50 of 50 packets of 1,209 bytes arrived over it each time. While the direct path worked, no datagram went over the backup.
 
 ## What F12 built that this builds on
 
-F12 merged into R10's branch on 29 December 2026, so services are below this card. Nothing in either part waits for it any longer.
+F12 merged into R10's branch on 29 December 2026, so services are below this card.
 
 - **Datagrams have one table of kinds in MWIR,** under Service datagrams, where relayed packets are kind 3. In code that is `Datagram` in `crates/grove/src/service.rs`, read in `receive_datagrams` in `node/services.rs`.
 - **Services stay off hop connections,** which MWIR says under Hop connections alone. `connection_to` in `node/services.rs` has to pass them over.
@@ -161,33 +138,3 @@ Each section leaves clippy, fmt, the tests it touches and both spec checks passi
 ### Documents
 
 - [x] The [documents to change with the build](#documents-to-change-with-the-build)
-
-## Part two: several paths, once 904 is fixed
-
-### Turning multipath on
-
-- [ ] Take the `noq` release that fixes 904, once R10 says there is one, and run the upstream case against it. Unless it fixes 807 too, say beside the transport configuration that ACK frequency stays off and why
-- [ ] `transport.rs`: offer multipath with 8 paths. `node/relaying/hop.rs`: open hop connections without it, to the address of the direct path, and have `hop_with` use them. Close one that has had no path for a while
-- [ ] Check that a connection holding a relayed backup still relays for others, at 1,252 bytes for each link
-
-### Backups and moving
-
-- [ ] `node/paths.rs`: a task for each connection that has the opener choose its paths and give each a status, and the acceptor copy it. It tells each relay the use of its path
-- [ ] There, notice silence as above, abandon the dead path, put the backup in use or open the next best, and go on trying a direct one
-- [ ] The margin for moving to a cheaper path, with a test where two paths of nearly equal cost do not trade places
-- [ ] Open the backup as an app's connection begins, and close it 5 minutes after the last. This goes by `carries()`
-- [ ] The acceptor opens a direct connection of its own after 30 seconds with none
-- [ ] `network_changed`: `noq` closes and opens again every path of a connection's opener when it is given no hint, relayed ones included. Give it one that leaves those alone
-- [ ] Measure an open path from end to end, and show the path in use in `view.rs`
-- [ ] Tests: cut the direct path mid-transfer and see it go on within a second; bring it back; lose both; lose the relay; both ends lose the same path at once; a satellite's delay with no false alarm
-
-### Sharing traffic
-
-- [ ] Measure one transfer and many streams over two paths of similar cost, on the simulated links, against the better path alone. Turn sharing on only where it is faster, never over a device, and write the figures here. Where it is not, leave it off and say so on the card
-
-### On real hosts
-
-- [ ] Three VMs of the pinned BES image, with a firewall between two of them: a linked service through the third, the rates in the console against what the network carried, a limit, and turning relaying off
-- [ ] Cut and restore the direct route during a transfer and a database connection
-- [ ] The same with delay and loss added, for a satellite link and a poor mobile one, comparing BBR3 with Cubic, and on a clean link as well
-- [ ] File those figures on R10, whichever way they come out, so they sit beside the simulated ones in its plan. Where BBR3 costs more than 22% on the clean link, raise that with R10 rather than switching to Cubic here

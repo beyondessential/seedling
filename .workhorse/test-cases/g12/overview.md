@@ -15,7 +15,7 @@ What needs real hosts, a real poor link or somebody's judgement is among the car
 - [x] One delay far from the others does not change which path is used (verifies spec: MRLY)
 - [x] Packets sent to find how large a packet can be, which are lost by design, do not count as loss
 - [x] A small change in cost is not told to neighbours, and one of more than a tenth and more than 100 is (verifies spec: MWIR)
-- [ ] A lost link is told to neighbours at once, and several other changes made within a second go together (verifies spec: MWIR)
+- [x] A lost link is told to neighbours at once, and several other changes made within a second go together (verifies spec: MWIR)
 - [x] A device is told of routes to hosts and never of routes to other devices (verifies spec: MWIR)
 - [x] A node is never sent a route that goes through itself (verifies spec: MWIR)
 - [x] A route to a node that has just joined arrives before its admission does, and is used once the admission arrives (verifies spec: MWIR)
@@ -49,7 +49,7 @@ What needs real hosts, a real poor link or somebody's judgement is among the car
 - [x] Transfers through four relays with no loss all finish, over many seeds. One stalled in R10's testing and was never explained
 - [x] Nothing that another node sends about routes or paths, or as a relayed packet, makes a decoder panic, as fuzzing finds it (verifies spec: MWIR)
 - [x] Routes, requests, answers and relayed packets match the bytes worked out by hand from the spec (verifies spec: MWIR)
-- [x] A connection that has been quiet for a minute is as fast as ever within a second of having something to send, which `noq`'s own BBR3 is not (verifies spec: MRLY)
+- [x] A connection through a relay that has been quiet for an hour carries more than half its link's rate over its first 3 seconds of sending again, which `noq`'s own BBR3 does not (verifies spec: MRLY)
 
 ## Limits and turning relaying off
 
@@ -72,26 +72,6 @@ What needs real hosts, a real poor link or somebody's judgement is among the car
 - [x] A relay doesn't close a connection that carries a path for others for being out of use (verifies spec: MCON)
 - [x] A new connection to a service begins on a direct connection ahead of a newer one through relays, from either end (verifies spec: MWIR)
 
-## Several paths in one connection
-
-These wait for the fix to `noq` issue 904.
-
-- [ ] A connection whose first path closes before its handshake is confirmed goes on, as in the upstream case for 904
-- [ ] A live transfer goes on over the backup within a second of the direct link being cut, with nothing lost and the connection never closed (verifies spec: MRLY)
-- [ ] It moves back once the direct link works again, with no pause (verifies spec: MRLY)
-- [ ] With no backup open, a cut direct path is replaced by the next best path without closing the connection (verifies spec: MWIR)
-- [ ] The relay on the path in use stops, and the connection moves to another relay
-- [ ] Both ends lose the direct path at the same moment and agree on which path is next (verifies spec: MRLY)
-- [ ] A satellite link of 600 ms with uneven delays is never taken for dead while it works
-- [ ] A backup opens as an app connects, stays while any app is connected, and closes 5 minutes after the last. Statements alone open none (verifies spec: MRLY)
-- [ ] Each relay sees its path change from backup to in use as the ends change it (verifies spec: MWIR)
-- [ ] Two paths of nearly equal cost don't trade places as measurements wander, and a dead path is left whatever the margin (verifies spec: MRLY)
-- [ ] Where only the acceptor can reach the opener directly, it opens a direct connection after 30 seconds, and an app already connected stays on the relay (verifies spec: MWIR)
-- [ ] Two neighbours that hold a relayed backup for each other still relay for a third node, over links of 1,252 bytes (verifies spec: MWIR)
-- [ ] Paths between other nodes go over a connection with one path, and routes and services never go on it (verifies spec: MWIR)
-- [ ] A change to the host's network leaves relayed paths that still work alone (verifies spec: MPRC)
-- [ ] Where traffic is shared across paths, two of similar cost carry more than the better one alone, and none goes through a device (verifies spec: MRLY)
-
 ## The mesh process
 
 These run real mesh processes in network namespaces, or its store with a clock that is given.
@@ -105,15 +85,15 @@ These run real mesh processes in network namespaces, or its store with a clock t
 ## The daemon
 
 - [x] A new host relays, with no limit (verifies spec: MSHM)
-- [ ] A host upgraded from a version without the setting relays, with no limit
+- [x] A host upgraded from a version without the setting relays, with no limit (verifies spec: MSHM)
 - [x] Setting only the limit leaves relaying as it was, and turning relaying off and on leaves the limit (verifies spec: MSHM)
 - [x] A limit of null takes the limit away, and one left out leaves it (verifies spec: MSHM)
 - [x] A limit of 0, a negative one, and a request with neither member are refused with `requirements_invalid`, and change nothing (verifies spec: MSHM)
 - [x] Both methods answer `mesh_unavailable` while the mesh process is out of reach, and a change is refused while the host is leaving its mesh (verifies spec: MSHM)
 - [x] A change emits one event with whether the host relays and its limit as they are afterwards, and with who made it (verifies spec: EVT)
 - [x] The setting is still there, and the mesh process is told it, after the daemon restarts (verifies spec: MPRC)
-- [ ] A setting that can't be read is an error, and the mesh process goes on by what it was last told
-- [ ] A mesh process too old to be told not to relay is replaced and not left relaying
+- [x] A setting that can't be read is an error, and the mesh process goes on by what it was last told (verifies spec: MPRC)
+- [x] A mesh process too old to be told not to relay is replaced and not left relaying (verifies spec: MPRC)
 - [x] The configuration backup holds whether the host relays and its limit (verifies spec: BKP)
 
 ## The command line
