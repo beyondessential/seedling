@@ -192,8 +192,11 @@ struct Changing {
     given: BTreeMap<NodeId, Vec<Place>>,
     /// The address the other end of each connection sees this node at.
     seen_at: HashMap<ConnectionNumber, IpAddr>,
-    /// Which way each connection with a host leads, once that has been told.
-    ways: HashMap<ConnectionNumber, Way>,
+    /// Which way each connection with a host leads, once that has been told,
+    /// and the address it was told for. A connection whose remote address has
+    /// changed since is to be told of again.
+    // spec: MPRC#excluded-interfaces
+    ways: HashMap<ConnectionNumber, (SocketAddr, Way)>,
     /// The addresses of each host that were left out when it was last tried.
     left_out: BTreeMap<NodeId, BTreeSet<SocketAddr>>,
     /// Every address that each name an operator gave has led to.

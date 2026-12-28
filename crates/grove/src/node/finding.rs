@@ -492,10 +492,10 @@ impl Changing {
             .collect();
         // spec: MWIR#address-reports
         // spec: MCON#learned-addresses
-        let clear = self
-            .seen_at
-            .iter()
-            .filter(|(number, _)| self.ways.get(number) == Some(&Way::Clear));
+        let clear = self.seen_at.iter().filter(|(number, _)| {
+            let connection = self.connections.get(number);
+            connection.is_some_and(|connection| self.way_now(connection) == Some(Way::Clear))
+        });
         // spec: MWIR#announcements
         let seen: BTreeSet<_> = clear
             .filter(|(_, ip)| can_be_announced(**ip) && !own.contains(ip))

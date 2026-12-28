@@ -115,11 +115,19 @@ impl Changing {
             .collect()
     }
 
+    /// Which way a connection leads, where that was told of the address it
+    /// runs to now. A connection that has moved since is yet to be told of.
+    // spec: MPRC#excluded-interfaces
+    pub(super) fn way_now(&self, connection: &Connection) -> Option<Way> {
+        let (address, way) = self.ways.get(&connection.number())?;
+        (*address == connection.remote_address()).then_some(*way)
+    }
+
     /// Whether a connection runs over an interface that this node does not use
     /// by itself, without an operator having asked for it.
-    // spec: MPRC#excluded-connection
+    // spec: MPRC#excluded-interfaces
     pub(super) fn is_excluded(&self, connection: &Connection) -> bool {
-        self.ways.get(&connection.number()) == Some(&Way::Excluded { unasked: true })
+        self.way_now(connection) == Some(Way::Excluded { unasked: true })
     }
 
     /// Every node that this one has a connection open with that isn't excluded.
@@ -201,16 +209,17 @@ impl Inner {
                 .collect()
         };
         let found = join_all(connections.iter().map(|one| self.way_of(one))).await;
-        let unsettled = found.iter().any(|found| found.unsettled);
+        let unsettled = found.iter().any(|(_, found)| found.unsettled);
         let mut is_changed = false;
         {
             let changing = &mut *self.changing.lock().unwrap();
-            for (connection, found) in connections.iter().zip(found) {
+            for (connection, (address, found)) in connections.iter().zip(found) {
                 let number = connection.number();
                 if let Some(way) = found.way
                     && changing.connections.contains_key(&number)
                 {
-                    is_changed |= changing.ways.insert(number, way) != Some(way);
+                    let told = (address, way);
+                    is_changed |= changing.ways.insert(number, told) != Some(told);
                 }
             }
         }
@@ -222,8 +231,13 @@ impl Inner {
         unsettled
     }
 
-    async fn way_of(&self, connection: &Connection) -> Found {
+    /// Which way a connection leads, and the address that was told of.
+    async fn way_of(&self, connection: &Connection) -> (SocketAddr, Found) {
         let (peer, address) = (connection.peer(), connection.remote_address());
+        (address, self.way_to(connection, peer, address).await)
+    }
+
+    async fn way_to(&self, connection: &Connection, peer: NodeId, address: SocketAddr) -> Found {
         match self.leads_over_excluded(address).await {
             Some(true) => {}
             Some(false) => return Found::settled(Way::Clear),
@@ -251,7 +265,7 @@ impl Inner {
         if unknown && Instant::now() < connection.opened() + TO_LOOK_UP {
             // It may be from one of these that the connection came about.
             let before = changing.ways.get(&connection.number());
-            let unasked = before == Some(&Way::Excluded { unasked: true });
+            let unasked = before == Some(&(address, Way::Excluded { unasked: true }));
             return Found {
                 way: Some(Way::Excluded { unasked }),
                 unsettled: true,

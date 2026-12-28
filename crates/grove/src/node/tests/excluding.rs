@@ -96,6 +96,31 @@ impl Running {
         self.node.announce(Announces::default()).unwrap();
     }
 
+    /// The one connection this node has.
+    fn only_connection(&self) -> ConnectionNumber {
+        let changing = self.node.inner.changing.lock().unwrap();
+        let open: Vec<_> = changing.live().collect();
+        let [connection] = &open[..] else {
+            panic!("expected one connection, not {}", open.len());
+        };
+        connection.number()
+    }
+
+    /// Have the way of its one connection stand as told for another address.
+    fn way_told_for(&self, address: SocketAddr, way: Way) {
+        let number = self.only_connection();
+        let changing = &mut *self.node.inner.changing.lock().unwrap();
+        changing.ways.insert(number, (address, way));
+    }
+
+    /// Take in a report of where the other end of its one connection sees it.
+    fn is_seen_at(&self, ip: IpAddr) {
+        let number = self.only_connection();
+        self.node
+            .inner
+            .see(|seen| seen.insert(number, ip) != Some(ip));
+    }
+
     fn runs_to(&self) -> Vec<SocketAddr> {
         let connections = self.node.connections().into_iter();
         connections.map(|one| one.remote_address()).collect()
@@ -506,4 +531,21 @@ async fn a_name_whose_answers_rotate_leads_only_so_far_back() {
     let led = &changing.led_to[&rotating];
     assert!(led.len() <= 32, "{} addresses", led.len());
     assert!(led.contains(&IpAddr::from([10, 1, 0, 39])));
+}
+
+// spec: MPRC#excluded-interfaces
+// spec: MWIR#address-reports
+#[tokio::test(start_paused = true)]
+async fn a_way_told_for_another_address_does_not_stand() {
+    let (_mesh, one, _two) = connected_over_tailnet().await;
+    assert_eq!(one.peer().excluded_at, Some(tailnet(2)));
+
+    // The connection runs to another address than the one it was told for.
+    one.way_told_for(address(2), Way::Excluded { unasked: true });
+    assert_eq!(one.peer().excluded_at, None);
+
+    one.way_told_for(address(2), Way::Clear);
+    let outside: SocketAddr = "203.0.113.7:40000".parse().unwrap();
+    one.is_seen_at(outside.ip());
+    assert_eq!(one.node.announced(id(1)).unwrap().learned, []);
 }
