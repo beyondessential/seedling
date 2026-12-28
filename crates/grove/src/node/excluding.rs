@@ -86,43 +86,29 @@ impl Found {
 impl Node {
     /// Leave these interfaces alone in place of any before, other than for what
     /// an operator asks for. Every open connection is kept.
+    ///
+    /// They are left alone even where this fails, which is for not being able
+    /// to announce it. Calling this again with the same ones announces what is
+    /// still to be, and does nothing where that is as it should be.
     // spec: MPRC#excluded-interfaces
     pub fn exclude(&self, excluded: Excluded) -> Result<(), NodeError> {
         let inner = &self.inner;
-        let mut before = None;
-        inner.excluded.send_if_modified(|now| {
-            if *now == excluded {
-                return false;
-            }
-            before = Some(std::mem::replace(now, excluded.clone()));
-            true
+        let is_new = inner.excluded.send_if_modified(|now| {
+            let is_new = *now != excluded;
+            now.clone_from(&excluded);
+            is_new
         });
-        let Some(before) = before else {
-            return Ok(());
-        };
-        inner.rerouted.send_replace(());
-        let announced = {
-            let mut changing = inner.changing.lock().unwrap();
-            let said = changing.book.announced(changing.primary().node_id());
-            match said.is_none_or(|said| {
-                said.addresses == changing.announceable_own(&excluded)
-                    && said.learned == changing.announceable_learned(&excluded)
-            }) {
-                true => Ok(false),
-                false => inner.announce(&mut changing).map(|()| true),
-            }
-        };
-        match announced {
-            Ok(true) => inner.changed(),
-            Ok(false) => {}
-            // What is announced is what the node leaves out, so the next call
-            // is to try both again.
-            Err(error) => {
-                inner.excluded.send_replace(before);
-                inner.rerouted.send_replace(());
-                return Err(error);
-            }
+        if is_new {
+            inner.rerouted.send_replace(());
         }
+        {
+            let mut changing = inner.changing.lock().unwrap();
+            if changing.announces_all_but(&excluded) {
+                return Ok(());
+            }
+            inner.announce(&mut changing)?;
+        }
+        inner.changed();
         Ok(())
     }
 }
@@ -144,6 +130,19 @@ impl Changing {
             .filter(|address| !self.announces.addresses.contains(address))
             .filter(|address| !excluded.holds(*address))
             .collect()
+    }
+
+    /// Whether this node's last announcement gives the addresses it is to give
+    /// while it leaves these interfaces alone. One yet to be made does.
+    // spec: MPRC#excluded-interfaces
+    fn announces_all_but(&self, excluded: &Excluded) -> bool {
+        let Some(said) = self.book.announced(self.primary().node_id()) else {
+            return true;
+        };
+        // Being seen at the same addresses in another order is no change.
+        let learned: BTreeSet<_> = said.learned.iter().copied().collect();
+        let to_be: BTreeSet<_> = self.announceable_learned(excluded).into_iter().collect();
+        said.addresses == self.announceable_own(excluded) && learned == to_be
     }
 
     /// Which way a connection leads, where that was told of the address it

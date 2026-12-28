@@ -496,14 +496,26 @@ async fn an_interface_is_left_out_again_when_that_could_not_be_announced() {
         ..Announces::default()
     })
     .unwrap();
-    let announced = || node.announced(id(1)).unwrap().addresses;
-    assert_eq!(announced(), both);
+    let _two = mesh.node(2);
+    let announced = || node.announced(id(1)).unwrap();
+    assert_eq!(announced().addresses, both);
 
     state.fails(true);
     node.exclude(without_tailnet()).unwrap_err();
+    assert_eq!(announced().addresses, both);
+    // It is left out all the same.
+    node.connect(Some(id(2)), &[tailnet(2)]).await.unwrap_err();
+    assert_eq!(mesh.sent_to(tailnet(2)), 0);
+
     state.fails(false);
     node.exclude(without_tailnet()).unwrap();
-    assert_eq!(announced(), [address(1)]);
+    assert_eq!(announced().addresses, [address(1)]);
+
+    // Once that is announced, there is nothing more to save.
+    state.fails(true);
+    let number = announced().number;
+    node.exclude(without_tailnet()).unwrap();
+    assert_eq!(announced().number, number);
 }
 
 // spec: MSHM#listing-nodes
