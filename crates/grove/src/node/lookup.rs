@@ -58,6 +58,10 @@ pub trait Routes: Send + Sync + 'static {
 }
 
 /// For a machine whose routes make no difference, as it excludes no interface.
+///
+/// A node that excludes any has to be given the machine's real routes. With
+/// this it would keep the addresses of those interfaces to itself, but still
+/// connect to others by them.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AnyRoute;
 
