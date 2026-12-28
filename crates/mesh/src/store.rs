@@ -5,7 +5,7 @@
 //! knows.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     net::SocketAddr,
     path::Path,
     sync::Mutex,
@@ -15,6 +15,7 @@ use std::{
 use grove::{
     id::{InviteId, NodeId},
     secret::{SecretId, StealthSecret},
+    service::Protocol,
     state::{
         Asker, Change, Contact, Heard, HeldAnnouncement, HeldSecret, Invite, LearnedAddress,
         ReachedAddress, Saved, State, StateError,
@@ -60,6 +61,15 @@ pub enum StoreError {
 }
 
 type Result<T, E = StoreError> = std::result::Result<T, E>;
+
+/// A peer's service that something on this host is linked to.
+// spec: MSVC#links
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LinkTo {
+    pub node: NodeId,
+    pub port: u16,
+    pub protocol: Protocol,
+}
 
 /// The database, of which the parts that say nothing about the mesh can be
 /// read without its key.
@@ -250,6 +260,47 @@ impl Store {
             )
             .optional()?;
         held.map(time).transpose()
+    }
+
+    /// The links that are refused by their peers.
+    // spec: MSVC#links
+    pub fn refused_links(&self) -> Result<BTreeSet<LinkTo>> {
+        let connection = self.connection.lock().unwrap();
+        let query = "SELECT node, port, protocol FROM refused_link";
+        rows(&connection, query, [], |row| {
+            let (node, port, protocol): (Vec<u8>, _, String) = row.try_into()?;
+            Ok(LinkTo {
+                node: node_id(&node)?,
+                port,
+                protocol: match protocol.as_str() {
+                    "tcp" => Protocol::Tcp,
+                    "udp" => Protocol::Udp,
+                    _ => return Err(StoreError::Garbled { what: "links" }),
+                },
+            })
+        })
+    }
+
+    pub fn note_link(&self, link: LinkTo, is_refused: bool) -> Result<()> {
+        let change = match is_refused {
+            true => {
+                "INSERT INTO refused_link (node, port, protocol) VALUES (?1, ?2, ?3)
+                 ON CONFLICT DO NOTHING"
+            }
+            false => "DELETE FROM refused_link WHERE node = ?1 AND port = ?2 AND protocol = ?3",
+        };
+        let node = &link.node.as_bytes()[..];
+        self.execute(change, params![node, link.port, link.protocol.to_string()])
+    }
+
+    /// Whether the host has left a mesh, and the runtime has yet to hear of it.
+    // spec: MJN#leaving
+    pub fn left_untold(&self) -> Result<bool> {
+        let connection = self.connection.lock().unwrap();
+        let left = "SELECT EXISTS (
+            SELECT 1 FROM report WHERE json_extract(what, '$.type') = 'MeshLeft'
+        )";
+        Ok(connection.query_row(left, [], |row| row.get(0))?)
     }
 
     /// Note that another machine showed itself under an identity of this one.

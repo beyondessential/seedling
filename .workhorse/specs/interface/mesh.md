@@ -4,7 +4,7 @@ id: MSHM
 
 # Mesh management
 
-Applies to the [Operator Interface](../overview.md#operator-interface) methods by which an operator sees the [mesh](../overview.md#mesh) their [host](../overview.md#host) is in, admits other hosts to it, joins and leaves one, and decides whom the host trusts.
+Applies to the [Operator Interface](../overview.md#operator-interface) methods by which an operator sees the [mesh](../overview.md#mesh) their [host](../overview.md#host) is in, admits other hosts to it, joins and leaves one, decides whom the host trusts, and exposes services to it.
 
 ## Shared forms
 
@@ -32,7 +32,7 @@ A node summary is an object with these members, which every object below that de
 ## Refusals
 
 The server MUST answer every method here, other than `/mesh/status` and `/mesh/process/replace`, with `mesh_unavailable` while the runtime cannot reach the [mesh process](../mesh/overview.md#mesh-process).
-While the mesh process [cannot read its keys or state](../mesh/process.md#unreadable-state), or the state is [unusable](../mesh/process.md#mesh-state-migrations), the server MUST do the same for every method but `/mesh/status`, `/mesh/discard` and `/mesh/process/replace`.
+While the mesh process [cannot read its keys or state](../mesh/process.md#unreadable-state), or the state is [unusable](../mesh/process.md#mesh-state-migrations), the server MUST do the same for every method but `/mesh/status`, `/mesh/connections/list`, `/mesh/discard` and `/mesh/process/replace`.
 The server MUST refuse with `mesh_refused` a request for what the [node type](../mesh/overview.md#node-types) of the host's [primary identity](../mesh/identity.md#primary-identity) does not allow.
 Wherever this spec speaks of a host signer or a host member, it is by the primary identity's type.
 It MUST refuse with `not_found` a node, removal, invite or identity that the host does not hold.
@@ -317,6 +317,144 @@ The server MUST refuse with `requirements_invalid` to give up the primary identi
 It MUST refuse a ticket given to `/mesh/identities/add` wherever [`/mesh/join`](#joining) would.
 `/mesh/identities/add` MUST refuse with `mesh_refused` a ticket from a host that this one does not already trust and that does not trust this one, and MUST then keep nothing of the new identity.
 Making an identity primary MUST first have it [admit and remove](../mesh/identity.md#several-identities) what the host trusts and has removed.
+
+## Exposed service objects
+
+An exposed service object describes a service the host [exposes](../mesh/services.md#exposed-services).
+
+| member | type | meaning |
+| --- | --- | --- |
+| `name` | string | the service's name |
+| `port` | integer | the port at which peers connect to it, from 1 to 65535 |
+| `protocol` | string | `"tcp"` or `"udp"` |
+| `tags` | array of string | its tags |
+| `target` | [service target](services.md#service-targets) | the site service or exported app service that receives its traffic |
+| `target_port` | integer | the port of the target that does |
+| `access` | string | `"all"` for every node, `"hosts"` for every host node, or `"nodes"` for the nodes listed |
+| `nodes` | array | with `access` `"nodes"`, the nodes listed, and empty otherwise |
+| `compression` | boolean or null | whether its traffic is [compressed](../mesh/services.md#compression), `null` for `"udp"` |
+
+In a result, `nodes` is an array of node summaries, and the object also has `target_missing`, a boolean, which is true while the runtime holds a [`mesh_service_target_missing`](../runtime/faults.md#mesh-faults) fault for the service.
+In a request, `nodes` is an array of strings, each naming a node.
+
+## Listing exposed services
+
+`/mesh/services/list` takes no parameters and returns an array of the exposed services, [built-in ones](../mesh/services.md#built-in-services) apart, ordered by name.
+
+## Exposing a service
+
+`/mesh/services/expose` exposes a service, and takes the members of an [exposed service object](#exposed-service-objects).
+
+| member | required |
+| --- | --- |
+| `name`, `port`, `protocol`, `target` | yes |
+| `target_port` | no, default `port` |
+| `tags` | no, default empty |
+| `access` | no, default `"nodes"` |
+| `nodes` | no, default empty |
+| `compression` | no, default `true` for `"tcp"` |
+
+The result is `{}`.
+The server MUST refuse the request with `requirements_invalid` where:
+
+- the `name` or a tag breaks the [name rules](../language/overview.md#names), there are more than 16 tags, or the name is [reserved](../runtime/identity.md#reserved-names);
+- another service has the name, or has the port with the same protocol;
+- the target is [missing](../mesh/services.md#exposed-services), or is a site service that has a [link](../mesh/services.md#links) among its endpoints;
+- `nodes` is not empty with an `access` other than `"nodes"`, or names one of the host's own identities;
+- `compression` is given for `"udp"`.
+
+The server MUST answer a request to expose, change or stop exposing a service only once the change is stored and the mesh process goes by it.
+
+## Changing an exposed service
+
+`/mesh/services/change` takes the `name` of an exposed service, together with any of `tags`, `target`, `target_port`, `access`, `nodes` and `compression`, and replaces each that is given.
+The result is `{}`.
+The server MUST refuse the request with `not_found` where the host exposes no such service, and otherwise as for [exposing](#exposing-a-service) a service with what would result.
+The server MUST NOT refuse a request that leaves the target as it was because that target is missing.
+The server MUST refuse with `requirements_invalid` a request that gives `nodes` without `access`.
+An `access` other than `"nodes"` MUST discard the nodes listed before.
+A node already listed MAY stay listed after the host has stopped trusting it.
+
+> [!NOTE]
+> Links name a node, a port and a protocol, so a service on another port is a new service.
+> Replacing a server is a change of access here and of the links to it on the other hosts.
+
+## Stopping exposing a service
+
+`/mesh/services/unexpose` takes `name`, and stops exposing the service.
+The result is `{ "closed": <integer> }`, how many open connections that [closed](../mesh/services.md#access).
+The server MUST refuse the request with `not_found` where the host exposes no such service.
+
+## Services a peer offers
+
+`/mesh/services/offered` takes `node`, and asks that node which [services it offers](../mesh/services.md#discovery) this host.
+The result is an array with an object for each, ordered by name, that has `name`, `port`, `protocol` and `tags` as an [exposed service object](#exposed-service-objects) does.
+The server MUST refuse the request with `mesh_unreachable` where the node has not answered after 10 seconds.
+A client MUST show the names and tags as that node's own words.
+
+## Listing connections
+
+`/mesh/connections/list` lists entries of the [connection log](../mesh/services.md#connection-log), that with the highest `connection_id` coming first.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `limit` | integer | no, default 100 | the most entries to return |
+| `before` | integer | no | return only entries whose `connection_id` is less than this |
+| `node` | string | no | return only connections with this node, which the host need not trust or know of |
+| `service` | string | no | return only connections to a service of this name |
+| `direction` | string | no | return only connections in this direction |
+| `state` | string | no | return only connections in this state |
+| `from` | string | no | return only connections that were open at or after this time |
+| `to` | string | no | return only connections that opened before this time |
+
+The server MUST return only entries that meet every condition given.
+It MUST treat a `limit` below 1 as 1, and one above 500 as 500.
+The result is an object with `connections`, an array of the entries below, and `more`, whether older entries meet the conditions.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `connection_id` | integer | the entry's number, higher than that of every entry made before it |
+| `direction` | string | `"in"` to a service this host exposes, or `"out"` to a peer's |
+| `node_id` | string | the other node |
+| `mesh_name` | string | its mesh name |
+| `description` | string or null | its description when the connection opened |
+| `service` | string or null | the service's name, `null` where the host does not know it |
+| `port` | integer | the service's port |
+| `protocol` | string | `"tcp"` or `"udp"` |
+| `state` | string | the state, from the table below |
+| `reason` | string or null | why the connection was refused, from the second table below, and `null` for every other |
+| `count` | integer | how many refusals the entry stands for, and 1 for every connection that opened |
+| `opened_at` | string | when the connection opened, or was first refused |
+| `closed_at` | string or null | when it closed, or was last refused, `null` while it is open and where that is not known |
+| `bytes_sent` | integer or null | the bytes this host has sent to the other node, so far where the connection is open, and `null` where that is not known |
+| `bytes_received` | integer or null | the bytes it has received from it, in the same way, and `null` where that is not known |
+
+| `state` | meaning |
+| --- | --- |
+| `open` | it is open |
+| `closed` | it has closed |
+| `lost` | the mesh process stopped before it closed |
+| `refused` | it never opened |
+
+| `reason` | meaning |
+| --- | --- |
+| `not_offered` | the exposing node has no such service that the other node can use |
+| `target_refused` | the service's target refused it |
+| `target_unreachable` | the service's target could not be reached, or it had none |
+| `node_unreachable` | the exposing node could not be reached, or did not answer in time |
+| `given_up` | the client stopped waiting, or for a connection to this host's service, the client's node did |
+
+The server MUST refuse the request with `internal` while it cannot read the log, and MUST NOT answer as though there were no connections.
+
+### Connection log export
+
+A client that exports the connection log MUST write it as CSV, as [RFC 4180](https://www.rfc-editor.org/rfc/rfc4180) defines it, in UTF-8.
+The first line MUST be the names of the members above in the order given there, and each further line one entry, with nothing for a `null`.
+A client MUST write a `description` that begins with `=`, `+`, `-`, `@`, a tab or a carriage return with an apostrophe before it.
+An export MUST hold every entry the log has that meets the conditions, however many there are.
+
+> [!NOTE]
+> A description is another node's own words, and a spreadsheet would run one that looks like a formula.
 
 ## Discarding an unreadable node
 

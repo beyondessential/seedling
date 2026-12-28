@@ -5,6 +5,7 @@ use parking_lot::Mutex;
 use seedling_protocol::{
     backups::{Ending, Outcome, Progress, Trigger, TypeStatus},
     events::{EventSender, OiEvent, new_event_channel},
+    mesh::services::{ConnectionState, Direction, LoggedConnection, Protocol},
 };
 use serde_json::{Value, json};
 
@@ -18,6 +19,7 @@ use crate::runtime::{
         seedling_app,
     },
     faults,
+    mesh::{Around, stub::StubMesh},
 };
 
 const SERVER: &str = "6f8a2b1c-0000-4000-8000-000000000000";
@@ -41,6 +43,8 @@ struct Harness {
     runner: Arc<FakeRunner>,
     backups: Arc<Backups>,
     journal: Arc<JournalStaging>,
+    mesh: Arc<Mesh>,
+    mesh_process: Arc<StubMesh>,
     events: EventSender,
     now: Arc<Mutex<Timestamp>>,
     paths: Paths,
@@ -105,8 +109,14 @@ impl Harness {
                 Arc::new(move || *now.lock())
             },
         );
+        let mesh_process = Arc::new(StubMesh::default());
+        let around = Around {
+            canopy: Arc::clone(&link),
+            ..Around::for_tests(&db, events.clone())
+        };
+        let mesh = Mesh::new(Arc::clone(&mesh_process) as _, around);
         let backups = Self::backups_over(
-            &db, &link, &cipher, &events, &paths, &journal, &runner, &now,
+            &db, &link, &cipher, &events, &paths, &journal, &mesh, &runner, &now,
         );
         Self {
             db,
@@ -117,6 +127,8 @@ impl Harness {
             runner,
             backups,
             journal,
+            mesh,
+            mesh_process,
             events,
             now,
             paths,
@@ -147,6 +159,7 @@ impl Harness {
         events: &EventSender,
         paths: &Paths,
         journal: &Arc<JournalStaging>,
+        mesh: &Arc<Mesh>,
         runner: &Arc<FakeRunner>,
         now: &Arc<Mutex<Timestamp>>,
     ) -> Arc<Backups> {
@@ -158,6 +171,7 @@ impl Harness {
             events.clone(),
             paths.clone(),
             Arc::clone(journal),
+            Arc::clone(mesh),
             Arc::clone(runner) as _,
             Arc::new(move || *now.lock()),
         )
@@ -173,6 +187,7 @@ impl Harness {
             &self.events,
             &self.paths,
             &self.journal,
+            &self.mesh,
             &self.runner,
             &self.now,
         )
@@ -1471,4 +1486,134 @@ fn the_back_off_doubles_from_a_minute_to_an_hour() {
     let secs: Vec<_> = (1..=9).map(|n| backoff(n).as_secs()).collect();
     assert_eq!(secs, [60, 120, 240, 480, 960, 1920, 3600, 3600, 3600]);
     assert_eq!(backoff(u32::MAX).as_secs(), 3600);
+}
+
+/// An entry of the mesh connection log, that has closed.
+fn connection(connection_id: i64, opened_at: &str) -> LoggedConnection {
+    LoggedConnection {
+        connection_id,
+        direction: Direction::Out,
+        node_id: "n1".into(),
+        mesh_name: "n1.mesh.internal".into(),
+        description: None,
+        service: Some("sync".into()),
+        port: 8080,
+        protocol: Protocol::Tcp,
+        state: ConnectionState::Closed,
+        reason: None,
+        count: 1,
+        opened_at: opened_at.parse().unwrap(),
+        closed_at: Some("2026-06-01T11:59:00Z".parse().unwrap()),
+        bytes_sent: Some(1),
+        bytes_received: Some(2),
+    }
+}
+
+/// The files under `connections/`, with the numbers of the entries in each.
+fn connections_in(seen: &Mutex<Vec<(String, String)>>) -> Vec<(String, Vec<i64>)> {
+    let seen = seen.lock();
+    let files = seen
+        .iter()
+        .filter_map(|(path, body)| Some((path.strip_prefix("connections/")?, body)));
+    files
+        .map(|(path, body)| {
+            let entries = body
+                .lines()
+                .map(|line| serde_json::from_str::<LoggedConnection>(line).unwrap());
+            (path.to_owned(), entries.map(|e| e.connection_id).collect())
+        })
+        .collect()
+}
+
+// spec: BKP#connection-log-files
+#[tokio::test(start_paused = true)]
+async fn the_connections_are_marked_once_a_snapshot_that_holds_them_succeeds() {
+    let h = Harness::enrolled().await;
+    let following = tokio::spawn(Arc::clone(&h.mesh).keep_running());
+    let mut open = connection(4, "2026-06-01T09:00:00Z");
+    open.state = ConnectionState::Open;
+    let entries = vec![
+        connection(1, "2026-05-31T23:59:59Z"),
+        connection(2, "2026-06-01T00:00:00Z"),
+        connection(3, "2026-05-31T22:00:00Z"),
+        open,
+        connection(5, "2026-06-01T10:00:00Z"),
+    ];
+    h.mesh_process.change(|so| so.connections = entries);
+    while h.mesh.running().is_err() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    h.runner.then_snapshot(Err("the bucket refused it".into()));
+    let seen = seen_by(&h.runner);
+    h.ask(&["seedling-logs"]).await;
+    let all = [
+        ("2026-05-31.jsonl".to_owned(), vec![1, 3]),
+        ("2026-06-01.jsonl".to_owned(), vec![2, 5]),
+    ];
+    assert_eq!(connections_in(&seen), all);
+    tokio::time::sleep(MINUTE).await;
+    assert!(h.mesh_process.now().marked.is_empty(), "the run failed");
+
+    h.advance(Duration::from_secs(3600)).await;
+    h.backups.run_now("seedling-logs", None).unwrap();
+    h.idle().await;
+    assert_eq!(connections_in(&seen), all);
+    while h.mesh_process.now().marked.is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(h.mesh_process.now().marked, [(1, 3), (5, 5)]);
+
+    // Each is in one successful snapshot, and the one that closed since is in
+    // the next.
+    h.mesh_process
+        .change(|so| so.connections[3].state = ConnectionState::Closed);
+    h.backups.run_now("seedling-logs", None).unwrap();
+    h.idle().await;
+    assert_eq!(
+        connections_in(&seen),
+        [("2026-06-01.jsonl".to_owned(), vec![4])]
+    );
+    following.abort();
+}
+
+// spec: BKP#connection-log-files
+#[tokio::test(start_paused = true)]
+async fn marks_wait_for_a_mesh_process_and_an_unreadable_log_fails_nothing() {
+    let h = Harness::enrolled().await;
+    let entry = connection(1, "2026-06-01T10:00:00Z");
+    h.mesh_process.change(|so| so.connections = vec![entry]);
+    let following = tokio::spawn(Arc::clone(&h.mesh).keep_running());
+    while h.mesh.running().is_err() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let seen = seen_by(&h.runner);
+    h.mesh_process
+        .change(|so| so.conditions.log_failed = Some("it is damaged".into()));
+    h.ask(&["seedling-logs"]).await;
+    assert!(connections_in(&seen).is_empty());
+    let status = h.status(OwnType::Logs);
+    assert_eq!(status.last_run.unwrap().outcome, Outcome::Success);
+
+    // It is read, and the log fails again before it hears that it was.
+    h.mesh_process.change(|so| so.conditions.log_failed = None);
+    h.runner.holding();
+    h.backups.run_now("seedling-logs", None).unwrap();
+    h.runner.held().await;
+    h.mesh_process
+        .change(|so| so.conditions.log_failed = Some("it is damaged".into()));
+    h.runner.release();
+    h.idle().await;
+    assert_eq!(connections_in(&seen).len(), 1);
+    tokio::time::sleep(MINUTE).await;
+    let waiting = || h.db.call(crate::runtime::mesh::store::marks).unwrap();
+    assert_eq!(waiting().len(), 1);
+    assert!(h.mesh_process.now().marked.is_empty());
+    h.mesh_process.change(|so| so.conditions.log_failed = None);
+    while h.mesh_process.now().marked.is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(MINUTE).await;
+    assert!(waiting().is_empty());
+    following.abort();
 }

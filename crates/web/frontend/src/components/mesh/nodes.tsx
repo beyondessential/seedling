@@ -9,7 +9,7 @@ import {
   TableRow,
   Typography,
 } from "@mui/material";
-import type { ReactNode } from "react";
+import { Children, type ReactNode } from "react";
 import type { MeshNodeSummary, MeshNodeType } from "../../lib/types";
 
 export const mono = { fontFamily: "monospace" };
@@ -59,12 +59,15 @@ export function TableSection({
   action,
   columns,
   lastWidth = 60,
+  empty,
   children,
 }: {
   title: string;
   action?: ReactNode;
   columns: string[];
   lastWidth?: number | "auto";
+  /** What is said in place of a table with no rows. */
+  empty?: string;
   children: ReactNode;
 }) {
   return (
@@ -75,19 +78,25 @@ export function TableSection({
         </Typography>
         {action}
       </Box>
-      <TableContainer component={Paper} variant="outlined">
-        <Table size="small" aria-label={title}>
-          <TableHead>
-            <TableRow>
-              {columns.map((column) => (
-                <TableCell key={column}>{column}</TableCell>
-              ))}
-              <TableCell sx={{ width: lastWidth }} />
-            </TableRow>
-          </TableHead>
-          <TableBody>{children}</TableBody>
-        </Table>
-      </TableContainer>
+      {empty !== undefined && Children.count(children) === 0 ? (
+        <Typography variant="body2" sx={secondary}>
+          {empty}
+        </Typography>
+      ) : (
+        <TableContainer component={Paper} variant="outlined">
+          <Table size="small" aria-label={title}>
+            <TableHead>
+              <TableRow>
+                {columns.map((column) => (
+                  <TableCell key={column}>{column}</TableCell>
+                ))}
+                <TableCell sx={{ width: lastWidth }} />
+              </TableRow>
+            </TableHead>
+            <TableBody>{children}</TableBody>
+          </Table>
+        </TableContainer>
+      )}
     </Box>
   );
 }

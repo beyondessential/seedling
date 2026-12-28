@@ -1,0 +1,821 @@
+//! Offering services to peers, and connecting to theirs.
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fmt, io,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use bytes::Bytes;
+use noq::{RecvStream, SendStream, VarInt};
+use tokio::{
+    io::{AsyncReadExt, BufReader},
+    sync::{Semaphore, mpsc, watch},
+    time::{Instant, timeout},
+};
+use tracing::debug;
+
+use self::traffic::Streams;
+pub use self::traffic::{Local, TcpTraffic, UdpSender, UdpTraffic, Volume};
+use super::{
+    Connection, Event, Inner, Node,
+    streams::{Reader, encode_kind, kind, refuse},
+};
+use crate::{
+    address::mesh_address,
+    book::ConnectionNumber,
+    cbor,
+    id::NodeId,
+    service::{
+        ANSWER_LIMIT, Answer, Asked, Datagram, Exposed, Format, MAX_OFFERED, MAX_PACKET,
+        MAX_REQUEST, Offered, Protocol, Refusal, ServiceName, choose, decode_offered,
+        encode_offered, encode_query, is_query,
+    },
+};
+
+pub(super) mod icmp;
+mod traffic;
+
+/// How long to leave a node that could not be reached, before trying again for
+/// whoever is waiting to use it.
+const REDIAL: Duration = Duration::from_secs(2);
+
+/// What a stream is reset with. The other end learns nothing more from it.
+const CUT: VarInt = VarInt::from_u32(0);
+
+/// Whatever else a node sends goes ahead of the traffic of services.
+const PRIORITY: i32 = -1;
+
+/// The services this node offers, and the connections to them.
+#[derive(Default)]
+pub(super) struct Services {
+    exposed: Vec<Arc<Exposed>>,
+    using: HashMap<u64, Using>,
+    uses_so_far: u64,
+    /// The nodes being connected to for something that waits to use them.
+    dialling: HashSet<NodeId>,
+}
+
+/// A connection to a service of this node's, or a request for one.
+struct Using {
+    peer: NodeId,
+    service: Arc<Exposed>,
+    is_open: bool,
+    /// Goes off when the peer may no longer use the service.
+    stop: Arc<watch::Sender<bool>>,
+}
+
+impl Services {
+    fn find(&self, protocol: Protocol, port: u16) -> Option<&Arc<Exposed>> {
+        self.exposed
+            .iter()
+            .find(|service| service.protocol == protocol && service.port == port)
+    }
+}
+
+/// Keeps a connection to a service on the books for as long as it lasts.
+struct Use {
+    inner: Arc<Inner>,
+    number: u64,
+}
+
+impl Drop for Use {
+    fn drop(&mut self) {
+        let mut services = self.inner.services.lock().unwrap();
+        services.using.remove(&self.number);
+    }
+}
+
+/// Keeps a mesh connection from being closed for having another beside it.
+// spec: MCON#open-connections
+pub(super) struct Carrying {
+    inner: Arc<Inner>,
+    connection: Connection,
+}
+
+impl Carrying {
+    fn on(inner: &Arc<Inner>, connection: &Connection) -> Self {
+        connection.carries().fetch_add(1, Ordering::Relaxed);
+        Self {
+            inner: inner.clone(),
+            connection: connection.clone(),
+        }
+    }
+}
+
+impl Drop for Carrying {
+    fn drop(&mut self) {
+        if self.connection.carries().fetch_sub(1, Ordering::Relaxed) == 1 {
+            self.inner.stir();
+        }
+    }
+}
+
+/// An open connection to a service.
+pub enum Open {
+    Tcp(TcpTraffic),
+    Udp(UdpTraffic),
+}
+
+/// What came of asking for a connection to a peer's service.
+pub struct Connected {
+    /// What the peer calls the service, where it said.
+    pub service: Option<ServiceName>,
+    pub open: Open,
+}
+
+/// Why a peer's service was not connected to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotConnected {
+    pub service: Option<ServiceName>,
+    pub why: Refusal,
+}
+
+/// A peer that asked for a service it can't use, or that there isn't.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnedAway {
+    pub peer: NodeId,
+    /// Nothing where this node has none there.
+    pub service: Option<ServiceName>,
+    pub port: u16,
+    pub protocol: Protocol,
+}
+
+/// A peer's request for a connection to a service it may use, which waits for
+/// the target to be connected to.
+pub struct Request {
+    service: Arc<Exposed>,
+    connection: Connection,
+    streams: Streams,
+    format: Option<Format>,
+    stop: watch::Receiver<bool>,
+    in_use: Use,
+    carrying: Carrying,
+}
+
+impl Request {
+    pub fn peer(&self) -> NodeId {
+        self.connection.peer()
+    }
+
+    pub fn service(&self) -> &Arc<Exposed> {
+        &self.service
+    }
+
+    /// Wait until the peer gives up, or may no longer use the service.
+    // spec: MWIR#connection-requests
+    pub async fn withdrawn(&mut self) {
+        tokio::select! {
+            () = self.streams.cut() => {}
+            _ = self.stop.wait_for(|stop| *stop) => {}
+        }
+    }
+
+    /// Tell the peer that the target has accepted.
+    // spec: MWIR#connection-requests
+    pub async fn accept(mut self) -> io::Result<Open> {
+        {
+            let mut services = self.in_use.inner.services.lock().unwrap();
+            if let Some(using) = services.using.get_mut(&self.in_use.number) {
+                using.is_open = true;
+            }
+        }
+        // It has to be known by its number before the first packet comes.
+        let protocol = self.service.protocol;
+        let number = self.streams.number();
+        let packets = (protocol == Protocol::Udp).then(|| self.connection.take_packets(number));
+        let answer = Answer {
+            result: Ok(()),
+            name: Some(self.service.name.clone()),
+            format: self.format,
+        };
+        self.streams.write(&answer.encode(protocol)).await?;
+        let stop = Some((self.stop, self.in_use));
+        Ok(match packets {
+            None => Open::Tcp(TcpTraffic::new(
+                self.streams,
+                self.format,
+                stop,
+                self.carrying,
+            )),
+            Some(packets) => Open::Udp(UdpTraffic::new(
+                self.connection,
+                self.streams,
+                packets,
+                stop,
+                self.carrying,
+            )),
+        })
+    }
+
+    /// Tell the peer that the target did not accept, or that there is none.
+    // spec: MWIR#connection-requests
+    pub async fn refuse(self, why: Refusal) -> io::Result<()> {
+        let Self {
+            service, streams, ..
+        } = self;
+        answer_no(streams, service.protocol, why, Some(service.name.clone())).await
+    }
+}
+
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Request({} from {})", self.service.name, self.peer())
+    }
+}
+
+// spec: MWIR#connection-requests
+async fn answer_no(
+    mut streams: Streams,
+    protocol: Protocol,
+    why: Refusal,
+    name: Option<ServiceName>,
+) -> io::Result<()> {
+    let answer = Answer {
+        result: Err(why),
+        name,
+        format: None,
+    };
+    streams.write(&answer.encode(protocol)).await?;
+    streams.finish().await
+}
+
+/// Why a stream that was asked something on said nothing.
+enum Silent {
+    /// The mesh connection was lost, or closed, before an answer came.
+    Lost,
+    Refused,
+}
+
+impl Node {
+    /// Offer these services in place of any before, and say how many open
+    /// connections to each that this closed.
+    // spec: MSVC#access
+    pub fn offer(&self, services: Vec<Exposed>) -> BTreeMap<ServiceName, usize> {
+        {
+            let mut held = self.inner.services.lock().unwrap();
+            held.exposed = services.into_iter().map(Arc::new).collect();
+        }
+        self.inner.close_disallowed()
+    }
+
+    /// Connect to a peer's service, or find within [`ANSWER_LIMIT`] that it
+    /// can't be. Dropping this gives up.
+    // spec: MSVC#traffic
+    pub async fn connect_service(
+        &self,
+        node: NodeId,
+        port: u16,
+        protocol: Protocol,
+    ) -> Result<Connected, NotConnected> {
+        let unreachable = NotConnected {
+            service: None,
+            why: Refusal::NodeUnreachable,
+        };
+        let asking = async {
+            let mut lost = HashSet::new();
+            loop {
+                let Some(connection) = self.inner.connection_to(node, &lost).await else {
+                    return Err(unreachable.clone());
+                };
+                match self.inner.request(&connection, port, protocol).await {
+                    // spec: MCON#open-connections
+                    Err(Silent::Lost) => {
+                        lost.insert(connection.number());
+                    }
+                    // spec: MWIR#connection-requests
+                    Err(Silent::Refused) => {
+                        return Err(NotConnected {
+                            service: None,
+                            why: Refusal::TargetUnreachable,
+                        });
+                    }
+                    Ok(answered) => return answered,
+                }
+            }
+        };
+        match timeout(ANSWER_LIMIT, asking).await {
+            Ok(answered) => answered,
+            Err(_) => Err(unreachable),
+        }
+    }
+
+    /// Ask a peer which services this node can use there. Nothing where it is
+    /// not to be reached, or makes no sense; it is for the caller to say how long
+    /// to wait.
+    // spec: MSVC#discovery
+    pub async fn services_of(&self, node: NodeId) -> Option<Vec<Offered>> {
+        let mut lost = HashSet::new();
+        loop {
+            let connection = self.inner.connection_to(node, &lost).await?;
+            match query(&connection).await {
+                Ok(offered) => return Some(offered),
+                Err(Silent::Lost) => {
+                    lost.insert(connection.number());
+                }
+                Err(Silent::Refused) => return None,
+            }
+        }
+    }
+}
+
+// spec: MWIR#service-queries
+async fn query(connection: &Connection) -> Result<Vec<Offered>, Silent> {
+    let ask = async {
+        let (mut send, receive) = connection.quic().open_bi().await?;
+        send.write_all(&encode_kind(kind::SERVICE_QUERY)).await?;
+        send.write_all(&encode_query()).await?;
+        let _ = send.finish();
+        let mut receive = BufReader::new(receive);
+        let answer = cbor::read_item(&mut receive, MAX_OFFERED).await?;
+        io::Result::Ok(answer.and_then(|answer| decode_offered(&answer)))
+    };
+    match ask.await {
+        Ok(Some(offered)) => Ok(offered),
+        Ok(None) => Err(Silent::Refused),
+        Err(error) => Err(silence(connection, &error)),
+    }
+}
+
+fn silence(connection: &Connection, error: &io::Error) -> Silent {
+    debug!(peer = %connection.peer(), "a stream came to nothing: {error}");
+    match connection.is_closed() {
+        true => Silent::Lost,
+        false => Silent::Refused,
+    }
+}
+
+impl Inner {
+    /// The newest connection with a node, as soon as there is one, or nothing
+    /// where the node isn't trusted.
+    async fn connection_to(
+        self: &Arc<Self>,
+        node: NodeId,
+        lost: &HashSet<ConnectionNumber>,
+    ) -> Option<Connection> {
+        let mut stirred = self.stirred.subscribe();
+        loop {
+            stirred.borrow_and_update();
+            let is_sought = {
+                let changing = self.changing.lock().unwrap();
+                changing.book.standing(node).trusted()?;
+                let primary = changing.primary().node_id();
+                let open = changing.live().filter(|connection| {
+                    connection.peer() == node && !lost.contains(&connection.number())
+                });
+                let newest = open
+                    .max_by_key(|connection| (connection.local() == primary, connection.opened()));
+                if let Some(newest) = newest {
+                    return Some(newest.clone());
+                }
+                // spec: MCON#open-connections
+                self.finds_hosts && !changing.book.contact(node).is_some_and(|last| last.idle)
+            };
+            if !is_sought {
+                self.dial_for_use(node);
+            }
+            stirred.changed().await.ok()?;
+        }
+    }
+
+    /// Connect to a node that nothing else is going to keep trying.
+    // spec: MCON#open-connections
+    fn dial_for_use(self: &Arc<Self>, node: NodeId) {
+        if !self.services.lock().unwrap().dialling.insert(node) {
+            return;
+        }
+        let inner = self.clone();
+        tokio::spawn(async move {
+            let places = inner.changing.lock().unwrap().places_of(node);
+            match inner.connect(Some(node), &places).await {
+                Ok(connection) => inner.tell(Event::Connected(connection)).await,
+                Err(error) => {
+                    debug!(%node, "could not connect for a service: {error}");
+                    tokio::time::sleep(REDIAL).await;
+                }
+            }
+            inner.services.lock().unwrap().dialling.remove(&node);
+            inner.stir();
+        });
+    }
+
+    /// Ask for a connection to a service, on a stream of its own.
+    // spec: MWIR#connection-requests
+    async fn request(
+        self: &Arc<Self>,
+        connection: &Connection,
+        port: u16,
+        protocol: Protocol,
+    ) -> Result<Result<Connected, NotConnected>, Silent> {
+        let carrying = Carrying::on(self, connection);
+        let failed = |error: io::Error| silence(connection, &error);
+        let opened = connection.quic().open_bi().await;
+        let (send, receive) = opened.map_err(|error| failed(error.into()))?;
+        let mut streams = Streams::new(send, BufReader::new(receive));
+        // Its packets can come ahead of the answer.
+        let number = streams.number();
+        let packets = (protocol == Protocol::Udp).then(|| connection.take_packets(number));
+        let kind = match protocol {
+            Protocol::Tcp => kind::TCP,
+            Protocol::Udp => kind::UDP,
+        };
+        let asked = [encode_kind(kind), Asked::encode(port, protocol)].concat();
+        streams.write(&asked).await.map_err(failed)?;
+        let answer = streams.item(MAX_REQUEST).await.map_err(failed)?;
+        let answer = answer.and_then(|answer| Answer::decode(&answer, protocol));
+        let Some(Answer {
+            result,
+            name: service,
+            format,
+        }) = answer
+        else {
+            return Err(Silent::Refused);
+        };
+        if let Err(why) = result {
+            let _ = streams.finish().await;
+            return Ok(Err(NotConnected { service, why }));
+        }
+        let open = match packets {
+            None => Open::Tcp(TcpTraffic::new(streams, format, None, carrying)),
+            Some(packets) => Open::Udp(UdpTraffic::new(
+                connection.clone(),
+                streams,
+                packets,
+                None,
+                carrying,
+            )),
+        };
+        Ok(Ok(Connected { service, open }))
+    }
+
+    /// Close every connection to a service whose node may no longer use it, and
+    /// say how many that was for each.
+    // spec: MSVC#access
+    pub(super) fn close_disallowed(&self) -> BTreeMap<ServiceName, usize> {
+        let changing = self.changing.lock().unwrap();
+        let own = changing.own_type();
+        let services = &*self.services.lock().unwrap();
+        let mut closed = BTreeMap::new();
+        for using in services.using.values() {
+            let Using { peer, service, .. } = using;
+            let node_type = changing.book.standing(*peer).trusted();
+            let is_allowed = services
+                .find(service.protocol, service.port)
+                .filter(|now| now.name == service.name)
+                .zip(own.zip(node_type))
+                .is_some_and(|(now, (own, node_type))| now.allows(own, *peer, node_type));
+            if !is_allowed && !using.stop.send_replace(true) && using.is_open {
+                *closed.entry(service.name.clone()).or_default() += 1;
+            }
+        }
+        closed
+    }
+
+    /// Act on a stream of both directions that a peer opened.
+    // spec: MWIR#streams
+    pub(super) async fn receive_two_way(
+        self: Arc<Self>,
+        connection: &Connection,
+        mut send: SendStream,
+        receive: RecvStream,
+    ) {
+        let (kind, receive) = match super::streams::read_kind(receive).await {
+            Ok(begun) => begun,
+            Err(error) => {
+                debug!(peer = %connection.peer(), "a stream did not begin: {error}");
+                let _ = send.reset(CUT);
+                return;
+            }
+        };
+        let mut streams = Streams::new(send, receive);
+        // spec: MWIR#untrusted-nodes
+        if !connection.trusted().await {
+            return;
+        }
+        let served = match kind {
+            Some(kind::TCP) => self.serve(connection, streams, Protocol::Tcp).await,
+            Some(kind::UDP) => self.serve(connection, streams, Protocol::Udp).await,
+            Some(kind::SERVICE_QUERY) => self.answer_query(connection, &mut streams).await,
+            _ => return,
+        };
+        if let Err(error) = served {
+            debug!(peer = %connection.peer(), "a request came to nothing: {error}");
+        }
+    }
+
+    // spec: MWIR#connection-requests
+    async fn serve(
+        self: Arc<Self>,
+        connection: &Connection,
+        mut streams: Streams,
+        protocol: Protocol,
+    ) -> io::Result<()> {
+        let carrying = Carrying::on(&self, connection);
+        let asked = streams.item(MAX_REQUEST).await?;
+        let Some(asked) = asked.and_then(|asked| Asked::decode(&asked, protocol)) else {
+            return Err(io::ErrorKind::InvalidData.into());
+        };
+        let peer = connection.peer();
+        let found = {
+            let changing = self.changing.lock().unwrap();
+            let own = changing.own_type();
+            let node_type = changing.book.standing(peer).trusted();
+            let services = &mut *self.services.lock().unwrap();
+            let service = services.find(protocol, asked.port).cloned();
+            let allowed = service.as_ref().filter(|service| {
+                own.zip(node_type)
+                    .is_some_and(|(own, node_type)| service.allows(own, peer, node_type))
+            });
+            match allowed.cloned() {
+                Some(service) => {
+                    let number = services.uses_so_far;
+                    services.uses_so_far += 1;
+                    let (stop, stopped) = watch::channel(false);
+                    services.using.insert(
+                        number,
+                        Using {
+                            peer,
+                            service: service.clone(),
+                            is_open: false,
+                            stop: Arc::new(stop),
+                        },
+                    );
+                    Ok((service, number, stopped))
+                }
+                None => Err(service),
+            }
+        };
+        match found {
+            Ok((service, number, stop)) => {
+                let format = (protocol == Protocol::Tcp && service.compression)
+                    .then(|| choose(&asked.formats))
+                    .flatten();
+                let in_use = Use {
+                    inner: self.clone(),
+                    number,
+                };
+                self.tell(Event::Requested(Request {
+                    service,
+                    connection: connection.clone(),
+                    streams,
+                    format,
+                    stop,
+                    in_use,
+                    carrying,
+                }))
+                .await;
+                Ok(())
+            }
+            Err(service) => {
+                self.tell(Event::TurnedAway(TurnedAway {
+                    peer,
+                    service: service.map(|service| service.name.clone()),
+                    port: asked.port,
+                    protocol,
+                }))
+                .await;
+                answer_no(streams, protocol, Refusal::NotOffered, None).await
+            }
+        }
+    }
+
+    // spec: MWIR#service-queries
+    // spec: MSVC#discovery
+    async fn answer_query(&self, connection: &Connection, streams: &mut Streams) -> io::Result<()> {
+        let asked = streams.item(MAX_REQUEST).await?;
+        if !asked.is_some_and(|asked| is_query(&asked)) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let peer = connection.peer();
+        let offered = {
+            let changing = self.changing.lock().unwrap();
+            let types = changing
+                .own_type()
+                .zip(changing.book.standing(peer).trusted());
+            let services = self.services.lock().unwrap();
+            let offered: Vec<_> = services
+                .exposed
+                .iter()
+                .map(Arc::as_ref)
+                .filter(|service| {
+                    types.is_some_and(|(own, node_type)| service.allows(own, peer, node_type))
+                })
+                .collect();
+            encode_offered(offered.into_iter())
+        };
+        streams.write(&offered).await?;
+        streams.finish().await
+    }
+
+    /// Act on what comes in datagrams.
+    // spec: MWIR#service-datagrams
+    pub(super) async fn receive_datagrams(&self, connection: &Connection) {
+        while let Ok(datagram) = connection.quic().read_datagram().await {
+            // spec: MWIR#untrusted-nodes
+            if !connection.is_trusted() {
+                continue;
+            }
+            match Datagram::decode(&datagram) {
+                Some(Datagram::Packet(number, payload)) => {
+                    connection.pass_packet(number, datagram.slice_ref(payload));
+                }
+                Some(Datagram::Icmp(message)) => {
+                    let ends = (
+                        mesh_address(connection.peer()),
+                        mesh_address(connection.local()),
+                    );
+                    if let Some(reply) = icmp::answer(message, ends.0, ends.1) {
+                        let reply = Datagram::Icmp(&reply).encode();
+                        let _ = connection.quic().send_datagram(reply.into());
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+}
+
+/// Take in a UDP packet that is on a stream for being too large for a datagram.
+// spec: MWIR#udp-connections
+pub(super) async fn receive_packet(connection: &Connection, mut stream: Reader) {
+    let read = async {
+        if !connection.trusted().await {
+            return io::Result::Ok(None);
+        }
+        let number = cbor::read_item(&mut stream, 9).await?;
+        let number = number
+            .filter(|number| cbor::is_deterministic(number))
+            .and_then(|number| minicbor::Decoder::new(&number).u64().ok());
+        let mut payload = Vec::new();
+        let limit = MAX_PACKET as u64 + 1;
+        (&mut stream).take(limit).read_to_end(&mut payload).await?;
+        Ok(number.zip(Some(payload)))
+    };
+    match read.await {
+        Ok(Some((number, payload))) if payload.len() <= MAX_PACKET => {
+            connection.pass_packet(number, payload.into());
+        }
+        Ok(_) => refuse(stream),
+        Err(error) => debug!(peer = %connection.peer(), "lost a packet: {error}"),
+    }
+}
+
+/// Where the packets of each UDP connection go, by its number.
+pub(super) type Packets = Mutex<HashMap<u64, mpsc::Sender<Bytes>>>;
+
+/// How many packets of a UDP connection wait to be delivered.
+const PACKETS: usize = 256;
+
+/// Takes the packets of one UDP connection, for as long as it is held.
+struct TakesPackets {
+    connection: Connection,
+    number: u64,
+    packets: mpsc::Receiver<Bytes>,
+}
+
+impl Drop for TakesPackets {
+    fn drop(&mut self) {
+        let mut packets = self.connection.packets().lock().unwrap();
+        packets.remove(&self.number);
+    }
+}
+
+impl Connection {
+    fn take_packets(&self, number: u64) -> TakesPackets {
+        let (sender, packets) = mpsc::channel(PACKETS);
+        self.packets().lock().unwrap().insert(number, sender);
+        TakesPackets {
+            connection: self.clone(),
+            number,
+            packets,
+        }
+    }
+
+    // spec: MWIR#udp-connections
+    fn pass_packet(&self, number: u64, payload: Bytes) {
+        let packets = self.packets().lock().unwrap();
+        if let Some(takes) = packets.get(&number) {
+            // One that is read too slowly loses packets, as any other would.
+            let _ = takes.try_send(payload);
+        }
+    }
+
+    /// Send a UDP packet, which can be lost on the way as any can.
+    // spec: MWIR#udp-connections
+    fn send_packet(&self, number: u64, payload: &[u8]) {
+        if payload.len() > MAX_PACKET {
+            return;
+        }
+        let datagram = Datagram::Packet(number, payload).encode();
+        let fits = self.quic().max_datagram_size();
+        if fits.is_some_and(|size| datagram.len() <= size) {
+            let _ = self.quic().send_datagram(datagram.into());
+            return;
+        }
+        // As the stream has it, but for the kind the datagram began with.
+        let packet = [&encode_kind(kind::LARGE_PACKET), &datagram[1..]].concat();
+        let quic = self.quic().clone();
+        self.large_packets().send(async move {
+            let send = async {
+                let mut stream = quic.open_uni().await?;
+                let _ = stream.set_priority(PRIORITY);
+                stream.write_all(&packet).await?;
+                let _ = stream.finish();
+                io::Result::Ok(())
+            };
+            if let Err(error) = send.await {
+                debug!("could not send a packet: {error}");
+            }
+        });
+    }
+}
+
+/// How many packets too large for a datagram are on their way at once over a
+/// connection, each on a stream of its own.
+const LARGE_PACKETS: usize = 64;
+
+pub(super) struct LargePackets(Arc<Semaphore>);
+
+impl Default for LargePackets {
+    fn default() -> Self {
+        Self(Arc::new(Semaphore::new(LARGE_PACKETS)))
+    }
+}
+
+impl LargePackets {
+    /// Send a packet, or drop it where too many are still being sent.
+    fn send(&self, send: impl Future<Output = ()> + Send + 'static) {
+        let Ok(place) = self.0.clone().try_acquire_owned() else {
+            return;
+        };
+        tokio::spawn(async move {
+            send.await;
+            drop(place);
+        });
+    }
+}
+
+/// When a UDP connection last had a packet.
+pub(super) type LastUsed = Arc<Mutex<Instant>>;
+
+#[derive(Default)]
+struct Counted(AtomicU64);
+
+impl Counted {
+    fn add(&self, bytes: usize) {
+        self.0.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
+    fn get(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::sync::oneshot;
+
+    use super::*;
+
+    /// Begin a send that lasts until it is told to finish, and say whether it
+    /// was taken on.
+    fn begin(large: &LargePackets) -> (bool, oneshot::Sender<()>) {
+        let (finish, finished) = oneshot::channel();
+        large.send(async move {
+            let _ = finished.await;
+        });
+        // One that is dropped drops what would have told it to finish.
+        (!finish.is_closed(), finish)
+    }
+
+    // spec: MWIR#udp-connections
+    #[tokio::test]
+    async fn only_so_many_large_packets_are_on_their_way_at_once() {
+        let large = LargePackets::default();
+        let mut sending: Vec<_> = (0..LARGE_PACKETS)
+            .map(|_| {
+                let (taken, finish) = begin(&large);
+                assert!(taken);
+                finish
+            })
+            .collect();
+        assert!(!begin(&large).0, "there is no room for another");
+
+        let _ = sending.pop().unwrap().send(());
+        let room = timeout(Duration::from_secs(5), async {
+            loop {
+                let (taken, finish) = begin(&large);
+                if taken {
+                    break finish;
+                }
+                tokio::task::yield_now().await;
+            }
+        });
+        let _one = room.await.unwrap();
+        assert!(!begin(&large).0);
+    }
+}

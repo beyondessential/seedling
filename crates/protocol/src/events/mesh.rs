@@ -8,7 +8,11 @@ use strum::VariantNames;
 
 use crate::{
     actor::Actor,
-    mesh::{NodeType, Reason},
+    mesh::{
+        NodeType, Reason,
+        services::{Access, Protocol},
+    },
+    names::ServiceRef,
 };
 
 // spec: EVT#mesh-events
@@ -86,11 +90,33 @@ pub enum MeshChange {
     PrimaryIdentityChanged { node_id: String },
     #[serde(rename = "MeshIdentityGivenUp")]
     IdentityGivenUp { node_id: String },
+    #[serde(rename = "MeshServiceExposed")]
+    ServiceExposed(ServiceExposed),
+    #[serde(rename = "MeshServiceChanged")]
+    ServiceChanged(ServiceExposed),
+    #[serde(rename = "MeshServiceUnexposed")]
+    ServiceUnexposed { name: String },
     #[serde(rename = "MeshProcessReplaced")]
     ProcessReplaced {
         version: String,
         previous_version: Option<String>,
     },
+}
+
+/// An exposed service, with its nodes by their IDs.
+// spec: EVT#mesh-events
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceExposed {
+    pub name: String,
+    pub port: u16,
+    pub protocol: Protocol,
+    pub tags: Vec<String>,
+    pub target: ServiceRef,
+    pub target_port: u16,
+    pub access: Access,
+    pub nodes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compression: Option<bool>,
 }
 
 #[cfg(test)]

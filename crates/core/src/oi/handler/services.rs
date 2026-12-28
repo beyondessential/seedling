@@ -4,10 +4,14 @@ use seedling_protocol::names::{AppName, ExternalServiceName, ServiceRef, SiteSer
 use serde::Deserialize;
 use serde_json::json;
 
+use super::definition::block_on;
+use crate::defs::resource::Resource;
 use crate::oi::{handler::RequestCtx, state::OiState};
+use crate::runtime::mesh::targets::bound_ports;
 use crate::runtime::site_services::{
     self, EndpointChange, SiteServiceDef, SiteServiceEndpoint, SiteServiceProtocol,
 };
+use crate::system::mesh_link::MESH_PREFIX;
 
 fn internal(what: &str, e: impl std::fmt::Display) -> OiError {
     OiError::new(ErrorCode::Internal, format!("{what}: {e}"))
@@ -26,49 +30,22 @@ fn require_registered(state: &OiState, app: &AppName) -> Result<(), OiError> {
 
 /// List services that apps have marked with `service.exported()`.
 pub(crate) fn list_exported(state: &OiState) -> HandlerResult {
-    let registry = state.registry.read();
-    let mut exported = Vec::new();
-
-    for app_name in registry.names() {
-        let Some(entry) = registry.get(app_name.as_str()) else {
-            continue;
-        };
-        let def = entry.app.def.load();
-        for (id, resource) in &def.resources {
-            if let crate::defs::resource::Resource::Service(svc) = resource {
-                let svc_def = svc.def.lock();
-                if let Some(export_opts) = &svc_def.exported {
-                    let mut item = json!({
-                        "app": app_name,
-                        "service_name": id.name.as_str(),
-                        "http": svc_def.http.is_some(),
-                    });
-                    if let Some(desc) = &export_opts.description {
-                        item["description"] = json!(desc);
-                    }
-                    exported.push(item);
-                }
-            }
-        }
-    }
-
-    sort_by_app_then_service(&mut exported);
-    Ok(json!(exported))
-}
-
-/// Order records by `app`, then `service_name`, each in ascending byte order.
-fn sort_by_app_then_service(records: &mut [serde_json::Value]) {
-    records.sort_by_key(|v| {
-        (
-            v["app"].as_str().unwrap_or_default().to_owned(),
-            v["service_name"].as_str().unwrap_or_default().to_owned(),
-        )
+    let mut exported = app_services(state);
+    exported.retain_mut(|service| {
+        let members = service.as_object_mut().expect("each is an object");
+        members.remove("exported") == Some(json!(true))
     });
+    Ok(json!(exported))
 }
 
 /// Every named app service, whether or not it is exported. Mirrors
 /// `volumes::list_app_volumes` for the service side.
 pub(crate) fn list_app_services(state: &OiState) -> HandlerResult {
+    Ok(json!(app_services(state)))
+}
+
+// spec: SVCM#app-service-listing
+fn app_services(state: &OiState) -> Vec<serde_json::Value> {
     let registry = state.registry.read();
     let mut services = Vec::new();
 
@@ -78,13 +55,18 @@ pub(crate) fn list_app_services(state: &OiState) -> HandlerResult {
         };
         let def = entry.app.def.load();
         for (id, resource) in &def.resources {
-            if let crate::defs::resource::Resource::Service(svc) = resource {
+            if let Resource::Service(svc) = resource {
+                let ports: Vec<_> = bound_ports(id.name.as_str(), def.resources.values())
+                    .into_iter()
+                    .map(|(port, protocol)| json!({ "port": port, "protocol": protocol }))
+                    .collect();
                 let svc_def = svc.def.lock();
                 let mut item = json!({
                     "app": app_name,
                     "service_name": id.name.as_str(),
                     "http": svc_def.http.is_some(),
                     "exported": svc_def.exported.is_some(),
+                    "ports": ports,
                 });
                 if let Some(desc) = svc_def
                     .exported
@@ -98,8 +80,13 @@ pub(crate) fn list_app_services(state: &OiState) -> HandlerResult {
         }
     }
 
-    sort_by_app_then_service(&mut services);
-    Ok(json!(services))
+    services.sort_by_key(|v| {
+        (
+            v["app"].as_str().unwrap_or_default().to_owned(),
+            v["service_name"].as_str().unwrap_or_default().to_owned(),
+        )
+    });
+    services
 }
 
 #[derive(Deserialize)]
@@ -117,6 +104,7 @@ impl From<EndpointParams> for SiteServiceEndpoint {
             protocol: p.protocol,
             remote_host: p.remote_host,
             remote_port: p.remote_port,
+            node_id: None,
         }
     }
 }
@@ -146,6 +134,10 @@ fn validate_remote_host(host: &str) -> Result<(), OiError> {
             Ok(())
         }
         Ok(std::net::IpAddr::V6(v6)) => {
+            // spec: MADR#mesh-addresses
+            if MESH_PREFIX.contains(&v6) {
+                return Err(invalid("is a mesh address; give the node's mesh name"));
+            }
             let mapped_loopback = v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback());
             if v6.is_loopback() || v6.is_unspecified() || mapped_loopback {
                 return Err(invalid(
@@ -174,7 +166,43 @@ fn is_valid_dns_name(s: &str) -> bool {
 fn validate_endpoint(ep: &SiteServiceEndpoint) -> Result<(), OiError> {
     super::validate_port("service_port", ep.service_port)?;
     super::validate_port("remote_port", ep.remote_port)?;
-    validate_remote_host(&ep.remote_host)
+    validate_remote_host(&ep.remote_host)?;
+    // spec: MSVC#links
+    if ep.is_link() && ep.protocol == SiteServiceProtocol::Http {
+        return Err(OiError::invalid(format!(
+            "protocol: an endpoint at the mesh name {} carries \"tcp\" or \"udp\", and cannot be \
+             \"http\"",
+            ep.remote_host
+        )));
+    }
+    Ok(())
+}
+
+/// Record with each link which node it goes to.
+// spec: SITE#mesh-endpoints
+// spec: SVCM#endpoint-objects
+fn find_nodes(state: &OiState, endpoints: &mut [SiteServiceEndpoint]) -> Result<(), OiError> {
+    let mut links: Vec<_> = endpoints.iter_mut().filter(|ep| ep.is_link()).collect();
+    if links.is_empty() {
+        return Ok(());
+    }
+    let names = links.iter().map(|ep| ep.remote_host.to_ascii_lowercase());
+    let resolved = block_on(state.mesh.resolve(names.collect()))?;
+    for (link, resolved) in links.iter_mut().zip(resolved) {
+        let refused =
+            |why: String| OiError::invalid(format!("remote_host {:?}: {why}", link.remote_host));
+        let Some(node) = resolved.node else {
+            let why = resolved.problem.map(|problem| problem.message);
+            return Err(refused(
+                why.unwrap_or_else(|| "no such node is known".into()),
+            ));
+        };
+        if resolved.own {
+            return Err(refused("that is this server itself".into()));
+        }
+        link.node_id = Some(node.node_id);
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -192,11 +220,11 @@ pub(crate) fn create_site_service(
     params: CreateSiteServiceParams,
     ctx: &RequestCtx,
 ) -> HandlerResult {
-    let endpoints: Vec<SiteServiceEndpoint> =
+    let mut endpoints: Vec<SiteServiceEndpoint> =
         params.endpoints.into_iter().map(Into::into).collect();
     for (i, ep) in endpoints.iter().enumerate() {
         validate_endpoint(ep)?;
-        if endpoints[..i].contains(ep) {
+        if endpoints[..i].iter().any(|had| had.is_same(ep)) {
             return Err(OiError::new(
                 ErrorCode::RequirementsInvalid,
                 format!(
@@ -206,6 +234,7 @@ pub(crate) fn create_site_service(
             ));
         }
     }
+    find_nodes(state, &mut endpoints)?;
     let def = SiteServiceDef {
         name: params.name.clone(),
         description: params.description.clone(),
@@ -265,12 +294,16 @@ pub(crate) fn list_site_services(state: &OiState) -> HandlerResult {
                 .endpoints
                 .iter()
                 .map(|e| {
-                    json!({
+                    let mut endpoint = json!({
                         "service_port": e.service_port,
                         "protocol": e.protocol.as_str(),
                         "remote_host": e.remote_host,
                         "remote_port": e.remote_port,
-                    })
+                    });
+                    if let Some(node_id) = &e.node_id {
+                        endpoint["node_id"] = json!(node_id);
+                    }
+                    endpoint
                 })
                 .collect();
             let mut obj = json!({
@@ -312,6 +345,14 @@ pub(crate) fn delete_site_service(
                 format!("no site service named {:?}", params.name.as_str()),
             ));
         }
+        // spec: SVCM#site-service-deletion
+        site_services::Deletion::Exposed(exposed) => {
+            return Err(OiError::invalid(format!(
+                "site service {:?} is what this server exposes to its mesh as {exposed}; stop \
+                 exposing that service or give it another target first",
+                params.name.as_str(),
+            )));
+        }
         site_services::Deletion::Mapped { app, external_name } => {
             return Err(OiError::new(
                 ErrorCode::RequirementsInvalid,
@@ -352,13 +393,15 @@ pub(crate) fn add_site_service_endpoint(
     ctx: &RequestCtx,
 ) -> HandlerResult {
     let name = params.name.clone();
-    let ep = SiteServiceEndpoint {
+    let mut ep = SiteServiceEndpoint {
         service_port: params.service_port,
         protocol: params.protocol,
         remote_host: params.remote_host.clone(),
         remote_port: params.remote_port,
+        node_id: None,
     };
     validate_endpoint(&ep)?;
+    find_nodes(state, std::slice::from_mut(&mut ep))?;
     let ep_for_db = ep.clone();
     match state
         .db
@@ -367,6 +410,15 @@ pub(crate) fn add_site_service_endpoint(
     {
         EndpointChange::Done => {}
         EndpointChange::NoService => return Err(no_site_service(&params.name)),
+        // spec: MSVC#exposed-services
+        EndpointChange::Exposed(exposed) => {
+            return Err(OiError::invalid(format!(
+                "remote_host {:?} is on the mesh, and site service {:?} is what this server \
+                 exposes to its mesh as {exposed}, which cannot have an endpoint there",
+                ep.remote_host,
+                params.name.as_str(),
+            )));
+        }
         EndpointChange::Endpoint => {
             return Err(OiError::new(
                 ErrorCode::RequirementsInvalid,
@@ -417,6 +469,7 @@ pub(crate) fn remove_site_service_endpoint(
         protocol: params.protocol,
         remote_host: params.remote_host.clone(),
         remote_port: params.remote_port,
+        node_id: None,
     };
     match state
         .db
@@ -425,6 +478,10 @@ pub(crate) fn remove_site_service_endpoint(
     {
         EndpointChange::Done => {}
         EndpointChange::NoService => return Err(no_site_service(&params.name)),
+        // Only adding a link can give this.
+        EndpointChange::Exposed(_) => {
+            return Err(OiError::internal("removing was taken for adding"));
+        }
         EndpointChange::Endpoint => {
             return Err(OiError::new(
                 ErrorCode::NotFound,
@@ -1054,8 +1111,13 @@ mod tests {
             "svc-app",
             r#"
             let api = app.service("api").exported(#{ description: "main API" });
-            api.http(8080);
+            let over_http = api.http(8080);
             let metrics = app.service("metrics");
+            app.deployment("web")
+                .image("docker.io/library/nginx:1.29")
+                .http(80, over_http.route("/"))
+                .udp(53, metrics)
+                .tcp(5353, metrics.port(53));
             "#,
         );
 
@@ -1069,12 +1131,16 @@ mod tests {
         let metrics = all.iter().find(|s| s["service_name"] == "metrics").unwrap();
         assert_eq!(metrics["exported"], false);
         assert_eq!(metrics["http"], false);
+        let port = |port: u16, protocol: &str| json!({ "port": port, "protocol": protocol });
+        assert_eq!(api["ports"], json!([port(8080, "tcp")]));
+        assert_eq!(metrics["ports"], json!([port(53, "tcp"), port(53, "udp")]));
 
         let exported = oi.call("/services/exported/list", json!({})).unwrap();
         let exported = exported.as_array().unwrap();
         assert_eq!(exported.len(), 1);
         assert_eq!(exported[0]["service_name"], "api");
         assert_eq!(exported[0]["app"], "svc-app");
+        assert_eq!(exported[0].get("exported"), None);
     }
 
     // spec: SITE#external-mappings

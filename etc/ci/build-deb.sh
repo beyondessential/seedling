@@ -82,12 +82,35 @@ EOF
 # The rules the maintainer scripts keep in ufw, written into both of them, so
 # that a removal looks for exactly what an install adds.
 cat > "$work/firewall-rules" << 'EOF'
-# Runs "$1" with each rule: what it is for, then the rule as ufw lists it.
+# Runs "$1" with each rule: what it is for, then the traffic as ufw lists it,
+# which begins with "route" where the host forwards it.
 each_firewall_rule() {
   "$1" "certificates for the proxy" "in on sdl-proxy to any port 7892 proto tcp"
   "$1" "DNS for the resolver" "in on sdl-resolver to any port 53"
   "$1" "metadata endpoint for pods" "in on sdp-+ to any port 80 proto tcp"
+  "$1" "services of other servers of the mesh" "route in on sdp-+ to fd6d:6573:6800::/64"
+  "$1" "services exposed to the mesh" "route in on sdl-mesh out on sdp-+"
   "$1" "other servers of the mesh" "6374/udp"
+}
+
+# Runs ufw on the allow rule for the traffic "$2", with the command "$1" where
+# there is one, and any further arguments after the rule.
+ufw_allow() {
+  command="$1" traffic="$2"
+  shift 2
+  route=
+  case "$traffic" in "route "*) route=route traffic="${traffic#route }" ;; esac
+  # Unquoted, as each word of the rule is an argument.
+  # shellcheck disable=SC2086
+  ufw $route $command allow $traffic "$@" >/dev/null
+}
+
+# The command that "ufw_allow" runs for the traffic "$1", to tell an operator.
+allow_rule() {
+  case "$1" in
+    "route "*) echo "ufw route allow ${1#route }" ;;
+    *) echo "ufw allow $1" ;;
+  esac
 }
 EOF
 
@@ -142,10 +165,8 @@ add_firewall_rule() {
   if printf '%s\n' "$rule_traffic" | grep -qxF -e "$2"; then
     return 0
   fi
-  # Unquoted, as each word of the rule is an argument.
-  # shellcheck disable=SC2086
-  ufw allow $2 comment "Seedling: $1" >/dev/null \
-    || echo "WARNING: could not add the firewall rule 'ufw allow $2'; without it, a firewall that denies incoming traffic blocks $1" >&2
+  ufw_allow "" "$2" comment "Seedling: $1" \
+    || echo "WARNING: could not add the firewall rule '$(allow_rule "$2")'; without it, a firewall that denies this traffic blocks $1" >&2
 }
 
 if [ "$1" = configure ]; then
@@ -169,7 +190,7 @@ if [ "$1" = configure ]; then
   # operator's deny, so nothing is added.
   if command -v ufw >/dev/null 2>&1; then
     if rules="$(ufw show added)"; then
-      rule_traffic="$(printf '%s\n' "$rules" | sed -nE "s/ comment '.*'\$//; s/ log(-all)?( |\$)/\\2/; s/^ufw (allow|deny|reject|limit) //p")"
+      rule_traffic="$(printf '%s\n' "$rules" | sed -nE "s/ comment '.*'\$//; s/ log(-all)?( |\$)/\\2/; s/^ufw (route )?(allow|deny|reject|limit) /\\1/p")"
       each_firewall_rule add_firewall_rule
     else
       echo "WARNING: could not list ufw's rules, so none were added for Seedling; see 'Host firewall' in Seedling's deployment guide" >&2
@@ -309,9 +330,8 @@ delete_firewall_rule() {
   if ! printf '%s\n' "$ours" | grep -qxF -e "$2"; then
     return 0
   fi
-  # shellcheck disable=SC2086
-  ufw delete allow $2 >/dev/null \
-    || echo "WARNING: could not delete the firewall rule 'ufw allow $2'" >&2
+  ufw_allow delete "$2" \
+    || echo "WARNING: could not delete the firewall rule '$(allow_rule "$2")'" >&2
 }
 
 # spec: DEB#host-firewall
@@ -319,7 +339,7 @@ delete_firewall_rule() {
 # Here rather than in prerm, so that a removal dpkg abandons keeps the rules.
 if [ "$1" = remove ] && command -v ufw >/dev/null 2>&1; then
   if rules="$(ufw show added)"; then
-    ours="$(printf '%s\n' "$rules" | sed -nE "s/^ufw allow (.*) comment 'Seedling: .*'\$/\\1/p")"
+    ours="$(printf '%s\n' "$rules" | sed -nE "s/^ufw (route )?allow (.*) comment 'Seedling: .*'\$/\\1\\2/p")"
     each_firewall_rule delete_firewall_rule
   else
     echo "WARNING: could not list ufw's rules; any commented 'Seedling:' are left in place" >&2

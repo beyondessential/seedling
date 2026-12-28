@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 
-use super::{Backups, OwnType, config, journal::Seal, logs};
+use super::{Backups, OwnType, config, connections, journal::Seal, logs};
 use crate::runtime::private_files;
 
 /// What a run snapshots, and what it knew when it froze it.
@@ -18,12 +18,15 @@ pub(super) struct Staged {
     pub config_seq: Option<i64>,
     /// For the logs, the journal log segments the run holds.
     pub seal: Option<Seal>,
+    /// For the logs, the entries of the mesh connection log the run holds,
+    /// unless it was left out.
+    pub connections: Option<connections::Holds>,
     _guard: Cleanup,
 }
 
 /// Removes a staged folder when the run that made it is over, however it
 /// ended, including by being dropped.
-struct Cleanup(PathBuf);
+pub(super) struct Cleanup(PathBuf);
 
 impl Drop for Cleanup {
     // spec: BKP#configuration-secrets
@@ -91,6 +94,7 @@ impl Backups {
             .map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
         // Removed on every way out, including this one failing.
         let guard = Cleanup(dir.clone());
+        let mut connections = None;
         let (taken_at, config_seq, seal, guard) = match ty {
             OwnType::Config => {
                 let clock = std::sync::Arc::clone(&self.clock);
@@ -117,6 +121,8 @@ impl Backups {
                 let journal = std::sync::Arc::clone(&self.journal);
                 let (guard, seal) =
                     off_executor(guard, move |dir| logs::stage(&audit_log, &journal, dir)).await?;
+                let (guard, held) = connections::stage(&self.mesh, guard).await?;
+                connections = held;
                 (taken_at, None, Some(seal), guard)
             }
         };
@@ -125,6 +131,7 @@ impl Backups {
             taken_at,
             config_seq,
             seal,
+            connections,
             _guard: guard,
         })
     }
@@ -135,7 +142,7 @@ impl Backups {
 ///
 /// The guard goes with the work, so a run dropped while it is under way still
 /// has the folder removed, once the work stops writing into it.
-async fn off_executor<T: Send + 'static>(
+pub(super) async fn off_executor<T: Send + 'static>(
     guard: Cleanup,
     fill: impl FnOnce(&Path) -> Result<T, String> + Send + 'static,
 ) -> Result<(Cleanup, T), String> {

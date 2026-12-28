@@ -10,7 +10,7 @@ use rtnetlink::{
     MulticastGroup,
     packet_route::address::{AddressAttribute, AddressFlags, AddressMessage},
 };
-use seedling_core::system::translator::TRANSLATOR_LINK;
+use seedling_core::system::{mesh_link::MESH_LINK, translator::TRANSLATOR_LINK};
 use tokio::task::JoinHandle;
 
 use crate::host_report::addresses::{Link, address_of, links};
@@ -69,7 +69,7 @@ fn select(links: &[Link], listed: &[Listed], own: &[IpNet]) -> Vec<HeldAddress> 
         .map(|listed| listed.held.interface)
         .collect();
     for link in links {
-        if link.loopback || link.name == TRANSLATOR_LINK {
+        if link.loopback || [TRANSLATOR_LINK, MESH_LINK].contains(&link.name.as_str()) {
             left_out.insert(link.index);
         }
     }
@@ -176,6 +176,7 @@ mod tests {
             link(4, "veth0", Some(3)),
             link(5, TRANSLATOR_LINK, None),
             link(6, "tailscale0", None),
+            link(7, MESH_LINK, None),
         ];
         let mut addresses = vec![
             listed(1, "127.0.0.1", 8),
@@ -187,6 +188,7 @@ mod tests {
             listed(4, "fe80::4", 64),
             listed(5, "fe80::5", 64),
             listed(6, "100.64.0.9", 32),
+            listed(7, "fe80::7a", 64),
         ];
         addresses[3].lasting = false;
         let own = ["fd12:3456:789a::/48".parse().unwrap()];

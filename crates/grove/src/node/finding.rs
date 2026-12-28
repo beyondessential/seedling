@@ -3,7 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     net::{IpAddr, SocketAddr},
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 
@@ -167,7 +167,7 @@ impl Changing {
 
     /// Everywhere a node could be.
     // spec: MCON#finding-peers
-    fn places_of(&self, node: NodeId) -> Vec<Place> {
+    pub(super) fn places_of(&self, node: NodeId) -> Vec<Place> {
         let reached = self.book.contact(node).into_iter();
         let reached = reached.flat_map(|contact| &contact.addresses);
         let said = self.book.announced(node).into_iter();
@@ -205,7 +205,12 @@ impl Changing {
             open.sort_by_key(|connection| std::cmp::Reverse(connection.opened()));
             let settled = open[0].opened() + BOTH_FOR;
             if settled <= Instant::now() {
-                needless.extend(open.drain(1..).cloned());
+                // One that carries an app's connection is in use, and is looked
+                // at again once it carries none.
+                let unused = open[1..]
+                    .iter()
+                    .filter(|other| other.carries().load(Ordering::Relaxed) == 0);
+                needless.extend(unused.copied().cloned());
             } else {
                 again = Some(again.map_or(settled, |again: Instant| again.min(settled)));
             }

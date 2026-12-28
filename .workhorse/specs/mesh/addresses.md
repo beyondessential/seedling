@@ -43,7 +43,7 @@ A signer MUST refuse to admit a node whose mesh address another node of the mesh
 > The addresses are only seen inside a node, in its packet rules and in what its apps are told.
 > Between nodes, traffic is UDP between the machines' ordinary addresses, so a firewall on the network never sees a mesh address.
 
-A node MUST drop a packet from or to an address in `fd6d:6573:6800::/64` that did not arrive through its mesh connections and is not on its way to them.
+A node MUST drop a packet from or to an address in `fd6d:6573:6800::/64` that did not arrive through its mesh connections and is not on its way to them, other than one to or from a host's [mesh link endpoint](../runtime/infrastructure.md#mesh-link-endpoint).
 
 ## Mesh names
 

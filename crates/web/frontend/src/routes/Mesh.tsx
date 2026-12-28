@@ -17,6 +17,7 @@ import {
   SolidActionButton,
 } from "../components/ActionButton";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { ConnectionLogButton, ExposedServices } from "../components/mesh/ExposedServices";
 import { HostPanel, type Departed } from "../components/mesh/HostPanel";
 import { InviteDialog } from "../components/mesh/InviteDialog";
 import { JoinDialog, JoinOutcome, JoinPanel, useJoin } from "../components/mesh/JoinDialog";
@@ -30,6 +31,7 @@ import { useOiQuery } from "../hooks/useOi";
 import { useOiAction } from "../hooks/useOiAction";
 import { EVENT_KINDS } from "../lib/events";
 import type {
+  MeshExposedService,
   MeshInvite,
   MeshNode,
   MeshNodeSummary,
@@ -61,7 +63,12 @@ export default function Mesh() {
       onDeparted={setDeparted}
     />
   ) : (
-    <Page loading={loading} onRefresh={refetch}>
+    <Page
+      loading={loading}
+      onRefresh={refetch}
+      // The log can be read while the node cannot.
+      actions={data && data.state !== "unavailable" && <ConnectionLogButton />}
+    >
       {error && <OiErrorAlert error={error} />}
       {loading && !data && (
         <Box sx={{ display: "flex", justifyContent: "center", mt: 4 }}>
@@ -184,15 +191,18 @@ function Running({
   const nodes = useOiQuery<MeshNode[]>("/mesh/nodes/list", {});
   const invites = useOiQuery<MeshInvite[]>("/mesh/invites/list", {});
   const removals = useOiQuery<MeshRemoval[]>("/mesh/removals/list", {});
+  const services = useOiQuery<MeshExposedService[]>("/mesh/services/list", {});
   const { refetch: refetchNodes } = nodes;
   const { refetch: refetchInvites } = invites;
   const { refetch: refetchRemovals } = removals;
+  const { refetch: refetchServices } = services;
   const refresh = useCallback(() => {
     refetchStatus();
     refetchNodes();
     refetchInvites();
     refetchRemovals();
-  }, [refetchStatus, refetchNodes, refetchInvites, refetchRemovals]);
+    refetchServices();
+  }, [refetchStatus, refetchNodes, refetchInvites, refetchRemovals, refetchServices]);
 
   const joining = useJoin(refresh);
   const [inviting, setInviting] = useState(false);
@@ -213,7 +223,9 @@ function Running({
       New invite
     </SolidActionButton>
   );
-  const errors = [error, nodes.error, invites.error, removals.error].filter((e) => e !== null);
+  const errors = [error, nodes.error, invites.error, removals.error, services.error].filter(
+    (e) => e !== null,
+  );
 
   return (
     <Page
@@ -265,6 +277,7 @@ function Running({
         ) : (
           !!nodes.data?.length && <NodeTables nodes={nodes.data} onRemove={setRemoving} />
         )}
+        <ExposedServices services={services.data} nodes={nodes.data ?? []} onChanged={refresh} />
         {!!invites.data?.length && <InvitesTable invites={invites.data} onChanged={refresh} />}
       </Stack>
 

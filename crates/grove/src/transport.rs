@@ -58,6 +58,17 @@ const MAX_WAITING: usize = 1024;
 const KEEP_ALIVE: Duration = Duration::from_secs(10);
 const IDLE: Duration = Duration::from_secs(30);
 
+/// How many streams a peer may have open at once in each direction. Each
+/// connection to a service takes one, and a DNS query is a connection for two
+/// minutes.
+const MAX_STREAMS: VarInt = VarInt::from_u32(4096);
+
+/// How much may wait to be read, on one stream and on all of a connection's. It
+/// is what a peer can have a node hold for targets that have stalled, and has to
+/// leave room for the connection's other streams to go on.
+const MAX_STREAM_WAITING: VarInt = VarInt::from_u32(1 << 20);
+const MAX_WAITING_BYTES: VarInt = VarInt::from_u32(256 << 20);
+
 /// Beacons received and not looked at yet.
 const MAX_BEACONS: usize = 64;
 
@@ -65,6 +76,11 @@ fn transport_config(reports: bool) -> Arc<TransportConfig> {
     let mut config = TransportConfig::default();
     config
         .keep_alive_interval(Some(KEEP_ALIVE))
+        // spec: MSVC#traffic
+        .max_concurrent_bidi_streams(MAX_STREAMS)
+        .max_concurrent_uni_streams(MAX_STREAMS)
+        .stream_receive_window(MAX_STREAM_WAITING)
+        .receive_window(MAX_WAITING_BYTES)
         .max_idle_timeout(Some(
             IdleTimeout::try_from(IDLE).expect("within what QUIC can carry"),
         ))

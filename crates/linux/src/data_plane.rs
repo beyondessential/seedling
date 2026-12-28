@@ -12,9 +12,12 @@ use tracing::error;
 
 use seedling_core::system::{
     BoxError, BoxFuture, DataPlane, SessionTable,
+    mesh_link::MESH_PREFIX,
     translate::proxy::node_metadata_addr,
     types::{DataPlaneRules, ServiceRoute},
 };
+
+use crate::mesh_link::{self, MeshLinkError};
 
 mod host_addresses;
 mod isolation;
@@ -36,6 +39,8 @@ pub enum DataPlaneError {
     MetadataAddress {
         source: metadata_address::EnsureError,
     },
+    #[snafu(display("{source}"))]
+    MeshLink { source: MeshLinkError },
     #[snafu(display("rtnetlink error: {source}"))]
     Netlink {
         source: Box<dyn std::error::Error + Send + Sync + 'static>,
@@ -109,6 +114,9 @@ impl NftablesDataPlane {
     }
 
     async fn apply_routes_impl(&self, routes: &[ServiceRoute]) -> Result<(), DataPlaneError> {
+        // spec: LINUX#network-interfaces
+        // Links alone go without it, so the rest are routed as they would be.
+        let mesh_link = mesh_link::ensure().await;
         self.delete_managed_routes(&self.handle)
             .await
             .map_err(|e| {
@@ -116,7 +124,11 @@ impl NftablesDataPlane {
                 e
             })?;
         for svc in routes {
-            self.add_service_route(&self.handle, svc)
+            let mut svc = svc.clone();
+            if mesh_link.is_err() {
+                svc.backends.retain(|addr| !MESH_PREFIX.contains(addr));
+            }
+            self.add_service_route(&self.handle, &svc)
                 .await
                 .map_err(|e| {
                     error!(
@@ -128,7 +140,7 @@ impl NftablesDataPlane {
                     e
                 })?;
         }
-        Ok(())
+        mesh_link.context(MeshLinkSnafu)
     }
 
     async fn clear_all_impl(&self) -> Result<(), DataPlaneError> {

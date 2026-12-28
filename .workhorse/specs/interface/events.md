@@ -150,8 +150,8 @@ In `InstanceHealthChanged`, `resource_type` is the resource's type name, and `he
 | `ExternalVolumeRemapped` | `app`, `external_name`, `target` (volume target), `read_only` (boolean), `previous_target` (volume target), `previous_read_only` (boolean) | as [external volume mapping events](../runtime/site-resources.md#external-mappings) specifies |
 | `SiteServiceCreated` | `name`, `description` (optional) | as [site service events](../runtime/site-resources.md#site-service-lifecycle) specifies |
 | `SiteServiceDeleted` | `name` | as [site service events](../runtime/site-resources.md#site-service-lifecycle) specifies |
-| `SiteServiceEndpointAdded` | `name`, `service_port` (integer), `protocol` (string), `remote_host` (string), `remote_port` (integer) | as [site service events](../runtime/site-resources.md#site-service-lifecycle) specifies |
-| `SiteServiceEndpointRemoved` | `name`, `service_port` (integer), `protocol` (string), `remote_host` (string), `remote_port` (integer) | as [site service events](../runtime/site-resources.md#site-service-lifecycle) specifies |
+| `SiteServiceEndpointAdded` | `name`, `service_port` (integer), `protocol` (string), `remote_host` (string), `remote_port` (integer), `node_id` (optional) | as [site service events](../runtime/site-resources.md#site-service-lifecycle) specifies |
+| `SiteServiceEndpointRemoved` | `name`, `service_port` (integer), `protocol` (string), `remote_host` (string), `remote_port` (integer), `node_id` (optional) | as [site service events](../runtime/site-resources.md#site-service-lifecycle) specifies |
 | `ExternalServiceMapped` | `app`, `external_name`, `target` (service target) | as [external service mapping events](../runtime/site-resources.md#external-mappings) specifies |
 | `ExternalServiceUnmapped` | `app`, `external_name` | as [external service mapping events](../runtime/site-resources.md#external-mappings) specifies |
 | `ExternalServiceRemapped` | `app`, `external_name`, `target` (service target), `previous_target` (service target) | as [external service mapping events](../runtime/site-resources.md#external-mappings) specifies |
@@ -168,6 +168,7 @@ In `InstanceHealthChanged`, `resource_type` is the resource's type name, and `he
 
 In `SiteVolumeCreated`, `kind` is `"managed"` or `"bind"`, and `host_path` is present for a bind site volume.
 In `SiteVolumeDeleted`, `kind` is `"managed"`, `"bind"` or `"snapshot"`, and `held_id` is present where the deletion made a held volume.
+In the site service endpoint events, `node_id` is present for a [link](../mesh/services.md#links), giving the node it goes to.
 In the site ingress events, `source` is `"manual"` or `"discovered"`, `discovered_provider` is present for a discovered ingress, and `tls_provider` is `"acme"`, `"tailscale"`, `"internal"` or `"none"`.
 In the attachment events, `target_kind` is `"forward"` or `"redirect"`.
 A forward attachment's event carries `target_app` and `target_service`, and a redirect attachment's event carries `redirect_url`, `redirect_code` and `redirect_preserve_path`.
@@ -217,11 +218,16 @@ In `PostgresDatabaseMapped`, `restored` is present where the mapping restored a 
 | `MeshFormerSecretsEnded` | `count` (integer) | when an operator [ends the former stealth secrets](mesh.md#rotating-the-stealth-secret) |
 | `MeshPrimaryIdentityChanged` | `node_id` | when an operator [makes an identity primary](mesh.md#identities) |
 | `MeshIdentityGivenUp` | `node_id` | when an operator [gives an identity up](mesh.md#identities) |
+| `MeshServiceExposed` | `name`, `port` (integer), `protocol` (string), `tags` (array of string), `target` (service target), `target_port` (integer), `access` (string), `nodes` (array of string), `compression` (boolean, optional) | when an operator [exposes a service](mesh.md#exposing-a-service) |
+| `MeshServiceChanged` | as `MeshServiceExposed` | when an operator [changes an exposed service](mesh.md#changing-an-exposed-service), with what it is after the change |
+| `MeshServiceUnexposed` | `name` | when the host [stops exposing a service](mesh.md#stopping-exposing-a-service), because an operator asked or because it [left its mesh](../mesh/joining.md#leaving) or discarded its node |
 | `MeshProcessReplaced` | `version` (string), `previous_version` (string or null) | when the mesh process is [replaced](../mesh/process.md#versions) by another version |
 
 `node_id` in `MeshJoined` is the host whose ticket was redeemed, and `node_type` is the type it admitted this host with.
 `node_id` in `MeshLeft` is the host's new node ID, and `previous_node_id` the one it had, absent for a host that could not read it.
 `reason` is `retired` or `revoked`, and `null` where the removed node was not a signer.
+`nodes` in the exposed service events is the node IDs of the nodes listed, and empty where `access` is not `nodes`.
+The server MUST NOT emit an event for a connection to a service, which the [connection log](../mesh/services.md#connection-log) records.
 
 ### Server events
 

@@ -36,6 +36,11 @@ tracing.workspace = true
 secrecy = "0.10.3"
 zeroize = "1.9.2"
 ipnet.workspace = true
+smoltcp = { version = "0.14.0", default-features = false, features = ["std", "medium-ip", "proto-ipv6", "socket-tcp", "async"] }
+bytes = "1.12.2"
+rustix = "1.1.6"
 
 [dev-dependencies]
+rustix = { version = "1.1.6", features = ["net"] }
 tempfile = "3.27.0"
+tokio = { workspace = true, features = ["test-util"] }

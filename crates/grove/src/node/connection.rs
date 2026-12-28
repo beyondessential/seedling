@@ -3,7 +3,7 @@ use std::{
     net::SocketAddr,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -19,6 +19,7 @@ use tracing::{debug, error, warn};
 use super::{
     Event, Inner,
     held::{Asks, Buckets, Ends, Named, Summary},
+    services::{LargePackets, Packets},
     streams,
 };
 use crate::{
@@ -105,6 +106,10 @@ struct Shared {
     out_of_use: AtomicBool,
     reception: watch::Sender<Reception>,
     compared: watch::Sender<Compared>,
+    /// How many connections to services it carries.
+    carries: AtomicUsize,
+    packets: Packets,
+    large_packets: LargePackets,
 }
 
 /// An open connection with a node that is trusted.
@@ -194,6 +199,19 @@ impl Connection {
 
     pub(super) fn opened(&self) -> Instant {
         self.0.opened
+    }
+
+    // spec: MCON#open-connections
+    pub(super) fn carries(&self) -> &AtomicUsize {
+        &self.0.carries
+    }
+
+    pub(super) fn packets(&self) -> &Packets {
+        &self.0.packets
+    }
+
+    pub(super) fn large_packets(&self) -> &LargePackets {
+        &self.0.large_packets
     }
 
     pub(super) fn is_opener(&self) -> bool {
@@ -448,6 +466,9 @@ impl Inner {
             out_of_use: AtomicBool::new(false),
             reception: watch::Sender::new(Reception::Waiting),
             compared: watch::Sender::default(),
+            carries: AtomicUsize::new(0),
+            packets: Packets::default(),
+            large_packets: LargePackets::default(),
         }));
         let refuse = || {
             connection.close_as(Closing::Refused);
@@ -583,6 +604,7 @@ impl Inner {
                         () = inner.learn_from(&connection) => {}
                     }
                 },
+                inner.receive_datagrams(&connection),
                 // Whatever reached this node ahead of the end of the connection
                 // is still taken in.
                 inner.receive_streams(&connection),

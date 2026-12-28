@@ -20,7 +20,13 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::*;
-use crate::files::tests::Fake;
+use crate::{
+    connections::system_clock,
+    files::tests::Fake,
+    link::tests::{over, wire},
+};
+
+mod services;
 
 /// An address of this machine that can go in a ticket, or nothing on a machine
 /// with no network. Nothing is sent to find it.
@@ -35,6 +41,9 @@ struct Host {
     process: Arc<Process>,
     directory: TempDir,
     port: u16,
+    /// The containers' side of the device.
+    containers: Link,
+    arriving: mpsc::Receiver<Arrived>,
 }
 
 impl Host {
@@ -53,17 +62,26 @@ impl Host {
         let port = UdpSocket::bind("[::]:0").unwrap().local_addr().unwrap();
         let held = Held::default();
         let (_, held) = watch::channel(Some(held));
+        let (device, other) = wire();
+        let (link, clients) = over(device);
+        let (containers, arriving) = over(other);
+        let directory_of = files(&directory);
+        let log = ConnectionLog::start(directory_of.connection_log(), system_clock()).unwrap();
         let process = Process::new(
-            files(&directory),
+            directory_of,
             Port::new(port.port()),
             held,
             watch::Sender::default(),
+            link,
+            log,
         );
-        tokio::spawn(process.clone().run());
+        tokio::spawn(process.clone().run(clients));
         Self {
             process,
             directory,
             port: port.port(),
+            containers,
+            arriving,
         }
     }
 
@@ -221,7 +239,7 @@ fn kept(directory: &TempDir) -> Vec<(String, Vec<u8>)> {
         (name, std::fs::read(entry.path()).unwrap())
     });
     let mut files: Vec<_> = files
-        .filter(|(name, _)| !name.starts_with("mesh.db-"))
+        .filter(|(name, _)| !name.starts_with("mesh.db-") && !name.starts_with("connections.db"))
         .collect();
     files.sort();
     files
@@ -496,6 +514,7 @@ async fn hosts_join_and_leave() {
     let taken = |taken| {
         serde_json::to_value(WatchParams {
             taken: Some(taken),
+            discards_taken: None,
             seen: None,
         })
         .unwrap()
@@ -812,6 +831,7 @@ async fn a_watch_waits_for_something_new() {
         process
             .watch(WatchParams {
                 taken: None,
+                discards_taken: None,
                 seen: Some(seen),
             })
             .await

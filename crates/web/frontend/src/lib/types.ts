@@ -532,6 +532,10 @@ export interface SeedlingEvent {
   image?: string;
   restored?: string;
   held_database_id?: string;
+  // Mesh events
+  target_port?: number;
+  access?: MeshAccess;
+  nodes?: string[];
   // Server events
   reason?: string;
   /** Absent where the server could not tell how many it skipped. */
@@ -686,6 +690,66 @@ export interface MeshLeaveResult {
   told: MeshNodeSummary[] | null;
 }
 
+export type MeshProtocol = "tcp" | "udp";
+
+/** Every node, every host node, or the nodes listed. */
+export type MeshAccess = "all" | "hosts" | "nodes";
+
+/** An entry of `/mesh/services/list`. */
+export interface MeshExposedService {
+  name: string;
+  port: number;
+  protocol: MeshProtocol;
+  tags: string[];
+  target: ServiceRef;
+  target_port: number;
+  access: MeshAccess;
+  nodes: MeshNodeSummary[];
+  /** `null` for `udp`, which is never compressed. */
+  compression: boolean | null;
+  target_missing: boolean;
+}
+
+/** An entry of `/mesh/services/offered`, in the words of the node asked. */
+export interface MeshOfferedService {
+  name: string;
+  port: number;
+  protocol: MeshProtocol;
+  tags: string[];
+}
+
+export type MeshRefusal =
+  | "not_offered"
+  | "target_refused"
+  | "target_unreachable"
+  | "node_unreachable"
+  | "given_up";
+
+/** An entry of `/mesh/connections/list`. */
+export interface MeshConnection {
+  connection_id: number;
+  direction: "in" | "out";
+  node_id: string;
+  mesh_name: string;
+  description: string | null;
+  service: string | null;
+  port: number;
+  protocol: MeshProtocol;
+  state: "open" | "closed" | "lost" | "refused";
+  reason: MeshRefusal | null;
+  count: number;
+  opened_at: string;
+  closed_at: string | null;
+  bytes_sent: number | null;
+  bytes_received: number | null;
+}
+
+/** `/mesh/connections/list`. */
+export interface MeshConnectionsPage {
+  connections: MeshConnection[];
+  more: boolean;
+}
+
 export interface Actor {
   kind?: string;
   id?: string;
@@ -809,6 +873,8 @@ export interface SiteServiceEndpoint {
   protocol: SiteServiceProtocol;
   remote_host: string;
   remote_port: number;
+  /** The node a link goes to, absent from every other endpoint. */
+  node_id?: string;
 }
 
 export interface SiteService {
@@ -905,10 +971,17 @@ export interface SiteIngressDiscoveryStatus {
   providers: SiteIngressDiscoveryProvider[];
 }
 
+/** A port of a service of an app, as its pods bind it. */
+export interface AppServicePort {
+  port: number;
+  protocol: MeshProtocol;
+}
+
 export interface ExportedService {
   app: string;
   service_name: string;
   http: boolean;
+  ports: AppServicePort[];
   description?: string;
 }
 
@@ -917,6 +990,7 @@ export interface AppService {
   service_name: string;
   http: boolean;
   exported: boolean;
+  ports: AppServicePort[];
   description?: string;
 }
 

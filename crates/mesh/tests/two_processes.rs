@@ -18,8 +18,12 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+#[path = "two_processes/services.rs"]
+mod services;
+
 /// Two hosts, `a` and `b`, that share a link with addresses made by nobody but
-/// themselves.
+/// themselves. Each has the device that containers' traffic goes over, as the
+/// daemon makes it.
 const LINK: &str = "
 set -e
 mount -t tmpfs none /run
@@ -31,6 +35,10 @@ for of in 'a 1' 'b 2'; do
     ip -n $1 link set lo up
     ip -n $1 addr add 192.0.2.$2/24 dev mesh0
     ip -n $1 link set mesh0 up
+    ip -n $1 addr add fd5e::$2/128 dev lo
+    ip -n $1 tuntap add dev sdl-mesh mode tun
+    ip -n $1 link set sdl-mesh up
+    ip -n $1 route add fd6d:6573:6800::/64 dev sdl-mesh
 done
 echo ready
 exec cat

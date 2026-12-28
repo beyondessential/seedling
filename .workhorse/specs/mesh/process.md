@@ -37,6 +37,7 @@ The mesh directory MUST be the directory `mesh` in the [data directory](../runti
 | `<node ID>.key.sealed` or `<node ID>.key` | the identity key with that [node ID](identity.md#node-id), sealed or unsealed |
 | `mesh.db` | the mesh state |
 | `mesh.db.key.sealed` or `mesh.db.key` | the state key, sealed or unsealed |
+| `connections.db` | the [connection log](services.md#connection-log) |
 | `mesh.sock` | the [control interface](#control-interface) |
 
 `<node ID>` is the node ID in its [text form](wire.md#keys-and-identifiers).
@@ -78,6 +79,22 @@ The runtime MUST then hold a [`mesh_state_unusable`](../runtime/faults.md#mesh-f
 >
 > A mesh process that did not start could only be reported as out of reach, without the reason.
 
+### Connection log storage
+
+The connection log is not part of the mesh state, and the mesh process MUST go on without it where `connections.db` is missing, unreadable or cannot be written.
+The mesh process MUST begin a new log where the file is missing, and MUST leave a file that it cannot read as it is.
+It MUST bring the file up to date under the rules for [mesh state migrations](#mesh-state-migrations), and MUST treat a file for which one fails, or that a released build has to refuse, as one it cannot read.
+While it cannot read or write the log, the mesh process MUST try again at least every 5 minutes, and MUST tell the runtime why it cannot.
+Discarding the mesh state, or leaving the mesh, MUST NOT discard the connection log.
+
+The mesh process MUST give the runtime, when asked, the entries that have [ended](services.md#connection-log) and that it has not marked as backed up, and MUST mark those the runtime then tells it a successful backup holds.
+It MUST NOT mark an entry of one log for being told of an entry of another, as where a new log was begun between.
+It MUST tell the runtime of each time it discards entries for want of space that are not marked, with the times at which the oldest and newest of them opened, and MUST keep that until the runtime has taken it.
+
+> [!NOTE]
+> A damaged log costs the host its record of connections and not its place in the mesh.
+> An operator who moves the damaged file away has the log begin again, with the old one kept.
+
 ## Direction
 
 The mesh process MUST offer the control interface as a local socket in the mesh directory, and MUST refuse a connection to it from a process of any user but its own.
@@ -92,9 +109,13 @@ Each time the runtime connects to the mesh process, and whenever any of it chang
 - the further addresses an operator has given for each [peer](overview.md#peer);
 - whether keys are to be kept sealed;
 - whether it has a record of a mesh of one having been [begun](#unreadable-state);
-- which of the host's network interfaces are the runtime's own, made for containers.
+- which of the host's network interfaces are the runtime's own, made for containers;
+- the [exposed services](services.md#exposed-services), each with the addresses and ports its traffic goes to and whether they are outside the host, or that it has no target;
+- the [links](services.md#links), each as a node ID, a port and a protocol.
 
 The mesh process MUST keep what it was last told, and MUST go on by it while the runtime is away.
+The runtime MUST NOT tell the mesh process anything while it cannot read one of these, and MUST NOT present what it could not read as empty.
+While it cannot read the exposed services, the runtime MUST hold a [`mesh_services_unreadable`](../runtime/faults.md#mesh-faults) fault.
 
 The mesh process MUST NOT send a beacon on an interface that is the runtime's own, answer one that arrives there, or [announce](wire.md#announcements) an address that is on one.
 
@@ -108,8 +129,9 @@ It MUST save each report together with the change it is of, and MUST keep it in 
 The runtime MUST have recorded the event a report asks for before it takes the report.
 An event recorded from a report MUST carry the actor of the request that made the change, and none where no request did.
 
-The mesh process MUST tell the runtime which conditions it finds that the runtime holds a [fault](../runtime/faults.md#mesh-faults) for, as they stand each time the runtime connects to it and whenever they change.
-While the runtime cannot reach the mesh process, it MUST leave every mesh fault other than `mesh_unavailable` as it was.
+The mesh process MUST tell the runtime which conditions it finds that the runtime holds a fault for, whether a [mesh fault](../runtime/faults.md#mesh-faults) or that a [link is refused](services.md#links), as they stand each time the runtime connects to it and whenever they change.
+While the runtime cannot reach the mesh process, it MUST leave each fault for a condition that the mesh process finds as it was.
+It MUST go on filing and clearing those for conditions it finds itself.
 
 > [!NOTE]
 > Another host can redeem a ticket while the daemon is being upgraded, and the audit log is to show it all the same.

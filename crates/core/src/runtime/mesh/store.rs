@@ -103,19 +103,105 @@ pub fn taken(db: &Db) -> rusqlite::Result<Option<Taken>> {
         .optional()
 }
 
+/// The last of the connection log's discards to be recorded.
+// spec: MPRC#connection-log-storage
+pub fn discards_taken(db: &Db) -> rusqlite::Result<Option<Taken>> {
+    db.conn
+        .query_row(
+            "SELECT discards_series, discards_number FROM mesh_progress
+             WHERE discards_series IS NOT NULL AND discards_number IS NOT NULL",
+            [],
+            |r| {
+                Ok(Taken {
+                    series: r.get::<_, i64>(0)?.cast_unsigned(),
+                    number: r.get::<_, i64>(1)?.cast_unsigned(),
+                })
+            },
+        )
+        .optional()
+}
+
+pub fn take_discards(db: &Db, taken: Taken) -> rusqlite::Result<()> {
+    db.conn
+        .execute(
+            "UPDATE mesh_progress SET discards_series = ?1, discards_number = ?2",
+            params![taken.series.cast_signed(), taken.number.cast_signed()],
+        )
+        .map(drop)
+}
+
 /// Record a report, and the event it is of where it's of one, both or neither.
 // spec: MPRC#reports
 pub fn record(db: &Db, report: Taken, event: Option<&PublishedEvent>) -> Result<(), String> {
-    let tx = db.conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    if let Some(event) = event {
-        event_history::insert(db, event)?;
+    let take = |db: &Db| {
+        db.conn
+            .execute(
+                "UPDATE mesh_progress SET report_series = ?1, report_number = ?2",
+                params![report.series.cast_signed(), report.number.cast_signed()],
+            )
+            .map(drop)
+    };
+    match event {
+        Some(event) => recorded_with(db, event, take),
+        None => take(db).map_err(|e| e.to_string()),
     }
-    tx.execute(
-        "UPDATE mesh_progress SET report_series = ?1, report_number = ?2",
-        params![report.series.cast_signed(), report.number.cast_signed()],
-    )
-    .map_err(|e| e.to_string())?;
+}
+
+/// Record an event together with the change it is of, both or neither.
+pub fn recorded_with(
+    db: &Db,
+    event: &PublishedEvent,
+    change: impl FnOnce(&Db) -> rusqlite::Result<()>,
+) -> Result<(), String> {
+    let tx = db.conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    event_history::insert(db, event)?;
+    change(db).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())
+}
+
+/// Entries of one connection log, as the first and last of each run of
+/// numbers.
+pub type Held = Vec<(i64, i64)>;
+
+/// Keep which entries of the connection log a successful backup holds, until
+/// the mesh process has taken them.
+// spec: BKP#connection-log-files
+pub fn keep_marks(db: &Db, series: u64, held: &Held) -> rusqlite::Result<()> {
+    let mut keep = db.conn.prepare_cached(
+        "INSERT INTO mesh_connection_marks (series, first_number, last_number)
+         VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
+    )?;
+    for (first, last) in held {
+        keep.execute(params![series.cast_signed(), first, last])?;
+    }
+    Ok(())
+}
+
+/// The marks that the mesh process has yet to take, by the log they are of.
+pub fn marks(db: &Db) -> rusqlite::Result<BTreeMap<u64, Held>> {
+    let mut marks: BTreeMap<u64, Held> = BTreeMap::new();
+    let mut read = db.conn.prepare_cached(
+        "SELECT series, first_number, last_number FROM mesh_connection_marks
+         ORDER BY series, first_number",
+    )?;
+    for mark in read.query_map([], |r| Ok((r.get::<_, i64>(0)?, (r.get(1)?, r.get(2)?))))? {
+        let (series, held) = mark?;
+        marks.entry(series.cast_unsigned()).or_default().push(held);
+    }
+    Ok(marks)
+}
+
+pub fn forget_marks(db: &Db, series: u64, held: &Held) -> rusqlite::Result<()> {
+    db.atomically(|db| {
+        for (first, last) in held {
+            db.conn.execute(
+                "DELETE FROM mesh_connection_marks
+                 WHERE series = ?1 AND first_number = ?2 AND last_number = ?3",
+                params![series.cast_signed(), first, last],
+            )?;
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]

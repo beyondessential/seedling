@@ -9,6 +9,8 @@ use std::fmt;
 use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize};
 
+pub mod services;
+
 /// The port every node takes mesh connections at, on UDP. The runtime keeps it
 /// on TCP as well.
 // spec: MCON#port-reservation

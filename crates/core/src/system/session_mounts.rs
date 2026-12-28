@@ -336,6 +336,7 @@ pub(crate) mod tests {
                 nat64_active: false,
                 has_ipv6_egress: true,
                 resolver: &EmptyLookup,
+                untrusted: None,
             },
         ))
     }

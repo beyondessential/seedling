@@ -43,7 +43,7 @@ pub enum TaygaError {
     NoLink { name: String },
 }
 
-fn handle() -> Result<Handle, TaygaError> {
+pub(crate) fn handle() -> Result<Handle, TaygaError> {
     let (connection, handle, _) = rtnetlink::new_connection().context(ConnectSnafu)?;
     tokio::spawn(connection);
     Ok(handle)
@@ -77,7 +77,10 @@ async fn links(handle: &Handle) -> Result<Vec<LinkMessage>, TaygaError> {
 ///
 /// A kernel that has no such device answers `ENODEV`, which is the device not
 /// being there; every other failure is a listing that could not be read.
-async fn find_link(handle: &Handle, name: &str) -> Result<Option<LinkMessage>, TaygaError> {
+pub(crate) async fn find_link(
+    handle: &Handle,
+    name: &str,
+) -> Result<Option<LinkMessage>, TaygaError> {
     let found: Result<Vec<LinkMessage>, _> = handle
         .link()
         .get()
@@ -131,7 +134,7 @@ async fn routes(handle: &Handle) -> Result<Vec<RouteMessage>, TaygaError> {
 /// judgement. Without it the cost of reading one device's routes is the cost
 /// of the host's whole routing table, which this reads on every reconciliation
 /// iteration, on every poll while set-up waits, and on every status request.
-async fn routes_through(handle: &Handle, index: u32) -> Result<Vec<IpNet>, TaygaError> {
+pub(crate) async fn routes_through(handle: &Handle, index: u32) -> Result<Vec<IpNet>, TaygaError> {
     let v4 = RouteMessageBuilder::<Ipv4Addr>::new()
         .output_interface(index)
         .table_id(MAIN_ROUTE_TABLE)
@@ -291,7 +294,7 @@ async fn link_state(name: &str) -> Result<Option<TranslatorLink>, TaygaError> {
     }))
 }
 
-async fn route_link(name: &str, routes: &[IpNet]) -> Result<(), TaygaError> {
+pub(crate) async fn route_link(name: &str, routes: &[IpNet]) -> Result<(), TaygaError> {
     let handle = handle()?;
     let index = find_link(&handle, name)
         .await?

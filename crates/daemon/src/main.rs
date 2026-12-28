@@ -543,19 +543,6 @@ async fn main() {
     let db = DbHandle::from_db(db);
     let scheduler = Arc::new(parking_lot::Mutex::new(Scheduler::new()));
 
-    // Under --stub-backends there are no container networks to check from.
-    // spec: INFRA#runtime-endpoint-checks
-    let _endpoint_checks_handle = (!args.stub_backends).then(|| {
-        EndpointChecks {
-            system: Arc::clone(&driver),
-            networks: Arc::new(seedling_linux::container_network::HostContainerNetworks),
-            db: db.clone(),
-            node_prefix,
-            relays_dns,
-        }
-        .spawn()
-    });
-
     // Skipped under --stub-backends since stub volumes live under
     // {data_dir}/stub-volumes, not /run.
     if !args.stub_backends {
@@ -816,6 +803,62 @@ async fn main() {
             Arc::clone(&tick_notify),
         );
 
+    // spec: CNPY#registration-storage
+    // spec: CNPY#unreadable-registration
+    // A registration that cannot be read is logged and faulted as it is read,
+    // and the runtime carries on: nothing is asked of Canopy until it can be,
+    // or until an operator enrols, imports or unenrols.
+    let canopy = Arc::new(seedling_core::runtime::canopy::link::CanopyLink::load(
+        db.clone(),
+        Arc::clone(&cipher),
+        Instant::now(),
+    ));
+
+    let mesh_process: Arc<dyn seedling_core::runtime::mesh::MeshProcess> = if args.stub_backends {
+        Arc::new(seedling_core::runtime::mesh::stub::StubMesh::default())
+    } else {
+        Arc::new(
+            seedling_linux::mesh_unit::MeshUnit::new(Arc::clone(&driver.process), &data_dir)
+                .unwrap_or_else(|e| fatal!("cannot set up the mesh process: {e}")),
+        )
+    };
+    // spec: MESH#mesh-process-lifetime
+    let mesh = seedling_core::runtime::mesh::Mesh::new(
+        mesh_process,
+        seedling_core::runtime::mesh::Around {
+            db: db.clone(),
+            events: event_tx.clone(),
+            sealed: secret_key == seedling_core::runtime::secrets::key_file::KeyForm::Sealed,
+            own_networks: vec![
+                node_prefix.into(),
+                seedling_core::system::proxy_ipv4_subnet().into(),
+                seedling_core::system::resolver::resolver_ipv4_subnet().into(),
+            ],
+            targets: seedling_core::runtime::mesh::targets::Targets {
+                apps: Arc::clone(&registry),
+                instances: Arc::clone(&instance_registry),
+                node_prefix,
+                names: Some(Arc::clone(&site_resolver) as _),
+            },
+            canopy: Arc::clone(&canopy),
+            tick_notify: Arc::clone(&tick_notify),
+        },
+    );
+
+    // Under --stub-backends there are no container networks to check from.
+    // spec: INFRA#runtime-endpoint-checks
+    let _endpoint_checks_handle = (!args.stub_backends).then(|| {
+        EndpointChecks {
+            system: Arc::clone(&driver),
+            networks: Arc::new(seedling_linux::container_network::HostContainerNetworks),
+            db: db.clone(),
+            node_prefix,
+            relays_dns,
+            mesh: Arc::clone(&mesh),
+        }
+        .spawn()
+    });
+
     // spec: META#callers
     let callers = Arc::new(seedling_core::runtime::metadata::callers::CallerTable::new(
         db.clone(),
@@ -850,6 +893,7 @@ async fn main() {
     let reconcile_stats = Arc::new(seedling_core::runtime::metrics::ReconcileStats::default());
     let reconciler = reconciler
         .with_host_probes(host_probes)
+        .with_mesh(Arc::clone(&mesh))
         .with_stats(Arc::clone(&reconcile_stats))
         .with_callers(Arc::clone(&callers));
 
@@ -875,17 +919,6 @@ async fn main() {
     // OI server
     // ---------------------------------------------------------------------------
 
-    // spec: CNPY#registration-storage
-    // spec: CNPY#unreadable-registration
-    // A registration that cannot be read is logged and faulted as it is read,
-    // and the runtime carries on: nothing is asked of Canopy until it can be,
-    // or until an operator enrols, imports or unenrols.
-    let canopy = Arc::new(seedling_core::runtime::canopy::link::CanopyLink::load(
-        db.clone(),
-        Arc::clone(&cipher),
-        Instant::now(),
-    ));
-
     // spec: BKP#journal-log-files
     let journal_staging = seedling_core::runtime::backups::journal::JournalStaging::new(
         db.clone(),
@@ -907,6 +940,7 @@ async fn main() {
             audit_log: args.audit_log.clone(),
         },
         Arc::clone(&journal_staging),
+        Arc::clone(&mesh),
     );
 
     let engine = Arc::new(seedling_core::runtime::operations::Engine {
@@ -932,26 +966,6 @@ async fn main() {
             node_prefix,
         ))
     };
-    let mesh_process: Arc<dyn seedling_core::runtime::mesh::MeshProcess> = if args.stub_backends {
-        Arc::new(seedling_core::runtime::mesh::stub::StubMesh::default())
-    } else {
-        Arc::new(
-            seedling_linux::mesh_unit::MeshUnit::new(Arc::clone(&driver.process), &data_dir)
-                .unwrap_or_else(|e| fatal!("cannot set up the mesh process: {e}")),
-        )
-    };
-    // spec: MESH#mesh-process-lifetime
-    let mesh = seedling_core::runtime::mesh::Mesh::new(
-        mesh_process,
-        engine.db.clone(),
-        engine.event_tx.clone(),
-        secret_key == seedling_core::runtime::secrets::key_file::KeyForm::Sealed,
-        vec![
-            node_prefix.into(),
-            seedling_core::system::proxy_ipv4_subnet().into(),
-            seedling_core::system::resolver::resolver_ipv4_subnet().into(),
-        ],
-    );
     let oi_state = Arc::new(OiState {
         mesh,
         registry: Arc::clone(&engine.registry),

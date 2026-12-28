@@ -6,12 +6,17 @@ use grove::{
     address::{MESH_PORT, MeshName, ParsePlaceError, Place},
     id::NodeId,
     node::{HeldRemoval, Node, RemovalState},
+    service::{Protocol, Refusal},
     state::Happening,
     statement::Reason,
     trust::{self, NodeType},
 };
 use jiff::Timestamp;
-use seedling_protocol::{error::OiError, events::mesh::MeshChange, mesh};
+use seedling_protocol::{
+    error::OiError,
+    events::mesh::MeshChange,
+    mesh::{self, services},
+};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -235,5 +240,31 @@ pub fn happened(what: &Happening) -> MeshChange {
         Happening::IdentityGivenUp { node } => MeshChange::IdentityGivenUp {
             node_id: node.to_string(),
         },
+    }
+}
+
+// spec: MSHM#exposed-service-objects
+pub fn protocol(of: services::Protocol) -> Protocol {
+    match of {
+        services::Protocol::Tcp => Protocol::Tcp,
+        services::Protocol::Udp => Protocol::Udp,
+    }
+}
+
+// spec: MSHM#exposed-service-objects
+pub fn protocol_name(of: Protocol) -> services::Protocol {
+    match of {
+        Protocol::Tcp => services::Protocol::Tcp,
+        Protocol::Udp => services::Protocol::Udp,
+    }
+}
+
+// spec: MSHM#listing-connections
+pub fn refused_for(why: Refusal) -> services::RefusedFor {
+    match why {
+        Refusal::NotOffered => services::RefusedFor::NotOffered,
+        Refusal::TargetRefused => services::RefusedFor::TargetRefused,
+        Refusal::TargetUnreachable => services::RefusedFor::TargetUnreachable,
+        Refusal::NodeUnreachable => services::RefusedFor::NodeUnreachable,
     }
 }

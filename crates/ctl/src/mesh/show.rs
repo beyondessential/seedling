@@ -11,7 +11,7 @@ use crate::output::{UNDETERMINED, one_line, time};
 
 /// How a node is called: its description where it has one, and always the name
 /// that commands take.
-fn name(node: &NodeSummary) -> String {
+pub(super) fn name(node: &NodeSummary) -> String {
     one_line(&node.called())
 }
 

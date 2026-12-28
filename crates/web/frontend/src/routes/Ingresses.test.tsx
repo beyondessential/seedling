@@ -73,6 +73,7 @@ const appSvc: AppService = {
   service_name: "web",
   http: true,
   exported: true,
+  ports: [{ port: 80, protocol: "tcp" }],
 };
 
 const populated = {

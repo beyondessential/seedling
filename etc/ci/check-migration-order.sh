@@ -37,3 +37,5 @@ check crates/core/src/runtime/db/migrations \
     runtime::db::migrate::order::migrations_leave_one_schema_in_either_order
 check crates/mesh/src/store/migrations \
     store::migrate::order::migrations_leave_one_schema_in_either_order
+check crates/mesh/src/connections/migrations \
+    connections::migrate::order::migrations_leave_one_schema_in_either_order

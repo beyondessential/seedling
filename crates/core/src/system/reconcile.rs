@@ -30,6 +30,7 @@ use crate::{
         health::InstanceHealth,
         identity::InstanceId,
         lifecycle::LifecycleState,
+        mesh::Mesh,
         postgres::tuner::MemoryReservation,
         priority::AppPriority,
         scaling,
@@ -662,6 +663,9 @@ pub struct Reconciler {
     /// unresolved.
     // spec: SITE#endpoint-addressing
     site_resolver: Option<Arc<SiteServiceResolver>>,
+    /// The host's place in a mesh, `None` in test harnesses.
+    // spec: MPRC#direction
+    mesh: Option<Arc<Mesh>>,
     /// Consecutive failed observations per instance, so a single blip logs an
     /// error without minting an operator-visible fault. In memory beside the
     /// reconciler's other per-tick state; a restart re-observes anyway.
@@ -731,6 +735,14 @@ impl Reconciler {
         callers: Arc<crate::runtime::metadata::callers::CallerTable>,
     ) -> Self {
         self.callers = Some(callers);
+        self
+    }
+
+    /// This reconciler, with a mesh that hears when there may be something to
+    /// tell it.
+    // spec: MPRC#direction
+    pub fn with_mesh(mut self, mesh: Arc<Mesh>) -> Self {
+        self.mesh = Some(mesh);
         self
     }
 
@@ -993,6 +1005,7 @@ impl Reconciler {
             last_renewal_ratios: Default::default(),
             resolver_health_fail_count: std::sync::atomic::AtomicU32::new(0),
             site_resolver,
+            mesh: None,
             observe_failure_streaks: HashMap::new(),
             unidentifiable_units_filed: HashSet::new(),
             teardown_identities_read: HashSet::new(),
@@ -2093,6 +2106,8 @@ impl Reconciler {
         let nat64_active = self.nat64_active;
         let has_ipv6_egress = self.routes_with_ipv6_egress();
         let empty_lookup = crate::runtime::site_services::resolve::EmptyLookup;
+        let found = self.mesh.as_ref().and_then(|mesh| mesh.found());
+        let untrusted = found.map(|found| found.untrusted);
         let make_resolve_ctx = || -> ResolveCtx<'_> {
             let resolver_ref: &dyn crate::runtime::site_services::resolve::HostnameLookup =
                 match site_resolver_clone.as_deref() {
@@ -2103,6 +2118,7 @@ impl Reconciler {
                 nat64_active,
                 has_ipv6_egress,
                 resolver: resolver_ref,
+                untrusted: untrusted.as_deref(),
             }
         };
 
@@ -2126,6 +2142,17 @@ impl Reconciler {
         //     associated `site_service_endpoint_*` faults. ---
         // spec: SITE#endpoint-addressing
         self.converge_site_service_faults(ext_snapshot.as_ref(), &make_resolve_ctx());
+
+        // spec: MPRC#direction
+        // Where exposed services go changes with what apps declare and with
+        // what the names of site services resolve to.
+        if let Some(mesh) = &self.mesh {
+            mesh.look_again();
+            // spec: INFRA#runtime-endpoint-checks
+            if let Some(snapshot) = &ext_snapshot {
+                mesh.note_pods_with_links(rules::pods_with_links(&running_pods_by_app, snapshot));
+            }
+        }
 
         // --- Load site-ingress snapshot (DB-backed) once per tick. ---
         // spec: SITE#site-ingresses, SITE#attachments
@@ -7565,6 +7592,7 @@ mod tests {
             nat64_active: false,
             has_ipv6_egress: true,
             resolver: &empty_lookup,
+            untrusted: None,
         };
         let tick = |reconciler: &mut Reconciler| {
             let app = snapshot(reconciler);
@@ -8971,6 +8999,7 @@ mod tests {
                 nat64_active: false,
                 has_ipv6_egress: true,
                 resolver: &empty_lookup,
+                untrusted: None,
             },
             &proxy,
         );
@@ -9123,6 +9152,7 @@ mod tests {
                 nat64_active: false,
                 has_ipv6_egress: true,
                 resolver: &empty_lookup,
+                untrusted: None,
             },
         );
         assert!(routes.routes.is_empty());
@@ -9199,6 +9229,7 @@ mod tests {
             nat64_active: false,
             has_ipv6_egress: true,
             resolver: &empty_lookup,
+            untrusted: None,
         };
         // The service ports translated, how many mounts are, how many service
         // routes have a backend, and the HTTP upstreams.
@@ -9370,6 +9401,7 @@ mod tests {
             nat64_active: false,
             has_ipv6_egress: true,
             resolver: &empty_lookup,
+            untrusted: None,
         };
         let node_prefix: Ipv6Net = "fd5e:ed11:9000::/48".parse().unwrap();
         let external =
@@ -9632,6 +9664,7 @@ mod tests {
                     protocol: SiteServiceProtocol::Tcp,
                     remote_host: remote_host.to_owned(),
                     remote_port: 5432,
+                    node_id: None,
                 }],
                 created_at: "2026-11-17T00:00:00Z".into(),
             },
@@ -9708,6 +9741,7 @@ mod tests {
             nat64_active: false,
             has_ipv6_egress: true,
             resolver: &empty_lookup,
+            untrusted: None,
         };
         let node_prefix: Ipv6Net = "fd5e:ed11:9000::/48".parse().unwrap();
         let planes = RecordingPlanes::default();
@@ -9824,6 +9858,7 @@ mod tests {
             nat64_active: false,
             has_ipv6_egress: true,
             resolver: &empty_lookup,
+            untrusted: None,
         };
         let unroutable = |oi: &crate::oi::test_support::TestOi| {
             active_kinds(oi, "_system")
@@ -10640,6 +10675,7 @@ mod tests {
             nat64_active: false,
             has_ipv6_egress: true,
             resolver: &empty_lookup,
+            untrusted: None,
         };
 
         let build = phases::compute_routes(
@@ -10680,6 +10716,7 @@ mod tests {
                 protocol: SiteServiceProtocol::Tcp,
                 remote_host: "db.example".to_owned(),
                 remote_port: 5432,
+                node_id: None,
             }],
         );
         // The answer from before the lookups started going unanswered.
@@ -10689,6 +10726,7 @@ mod tests {
             nat64_active: false,
             has_ipv6_egress: true,
             resolver: &lookup,
+            untrusted: None,
         };
 
         let unresolved = HashSet::from(["db.example".to_owned()]);
@@ -10718,6 +10756,7 @@ mod tests {
             nat64_active: false,
             has_ipv6_egress: true,
             resolver: &empty_lookup,
+            untrusted: None,
         };
 
         let build = phases::compute_routes(

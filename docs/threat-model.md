@@ -178,8 +178,9 @@ stealth secret is therefore kept small, and is fuzzed.
 A **node that has been taken over**, such as a stolen phone or a compromised
 server, holds a key that others trust. What it can do depends on its
 [node type](../.workhorse/specs/mesh/overview.md#node-types), and is described
-under [mesh trust](#mesh-trust-and-membership). Relaying and the services carried
-over the mesh are separate work and are not described here yet.
+under [mesh trust](#mesh-trust-and-membership). What it can reach is described under
+[services over the mesh](#services-over-the-mesh). Relaying is separate work and is
+not described here yet.
 
 ## What we do not defend against
 
@@ -492,8 +493,9 @@ builders enumerated in the [language specs](../.workhorse/specs/language/).
 
 This covers how a node proves which node it is and how two nodes that
 already trust each other connect. How it comes to trust one is under
-[mesh trust](#mesh-trust-and-membership). Relaying and the services carried over
-the mesh are separate work and are not described here yet.
+[mesh trust](#mesh-trust-and-membership), and what a node can then use is under
+[services over the mesh](#services-over-the-mesh). Relaying is separate work and is
+not described here yet.
 
 - **Two keys, not one.** A long-lived post-quantum identity key (ML-DSA-65)
   signs short-lived mesh keys, and never takes part in TLS itself. A node ID
@@ -590,6 +592,59 @@ others have signed. There is no server that decides, and no vote.
   ([MPRC#direction](../.workhorse/specs/mesh/process.md#direction)). An operator's
   request reaches it with who asked, and each change it makes is in the event
   history, those made while the daemon was away included.
+
+### Services over the mesh
+
+Being in a mesh gives a node no access to what runs on the others. An operator exposes
+each service, and says who can use it.
+
+- **Access is by node ID.** The server that exposes a service checks the node that
+  proved its key on the connection, against a list that starts out empty. A mesh name
+  or description is another node's own word for itself, and access given by name is
+  recorded as the whole node ID
+  ([MSVC#access](../.workhorse/specs/mesh/services.md#access)).
+- **A refusal says nothing about what is there.** A node that asks for a service it
+  cannot use is told what it would be told of one that does not exist, and a list of
+  services holds only those it can use
+  ([MSVC#discovery](../.workhorse/specs/mesh/services.md#discovery)).
+- **Taking access away ends connections at once**, as does a server ceasing to trust the
+  node. A connection can stay open for weeks, so one left to finish could outlast the
+  decision ([MSVC#access](../.workhorse/specs/mesh/services.md#access)).
+- **A stolen phone** reaches only the services that let every node in, or that name it,
+  and never a service of another device.
+- **A server cannot pass a peer's service on.** A site service that is a link cannot be
+  exposed, as the server at the far end would see the wrong node using it
+  ([MSVC#exposed-services](../.workhorse/specs/mesh/services.md#exposed-services)).
+- **A container reaches the mesh only through a mapping that an operator made.** The
+  packet filter drops everything else that a container sends to a mesh address, and
+  every packet from the network that claims to be from one. This holds on a server that
+  is in no mesh too ([INFRA#mesh-addresses](../.workhorse/specs/runtime/infrastructure.md#mesh-addresses)).
+- **An app can trust the source address of a connection** that arrives over the mesh as
+  far as which server it is from, and no further: any app on that server which is mapped
+  to the link connects from the same address.
+- **What a peer sends goes to the target as it is.** Seedling does not inspect it, so a
+  service that is exposed is open to whatever a compromised peer that can use it would
+  send. The target needs the authentication it would need on any network.
+- **The process that is most exposed gains no privilege.** The mesh process carries the
+  traffic with no privilege over the network: the daemon makes the device and writes the
+  rules, and the rules hold what it sends through that device to app services. What a peer
+  says as it opens a connection to a service, and the compressed traffic it sends, are
+  fuzzed with the rest of what arrives from the network. It also reads the packets of
+  the containers that use a link, and a flaw there would let a container attack it from
+  inside the host.
+- **The connection log holds no contents**, and never leaves the server but by its
+  backup and by an operator's export. It does say which servers talked, when and how
+  much. A peer that keeps trying a service it is refused cannot push other connections
+  out of the log, as refusals are counted together and discarded first
+  ([MSVC#connection-log](../.workhorse/specs/mesh/services.md#connection-log)). An export
+  is written so that a spreadsheet does not run a node's description as a formula
+  ([MSHM#connection-log-export](../.workhorse/specs/interface/mesh.md#connection-log-export)).
+- **Compression can give away a little.** The size of compressed traffic says something
+  of what is in it, and someone who can place their own text beside a secret, and can
+  see the sizes, can work the secret out. Each connection is compressed by itself, which
+  limits this to those who share one. An operator can turn compression off for a service
+  where that matters
+  ([MSVC#compression](../.workhorse/specs/mesh/services.md#compression)).
 
 ### Metadata endpoint and identity tokens
 
@@ -799,6 +854,8 @@ When reviewing a feature, walk it against the boundaries:
    cache can read? (T9)
 7. Does it put anything outside the mesh's encryption that identifies a
    node, a mesh, or mesh traffic as such? (T10)
+8. Does it give a node something on another that no operator there chose to
+   expose to it, or let a container reach the mesh without a mapping? (T4, T10)
 
 If a change relaxes a boundary on purpose (e.g. exposing a new capability
 to BSL), call it out and update this document so the new posture is the

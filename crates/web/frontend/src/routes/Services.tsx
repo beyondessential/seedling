@@ -40,6 +40,7 @@ import {
   OutlinedActionButton,
   SolidActionButton,
 } from "../components/ActionButton";
+import { AddEndpointDialog } from "../components/AddEndpointDialog";
 import { OiErrorAlert } from "../components/OiErrorAlert";
 import { useOiAction } from "../hooks/useOiAction";
 import { useOiQuery } from "../hooks/useOi";
@@ -48,20 +49,19 @@ import {
   formatServiceTarget,
   looksLikeIpv4Literal,
   looksLikeIpv6Literal,
-  looksLikeRemoteHost,
 } from "../lib/services";
 import type {
   AppService,
   DeclaredExternalService,
   ExportedService,
   ExternalServiceMapping,
+  MeshNode,
   ServiceRef,
   SiteService,
+  SiteServiceEndpoint,
   SiteServiceProtocol,
   SiteServiceResolverStatus,
 } from "../lib/types";
-
-const PROTOCOLS: SiteServiceProtocol[] = ["tcp", "udp", "http"];
 
 /// Render a small inline status hint next to a site-service endpoint's
 /// remote_host. IP literals are routed directly so they get no badge; DNS
@@ -101,6 +101,33 @@ function renderResolverBadge(
       color={color === "default" ? undefined : color}
       sx={{ ml: 1, height: 18, fontSize: "0.65rem" }}
     />
+  );
+}
+
+/** Where a link goes: its node, and the port of that node's service. */
+// spec: UI#links-to-a-peers-service
+function LinkRemote({
+  endpoint,
+  nodes,
+}: {
+  endpoint: SiteServiceEndpoint;
+  nodes: MeshNode[] | null;
+}) {
+  const remote = formatRemoteEndpoint(endpoint.remote_host, endpoint.remote_port);
+  const description = nodes?.find((node) => node.node_id === endpoint.node_id)?.description;
+  if (!description) return remote;
+  return (
+    <>
+      <Box component="span" sx={{ fontFamily: (theme) => theme.typography.fontFamily }}>
+        {description}
+      </Box>
+      <Typography
+        variant="caption"
+        sx={{ display: "block", fontFamily: "monospace", color: "text.secondary" }}
+      >
+        {remote}
+      </Typography>
+    </>
   );
 }
 
@@ -208,135 +235,6 @@ function CreateSiteServiceDialog({
           disabled={loading || !name}
         >
           {loading ? "Creating…" : "Create"}
-        </SolidActionButton>
-      </DialogActions>
-    </Dialog>
-  );
-}
-
-function AddEndpointDialog({
-  service,
-  onClose,
-  onSuccess,
-}: {
-  service: SiteService;
-  onClose: () => void;
-  onSuccess: () => void;
-}) {
-  const { execute, loading, error, clearError } = useOiAction();
-  const [servicePort, setServicePort] = useState("");
-  const [protocol, setProtocol] = useState<SiteServiceProtocol>("tcp");
-  const [remoteHost, setRemoteHost] = useState("");
-  const [remotePort, setRemotePort] = useState("");
-  const [validationError, setValidationError] = useState<string | null>(null);
-
-  const handleClose = () => {
-    clearError();
-    onClose();
-  };
-
-  const handleSubmit = async () => {
-    setValidationError(null);
-    const svcPort = Number(servicePort);
-    const remPort = Number(remotePort);
-    if (!Number.isInteger(svcPort) || svcPort < 1 || svcPort > 65535) {
-      setValidationError("service port must be 1–65535");
-      return;
-    }
-    if (!Number.isInteger(remPort) || remPort < 1 || remPort > 65535) {
-      setValidationError("remote port must be 1–65535");
-      return;
-    }
-    if (!looksLikeRemoteHost(remoteHost)) {
-      setValidationError(
-        "remote host must be an IP literal (IPv6/IPv4) or a valid DNS name",
-      );
-      return;
-    }
-    const result = await execute("/services/site/endpoint/add", {
-      name: service.name,
-      service_port: svcPort,
-      protocol,
-      remote_host: remoteHost,
-      remote_port: remPort,
-    });
-    if (result === null) return;
-    onSuccess();
-    onClose();
-  };
-
-  return (
-    <Dialog open onClose={loading ? undefined : handleClose} maxWidth="sm" fullWidth>
-      <DialogTitle>
-        Add endpoint to{" "}
-        <Box component="span" sx={{ fontFamily: "monospace" }}>
-          {service.name}
-        </Box>
-      </DialogTitle>
-      <DialogContent>
-        <Stack spacing={2} sx={{ mt: 0.5 }}>
-          {error && <OiErrorAlert error={error} />}
-          {validationError && <Alert severity="error">{validationError}</Alert>}
-          <Stack direction="row" spacing={2}>
-            <TextField
-              label="Service port"
-              size="small"
-              value={servicePort}
-              onChange={(e) => setServicePort(e.target.value)}
-              sx={{ flex: 1 }}
-              slotProps={{ htmlInput: { inputMode: "numeric" } }}
-            />
-            <FormControl size="small" sx={{ minWidth: 120 }}>
-              <InputLabel>Protocol</InputLabel>
-              <Select
-                label="Protocol"
-                value={protocol}
-                onChange={(e) => setProtocol(e.target.value as SiteServiceProtocol)}
-              >
-                {PROTOCOLS.map((p) => (
-                  <MenuItem key={p} value={p}>
-                    {p}
-                  </MenuItem>
-                ))}
-              </Select>
-            </FormControl>
-          </Stack>
-          <Stack direction="row" spacing={2}>
-            <TextField
-              label="Remote host"
-              size="small"
-              value={remoteHost}
-              onChange={(e) => setRemoteHost(e.target.value)}
-              placeholder="2001:db8::1, 10.0.0.1, or db.example.com"
-              sx={{ flex: 2 }}
-              slotProps={{ htmlInput: { style: { fontFamily: "monospace" } } }}
-            />
-            <TextField
-              label="Remote port"
-              size="small"
-              value={remotePort}
-              onChange={(e) => setRemotePort(e.target.value)}
-              sx={{ flex: 1 }}
-              slotProps={{ htmlInput: { inputMode: "numeric" } }}
-            />
-          </Stack>
-          <Typography variant="caption" sx={{ color: "text.secondary" }}>
-            Service port and remote port may differ. IPv4 and A-only DNS
-            backends route via NAT64; status is shown in the resolver
-            cache.
-          </Typography>
-        </Stack>
-      </DialogContent>
-      <DialogActions>
-        <Button onClick={handleClose} disabled={loading}>
-          Cancel
-        </Button>
-        <SolidActionButton
-          safety="write"
-          onClick={() => void handleSubmit()}
-          disabled={loading || !servicePort || !remoteHost || !remotePort}
-        >
-          {loading ? "Adding…" : "Add endpoint"}
         </SolidActionButton>
       </DialogActions>
     </Dialog>
@@ -607,6 +505,10 @@ export default function Services() {
     {},
   );
 
+  // Only for what the nodes of links call themselves, which are shown by name
+  // where that cannot be read.
+  const { data: meshNodes } = useOiQuery<MeshNode[]>("/mesh/nodes/list", {});
+
   const { execute, error: actionError } = useOiAction();
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -787,13 +689,19 @@ export default function Services() {
                                 />
                               </TableCell>
                               <TableCell sx={{ fontFamily: "monospace" }}>
-                                {formatRemoteEndpoint(
-                                  ep.remote_host,
-                                  ep.remote_port,
-                                )}
-                                {renderResolverBadge(
-                                  ep.remote_host,
-                                  resolverStatus,
+                                {ep.node_id === undefined ? (
+                                  <>
+                                    {formatRemoteEndpoint(
+                                      ep.remote_host,
+                                      ep.remote_port,
+                                    )}
+                                    {renderResolverBadge(
+                                      ep.remote_host,
+                                      resolverStatus,
+                                    )}
+                                  </>
+                                ) : (
+                                  <LinkRemote endpoint={ep} nodes={meshNodes} />
                                 )}
                               </TableCell>
                               <TableCell align="right" sx={{ px: 0.5 }}>

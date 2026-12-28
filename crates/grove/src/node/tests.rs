@@ -17,6 +17,7 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 mod finding;
 mod joining;
 mod lists;
+mod services;
 mod viewing;
 
 const HOST_SIGNER: NodeType = NodeType::HOST_SIGNER;
@@ -895,40 +896,6 @@ async fn two_rotations_on_either_side_of_a_partition_are_settled_alike() {
     let settled = one.node.accepted_secrets();
     assert_eq!(settled, two.node.accepted_secrets());
     assert_eq!(settled.len(), 1);
-}
-
-// spec: MWIR#first-packets
-#[tokio::test(start_paused = true)]
-async fn a_transfer_goes_on_through_a_rotation() {
-    let mesh = Mesh::new(&[HOST_SIGNER, HOST_MEMBER]);
-    let (mut one, two) = (mesh.node(1), mesh.node(2));
-    let connection = two.reach(&one).await.unwrap();
-    let other_end = one.connected().await;
-
-    // On datagrams, which nothing else here uses.
-    let sending = tokio::spawn({
-        let connection = connection.clone();
-        async move {
-            for n in 0..200u8 {
-                connection
-                    .quic()
-                    .send_datagram(vec![n; 1000].into())
-                    .unwrap();
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        }
-    });
-    for n in 0..200u8 {
-        if n == 50 {
-            one.node.rotate_secret(&Asker::NOBODY).unwrap();
-        }
-        let received = other_end.quic().read_datagram().await.unwrap();
-        assert_eq!(received[..], [n; 1000]);
-    }
-    sending.await.unwrap();
-    assert_eq!(one.holds(), 1);
-    assert_eq!(two.holds(), 1);
-    assert_ne!(one.node.accepted_secrets(), [connection.opened_under()]);
 }
 
 // spec: MCON#finding-peers

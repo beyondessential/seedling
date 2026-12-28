@@ -23,6 +23,7 @@ import Keys from "./routes/Keys";
 import Login from "./routes/Login";
 import Logs from "./routes/Logs";
 import Mesh from "./routes/Mesh";
+import MeshConnections from "./routes/MeshConnections";
 import Registries from "./routes/Registries";
 import Postgres from "./routes/Postgres";
 import NewTemplate from "./routes/NewTemplate";
@@ -59,6 +60,7 @@ export const routes: RouteObject[] = [
       { path: "ingresses", element: <Ingresses /> },
       { path: "certificates", element: <Certificates /> },
       { path: "mesh", element: <Mesh /> },
+      { path: "mesh/connections", element: <MeshConnections /> },
       { path: "dns-providers", element: <DnsProviders /> },
       { path: "tls-settings", element: <TlsSettings /> },
       { path: "keys", element: <Keys /> },

@@ -15,10 +15,14 @@ use uuid::Uuid;
 
 use super::{
     Backups, LiveRun, OwnType, Refusal,
+    connections::Holds,
     runner::{self, Identity, Snapshot},
     store,
 };
-use crate::runtime::canopy::link::{Session, write_if_current};
+use crate::runtime::{
+    canopy::link::{Session, write_if_current},
+    mesh,
+};
 
 /// How a run ended, with what has to be recorded and reported of it.
 struct Finished {
@@ -29,6 +33,9 @@ struct Finished {
     /// For a successful run of the configuration, the state of the
     /// configuration it backed up.
     config_seq: Option<i64>,
+    /// For a successful run of the logs, the entries of the mesh connection
+    /// log it backed up.
+    connections: Option<Holds>,
     /// What to tell Canopy, which a skipped run has none of.
     report: Option<ReportArgs>,
     /// What a successful run uploaded, as it reported it.
@@ -43,6 +50,7 @@ impl Finished {
             snapshot_id: None,
             snapshot_taken_at: None,
             config_seq: None,
+            connections: None,
             report: None,
             bytes_uploaded: None,
         }
@@ -55,6 +63,7 @@ impl Finished {
             snapshot_id: None,
             snapshot_taken_at: None,
             config_seq: None,
+            connections: None,
             report: Some(report),
             bytes_uploaded: None,
         }
@@ -258,10 +267,16 @@ impl Backups {
         let keeping = keep.is_some();
         let registration = session.active().registration_id().to_owned();
         let config_seq = finished.config_seq;
+        let connections = finished.connections;
+        let holds_connections = connections.is_some();
         let recorded = write_if_current(&self.db, token.clone(), {
             let ended = ended.clone();
             move |db| {
                 db.atomically(|db| {
+                    // spec: BKP#connection-log-files
+                    if let Some(Holds { series, held }) = &connections {
+                        mesh::store::keep_marks(db, *series, held)?;
+                    }
                     store::record_outcome(db, ty.as_str(), &ended)?;
                     if let (Outcome::Success, Some(seq)) = (ended.outcome, config_seq) {
                         store::mark_config_synced(db, seq, &registration)?;
@@ -278,6 +293,9 @@ impl Backups {
                 // spec: BKP#outcome
                 for dropped in dropped {
                     tracing::warn!(run_id = %dropped, "a backup report waiting to be sent was dropped to keep a newer one, so Canopy will not hear of that run");
+                }
+                if holds_connections {
+                    self.mesh.marks_were_kept();
                 }
                 Some(keeping)
             }
@@ -354,12 +372,14 @@ impl Backups {
         let mut taken_at = None;
         let mut config_seq = None;
         let mut seal = None;
+        let mut connections = None;
         let outcome: Result<Snapshot, String> = match self.stage(ty).await {
-            Ok(staged) => {
+            Ok(mut staged) => {
                 run.set_taken_at(staged.taken_at);
                 taken_at = Some(staged.taken_at);
                 config_seq = staged.config_seq;
                 seal = staged.seal;
+                connections = staged.connections.take();
                 let snapshot = run.snapshot(&staged.source, progress).await;
                 // The staged copy goes as soon as it has been read.
                 drop(staged);
@@ -386,6 +406,7 @@ impl Backups {
                 snapshot_id: snapshot.id,
                 snapshot_taken_at: taken_at,
                 config_seq,
+                connections,
                 report: Some(report),
                 bytes_uploaded: snapshot.bytes_uploaded,
             },

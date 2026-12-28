@@ -2,5 +2,5 @@
 mod migrations;
 
 fn main() {
-    migrations::collect("src/runtime/db/migrations");
+    migrations::collect("src/runtime/db/migrations", "migrations.rs");
 }

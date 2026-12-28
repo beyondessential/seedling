@@ -22,6 +22,7 @@ use super::{
         Asks, Buckets, Holdings, Named, Summary, decode_buckets, decode_named, encode_buckets,
         is_lacking,
     },
+    services,
 };
 use crate::{
     book::Set,
@@ -34,12 +35,16 @@ use crate::{
 };
 
 // spec: MWIR#streams
-mod kind {
+pub(super) mod kind {
     pub(super) const COUNTER_REFUSAL: u64 = 1;
     pub(super) const STATEMENTS: u64 = 2;
     pub(super) const RETIRED_SECRETS: u64 = 3;
     pub(super) const HELD_STATEMENTS: u64 = 4;
     pub(super) const ADMISSION: u64 = 5;
+    pub(in super::super) const TCP: u64 = 6;
+    pub(in super::super) const UDP: u64 = 7;
+    pub(in super::super) const LARGE_PACKET: u64 = 8;
+    pub(in super::super) const SERVICE_QUERY: u64 = 9;
 }
 
 // spec: MWIR#counter-refusals
@@ -70,7 +75,7 @@ const BATCH: usize = 256;
 /// What a stream is refused with. The other end can make nothing of it.
 const UNREAD: VarInt = VarInt::from_u32(0);
 
-fn encode_kind(kind: u64) -> Vec<u8> {
+pub(super) fn encode_kind(kind: u64) -> Vec<u8> {
     cbor::encode(|out| out.u64(kind).map(drop))
 }
 
@@ -89,7 +94,7 @@ pub(super) type Reader = BufReader<RecvStream>;
 /// Reading by chunks from here on, and never with `noq`'s `read_to_end`: in
 /// 1.7.0 that fails on a stream whose end an earlier read has reached.
 // spec: MWIR#streams
-async fn read_kind(stream: RecvStream) -> io::Result<(Option<u64>, Reader)> {
+pub(super) async fn read_kind(stream: RecvStream) -> io::Result<(Option<u64>, Reader)> {
     let mut stream = BufReader::new(stream);
     let item = cbor::read_item(&mut stream, 9).await?;
     let kind = item
@@ -98,7 +103,7 @@ async fn read_kind(stream: RecvStream) -> io::Result<(Option<u64>, Reader)> {
     Ok((kind, stream))
 }
 
-fn refuse(stream: Reader) {
+pub(super) fn refuse(stream: Reader) {
     let _ = stream.into_inner().stop(UNREAD);
 }
 
@@ -491,9 +496,12 @@ impl Inner {
                 }
                 // spec: MWIR#streams
                 stream = connection.quic().accept_bi() => {
-                    let Ok((mut send, mut receive)) = stream else { break };
-                    let _ = send.reset(UNREAD);
-                    let _ = receive.stop(UNREAD);
+                    let Ok((send, receive)) = stream else { break };
+                    let inner = self.clone();
+                    let connection = connection.clone();
+                    streams.spawn(async move {
+                        inner.receive_two_way(&connection, send, receive).await;
+                    });
                 }
                 Some(_) = streams.join_next() => {}
             }
@@ -549,6 +557,7 @@ impl Inner {
                     }
                 }
             }
+            Some(kind::LARGE_PACKET) => services::receive_packet(connection, stream).await,
             // spec: MWIR#streams
             _ => refuse(stream),
         }

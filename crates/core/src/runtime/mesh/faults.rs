@@ -1,6 +1,6 @@
 //! The faults the runtime holds about the host's place in a mesh.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use seedling_protocol::{
     mesh::{NodeSummary, Reason},
@@ -8,10 +8,14 @@ use seedling_protocol::{
 };
 use tracing::error;
 
-use super::control::{Blocked, Conditions, STATE, Standing};
+use super::{
+    control::{Blocked, CONNECTIONS, Conditions, RefusedLink, STATE, Standing},
+    services,
+};
 use crate::runtime::{
     db::Db,
-    faults::{self, FaultKey, FaultMeta, FaultScope},
+    faults::{self, FaultKey, FaultMeta, FaultRecord, FaultScope},
+    site_services,
 };
 
 pub const UNAVAILABLE: &str = "mesh_unavailable";
@@ -22,6 +26,10 @@ pub const REMOVAL_PENDING: &str = "mesh_removal_pending";
 pub const REMOVED: &str = "mesh_removed";
 pub const ENVIRONMENTS_MIXED: &str = "mesh_environments_mixed";
 pub const PORT_BLOCKED: &str = "mesh_port_blocked";
+pub const TARGET_MISSING: &str = "mesh_service_target_missing";
+pub const SERVICES_UNREADABLE: &str = "mesh_services_unreadable";
+pub const CONNECTION_LOG_FAILED: &str = "mesh_connection_log_failed";
+pub const LINK_REFUSED: &str = "site_service_endpoint_refused";
 
 // spec: FLT#mesh-faults
 fn names<'a>(nodes: impl IntoIterator<Item = &'a NodeSummary>) -> String {
@@ -36,8 +44,11 @@ fn sync(db: &Db, kind: &str, current: BTreeMap<String, String>) -> rusqlite::Res
     let current: BTreeMap<_, _> = current
         .into_iter()
         .map(|(subject, description)| {
-            let key = FaultKey::new(&system, kind, subject);
-            (key, (FaultMeta::default(), description))
+            let meta = match kind {
+                LINK_REFUSED => FaultMeta::resource("site_service", &subject),
+                _ => FaultMeta::default(),
+            };
+            (FaultKey::new(&system, kind, subject), (meta, description))
         })
         .collect();
     let scope = FaultScope::AppKind(system, kind.to_owned());
@@ -67,11 +78,113 @@ pub fn available(db: &Db) -> rusqlite::Result<()> {
     sync(db, UNAVAILABLE, BTreeMap::new())
 }
 
+fn held(db: &Db, kind: &str) -> rusqlite::Result<Vec<FaultRecord>> {
+    let system = AppName::new_unchecked("_system");
+    let scope = FaultScope::AppKind(system, kind.to_owned());
+    faults::list_active_faults_in_scope(db, &scope)
+}
+
+/// Hold a fault for each exposed service that has no target, leaving that of
+/// each in `untold` as it is.
+// spec: FLT#mesh-faults
+pub fn targets(
+    db: &Db,
+    mut missing: BTreeMap<String, String>,
+    untold: &BTreeSet<String>,
+) -> rusqlite::Result<()> {
+    sync(db, SERVICES_UNREADABLE, BTreeMap::new())?;
+    for (name, why) in &mut missing {
+        *why = format!(
+            "the service {name} that this server exposes to its mesh has no target: {why}; \
+             connections to it are refused until it does"
+        );
+    }
+    for fault in held(db, TARGET_MISSING)? {
+        if untold.contains(&fault.subject) {
+            missing.insert(fault.subject, fault.description);
+        }
+    }
+    sync(db, TARGET_MISSING, missing)
+}
+
+/// The exposed services held to have no target.
+// spec: MSHM#exposed-service-objects
+pub fn missing_targets(db: &Db) -> rusqlite::Result<BTreeSet<String>> {
+    let held = held(db, TARGET_MISSING)?;
+    Ok(held.into_iter().map(|fault| fault.subject).collect())
+}
+
+// spec: FLT#mesh-faults
+pub fn services_unreadable(db: &Db, why: &str) -> rusqlite::Result<()> {
+    let description = format!(
+        "what this server exposes to its mesh, and what it is linked to, cannot be read: {why}; \
+         the mesh process goes on by what it was last told"
+    );
+    sync(
+        db,
+        SERVICES_UNREADABLE,
+        BTreeMap::from([(String::new(), description)]),
+    )
+}
+
+/// Hold a fault for each site service with a link that a peer refuses.
+// spec: FLT#ingress-and-service-faults
+// spec: MSVC#links
+fn refused(db: &Db, links: &[RefusedLink]) -> rusqlite::Result<()> {
+    let sites = match site_services::list(db) {
+        Ok(sites) => sites,
+        // spec: SITE#unreadable-site-services
+        Err(e) => {
+            error!("cannot tell which site services have a refused link: {e}");
+            return Ok(());
+        }
+    };
+    let faults = sites.iter().filter_map(|site| {
+        let refusing: Vec<_> = links
+            .iter()
+            .filter(|link| {
+                site.endpoints.iter().any(|endpoint| {
+                    endpoint.node_id.as_deref() == Some(&link.node.node_id)
+                        && endpoint.remote_port == link.port
+                        && services::carried_as(endpoint.protocol) == link.protocol
+                })
+            })
+            .map(|link| {
+                format!(
+                    "{} at {} port {}",
+                    link.node.called(),
+                    link.protocol,
+                    link.port
+                )
+            })
+            .collect();
+        let description = format!(
+            "site service {} has endpoints that are refused by the server they are on: {}; each \
+             server either does not expose a service there, or does not let this server use it",
+            site.name,
+            refusing.join(", ")
+        );
+        (!refusing.is_empty()).then(|| (site.name.to_string(), description))
+    });
+    sync(db, LINK_REFUSED, faults.collect())
+}
+
 /// Hold the faults for what the mesh process says is so, leaving those it can
 /// say nothing of as they are.
 // spec: MPRC#reports
 // spec: FLT#mesh-faults
 pub fn settle(db: &Db, standing: &Standing, so: &Conditions) -> rusqlite::Result<()> {
+    // The log is kept whatever becomes of the node.
+    // spec: MPRC#connection-log-storage
+    let failed = so.log_failed.as_ref().map(|why| {
+        let description = format!(
+            "the mesh process cannot read or write its log of connections, {CONNECTIONS}: {why}; \
+             connections go on, without being recorded"
+        );
+        (String::new(), description)
+    });
+    sync(db, CONNECTION_LOG_FAILED, failed.into_iter().collect())?;
+
     match standing {
         Standing::Waiting => return Ok(()),
         // spec: MPRC#unreadable-state
@@ -157,6 +270,8 @@ pub fn settle(db: &Db, standing: &Standing, so: &Conditions) -> rusqlite::Result
         (String::new(), description)
     });
     sync(db, ENVIRONMENTS_MIXED, mixed.into_iter().collect())?;
+
+    refused(db, &so.refused)?;
 
     let blocked = so.blocked.iter().map(|Blocked { node, address }| {
         let port = address.rsplit(':').next().unwrap_or_default();

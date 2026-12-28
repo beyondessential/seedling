@@ -1,9 +1,9 @@
 use std::net::SocketAddr;
 
 use clap::Subcommand;
-use seedling_protocol::client::OiClient;
+use seedling_protocol::{client::OiClient, mesh::Node, names::ServiceRef};
 
-use super::print_result;
+use super::{print_result, request};
 
 #[derive(Subcommand)]
 pub(super) enum ServicesCommand {
@@ -70,6 +70,9 @@ pub(super) enum SiteCommand {
     /// The remote address is given as `[ipv6]:port`, `<ipv4>:port`, or
     /// `<host>:port`. DNS names are resolved at runtime by the daemon;
     /// IPv4 and A-only DNS endpoints route via NAT64 when active.
+    ///
+    /// A node's mesh name with the port of a service it exposes links to that
+    /// service: `mesh services offered <node>` lists them.
     AddPort {
         /// Site service name
         name: String,
@@ -188,11 +191,13 @@ async fn dispatch_site(client: &OiClient, cmd: SiteCommand) {
             print_result(client.request("/services/site/create", body).await);
         }
         SiteCommand::List => {
-            print_result(
-                client
-                    .request("/services/site/list", serde_json::json!({}))
-                    .await,
-            );
+            let mut listed = client
+                .request("/services/site/list", serde_json::json!({}))
+                .await;
+            if let Ok(services) = &mut listed {
+                name_nodes(client, services).await;
+            }
+            print_result(listed);
         }
         SiteCommand::Delete { name } => {
             print_result(
@@ -427,6 +432,51 @@ fn parse_target(s: &str) -> Result<serde_json::Value, String> {
     }
 }
 
+/// A target in the shorthand that every command takes.
+pub(crate) fn target_of(text: &str) -> Result<ServiceRef, String> {
+    serde_json::from_value(parse_target(text)?).map_err(|e| format!("invalid target {text:?}: {e}"))
+}
+
+/// Say beside each link which node it goes to, as people know the node.
+// spec: MADR#descriptions
+async fn name_nodes(client: &OiClient, services: &mut serde_json::Value) {
+    let is_linked = |service: &serde_json::Value| {
+        let endpoints = service["endpoints"].as_array();
+        endpoints.is_some_and(|all| all.iter().any(|endpoint| endpoint["node_id"].is_string()))
+    };
+    if !services
+        .as_array()
+        .is_some_and(|all| all.iter().any(is_linked))
+    {
+        return;
+    }
+    let nodes: Vec<Node> = match request(client, "/mesh/nodes/list", serde_json::json!({})).await {
+        Ok(nodes) => nodes,
+        Err(e) => {
+            eprintln!("warning: the servers that links go to cannot be described: {e}");
+            return;
+        }
+    };
+    add_descriptions(services, &nodes);
+}
+
+fn add_descriptions(services: &mut serde_json::Value, nodes: &[Node]) {
+    let endpoints = services
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .filter_map(|service| service["endpoints"].as_array_mut())
+        .flatten();
+    for endpoint in endpoints {
+        let node = nodes
+            .iter()
+            .find(|node| endpoint["node_id"] == node.node.node_id.as_str());
+        if let Some(node) = node {
+            endpoint["node_description"] = serde_json::json!(node.node.description);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -502,6 +552,36 @@ mod tests {
         assert_eq!(v["kind"], "app");
         assert_eq!(v["app"], "api-app");
         assert_eq!(v["service"], "api");
+    }
+
+    // spec: MADR#descriptions
+    #[test]
+    fn a_link_is_listed_with_the_description_of_its_node() {
+        let node = |id: &str, description| {
+            serde_json::json!({
+                "node_id": id, "mesh_name": format!("{id}.mesh.internal"),
+                "description": description, "node_type": "host_signer", "dormant": false,
+            })
+        };
+        let mut far = node("far", Some("Central"));
+        let more = serde_json::json!({
+            "mesh_address": "fd6d:6573:6800::1", "route": "direct", "last_connected_at": null,
+            "last_heard_at": null, "admitted_by": node("a", None), "admitted_by_revoked": false,
+            "addresses": [],
+        });
+        far.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let nodes: Vec<Node> = vec![serde_json::from_value(far).unwrap()];
+        let mut listed = serde_json::json!([{"endpoints": [
+            {"remote_host": "192.0.2.4"}, {"node_id": "far"}, {"node_id": "gone"},
+        ]}]);
+        add_descriptions(&mut listed, &nodes);
+        let endpoints = &listed[0]["endpoints"];
+        assert_eq!(endpoints[1]["node_description"], "Central");
+        for other in [&endpoints[0], &endpoints[2]] {
+            assert!(other.get("node_description").is_none());
+        }
     }
 
     #[test]

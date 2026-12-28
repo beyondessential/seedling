@@ -15,6 +15,11 @@ use crate::{
         decode_retired,
     },
     secret::StealthSecret,
+    service::{
+        Answer, Asked, Datagram, Protocol,
+        compression::{Block, Decompressor, HEAD, MAX_BLOCK},
+        decode_offered, is_query,
+    },
     statement::{Statement, encode_passed, sign_body},
     ticket::Ticket,
     transport::inspect_first_packet,
@@ -166,4 +171,43 @@ pub fn first_packet(data: &[u8]) {
     let mut datagram = data.to_vec();
     datagram.resize(data.len().max(1200), 0);
     inspect_first_packet(&datagram);
+}
+
+/// What nodes say to each other on the way to a service.
+pub fn service(data: &[u8]) {
+    for protocol in [Protocol::Tcp, Protocol::Udp] {
+        let _ = Asked::decode(data, protocol);
+        if let Some(answer) = Answer::decode(data, protocol) {
+            let again = Answer::decode(&answer.encode(protocol), protocol);
+            assert_eq!(again, Some(answer));
+        }
+    }
+    let _ = is_query(data);
+    let _ = decode_offered(data);
+    if let Some(datagram) = Datagram::decode(data) {
+        assert_eq!(datagram.encode(), data);
+    }
+}
+
+pub fn compressed_traffic(mut data: &[u8]) {
+    let mut decompressor = Decompressor::default();
+    let mut traffic = vec![0; MAX_BLOCK];
+    while let Some((head, rest)) = data.split_first_chunk::<HEAD>() {
+        let Ok(block) = decompressor.begin(*head) else {
+            return;
+        };
+        let (Block::Plain(len) | Block::Compressed(len)) = block;
+        let Some((mut block_data, rest)) = rest.split_at_checked(len) else {
+            return;
+        };
+        while matches!(block, Block::Compressed(_)) {
+            let Ok(len) = decompressor.decompress(&mut block_data, &mut traffic) else {
+                return;
+            };
+            if block_data.is_empty() && len < traffic.len() {
+                break;
+            }
+        }
+        data = rest;
+    }
 }

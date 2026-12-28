@@ -638,30 +638,30 @@ pub fn clear_log_staging_failed(db: &crate::runtime::db::Db) {
     }
 }
 
-/// File [`LOGS_CULLED`] for a loss of journal log entries, described as
-/// `loss`, adding it to the losses the fault already states while it is
+/// File [`LOGS_CULLED`] for a loss of log entries, described as `loss`, which
+/// says which log it was from, adding it to the losses the fault already states while it is
 /// active.
 // spec: FLT#reporting-faults
 pub fn record_logs_culled(db: &crate::runtime::db::Db, loss: &str) {
-    let app = crate::runtime::canopy::seedling_app();
-    let key = FaultKey::app_wide(&app, LOGS_CULLED);
-    const LEAD: &str = "journal log entries were lost before a backup held them: ";
-    let recorded = (|| {
-        let active = list_active_faults(db, Some(&app))?
-            .into_iter()
-            .find(|f| f.kind == LOGS_CULLED && f.subject.is_empty());
-        match active {
-            Some(fault) => {
-                update_description(db, &key, &format!("{}; {loss}", fault.description)).map(|_| ())
-            }
-            None => {
-                file_once(db, &key, &FaultMeta::default(), &format!("{LEAD}{loss}")).map(|_| ())
-            }
-        }
-    })();
-    if let Err(e) = recorded {
+    if let Err(e) = try_record_logs_culled(db, loss) {
         tracing::warn!("could not file {LOGS_CULLED}: {e}");
     }
+}
+
+/// [`record_logs_culled`], for a caller that keeps the loss to record again
+/// where that fails.
+pub fn try_record_logs_culled(db: &crate::runtime::db::Db, loss: &str) -> rusqlite::Result<()> {
+    let app = crate::runtime::canopy::seedling_app();
+    let key = FaultKey::app_wide(&app, LOGS_CULLED);
+    const LEAD: &str = "log entries were lost before a backup held them: ";
+    let active = list_active_faults(db, Some(&app))?
+        .into_iter()
+        .find(|f| f.kind == LOGS_CULLED && f.subject.is_empty());
+    match active {
+        Some(fault) => update_description(db, &key, &format!("{}; {loss}", fault.description)),
+        None => file_once(db, &key, &FaultMeta::default(), &format!("{LEAD}{loss}")),
+    }
+    .map(drop)
 }
 
 /// The kinds of fault under which the runtime stops acting on the fault's

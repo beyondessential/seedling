@@ -1,0 +1,669 @@
+//! Services carried from one node to another.
+
+use std::{
+    pin::Pin,
+    sync::atomic::{AtomicBool, Ordering},
+    task::{Context, Poll},
+};
+
+use rand::RngExt;
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf, duplex},
+    task::JoinHandle,
+    time::Instant,
+};
+
+use super::{
+    finding::{HOUR, reached},
+    *,
+};
+use crate::address::mesh_address;
+use crate::service::{ANSWER_LIMIT, Access, Exposed, Protocol, QUIET_LIMIT, Refusal, ServiceName};
+
+const SYNC: u16 = 443;
+const TIME: u16 = 123;
+
+fn called(name: &str) -> ServiceName {
+    name.parse().unwrap()
+}
+
+fn sync() -> Exposed {
+    Exposed {
+        name: called("tamanu-sync"),
+        port: SYNC,
+        protocol: Protocol::Tcp,
+        tags: vec![called("central")],
+        access: Access::Everyone,
+        compression: false,
+    }
+}
+
+fn time() -> Exposed {
+    Exposed {
+        name: called("time"),
+        port: TIME,
+        protocol: Protocol::Udp,
+        tags: vec![],
+        ..sync()
+    }
+}
+
+/// What an app has of a connection.
+struct App {
+    stream: DuplexStream,
+    was_reset: Arc<AtomicBool>,
+}
+
+struct Pipe {
+    stream: DuplexStream,
+    was_reset: Arc<AtomicBool>,
+}
+
+fn app() -> (App, Pipe) {
+    let (near, far) = duplex(4096);
+    let was_reset = Arc::new(AtomicBool::new(false));
+    let app = App {
+        stream: near,
+        was_reset: was_reset.clone(),
+    };
+    let pipe = Pipe {
+        stream: far,
+        was_reset,
+    };
+    (app, pipe)
+}
+
+impl App {
+    async fn is_reset(&mut self) -> bool {
+        let mut rest = Vec::new();
+        let _ = self.stream.read_to_end(&mut rest).await;
+        self.was_reset.load(Ordering::Relaxed)
+    }
+
+    /// Say something, and hear it from the other app.
+    async fn says(&mut self, words: &[u8], to: &mut App) {
+        self.stream.write_all(words).await.unwrap();
+        let mut heard = vec![0; words.len()];
+        to.stream.read_exact(&mut heard).await.unwrap();
+        assert!(heard == words);
+    }
+}
+
+impl Local for Pipe {
+    fn reset(self) {
+        self.was_reset.store(true, Ordering::Relaxed);
+    }
+}
+
+impl AsyncRead for Pipe {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Pipe {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
+type Asking = JoinHandle<Result<Connected, NotConnected>>;
+
+impl Running {
+    fn asks(&self, of: &Running, port: u16, protocol: Protocol) -> Asking {
+        let (node, of) = (self.node.clone(), of.id());
+        tokio::spawn(async move { node.connect_service(of, port, protocol).await })
+    }
+
+    async fn requested(&mut self) -> Request {
+        loop {
+            match self.events.recv().await {
+                Some(Event::Requested(request)) => return request,
+                Some(Event::Connected(_)) => {}
+                other => panic!("expected a request, not {other:?}"),
+            }
+        }
+    }
+
+    async fn offered(&self, by: &Running) -> Vec<String> {
+        let offered = self.node.services_of(by.id()).await.unwrap();
+        offered.iter().map(|one| one.name.to_string()).collect()
+    }
+}
+
+/// A client's app and a target, with a connection between them.
+async fn joined(client: &Running, server: &mut Running) -> (App, App, [Arc<Volume>; 2]) {
+    let asking = client.asks(server, SYNC, Protocol::Tcp);
+    let accepted = server.requested().await.accept().await.unwrap();
+    let (Open::Tcp(far), Open::Tcp(near)) = (accepted, asking.await.unwrap().unwrap().open) else {
+        panic!("not TCP");
+    };
+    let volumes = [near.volume(), far.volume()];
+    let ((one, near_pipe), (two, far_pipe)) = (app(), app());
+    tokio::spawn(near.carry(near_pipe));
+    tokio::spawn(far.carry(far_pipe));
+    (one, two, volumes)
+}
+
+async fn joined_for_udp(client: &Running, server: &mut Running) -> [UdpTraffic; 2] {
+    let asking = client.asks(server, TIME, Protocol::Udp);
+    let accepted = server.requested().await.accept().await.unwrap();
+    match (asking.await.unwrap().unwrap().open, accepted) {
+        (Open::Udp(near), Open::Udp(far)) => [near, far],
+        _ => panic!("not UDP"),
+    }
+}
+
+fn refused(why: Refusal, service: Option<&str>) -> NotConnected {
+    let service = service.map(called);
+    NotConnected { service, why }
+}
+
+fn why_not(answered: Result<Connected, NotConnected>) -> NotConnected {
+    answered.err().expect("this was not to connect")
+}
+
+/// Two hosts with a connection between them, the second with services.
+async fn pair(services: Vec<Exposed>) -> (Mesh, Running, Running) {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let (one, two) = (mesh.node(1), mesh.node(2));
+    one.reach(&two).await.unwrap();
+    two.node.offer(services);
+    (mesh, one, two)
+}
+
+// spec: MWIR#connection-requests
+// spec: MSVC#traffic
+#[tokio::test(start_paused = true)]
+async fn a_client_is_answered_once_the_target_has() {
+    let (_mesh, one, mut two) = pair(vec![sync()]).await;
+    let asking = one.asks(&two, SYNC, Protocol::Tcp);
+    let request = two.requested().await;
+    assert_eq!(request.peer(), one.id());
+    assert_eq!(request.service().name, called("tamanu-sync"));
+    settle().await;
+    assert!(!asking.is_finished(), "nothing has accepted");
+    let _open = request.accept().await.unwrap();
+    let connected = asking.await.unwrap().unwrap();
+    assert_eq!(connected.service, Some(called("tamanu-sync")));
+
+    for why in [Refusal::TargetRefused, Refusal::TargetUnreachable] {
+        let asking = one.asks(&two, SYNC, Protocol::Tcp);
+        two.requested().await.refuse(why).await.unwrap();
+        let answered = why_not(asking.await.unwrap());
+        assert_eq!(answered, refused(why, Some("tamanu-sync")));
+    }
+
+    let asking = one.asks(&two, SYNC, Protocol::Tcp);
+    drop(two.requested().await);
+    let answered = why_not(asking.await.unwrap());
+    assert_eq!(answered, refused(Refusal::TargetUnreachable, None));
+}
+
+// spec: MWIR#connection-requests
+// spec: MSVC#access
+#[tokio::test(start_paused = true)]
+async fn no_service_and_no_access_look_the_same_to_whoever_asks() {
+    let mesh = Mesh::new(&[HOST_SIGNER, DEVICE_MEMBER, DEVICE_MEMBER]);
+    let (one, mut two, mut three) = (mesh.node(1), mesh.node(2), mesh.node(3));
+    two.reach(&one).await.unwrap();
+    two.reach(&three).await.unwrap();
+    two.told();
+    let only = |access| Exposed { access, ..sync() };
+    let refusal = refused(Refusal::NotOffered, None);
+
+    one.node.offer(vec![time()]);
+    let answered = two.asks(&one, SYNC, Protocol::Tcp).await.unwrap();
+    assert_eq!(why_not(answered), refusal);
+    for access in [Access::Hosts, Access::Nodes([three.id()].into())] {
+        one.node.offer(vec![only(access)]);
+        let answered = two.asks(&one, SYNC, Protocol::Tcp).await.unwrap();
+        assert_eq!(why_not(answered), refusal);
+        assert!(two.offered(&one).await.is_empty());
+    }
+
+    // Two devices never use each other's, whatever the access says.
+    three.node.offer(vec![only(Access::Everyone)]);
+    let answered = two.asks(&three, SYNC, Protocol::Tcp).await.unwrap();
+    assert_eq!(why_not(answered), refusal);
+    three.node.offer(vec![only(Access::Nodes([id(2)].into()))]);
+    assert!(two.offered(&three).await.is_empty());
+
+    let turned_away = |service: Option<&str>| TurnedAway {
+        peer: two.id(),
+        service: service.map(called),
+        port: SYNC,
+        protocol: Protocol::Tcp,
+    };
+    let told: Vec<_> = { one }
+        .told()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::TurnedAway(turned_away) => Some(turned_away),
+            _ => None,
+        })
+        .collect();
+    let expected = [None, Some("tamanu-sync"), Some("tamanu-sync")].map(turned_away);
+    assert_eq!(told, expected, "the operator is told which it was");
+    assert_eq!(three.told().len(), 2, "a connection and a refusal");
+}
+
+// spec: MWIR#tcp-connections
+// spec: MWIR#compressed-traffic
+#[tokio::test(start_paused = true)]
+async fn each_direction_of_a_tcp_connection_ends_by_itself() {
+    for compression in [false, true] {
+        let service = Exposed {
+            compression,
+            ..sync()
+        };
+        let (_mesh, one, mut two) = pair(vec![service]).await;
+        let (mut client, mut target, volumes) = joined(&one, &mut two).await;
+
+        client.says(b"a question", &mut target).await;
+        client.stream.shutdown().await.unwrap();
+        assert_eq!(target.stream.read(&mut [0]).await.unwrap(), 0);
+
+        settle().await;
+        let mut answer = b"the same thing over and over ".repeat(20_000);
+        let noise: Vec<u8> = (0..150_000).map(|_| rand::rng().random()).collect();
+        answer.extend(noise);
+        target.says(&answer, &mut client).await;
+        target.stream.shutdown().await.unwrap();
+        assert!(!client.is_reset().await);
+        assert!(!target.was_reset.load(Ordering::Relaxed));
+
+        let [near, far] = volumes;
+        let len = answer.len() as u64;
+        assert_eq!([near.sent(), near.received()], [10, len]);
+        assert_eq!([far.sent(), far.received()], [len, 10]);
+        settle().await;
+        for connection in [&one, &two].map(|end| end.node.connections().remove(0)) {
+            assert_eq!(connection.carries().load(Ordering::Relaxed), 0);
+        }
+    }
+}
+
+// spec: MWIR#compressed-traffic
+#[tokio::test(start_paused = true)]
+async fn a_service_with_compression_sends_less() {
+    let mut sent = Vec::new();
+    for compression in [false, true] {
+        let service = Exposed {
+            compression,
+            ..sync()
+        };
+        let (mesh, one, mut two) = pair(vec![service]).await;
+        let (mut client, mut target, _) = joined(&one, &mut two).await;
+        mesh.network.forget();
+        let records = br#"{"id":1,"name":"a thing","seen":true},"#.repeat(5_000);
+        client.says(&records, &mut target).await;
+        let datagrams = mesh.network.sent_by(address(1));
+        sent.push(datagrams.iter().map(|sent| sent.bytes.len()).sum::<usize>());
+    }
+    assert!(sent[1] * 5 < sent[0], "{sent:?}");
+}
+
+// spec: MWIR#tcp-connections
+// spec: MSVC#traffic
+#[tokio::test(start_paused = true)]
+async fn a_connection_reset_at_one_end_is_reset_at_the_other() {
+    let (_mesh, one, mut two) = pair(vec![sync()]).await;
+
+    let (client, mut target, _) = joined(&one, &mut two).await;
+    drop(client);
+    // It is only gone, as far as this end can tell, once something is for it.
+    target.stream.write_all(b"anyone?").await.unwrap();
+    assert!(target.is_reset().await);
+
+    let (mut client, target, _) = joined(&one, &mut two).await;
+    drop(target);
+    client.stream.write_all(b"anyone?").await.unwrap();
+    assert!(client.is_reset().await);
+
+    // One that is lost while its target reads nothing.
+    let (mut client, mut target, _) = joined(&one, &mut two).await;
+    client.stream.write_all(&[7; 4096]).await.unwrap();
+    client.stream.write_all(&[7; 4096]).await.unwrap();
+    client.stream.shutdown().await.unwrap();
+    settle().await;
+    for connection in one.node.connections() {
+        connection.close();
+    }
+    settle().await;
+    assert!(target.is_reset().await);
+    assert!(client.is_reset().await);
+}
+
+// spec: MWIR#connection-requests
+// spec: MSVC#traffic
+#[tokio::test(start_paused = true)]
+async fn a_client_that_gives_up_stops_the_other_node() {
+    let (_mesh, one, mut two) = pair(vec![sync()]).await;
+    let asking = one.asks(&two, SYNC, Protocol::Tcp);
+    let mut request = two.requested().await;
+    asking.abort();
+    request.withdrawn().await;
+
+    let began = Instant::now();
+    let asking = one.asks(&two, SYNC, Protocol::Tcp);
+    let mut request = two.requested().await;
+    request.withdrawn().await;
+    let answered = why_not(asking.await.unwrap());
+    assert_eq!(answered, refused(Refusal::NodeUnreachable, None));
+    let took = began.elapsed();
+    assert!(took >= ANSWER_LIMIT && took < ANSWER_LIMIT + Duration::from_secs(1));
+}
+
+// spec: MSVC#access
+#[tokio::test(start_paused = true)]
+async fn whoever_loses_access_loses_its_connections() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);
+    let (mut one, two, three) = (mesh.node(1), mesh.node(2), mesh.node(3));
+    two.reach(&one).await.unwrap();
+    three.reach(&one).await.unwrap();
+    let nodes = |seeds: &[u8]| Exposed {
+        access: Access::Nodes(seeds.iter().copied().map(id).collect()),
+        ..sync()
+    };
+    let name = called("tamanu-sync");
+
+    one.node.offer(vec![nodes(&[2, 3])]);
+    let (mut client, mut target, _) = joined(&two, &mut one).await;
+    let (mut kept, mut kept_target, _) = joined(&three, &mut one).await;
+    let waiting = two.asks(&one, SYNC, Protocol::Tcp);
+    let mut request = one.requested().await;
+
+    let closed = one.node.offer(vec![nodes(&[3])]);
+    assert_eq!(closed, [(name.clone(), 1)].into(), "less one still asking");
+    request.withdrawn().await;
+    drop(request);
+    assert!(waiting.await.unwrap().is_err());
+    assert!(client.is_reset().await);
+    assert!(target.is_reset().await);
+    kept.says(b"still here", &mut kept_target).await;
+
+    // Another service in the same place is not the one that was asked for.
+    let renamed = Exposed {
+        name: called("another"),
+        ..nodes(&[3])
+    };
+    assert_eq!(one.node.offer(vec![renamed]), [(name.clone(), 1)].into());
+    assert!(kept.is_reset().await);
+
+    one.node.offer(vec![nodes(&[3])]);
+    let (mut client, mut target, _) = joined(&three, &mut one).await;
+    one.remove(3);
+    assert!(client.is_reset().await);
+    assert!(target.is_reset().await);
+    assert_eq!(one.node.offer(vec![]), [].into());
+}
+
+// spec: MWIR#udp-connections
+#[tokio::test(start_paused = true)]
+async fn packets_go_both_ways_however_large() {
+    let (_mesh, one, mut two) = pair(vec![time()]).await;
+    let [mut near, mut far] = joined_for_udp(&one, &mut two).await;
+    for len in [0, 1, 1000, 1500, 9000, 65_527] {
+        let packet: Vec<u8> = (0..len).map(|_| rand::rng().random()).collect();
+        near.sender().send(&packet);
+        assert_eq!(far.receive().await.unwrap(), packet);
+        far.sender().send(&packet);
+        assert_eq!(near.receive().await.unwrap(), packet);
+    }
+    near.sender().send(&vec![0; 65_528]);
+    near.sender().send(b"next");
+    assert_eq!(far.receive().await.unwrap(), &b"next"[..], "none so large");
+
+    let [mut other, mut other_far] = joined_for_udp(&one, &mut two).await;
+    other.sender().send(b"for the other");
+    assert_eq!(other_far.receive().await.unwrap(), &b"for the other"[..]);
+    drop(other_far);
+    assert_eq!(other.receive().await, None);
+    near.sender().send(b"still open");
+    assert_eq!(far.receive().await.unwrap(), &b"still open"[..]);
+}
+
+// spec: MWIR#first-packets
+#[tokio::test(start_paused = true)]
+async fn a_transfer_goes_on_through_a_rotation() {
+    let (_mesh, one, mut two) = pair(vec![time()]).await;
+    let [near, mut far] = joined_for_udp(&one, &mut two).await;
+    let opened_under = one.node.connections()[0].opened_under();
+    let sender = near.sender();
+    let sending = tokio::spawn(async move {
+        for n in 0..200u8 {
+            sender.send(&[n; 1000]);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    for n in 0..200u8 {
+        if n == 50 {
+            two.node.rotate_secret(&Asker::NOBODY).unwrap();
+        }
+        assert_eq!(far.receive().await.unwrap()[..], [n; 1000]);
+    }
+    sending.await.unwrap();
+    assert_eq!([one.holds(), two.holds()], [1, 1]);
+    assert_ne!(two.node.accepted_secrets(), [opened_under]);
+}
+
+// spec: MSVC#traffic
+#[tokio::test(start_paused = true)]
+async fn a_udp_connection_closes_once_it_has_been_quiet() {
+    let (_mesh, one, mut two) = pair(vec![time()]).await;
+    let [mut near, mut far] = joined_for_udp(&one, &mut two).await;
+    let almost = QUIET_LIMIT - Duration::from_secs(1);
+    let target = tokio::spawn(async move {
+        while let Some(packet) = far.receive().await {
+            far.sender().send(&packet);
+        }
+        Instant::now()
+    });
+    for _ in 0..3 {
+        tokio::time::sleep(almost).await;
+        near.sender().send(b"tick");
+        near.receive().await.unwrap();
+    }
+    let last = Instant::now();
+    assert_eq!(near.receive().await, None);
+    drop(near);
+    let ends = [Instant::now(), target.await.unwrap()].map(|end| end - last);
+    for took in ends {
+        assert!(took >= almost && took < QUIET_LIMIT + Duration::from_secs(1));
+    }
+}
+
+// spec: MWIR#service-queries
+// spec: MSVC#discovery
+#[tokio::test(start_paused = true)]
+async fn a_node_is_told_only_of_what_it_can_use() {
+    let hidden = Exposed {
+        name: called("hidden"),
+        port: 9,
+        access: Access::Nodes([id(7)].into()),
+        ..sync()
+    };
+    let (_mesh, one, two) = pair(vec![time(), hidden, sync()]).await;
+    let offered = one.node.services_of(two.id()).await.unwrap();
+    assert_eq!(offered.len(), 2);
+    assert_eq!(offered[0].name, called("tamanu-sync"));
+    assert_eq!(offered[0].port, SYNC);
+    assert_eq!(offered[0].protocol, Protocol::Tcp);
+    assert_eq!(offered[0].tags, [called("central")]);
+    assert_eq!(offered[1].protocol, Protocol::Udp);
+    assert!(two.offered(&one).await.is_empty());
+    assert_eq!(one.node.services_of(id(9)).await, None, "nobody known");
+}
+
+// spec: MWIR#streams
+// spec: MWIR#connection-requests
+#[tokio::test(start_paused = true)]
+async fn nonsense_costs_only_the_stream_it_came_on() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let (one, two) = (mesh.node(1), mesh.node(2));
+    let connection = one.reach(&two).await.unwrap();
+    two.node.offer(vec![sync()]);
+    let too_long = [&[6, 0x5a, 0, 1, 0, 1][..], &[0; 70_000]].concat();
+    for sent in [
+        &[6, 0x80][..],
+        &[7, 0x01],
+        &[9, 0x01],
+        &[77, 0xa0],
+        &too_long,
+    ] {
+        let (mut send, mut receive) = connection.quic().open_bi().await.unwrap();
+        let _ = send.write_all(sent).await;
+        let read = receive.read(&mut [0]).await;
+        assert!(matches!(read, Err(noq::ReadError::Reset(_))), "{read:?}");
+    }
+    // A query is answered whatever narrows it.
+    let (mut send, mut receive) = connection.quic().open_bi().await.unwrap();
+    send.write_all(&[9, 0xa1, 0x18, 0x63, 0x01]).await.unwrap();
+    let answer = receive.read_to_end(1000).await.unwrap();
+    assert_eq!(answer[0], 0x81);
+    assert!(!connection.is_closed());
+}
+
+// spec: MWIR#service-datagrams
+#[tokio::test(start_paused = true)]
+async fn an_echo_request_is_answered_and_nothing_else_is() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let (one, two) = (mesh.node(1), mesh.node(2));
+    let connection = one.reach(&two).await.unwrap();
+    let answers = || connection.quic().stats().frame_rx.datagram;
+    let (from, to) = (mesh_address(one.id()), mesh_address(two.id()));
+    let mut request = b"\x80\0\0\0\0\x01\0\x01".to_vec();
+    let sum = crate::node::services::icmp::checksum(&request, from, to);
+    request[2..4].copy_from_slice(&sum.to_be_bytes());
+    let request = [&[2], &request[..]].concat();
+    connection.quic().send_datagram(request.into()).unwrap();
+    settle().await;
+    assert_eq!(answers(), 1);
+    for stray in [&[99, 1][..], &[1, 0, 7], &[2, 128, 0], &[]] {
+        let stray = stray.to_vec().into();
+        connection.quic().send_datagram(stray).unwrap();
+    }
+    settle().await;
+    assert_eq!(answers(), 1);
+    assert!(!connection.is_closed());
+}
+
+// spec: MCON#open-connections
+#[tokio::test(start_paused = true)]
+async fn a_node_with_no_connection_opens_one_for_a_service() {
+    let mesh = Mesh::new(&[HOST_SIGNER, DEVICE_MEMBER]);
+    let mut one = mesh.node(1);
+    one.node.offer(vec![sync()]);
+    let two = mesh.start(mesh.setup(2).knowing([reached(1, address(1), false)]));
+
+    // Several at once are over one connection.
+    let asking = [0, 1, 2].map(|_| two.asks(&one, SYNC, Protocol::Tcp));
+    let mut open = Vec::new();
+    for _ in &asking {
+        open.push(one.requested().await.accept().await.unwrap());
+    }
+    for asking in asking {
+        assert!(asking.await.unwrap().is_ok());
+    }
+    assert_eq!(two.node.connections().len(), 1);
+
+    let began = Instant::now();
+    mesh.network.rule(|_| Fate::Drop);
+    for connection in two.node.connections() {
+        connection.close();
+    }
+    let answered = two.asks(&one, SYNC, Protocol::Tcp).await.unwrap();
+    assert_eq!(why_not(answered), refused(Refusal::NodeUnreachable, None));
+    assert_eq!(began.elapsed(), ANSWER_LIMIT);
+
+    let stranger = two.node.connect_service(id(9), SYNC, Protocol::Tcp).await;
+    assert_eq!(why_not(stranger), refused(Refusal::NodeUnreachable, None));
+}
+
+// spec: MCON#open-connections
+#[tokio::test(start_paused = true)]
+async fn a_request_goes_over_the_next_connection_where_one_is_lost() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let (one, mut two) = (mesh.node(1), mesh.node(2));
+    two.node.offer(vec![sync()]);
+    one.reach(&two).await.unwrap();
+    settle().await;
+    let newest = one.reach(&two).await.unwrap();
+
+    let asking = one.asks(&two, SYNC, Protocol::Tcp);
+    let mut request = two.requested().await;
+    newest.close();
+    request.withdrawn().await;
+    let _open = two.requested().await.accept().await.unwrap();
+    assert!(asking.await.unwrap().is_ok());
+}
+
+// spec: MCON#open-connections
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_carries_a_service_is_not_closed_for_having_another() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let one = mesh.start(mesh.finder(1));
+    let mut two = mesh.start(mesh.finder(2));
+    two.node.offer(vec![sync()]);
+    one.reach(&two).await.unwrap();
+    let (mut client, mut target, _) = joined(&one, &mut two).await;
+    let mut open = one.node.connections();
+    open.retain(|connection| connection.carries().load(Ordering::Relaxed) > 0);
+    let older = open.pop().unwrap();
+    settle().await;
+    one.reach(&two).await.unwrap();
+
+    tokio::time::sleep(HOUR).await;
+    assert!(!older.is_closed());
+    assert_eq!(one.node.connections().len(), 2);
+    client.says(b"still here", &mut target).await;
+
+    client.stream.shutdown().await.unwrap();
+    target.stream.shutdown().await.unwrap();
+    settle().await;
+    assert!(older.is_closed());
+    assert_eq!(one.node.connections().len(), 1);
+}
+
+// spec: MSVC#traffic
+#[tokio::test(start_paused = true)]
+async fn targets_that_have_stalled_hold_up_nothing_else() {
+    let (_mesh, one, mut two) = pair(vec![sync()]).await;
+    let mut stalled = Vec::new();
+    for _ in 0..200 {
+        let (client, target, _) = joined(&one, &mut two).await;
+        let App { mut stream, .. } = client;
+        tokio::spawn(async move { stream.write_all(&vec![7; 1 << 16]).await });
+        stalled.push(target);
+    }
+    settle().await;
+    let (mut client, mut target, _) = joined(&one, &mut two).await;
+    client.says(&[1; 500_000], &mut target).await;
+
+    let addresses = vec![address(77)];
+    let announces = Announces {
+        addresses: addresses.clone(),
+        ..Announces::default()
+    };
+    one.node.announce(announces).unwrap();
+    settle().await;
+    let announced = two.node.announced(one.id()).unwrap();
+    assert_eq!(announced.addresses, addresses, "statements go ahead");
+}

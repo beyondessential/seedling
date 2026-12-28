@@ -49,6 +49,7 @@ const exportedSvc: ExportedService = {
   app: "shop",
   service_name: "web",
   http: true,
+  ports: [{ port: 80, protocol: "tcp" }],
   description: "storefront",
 };
 
@@ -57,6 +58,7 @@ const appSvc: AppService = {
   service_name: "web",
   http: true,
   exported: true,
+  ports: [{ port: 80, protocol: "tcp" }],
 };
 
 const declaredMapped: DeclaredExternalService = { app: "shop", name: "database" };
@@ -400,5 +402,121 @@ describe("Services", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
 
     expect(await within(dialog).findByText(/name already taken/)).toBeTruthy();
+  });
+});
+
+// spec: UI#links-to-a-peers-service
+describe("Links to a peer's service", () => {
+  const central = {
+    node_id: "c0",
+    mesh_name: "central.mesh.internal",
+    description: "Tamanu central",
+    node_type: "host_signer",
+  };
+  const phone = { ...central, node_id: "p0", description: "Phone", node_type: "device_member" };
+  const link: SiteService = {
+    ...siteSvc,
+    name: "central",
+    endpoints: [
+      {
+        service_port: 80,
+        protocol: "tcp",
+        remote_host: "central.mesh.internal",
+        remote_port: 8080,
+        node_id: "c0",
+      },
+    ],
+  };
+  const pick = async (dialog: HTMLElement, field: string, option: RegExp) => {
+    fireEvent.mouseDown(await within(dialog).findByRole("combobox", { name: field }));
+    fireEvent.click(await screen.findByRole("option", { name: option }));
+  };
+  const adding = async (fixtures: object) => {
+    const { request } = renderWithSession(<Services />, {
+      fixtures: { ...populated, "/services/site/endpoint/add": {}, ...fixtures },
+      safetyMode: "write",
+    });
+    await screen.findByText("db");
+    fireEvent.click(screen.getByRole("button", { name: "Add endpoint" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Mesh node" }));
+    const add = within(dialog).getByRole("button", { name: "Add endpoint" }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    const added = (endpoint: object) => {
+      fireEvent.click(add);
+      return waitFor(() =>
+        expect(request).toHaveBeenCalledWith("/services/site/endpoint/add", {
+          name: "db",
+          remote_host: "central.mesh.internal",
+          ...endpoint,
+        }),
+      );
+    };
+    return { dialog, add, added };
+  };
+
+  it("shows one by its node's description and mesh name, with no resolver state", async () => {
+    renderWithSession(<Services />, {
+      fixtures: { ...populated, "/services/site/list": [link], "/mesh/nodes/list": [central] },
+    });
+    expect(await screen.findByText("Tamanu central")).toBeTruthy();
+    expect(screen.getByText("central.mesh.internal:8080")).toBeTruthy();
+    expect(screen.queryByText("resolving")).toBeNull();
+  });
+
+  it("shows one by its mesh name alone where the mesh cannot be read", async () => {
+    renderWithSession(<Services />, {
+      fixtures: {
+        ...populated,
+        "/services/site/list": [link],
+        "/mesh/nodes/list": { ok: false, error: { code: "mesh_unavailable", message: "gone" } },
+      },
+    });
+    expect(await screen.findByText("central.mesh.internal:8080")).toBeTruthy();
+  });
+
+  it("offers host nodes and what the one chosen offers, and fills in the endpoint", async () => {
+    const { dialog, added } = await adding({
+      "/mesh/nodes/list": [phone, central],
+      "/mesh/services/offered": [
+        { name: "tamanu-sync", port: 8080, protocol: "tcp", tags: ["sync"] },
+        { name: "time", port: 123, protocol: "udp", tags: [] },
+      ],
+    });
+    fireEvent.mouseDown(await within(dialog).findByRole("combobox", { name: "Node" }));
+    await screen.findByRole("option", { name: /Tamanu central/ });
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("option", { name: /Tamanu central/ }));
+    await pick(dialog, "Service", /tamanu-sync 8080\/tcp/);
+    const port = within(dialog).getByLabelText("Service port") as HTMLInputElement;
+    expect(port.value).toBe("8080");
+    fireEvent.change(port, { target: { value: "80" } });
+    await added({ service_port: 80, protocol: "tcp", remote_port: 8080 });
+  });
+
+  it("takes the port by hand where the node does not answer", async () => {
+    const { dialog, add, added } = await adding({
+      "/mesh/nodes/list": [central],
+      "/mesh/services/offered": {
+        ok: false,
+        error: { code: "mesh_unreachable", message: "no answer" },
+      },
+    });
+    await pick(dialog, "Node", /Tamanu central/);
+    expect(await within(dialog).findByText(/Tamanu central did not answer/)).toBeTruthy();
+    fireEvent.change(within(dialog).getByLabelText("Remote port"), { target: { value: "0" } });
+    expect(add.disabled).toBe(true);
+    fireEvent.change(within(dialog).getByLabelText("Remote port"), { target: { value: "123" } });
+    await pick(dialog, "Protocol", /udp/);
+    await added({ service_port: 123, protocol: "udp", remote_port: 123 });
+  });
+
+  it("says when the node offers this server nothing", async () => {
+    const { dialog } = await adding({
+      "/mesh/nodes/list": [central],
+      "/mesh/services/offered": [],
+    });
+    await pick(dialog, "Node", /Tamanu central/);
+    expect(await within(dialog).findByText(/offers this server no services/)).toBeTruthy();
   });
 });

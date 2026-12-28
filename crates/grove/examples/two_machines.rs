@@ -109,6 +109,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 Some(Event::IdentityShared(node)) => {
                     println!("another machine is running as {node}");
                 }
+                // It offers no services.
+                Some(Event::Requested(_) | Event::TurnedAway(_)) => {}
                 None => return Ok(()),
             },
             line = lines.next_line() => {

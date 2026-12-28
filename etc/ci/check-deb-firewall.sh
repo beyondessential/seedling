@@ -72,6 +72,8 @@ expect_warning() {
 proxy="allow in on sdl-proxy to any port 7892 proto tcp comment 'Seedling: certificates for the proxy'"
 resolver="allow in on sdl-resolver to any port 53 comment 'Seedling: DNS for the resolver'"
 metadata="allow in on sdp-+ to any port 80 proto tcp comment 'Seedling: metadata endpoint for pods'"
+links="route allow in on sdp-+ to fd6d:6573:6800::/64 comment 'Seedling: services of other servers of the mesh'"
+exposed="route allow in on sdl-mesh out on sdp-+ comment 'Seedling: services exposed to the mesh'"
 mesh="allow 6374/udp comment 'Seedling: other servers of the mesh'"
 
 reset
@@ -79,16 +81,21 @@ install_deb old.deb
 expect "a first install adds the rules" <<< "$proxy
 $resolver
 $metadata
+$links
+$exposed
 $mesh"
 if ! grep -qx 'ENABLED=no' /etc/ufw/ufw.conf; then
   echo "FAILED: installing the package enabled ufw" >&2
   failed=1
 fi
 "$real_ufw" delete allow in on sdp-+ to any port 80 proto tcp > /dev/null 2>&1
+"$real_ufw" route delete allow in on sdl-mesh out on sdp-+ > /dev/null 2>&1
 install_deb new.deb
 expect "an upgrade adds a missing rule and repeats none" <<< "$proxy
 $resolver
 $metadata
+$links
+$exposed
 $mesh"
 "$real_ufw" allow 443/tcp > /dev/null 2>&1
 remove_deb
@@ -99,8 +106,10 @@ reset
 "$real_ufw" allow in on sdl-resolver to any port 53 > /dev/null 2>&1
 "$real_ufw" deny in on sdp-+ log to any port 80 proto tcp > /dev/null 2>&1
 "$real_ufw" deny 6374/udp > /dev/null 2>&1
+"$real_ufw" route deny in on sdp-+ to fd6d:6573:6800::/64 comment 'no links' > /dev/null 2>&1
+"$real_ufw" route reject in on sdl-mesh out on sdp-+ > /dev/null 2>&1
 operators="$(rules)"
-if [ "$(wc -l <<< "$operators")" -ne 4 ]; then
+if [ "$(wc -l <<< "$operators")" -ne 6 ]; then
   printf 'FAILED: ufw did not take the operator'"'"'s rules:\n%s\n' "$operators" >&2
   failed=1
 fi
@@ -112,9 +121,10 @@ remove_deb
 expect "a removal leaves the operator's rules for the same traffic" <<< "$operators"
 
 reset
-# A deny of the operator's that names Seedling in its comment, so only the rule
+# Denies of the operator's that name Seedling in their comments, so only a rule
 # being an allow tells ours from theirs.
 "$real_ufw" deny in on sdp-+ to any port 80 proto tcp comment 'Seedling: blocked on purpose' > /dev/null 2>&1
+"$real_ufw" route deny in on sdl-mesh out on sdp-+ comment 'Seedling: nothing exposed' > /dev/null 2>&1
 theirs="$(rules)"
 install_deb old.deb
 # The resolver rule as an earlier release worded its comment.
@@ -126,9 +136,13 @@ expect "a removal deletes a rule an earlier release worded differently and keeps
 # A ufw that fails at the command named in /tmp/ufw-fails, and works otherwise.
 cat > /usr/local/sbin/ufw << STUB
 #!/bin/sh
-if [ "\$1" = "\$(cat /tmp/ufw-fails 2> /dev/null)" ]; then
-  echo "ERROR: refused" >&2
-  exit 1
+if [ -e /tmp/ufw-fails ]; then
+  case " \$* " in
+    *" \$(cat /tmp/ufw-fails) "*)
+      echo "ERROR: refused" >&2
+      exit 1
+      ;;
+  esac
 fi
 exec $real_ufw "\$@"
 STUB
@@ -150,6 +164,8 @@ remove_deb
 expect "rules that cannot be deleted do not fail the removal" <<< "$proxy
 $resolver
 $metadata
+$links
+$exposed
 $mesh"
 expect_warning "rules that cannot be deleted" "could not delete the firewall rule 'ufw allow in on sdl-proxy"
 rm /tmp/ufw-fails /usr/local/sbin/ufw

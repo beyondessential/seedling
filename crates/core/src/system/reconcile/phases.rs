@@ -161,6 +161,10 @@ pub(super) struct SiteServiceFaultSet {
     /// host: the two cases need different remedies, and reporting them
     /// alike told operators NAT64 was off when it was on and irrelevant.
     pub unroutable: BTreeMap<SiteServiceName, Vec<(String, UnroutableReason)>>,
+    /// Site services with a link, while which nodes the host trusts is not
+    /// known.
+    // spec: MPRC#reports
+    pub untold: BTreeSet<SiteServiceName>,
 }
 
 /// Walk every site service endpoint and bucket the outcomes per service
@@ -184,11 +188,12 @@ pub(super) fn classify_site_service_endpoints(
             if unresolved_hosts.contains(&ep.remote_host) {
                 unresolvable.insert(ep.remote_host.clone());
             }
-            if let ResolveOutcome::Unroutable { reason } =
-                resolve_endpoint(&ep.remote_host, resolve_ctx)
-            {
+            if let ResolveOutcome::Unroutable { reason } = resolve_endpoint(ep, resolve_ctx) {
                 unroutable.insert((ep.remote_host.clone(), reason));
             }
+        }
+        if resolve_ctx.untrusted.is_none() && endpoints.iter().any(|ep| ep.is_link()) {
+            set.untold.insert(name.clone());
         }
         if !unresolvable.is_empty() {
             set.unresolvable

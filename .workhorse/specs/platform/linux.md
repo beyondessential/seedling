@@ -303,6 +303,9 @@ The host's side of each network the runtime creates MUST be a bridge interface w
 | [resolver network](../runtime/resolver.md#resolver-addresses) | `sdl-resolver` |
 | [pod network](../runtime/infrastructure.md#pod-network) | `sdp-` followed by the fourth group of the network's prefix, as four hexadecimal digits |
 
+The interface that carries the traffic of [mesh services](../mesh/services.md#traffic) between containers and the [mesh process](../mesh/overview.md#mesh-process) MUST be named `sdl-mesh`.
+The runtime MUST make it, and the mesh process MUST be able to use it without the privilege to change the host's network.
+
 > [!NOTE]
 > Host firewall rules match these names, both an operator's and those the [Debian package](debian.md#host-firewall) adds.
 

@@ -392,10 +392,11 @@ It MUST list [dormant](../mesh/trust.md#dormant-node) nodes apart from the other
 While a former stealth secret is still accepted, it MUST say so, with the nodes not known to hold the current one.
 It MUST mark each node that was admitted by a [revoked](../mesh/trust.md#revoking-a-signer) signer.
 It MUST show the [environment](../mesh/joining.md#canopy-nodes) the mesh is of, by the description of its Canopy node, where it has one.
-It MUST list the services the host exposes, with who can use each and whether its traffic is [compressed](../mesh/services.md#compression), and the [invites](../mesh/joining.md#invites) the host has issued that are neither used nor expired.
+It MUST list the services the host exposes, each with its name, port, protocol, target, who can use it and whether its traffic is [compressed](../mesh/services.md#compression), marking one whose [target is missing](../mesh/services.md#exposed-services), and the [invites](../mesh/joining.md#invites) the host has issued that are neither used nor expired.
 While the host is in a [mesh of one](../mesh/joining.md#mesh-of-one), the page MUST offer issuing an invite and joining with a ticket in place of the lists of nodes.
 While the runtime cannot reach the [mesh process](../mesh/overview.md#mesh-process-lifetime), or the mesh process cannot read an [identity key](../mesh/identity.md#identity-keys) or the membership statements and stealth secrets kept beside it, the page MUST say so, with the reason, in place of everything else.
 It MUST do the same while the mesh state is [unusable](../mesh/process.md#mesh-state-migrations), and MUST NOT offer to discard the identity then.
+While the runtime can reach the mesh process, the page MUST lead to the [connection log](#connection-log) all the same.
 
 The console MUST let the operator:
 
@@ -404,7 +405,7 @@ The console MUST let the operator:
 | issue a ticket or an [invite link](../mesh/joining.md#invite-links), choosing the node type it admits | `write` |
 | redeem a ticket | `write` |
 | set the host's description, the DNS names it [announces](../mesh/connections.md#finding-peers) and how fast it relays, and turn its relaying and each [built-in service](../mesh/services.md#built-in-services) on | `write` |
-| expose a service, let more nodes use one, and turn its compression on or off | `write` |
+| expose a service, let more nodes use one, and change its tags, its target or its compression | `write` |
 | turn relaying or a built-in service off, or let fewer nodes use a service | `dangerous` |
 | add an identity, and make one primary | `write` |
 | [rotate](../mesh/connections.md#rotation) the stealth secret | `write` |
@@ -415,7 +416,9 @@ The console MUST let the operator:
 | [leave](../mesh/joining.md#leaving) the mesh, or give an identity up | `dangerous` |
 | [discard an identity](../mesh/identity.md#identity-keys) that cannot be read | `dangerous` |
 
+As the operator exposes a service, the console MUST offer the host's site services and exported app services as targets, and MUST have the operator choose who can use it, starting with no node chosen.
 The console MUST show the choice of compression as the operator exposes a TCP service, with compression already chosen.
+Before it stops exposing a service, or takes one away from a node, the console MUST ask the operator to confirm, stating that open connections close at once.
 As the operator issues a ticket, the console MUST show the addresses it will carry and let the operator add more, and MUST let them choose [how long it lasts](../mesh/joining.md#invites).
 Before it discards an identity that cannot be read, the console MUST ask the operator to confirm, saying that the host begins a new mesh of one as a new node.
 The console MUST NOT offer an action that the host's [node type](../mesh/overview.md#node-types) does not allow.
@@ -436,8 +439,19 @@ It MUST offer the two as "Replaced or returned" and "Lost or stolen", each with 
 The Mesh page MUST name what happens to a node or a person, and SHOULD NOT rely on the operator knowing the terms of the [mesh trust rules](../mesh/trust.md).
 Where it is revoked, the console MUST list [the nodes it let in and the devices it removed](../mesh/trust.md#revoking-a-signer), and MUST let the operator keep or undo each, all at once or one by one.
 
-The console MUST let the operator search the host's [connection log](../mesh/services.md#connection-log) by node, service and time, and export what it finds.
-Where the operator adds an endpoint to a site service, the console MUST offer the services that the host's peers offer it, and fill in the endpoint from the one chosen.
+### Connection log
+
+The Mesh page MUST lead to a view of the host's [connection log](../mesh/services.md#connection-log), at the path `/mesh/connections`, that lists each connection with its direction, node, service, when it opened and closed, and the bytes carried each way.
+It MUST show each connection still open as open, each that was lost as lost, and each refused as refused, with the reason and how many times.
+It MUST let the operator search the log by node, service and time, and [export](../interface/mesh.md#connection-log-export) everything the search finds.
+While the log cannot be read, the view MUST say so in place of the list.
+
+### Links to a peer's service
+
+Where the operator adds an endpoint to a site service, the console MUST let them choose a host node of the mesh in place of giving a remote host.
+It MUST then offer the services that node [offers](../interface/mesh.md#services-a-peer-offers) this host, and fill in the endpoint from the one chosen.
+Where the node does not answer, the console MUST say so, and MUST let the operator give the service's port and protocol themselves.
+The Services page MUST show a link by its node's description and mesh name.
 
 ## Backups
 

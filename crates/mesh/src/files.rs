@@ -13,7 +13,7 @@ use grove::{
 };
 use seedling_core::runtime::{
     db::migrate::{MigrateError, RUNNING},
-    mesh::control::{SOCKET, STATE},
+    mesh::control::{CONNECTIONS, SOCKET, STATE},
     private_files,
     secrets::{
         self,
@@ -88,6 +88,11 @@ impl Directory {
 
     pub fn socket(&self) -> PathBuf {
         self.path.join(SOCKET)
+    }
+
+    // spec: MPRC#mesh-directory-contents
+    pub fn connection_log(&self) -> PathBuf {
+        self.path.join(CONNECTIONS)
     }
 
     fn state(&self) -> PathBuf {

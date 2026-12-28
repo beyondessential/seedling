@@ -25,6 +25,7 @@ struct FakeProbe {
     users: Mutex<Option<Vec<String>>>,
     from_containers: Mutex<HashMap<String, Probed>>,
     from_host: Mutex<Probed>,
+    mesh_listens: Mutex<Probed>,
 }
 
 impl FakeProbe {
@@ -33,6 +34,7 @@ impl FakeProbe {
             users: Mutex::new(Some(vec!["one".to_owned()])),
             from_containers: Mutex::new([("one".to_owned(), from_container)].into()),
             from_host: Mutex::new(Probed::Reachable),
+            mesh_listens: Mutex::new(Probed::Reachable),
         }
     }
 
@@ -60,6 +62,10 @@ impl Probe for FakeProbe {
             Origin::Container(name) => self.from_containers.lock()[name].clone(),
         };
         Box::pin(async move { answer })
+    }
+
+    fn mesh_listens(&self) -> Probed {
+        self.mesh_listens.lock().clone()
     }
 }
 
@@ -162,6 +168,9 @@ async fn a_check_that_never_ends_is_one_that_could_not_be_carried_out() {
         ) -> BoxFuture<'a, Probed> {
             Box::pin(std::future::pending())
         }
+        fn mesh_listens(&self) -> Probed {
+            Probed::Reachable
+        }
     }
     let db = DbHandle::open_in_memory().unwrap();
     let mut watch = Watch::new(Endpoint::Dns, &prefix());
@@ -193,12 +202,12 @@ async fn a_fault_left_by_an_earlier_run_is_cleared_and_another_endpoints_is_not(
 
     let mut watch = Watch::new(Endpoint::Dns, &prefix());
     steps(&mut watch, &probe, &db, 1).await;
-    assert_eq!(subjects(&db).len(), 3, "one failure clears nothing");
+    assert_eq!(subjects(&db).len(), 4, "one failure clears nothing");
     probe.set(Probed::Reachable);
     steps(&mut watch, &probe, &db, 1).await;
     let mut left = subjects(&db);
     left.sort();
-    assert_eq!(left, ["certificates", "metadata"]);
+    assert_eq!(left, ["certificates", "mesh", "metadata"]);
 }
 
 // spec: FLT#host-faults
@@ -255,6 +264,36 @@ async fn the_metadata_fault_does_not_ask_the_host() {
     };
     assert!(description.contains("[fd5e:1234:5678:fffe::2]:80"));
     assert!(description.contains("The runtime is listening there"));
+}
+
+// Nor does the mesh link endpoint take one, so the mesh process is asked.
+// spec: FLT#host-faults
+#[tokio::test]
+async fn the_mesh_fault_says_what_the_mesh_process_does() {
+    let probe = FakeProbe::answering(blocked());
+    *probe.from_host.lock() = blocked();
+    let watch = Watch::new(Endpoint::MeshLink, &prefix());
+    let description = async || match watch.check(&probe).await {
+        Checked::Unreachable(description) => description,
+        other => panic!("the endpoint is blocked: {other:?}"),
+    };
+    let said = description().await;
+    assert!(said.contains("[fd6d:6573:6800::1]:7895"), "{said}");
+    assert!(said.contains("The mesh process is listening there, so the host's firewall"));
+    *probe.mesh_listens.lock() = blocked();
+    let said = description().await;
+    assert!(
+        said.ends_with("The mesh process is not listening there."),
+        "{said}"
+    );
+    *probe.mesh_listens.lock() = Probed::Undetermined("it has yet to say".to_owned());
+    let said = description().await;
+    assert!(
+        said.ends_with(
+            "Whether the mesh process is listening there is not known: it has yet to say."
+        ),
+        "{said}"
+    );
 }
 
 // spec: INFRA#runtime-endpoint-checks
@@ -326,6 +365,16 @@ impl ContainerNetworks for SharedNetwork {
     }
 }
 
+fn mesh() -> Arc<Mesh> {
+    let db = DbHandle::open_in_memory().unwrap();
+    let events = seedling_protocol::events::new_event_channel();
+    let process = Arc::new(crate::runtime::mesh::stub::StubMesh::default());
+    Mesh::new(
+        process,
+        crate::runtime::mesh::Around::for_tests(&db, events),
+    )
+}
+
 /// A system on stubs, and the container runtime under it.
 fn host(dir: &std::path::Path) -> (Arc<System>, Arc<StubContainerRuntime>) {
     let containers = Arc::new(StubContainerRuntime::new(dir.join("volumes")));
@@ -343,10 +392,12 @@ fn host(dir: &std::path::Path) -> (Arc<System>, Arc<StubContainerRuntime>) {
 async fn an_endpoint_is_in_use_while_a_container_that_connects_to_it_runs() {
     let dir = tempfile::tempdir().unwrap();
     let (system, containers) = host(dir.path());
+    let mesh = mesh();
     let mut probe = HostProbe {
         system: Arc::clone(&system),
         networks: Arc::new(SharedNetwork::default()),
         relays_dns: true,
+        mesh: Arc::clone(&mesh),
     };
     for endpoint in Endpoint::ALL {
         assert!(probe.users(endpoint).await.unwrap().is_empty());
@@ -367,6 +418,23 @@ async fn an_endpoint_is_in_use_while_a_container_that_connects_to_it_runs() {
     system.metadata.ensure(&*system.data_plane).await.unwrap();
     assert_eq!(probe.users(Endpoint::Metadata).await.unwrap(), ["app"]);
 
+    containers.seed_container_on("linked", "seedling-linked", &[(INSTANCE_LABEL, "2")]);
+    mesh.note_pods_with_links(["2".to_owned()].into());
+    let users = async || probe.users(Endpoint::MeshLink).await.unwrap();
+    assert!(
+        users().await.is_empty(),
+        "there is no mesh process to be reached"
+    );
+    let following = tokio::spawn(Arc::clone(&mesh).keep_running());
+    while mesh.found().is_none() {
+        time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(users().await, ["linked"]);
+    assert_eq!(probe.mesh_listens(), Probed::Reachable);
+    mesh.note_pods_with_links(Default::default());
+    assert!(users().await.is_empty());
+    following.abort();
+
     probe.relays_dns = false;
     assert!(probe.users(Endpoint::Dns).await.unwrap().is_empty());
 }
@@ -385,6 +453,7 @@ async fn a_container_that_restarts_during_the_check_is_not_connected_from() {
         system: Arc::clone(&system),
         networks: Arc::new(SharedNetwork { restarts }),
         relays_dns: true,
+        mesh: mesh(),
     };
     let from = Origin::Container("proxy");
     let tcp = &[Protocol::Tcp];

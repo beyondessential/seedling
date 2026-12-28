@@ -1,5 +1,5 @@
-//! Checks that containers can reach the addresses at which the runtime itself
-//! listens, and the fault for one they cannot.
+//! Checks that containers can reach the addresses at which the runtime itself,
+//! or the mesh process, listens, and the fault for one they cannot.
 //!
 //! These connections end at the host, so a host firewall can drop them whatever
 //! the runtime's own packet rules accept, and nothing else notices: the proxy
@@ -27,6 +27,7 @@ use super::{
     BoxError, BoxFuture, CERTIFICATE_ENDPOINT_PORT, ContainerFilter, ContainerNetworks,
     ContainerStatus, NetworkSockets, POD_BRIDGE_PREFIX, PROXY_BRIDGE, RESOLVER_BRIDGE, System,
     caddy::PROXY_NETWORK,
+    mesh_link::LINK_ENDPOINT,
     metadata_endpoint, proxy_bridge_gateway,
     resolver::{DNS_RELAY_PORT, RESOLVER_NETWORK, resolver_gateway_addr},
     types::INSTANCE_LABEL,
@@ -34,6 +35,7 @@ use super::{
 use crate::runtime::{
     db::DbHandle,
     faults::{self, FaultKey, FaultMeta},
+    mesh::{Found, Mesh},
 };
 
 const FAULT_KIND: &str = "runtime_endpoint_unreachable";
@@ -68,6 +70,7 @@ enum Endpoint {
     Certificates,
     Dns,
     Metadata,
+    MeshLink,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,7 +89,12 @@ impl fmt::Display for Protocol {
 }
 
 impl Endpoint {
-    const ALL: [Self; 3] = [Self::Certificates, Self::Dns, Self::Metadata];
+    const ALL: [Self; 4] = [
+        Self::Certificates,
+        Self::Dns,
+        Self::Metadata,
+        Self::MeshLink,
+    ];
 
     // spec: FLT#host-faults
     fn subject(self) -> &'static str {
@@ -94,6 +102,7 @@ impl Endpoint {
             Self::Certificates => "certificates",
             Self::Dns => "dns",
             Self::Metadata => "metadata",
+            Self::MeshLink => "mesh",
         }
     }
 
@@ -109,12 +118,14 @@ impl Endpoint {
                 DNS_RELAY_PORT,
             ),
             Self::Metadata => metadata_endpoint::endpoint_addr(node_prefix).into(),
+            // spec: INFRA#mesh-link-endpoint
+            Self::MeshLink => LINK_ENDPOINT.into(),
         }
     }
 
     fn protocols(self) -> &'static [Protocol] {
         match self {
-            Self::Certificates | Self::Metadata => &[Protocol::Tcp],
+            Self::Certificates | Self::Metadata | Self::MeshLink => &[Protocol::Tcp],
             Self::Dns => &[Protocol::Tcp, Protocol::Udp],
         }
     }
@@ -125,6 +136,15 @@ impl Endpoint {
             Self::Certificates => ("certificate endpoint", "the proxy"),
             Self::Dns => ("DNS relay", "the resolver"),
             Self::Metadata => ("metadata endpoint", "pods"),
+            Self::MeshLink => ("mesh link endpoint", "pods that use links"),
+        }
+    }
+
+    /// What listens at it.
+    fn listener(self) -> &'static str {
+        match self {
+            Self::Certificates | Self::Dns | Self::Metadata => "The runtime",
+            Self::MeshLink => "The mesh process",
         }
     }
 
@@ -133,7 +153,7 @@ impl Endpoint {
         match self {
             Self::Certificates => PROXY_BRIDGE.to_owned(),
             Self::Dns => RESOLVER_BRIDGE.to_owned(),
-            Self::Metadata => format!("{POD_BRIDGE_PREFIX}*"),
+            Self::Metadata | Self::MeshLink => format!("{POD_BRIDGE_PREFIX}*"),
         }
     }
 
@@ -144,6 +164,7 @@ impl Endpoint {
             }
             Self::Dns => "containers cannot resolve names outside the host",
             Self::Metadata => "apps cannot use the metadata endpoint",
+            Self::MeshLink => "apps cannot reach the services of other Seedlings over the mesh",
         }
     }
 }
@@ -196,6 +217,9 @@ trait Probe: Send + Sync + 'static {
         addr: SocketAddr,
         protocols: &'a [Protocol],
     ) -> BoxFuture<'a, Probed>;
+
+    /// Whether the mesh process takes in what containers send it.
+    fn mesh_listens(&self) -> Probed;
 }
 
 /// The checks of every runtime endpoint.
@@ -206,6 +230,7 @@ pub struct EndpointChecks {
     pub node_prefix: Ipv6Net,
     /// Whether the resolver forwards to the host's own, through the DNS relay.
     pub relays_dns: bool,
+    pub mesh: Arc<Mesh>,
 }
 
 impl EndpointChecks {
@@ -218,6 +243,7 @@ impl EndpointChecks {
             system: self.system,
             networks: self.networks,
             relays_dns: self.relays_dns,
+            mesh: self.mesh,
         };
         tokio::spawn(async move {
             let mut watches = Endpoint::ALL.map(|endpoint| Watch::new(endpoint, &node_prefix));
@@ -304,13 +330,19 @@ impl Watch {
         Checked::Undetermined(undetermined)
     }
 
-    /// Whether the runtime listens at the endpoint over each protocol that
-    /// failed, found by connecting from the host itself.
+    /// Whether anything listens at the endpoint over each protocol that failed,
+    /// found by connecting from the host itself.
     async fn listening(&self, probe: &dyn Probe, failures: &[Failure]) -> Probed {
         // The metadata endpoint takes no connection from the host. It is only
         // checked while the runtime serves it.
         if self.endpoint == Endpoint::Metadata {
             return Probed::Reachable;
+        }
+        // spec: INFRA#mesh-addresses
+        // Nor does the mesh link endpoint, whose packets have to come from a
+        // pod network.
+        if self.endpoint == Endpoint::MeshLink {
+            return probe.mesh_listens();
         }
         let protocols: Vec<Protocol> = failures.iter().map(|f| f.protocol).collect();
         probe.connect(Origin::Host, self.addr, &protocols).await
@@ -322,6 +354,7 @@ impl Watch {
         let addr = self.addr;
         let interface = self.endpoint.interface();
         let effect = self.endpoint.effect();
+        let listener = self.endpoint.listener();
         let failed = failures
             .iter()
             .map(|f| format!("{} {}", f.protocol, f.reason))
@@ -329,11 +362,11 @@ impl Watch {
             .join(", ");
         let cause = |over: &str| {
             format!(
-                "The runtime is listening there{over}, so the host's firewall is likely to be \
+                "{listener} is listening there{over}, so the host's firewall is likely to be \
                  dropping what arrives on {interface}."
             )
         };
-        let not_listening = |over: &str| format!("The runtime is not listening there{over}.");
+        let not_listening = |over: &str| format!("{listener} is not listening there{over}.");
         let standing = match listening {
             Probed::Reachable => cause(""),
             Probed::Unreachable(silent) => {
@@ -352,7 +385,8 @@ impl Watch {
                 }
             }
             Probed::Undetermined(reason) => {
-                format!("Whether the runtime is listening there is not known: {reason}.")
+                let listener = listener.to_lowercase();
+                format!("Whether {listener} is listening there is not known: {reason}.")
             }
         };
         format!(
@@ -423,6 +457,7 @@ struct HostProbe {
     system: Arc<System>,
     networks: Arc<dyn ContainerNetworks>,
     relays_dns: bool,
+    mesh: Arc<Mesh>,
 }
 
 impl HostProbe {
@@ -450,6 +485,10 @@ impl HostProbe {
 impl Probe for HostProbe {
     fn users(&self, endpoint: Endpoint) -> BoxFuture<'_, Result<Vec<String>, BoxError>> {
         Box::pin(async move {
+            let linked = match endpoint {
+                Endpoint::MeshLink => Some(self.mesh.link_users()),
+                _ => None,
+            };
             let filter = match endpoint {
                 Endpoint::Certificates => ContainerFilter {
                     network: Some(PROXY_NETWORK),
@@ -466,7 +505,14 @@ impl Probe for HostProbe {
                     running: true,
                     ..Default::default()
                 },
-                Endpoint::Dns | Endpoint::Metadata => return Ok(vec![]),
+                Endpoint::MeshLink if linked.as_ref().is_some_and(|l| !l.is_empty()) => {
+                    ContainerFilter {
+                        label_key: Some(INSTANCE_LABEL),
+                        running: true,
+                        ..Default::default()
+                    }
+                }
+                Endpoint::Dns | Endpoint::Metadata | Endpoint::MeshLink => return Ok(vec![]),
             };
             let containers = self.system.container.list(filter).await?;
             Ok(containers
@@ -475,6 +521,12 @@ impl Probe for HostProbe {
                 // checked again so a runtime that does not apply it cannot put
                 // a stopped container in front of the probe.
                 .filter(|c| c.status == ContainerStatus::Running)
+                .filter(|c| {
+                    let instance = c.labels.get(INSTANCE_LABEL);
+                    linked
+                        .as_ref()
+                        .is_none_or(|linked| instance.is_some_and(|i| linked.contains(i)))
+                })
                 .map(|c| c.name)
                 .collect())
         })
@@ -496,6 +548,22 @@ impl Probe for HostProbe {
                 Err(e) => Probed::Undetermined(e.to_string()),
             }
         })
+    }
+
+    fn mesh_listens(&self) -> Probed {
+        match self.mesh.found() {
+            Some(Found {
+                no_device: None, ..
+            }) => Probed::Reachable,
+            Some(Found {
+                no_device: Some(reason),
+                ..
+            }) => Probed::Unreachable(vec![Failure {
+                protocol: Protocol::Tcp,
+                reason,
+            }]),
+            None => Probed::Undetermined("the mesh process has yet to say".into()),
+        }
     }
 }
 

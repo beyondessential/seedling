@@ -97,6 +97,7 @@ Where ufw is installed, the package MUST ensure on install and on every upgrade 
 | DNS relay | `sdl-resolver` |
 | metadata endpoint | every interface whose name begins `sdp-` |
 
+The package MUST likewise ensure that ufw has a rule allowing the TCP and UDP traffic of containers that use a [link](../mesh/services.md#links), arriving on every interface whose name begins `sdp-` and addressed to the [mesh prefix](../mesh/addresses.md#mesh-addresses), and a rule allowing the traffic that arrives on `sdl-mesh` for an [exposed service](../mesh/services.md#exposed-services) and leaves on such an interface.
 The package MUST likewise ensure that ufw has a rule allowing incoming UDP traffic to the [mesh port](../mesh/connections.md#mesh-port), arriving on any interface.
 
 The package MUST add the rules whether or not ufw is enabled, and MUST NOT enable or disable ufw.
@@ -111,8 +112,8 @@ In either case the package MUST print a warning naming the rule.
 
 > [!NOTE]
 > A firewall that denies incoming traffic otherwise drops these connections.
-> Containers then do not resolve outside names, an app does not answer over HTTPS unless the proxy already holds its certificate, and other nodes of the mesh cannot connect to the host.
-> The [interface names](linux.md#network-interfaces) are Seedling's own, so the rules for the runtime endpoints open nothing to the network.
+> Containers then do not resolve outside names or reach the services of mesh peers, an app does not answer over HTTPS unless the proxy already holds its certificate, and other nodes of the mesh cannot connect to the host.
+> The [interface names](linux.md#network-interfaces) are Seedling's own, so the rules for the runtime endpoints and for links open nothing to the network.
 > The rule for the mesh does open its port to the network, since that is where other nodes connect from, and a node [answers no stranger](../mesh/connections.md#hiding) there.
 > ufw treats an allow and a deny of the same traffic as one rule, so adding an allow replaces an operator's deny.
 > A rule of the package's that an operator deletes returns with the next upgrade, while a deny put in its place stays.

@@ -21,6 +21,8 @@ use super::{
     refuse, request,
 };
 
+mod connections;
+mod services;
 mod show;
 
 #[derive(Subcommand)]
@@ -105,6 +107,16 @@ pub(super) enum MeshCommand {
     Identities {
         #[command(subcommand)]
         command: IdentitiesCommand,
+    },
+    /// The services that nodes of the mesh offer each other
+    Services {
+        #[command(subcommand)]
+        command: services::ServicesCommand,
+    },
+    /// The log of connections to and from services over the mesh
+    Connections {
+        #[command(subcommand)]
+        command: connections::ConnectionsCommand,
     },
     /// Discard keys and state that cannot be read, and begin again as a new
     /// node
@@ -303,6 +315,8 @@ pub(super) async fn dispatch(client: &OiClient, command: MeshCommand) -> Result<
             Ok(())
         }
         MeshCommand::Identities { command } => identities(client, command).await,
+        MeshCommand::Services { command } => services::dispatch(client, command).await,
+        MeshCommand::Connections { command } => connections::dispatch(client, command).await,
         MeshCommand::Discard { yes } => {
             needs_yes(
                 yes,

@@ -4,7 +4,7 @@ id: BKP
 
 # Backups
 
-Applies to the backups the [runtime](../overview.md#runtime) runs through [Canopy](../overview.md#canopy) of its own state and logs, and of [Postgres clusters](postgres/clusters.md#backups): the backup types it registers, how it stages the journal logs they carry, what starts a run, and how a run reaches Canopy's repository and reports to it.
+Applies to the backups the [runtime](../overview.md#runtime) runs through [Canopy](../overview.md#canopy) of its own state and logs, and of [Postgres clusters](postgres/clusters.md#backups): the backup types it registers, how it stages the journal logs and collects the mesh connection log they carry, what starts a run, and how a run reaches Canopy's repository and reports to it.
 
 ## Borrowed terms
 
@@ -26,7 +26,7 @@ A backup type the runtime registers for its own state, which no app declares.
 | type | holds | started by |
 | --- | --- | --- |
 | `seedling-config` | the host's [configuration](#configuration) | a [configuration change](#configuration-changes), Canopy, or an operator |
-| `seedling-logs` | the [audit log](audit-log.md) and the [journal logs](#journal-logs) | Canopy, or an operator |
+| `seedling-logs` | the [audit log](audit-log.md), the [journal logs](#journal-logs) and the mesh [connection log](../mesh/services.md#connection-log) | Canopy, or an operator |
 | `bestool-sql-audit-logs` | the [database shell audit](#database-shell-audit) | Canopy, or an operator |
 
 ### Backup sources
@@ -115,6 +115,7 @@ A `seedling-logs` snapshot is a directory tree.
 | `FORMAT` | the layout's version, as the text `seedling-logs 1` |
 | `audit/` | the [audit log](#audit-log-files)'s files, each under its own name |
 | `journal/` | the [journal logs](#journal-logs) |
+| `connections/` | the [connection log](#connection-log-files) |
 
 The runtime MUST change the version in `FORMAT` whenever it changes the layout or the shape of a file in a way an earlier version of the runtime could not read.
 
@@ -139,7 +140,7 @@ A `seedling-logs` snapshot MUST hold under `journal/` every entry staged by the 
 
 | path under `journal/` | holds |
 | --- | --- |
-| `infra/<component>/<date>.export` | the snapshot's entries of that day from the infrastructure component `proxy`, `resolver`, `nat64`, `daemon` or `web` |
+| `infra/<component>/<date>.export` | the snapshot's entries of that day from the infrastructure component `proxy`, `resolver`, `nat64`, `daemon`, `web` or `mesh` |
 | `apps/<app>/<date>.export` | the snapshot's entries of that day from the app's workload containers, and its breadcrumbs |
 
 `<date>` is the UTC day on which the journal recorded an entry, as `YYYY-MM-DD`.
@@ -182,6 +183,31 @@ A removal MUST NOT fail a run in progress, nor change what its snapshot holds.
 >
 > Each snapshot holds only the entries staged since the previous successful run, so one day's entries are spread over several snapshots, and an entry leaves the repository with the snapshot holding it.
 > A retention policy for `seedling-logs` that thins out snapshots within its window loses entries; one that keeps every snapshot until it expires does not.
+
+### Connection log files
+
+A `seedling-logs` snapshot MUST hold under `connections/` every entry of the mesh [connection log](../mesh/services.md#connection-log) that had ended by the snapshot moment and that the [mesh process](../mesh/process.md#connection-log-storage) has not marked as backed up.
+Each entry MUST be in the file `connections/<date>.jsonl`, where `<date>` is the UTC day on which its connection opened or was first refused, as `YYYY-MM-DD`.
+Each line of a file MUST be one entry, as a JSON object with the members that [`/mesh/connections/list`](../interface/mesh.md#listing-connections) gives it, in the order of their `connection_id`.
+Where the runtime writes entries to the host's storage for a run, it MUST write them readable by its owner only, MUST remove them when the run ends, and MUST remove any it finds left behind when it starts.
+
+Once a run succeeds, the runtime MUST tell the mesh process which entries its snapshot holds.
+The runtime MUST record them durably before it records the run as successful, and MUST keep them until the mesh process has taken them.
+An entry MAY be in more than one snapshot.
+
+A run MUST NOT fail because the runtime cannot read the whole of the connection log, whether the mesh process cannot be reached or cannot read it.
+The runtime MUST then log the failure, leave `connections/` out of the snapshot, and tell the mesh process of no entry.
+A snapshot whose run read the log and found no such entry MUST hold `connections/`, empty.
+
+While the host is enrolled, or the [registration](canopy.md#unreadable-registration) cannot be read, the runtime MUST file [`logs_culled`](faults.md#reporting-faults) when the mesh process reports that it discarded entries for want of space that no successful run's snapshot holds.
+
+> [!NOTE]
+> A damaged connection log can stay so until an operator moves it away, and failing the run for it would lose the journal logs too.
+> What a run leaves out stays on the host for the next, and the host has a [fault](faults.md#mesh-faults) meanwhile.
+>
+> An open connection is in the first snapshot after it closes.
+>
+> As with the journal logs, one day's entries are spread over several snapshots.
 
 ## Database shell audit
 

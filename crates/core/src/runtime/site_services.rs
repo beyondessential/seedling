@@ -7,7 +7,8 @@ use rusqlite::{
 use seedling_protocol::names::SiteServiceName;
 use serde::{Deserialize, Serialize};
 
-use crate::runtime::db::Db;
+use self::resolve::HostKind;
+use crate::runtime::{db::Db, mesh};
 
 pub mod resolve;
 pub mod resolver;
@@ -27,6 +28,25 @@ pub struct SiteServiceEndpoint {
     pub protocol: SiteServiceProtocol,
     pub remote_host: String,
     pub remote_port: u16,
+    /// The node ID recorded with a link, whose `remote_host` holds only part
+    /// of it.
+    // spec: SITE#mesh-endpoints
+    pub node_id: Option<String>,
+}
+
+impl SiteServiceEndpoint {
+    /// Whether its traffic goes to another node's service.
+    // spec: MSVC#links
+    pub fn is_link(&self) -> bool {
+        matches!(HostKind::classify(&self.remote_host), HostKind::Mesh)
+    }
+
+    /// Whether both are the one endpoint.
+    // spec: SVCM#endpoint-objects
+    pub fn is_same(&self, other: &Self) -> bool {
+        (self.service_port, self.protocol) == (other.service_port, other.protocol)
+            && (&self.remote_host, self.remote_port) == (&other.remote_host, other.remote_port)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -88,18 +108,7 @@ pub fn create(db: &Db, def: &SiteServiceDef) -> rusqlite::Result<()> {
         params![def.name, def.description, def.created_at],
     )?;
     for ep in &def.endpoints {
-        tx.execute(
-            "INSERT INTO site_service_endpoints
-                 (site_service, service_port, protocol, remote_host, remote_port)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                def.name,
-                ep.service_port,
-                ep.protocol,
-                ep.remote_host,
-                ep.remote_port
-            ],
-        )?;
+        add_endpoint(db, &def.name, ep)?;
     }
     tx.commit()
 }
@@ -122,18 +131,7 @@ pub fn create_if_absent(db: &Db, def: &SiteServiceDef) -> rusqlite::Result<bool>
         params![def.name, def.description, def.created_at],
     )?;
     for ep in &def.endpoints {
-        tx.execute(
-            "INSERT INTO site_service_endpoints
-                 (site_service, service_port, protocol, remote_host, remote_port)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                def.name,
-                ep.service_port,
-                ep.protocol,
-                ep.remote_host,
-                ep.remote_port
-            ],
-        )?;
+        add_endpoint(db, &def.name, ep)?;
     }
     tx.commit()?;
     Ok(true)
@@ -206,10 +204,14 @@ pub enum Deletion {
         app: seedling_protocol::names::AppName,
         external_name: seedling_protocol::names::ExternalServiceName,
     },
+    /// It is the target of the service that the host exposes under this name,
+    /// and it was left.
+    Exposed(String),
 }
 
 /// Delete a site service and its endpoints unless an external service mapping
-/// targets it, looking for a mapping and deleting as one step.
+/// or a service exposed to the host's peers targets it, looking for one and
+/// deleting as one step.
 // spec: SVCM#site-service-deletion
 pub fn delete_unmapped(db: &Db, name: &SiteServiceName) -> rusqlite::Result<Deletion> {
     if get(db, name)?.is_none() {
@@ -224,6 +226,9 @@ pub fn delete_unmapped(db: &Db, name: &SiteServiceName) -> rusqlite::Result<Dele
             app: mapping.app,
             external_name: mapping.external_name,
         });
+    }
+    if let Some(exposed) = mesh::services::exposing(db, name)? {
+        return Ok(Deletion::Exposed(exposed));
     }
     delete(db, name)?;
     Ok(Deletion::Deleted)
@@ -245,14 +250,15 @@ pub fn add_endpoint(
 ) -> rusqlite::Result<()> {
     db.conn.execute(
         "INSERT INTO site_service_endpoints
-             (site_service, service_port, protocol, remote_host, remote_port)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+             (site_service, service_port, protocol, remote_host, remote_port, node_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
             name,
             ep.service_port,
             ep.protocol,
             ep.remote_host,
-            ep.remote_port
+            ep.remote_port,
+            ep.node_id,
         ],
     )?;
     Ok(())
@@ -267,6 +273,9 @@ pub enum EndpointChange {
     /// Adding: the site service already has the endpoint. Removing: it does
     /// not have it.
     Endpoint,
+    /// Adding a link: the site service is the target of the service that the
+    /// host exposes under this name.
+    Exposed(String),
 }
 
 /// Add an endpoint to a site service that exists and does not have it.
@@ -279,8 +288,14 @@ pub fn add_endpoint_checked(
     let Some(service) = get(db, name)? else {
         return Ok(EndpointChange::NoService);
     };
-    if service.endpoints.contains(ep) {
+    if service.endpoints.iter().any(|had| had.is_same(ep)) {
         return Ok(EndpointChange::Endpoint);
+    }
+    // spec: MSVC#exposed-services
+    if ep.is_link()
+        && let Some(exposed) = mesh::services::exposing(db, name)?
+    {
+        return Ok(EndpointChange::Exposed(exposed));
     }
     add_endpoint(db, name, ep)?;
     Ok(EndpointChange::Done)
@@ -325,7 +340,7 @@ pub fn remove_endpoint(
 
 fn endpoints_for(db: &Db, name: &SiteServiceName) -> rusqlite::Result<Vec<SiteServiceEndpoint>> {
     let mut stmt = db.conn.prepare(
-        "SELECT service_port, protocol, remote_host, remote_port
+        "SELECT service_port, protocol, remote_host, remote_port, node_id
          FROM site_service_endpoints
          WHERE site_service = ?1
          ORDER BY service_port, protocol, remote_host, remote_port",
@@ -336,6 +351,7 @@ fn endpoints_for(db: &Db, name: &SiteServiceName) -> rusqlite::Result<Vec<SiteSe
             protocol: row.get(1)?,
             remote_host: row.get(2)?,
             remote_port: row.get::<_, i64>(3)? as u16,
+            node_id: row.get(4)?,
         })
     })?;
     rows.collect()
@@ -359,6 +375,7 @@ mod tests {
             protocol: SiteServiceProtocol::Tcp,
             remote_host: remote_host.into(),
             remote_port,
+            node_id: None,
         }
     }
 
@@ -403,6 +420,7 @@ mod tests {
             protocol: SiteServiceProtocol::Http,
             remote_host: "api.upstream".into(),
             remote_port: 8443,
+            node_id: None,
         };
         add_endpoint(&db, &name, &ep).unwrap();
         assert_eq!(
@@ -487,6 +505,7 @@ mod tests {
                 protocol: SiteServiceProtocol::Tcp,
                 remote_host: "h".into(),
                 remote_port: 1,
+                node_id: None,
             },
         );
         let err = res.expect_err("FK must reject orphan endpoint");

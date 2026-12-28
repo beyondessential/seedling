@@ -2,5 +2,6 @@
 mod migrations;
 
 fn main() {
-    migrations::collect("src/store/migrations");
+    migrations::collect("src/store/migrations", "migrations.rs");
+    migrations::collect("src/connections/migrations", "connections_migrations.rs");
 }

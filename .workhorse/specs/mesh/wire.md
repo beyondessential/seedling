@@ -4,7 +4,7 @@ id: MWIR
 
 # Mesh wire formats
 
-Applies to the bytes that [mesh nodes](overview.md#node) exchange: how keys and identifiers are written, how statements are signed, how a connection opens, how its first packets are kept from strangers, how a host is admitted by a [ticket](joining.md#ticket), and how nodes find each other on a local network.
+Applies to the bytes that [mesh nodes](overview.md#node) exchange: how keys and identifiers are written, how statements are signed, how a connection opens, how its first packets are kept from strangers, how the traffic of services is carried, how a host is admitted by a [ticket](joining.md#ticket), and how nodes find each other on a local network.
 
 ## Borrowed terms
 
@@ -22,6 +22,11 @@ Applies to the bytes that [mesh nodes](overview.md#node) exchange: how keys and 
 | base64url | the URL-safe base64 alphabet, as defined in [RFC 4648](https://www.rfc-editor.org/rfc/rfc4648) section 5 |
 | all-nodes address | the IPv6 multicast address `ff02::1`, as defined in [RFC 4291](https://www.rfc-editor.org/rfc/rfc4291) section 2.7.1 |
 | address discovery | the QUIC extension by which each end of a connection reports the address it sees the other at, as defined in [draft-seemann-quic-address-discovery](https://datatracker.ietf.org/doc/draft-seemann-quic-address-discovery/), with the transport parameter `0x9f81a176` |
+| QUIC datagram | an unreliable message within a QUIC connection, as defined in [RFC 9221](https://www.rfc-editor.org/rfc/rfc9221) |
+| stream ID | the number that QUIC gives a stream of a connection, as defined in [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000) section 2.1 |
+| Zstandard frame, window size | a unit of Zstandard compressed data, and how far back in it a decoder has to remember, as defined in [RFC 8878](https://www.rfc-editor.org/rfc/rfc8878) |
+| ICMPv6 message, echo request, echo reply | the messages of those names, as defined in [RFC 4443](https://www.rfc-editor.org/rfc/rfc4443) |
+| protocol number | the number by which IP names the protocol a packet carries, as registered with [IANA](https://www.iana.org/assignments/protocol-numbers/protocol-numbers.xhtml) |
 | QUIC bit | the second-highest bit of a QUIC packet's first byte, as named in [RFC 9287](https://www.rfc-editor.org/rfc/rfc9287) |
 
 ## Terminology
@@ -490,6 +495,10 @@ Every stream a node opens MUST begin with the kind of the stream, a CBOR unsigne
 | 3 | unidirectional | [retired secrets](#retired-secrets) |
 | 4 | unidirectional | [held statements](#held-statements) |
 | 5 | bidirectional | an [admission](#admission) |
+| 6 | bidirectional | a [TCP connection](#tcp-connections) to a service |
+| 7 | bidirectional | a [UDP connection](#udp-connections) to a service |
+| 8 | unidirectional | one [large UDP packet](#udp-connections) |
+| 9 | bidirectional | a [service query](#service-queries) |
 
 A node MUST refuse a stream of a kind it does not know, and MUST NOT close the connection for it.
 
@@ -600,6 +609,127 @@ A node MUST take any other code, and a connection that ends without a code or ti
 > A peer cannot otherwise tell a node that is restarting from one that has refused it.
 > The random wait spreads out the nodes that a stopping node had been connected to.
 > A code that a node does not know is treated as a lost connection, so that a later reason for closing costs an older node no more than an outage would.
+
+## Service traffic
+
+This section applies to the traffic of [mesh services](services.md) between the client's node, which opens a connection to a service, and the exposing node.
+Every CBOR value in it MUST be in deterministic encoding.
+A node MUST ignore the items of an array that come after those it knows.
+
+### Connection requests
+
+A client's node MUST open one stream for each connection to a service, of kind 6 for TCP and kind 7 for UDP.
+After the kind, it MUST send a request, which is a CBOR array of:
+
+1. the service's port, an unsigned integer;
+2. for TCP, an array of the numbers of the [compression formats](#compressed-traffic) it has, most preferred first.
+
+The exposing node MUST answer on the same stream with a CBOR array of:
+
+1. a result from the table below, an unsigned integer;
+2. the service's name, a text string, or null where the result is 1;
+3. for TCP, the number of the compression format that both directions use, or null for none.
+
+| result | meaning |
+| --- | --- |
+| 0 | the connection is open |
+| 1 | the node exposes no service at that port and protocol that the client's node can use |
+| 2 | the target refused the connection |
+| 3 | the target could not be reached, or the service has no target |
+
+The exposing node MUST answer 1 both where it has no such service and where the service's [access](services.md#access) leaves the client's node out or [node types](overview.md#node-types) do not allow it, and MUST NOT otherwise let the two be told apart.
+It MUST answer 0 to a request for a TCP connection only once the target has accepted a connection.
+It MUST finish the stream after any other answer.
+A client's node that stops waiting for the answer, because its client has gone away or the [time allowed](services.md#traffic) has passed, MUST reset the stream.
+An exposing node whose stream is reset before it has answered MUST stop trying the target, and MUST reset a connection the target has accepted.
+A client's node MUST take a result it does not know as 3, and likewise a stream that the exposing node refuses or resets before it has answered.
+It MUST take a service's name that breaks the [name rules](../language/overview.md#names) as null.
+It MUST NOT send anything more on the stream before it has the answer.
+A node MUST reset the stream where a request or an answer is one it cannot decode or is longer than 65,536 bytes.
+
+> [!NOTE]
+> The exposing node knows who is asking from the connection the stream is in, so the request does not say.
+
+### TCP connections
+
+Once a TCP connection is open, each end MUST send on the stream the bytes that its client or target sends, as they are where the answer gave no compression format, and as [compressed traffic](#compressed-traffic) otherwise.
+A node MUST finish its direction of the stream once its client or target has finished sending, and MUST go on carrying the other direction.
+Where the connection to its client or target is reset or lost, it MUST reset both directions of the stream.
+
+### Compressed traffic
+
+| format | number |
+| --- | --- |
+| Zstandard, [RFC 8878](https://www.rfc-editor.org/rfc/rfc8878) | 1 |
+
+Where the service's [compression](services.md#compression) is on, the exposing node MUST choose the first format in the request that it has.
+
+Each direction MUST then be a sequence of blocks, each a kind of one byte, a length of 3 bytes with the most significant first, and that many bytes.
+
+| kind | the bytes are |
+| --- | --- |
+| 0 | traffic as it is |
+| 1 | compressed traffic that begins a new Zstandard frame |
+| 2 | compressed traffic that continues the frame of the last block of kind 1 or 2 |
+
+The length MUST be from 1 to 65,536.
+A node MUST be able to recover all the traffic that a block was made from once it has that block and those before it.
+A frame MUST have a window size of at most 1 MiB, MUST NOT use a dictionary, and need not be ended before another begins.
+A node MUST decompress traffic no faster than its client or target takes it.
+A node MUST reset the stream where a block is of a kind it does not know, breaks these rules or cannot be decompressed.
+
+> [!NOTE]
+> A sender tries a block, and sends it as it is where compressing did not make it smaller.
+> What it tried is then missing from the frame at the other end, so its next compressed block begins another.
+> A few bytes can decompress to a great many, which costs nothing where they are only decompressed as they are read.
+
+### UDP connections
+
+The traffic of a UDP connection MUST be carried apart from its stream, on which nothing follows the answer.
+A UDP connection's number is the stream ID of its stream.
+Either end MUST close the connection by finishing its direction of the stream or resetting it, and MUST do so once the connection has been [quiet](services.md#traffic) for long enough.
+The other end MUST then do the same.
+
+A client's node MUST hold at least the first packet its client sends until it has the answer.
+Where the answer is not 0, it MUST drop the packets it holds, and MUST wait at least one second before it asks again for the same address and port of a client.
+A node MUST carry each packet, in either direction, in one of these:
+
+| packet | carried in |
+| --- | --- |
+| one that fits | a [service datagram](#service-datagrams) of kind 1 |
+| a larger one | a stream of kind 8, which holds, after its kind, the connection's number as a CBOR unsigned integer, then the packet's payload, and nothing more |
+
+A node MUST drop a packet whose number is not that of a UDP connection open between the two nodes.
+A node MUST refuse a stream of kind 8 whose payload is longer than 65,527 bytes.
+
+### Service datagrams
+
+Every node MUST offer, in its transport parameters, to receive QUIC datagrams.
+A QUIC datagram MUST begin with its kind, a CBOR unsigned integer:
+
+| kind | what follows |
+| --- | --- |
+| 1 | a UDP connection's number, a CBOR unsigned integer, and then the payload of one packet of it |
+| 2 | an ICMPv6 message, from its type to its end |
+
+A node MUST drop a datagram of a kind it does not know.
+The checksum of an ICMPv6 message MUST be that of a packet from the [mesh address](addresses.md#mesh-address) of the node that sends it to that of the node it is for.
+A node MUST answer an echo request with an echo reply in a datagram of kind 2, and MUST drop an ICMPv6 message of a type that it does not carry.
+
+### Service queries
+
+A node that asks a peer which services it [offers](services.md#discovery) MUST open a stream of kind 9 for the query.
+After the kind, it MUST send a CBOR map of what narrows the query, which is empty for every service, and finish its direction.
+The peer MUST ignore an entry of the map that it does not know.
+It MUST answer with a CBOR array holding, for each service that the asking node can use, an array of the service's name as a text string, its port as an unsigned integer, its protocol number, and its tags as an array of text strings.
+The peer MUST then finish the stream.
+
+The asking node MUST leave out of what it reports a service whose name or a tag of which breaks the rules for [exposed services](services.md#exposed-services), and one that does not meet what the query asked for.
+It MUST take a peer that answered more widely than it asked to have answered, and MUST NOT report it as one it could not ask.
+A node MUST refuse the rest of a query longer than 65,536 bytes, and of an answer longer than 1,048,576 bytes.
+
+> [!NOTE]
+> A peer that does not know how to narrow a query answers with more than was asked for, and never with less, so the asking node is the one that decides what matches.
 
 ## Tickets
 

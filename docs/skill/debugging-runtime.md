@@ -34,6 +34,9 @@ Key commands:
 | `seedling-ctl infra logs <proxy\|resolver\|daemon\|web\|mesh>` | Stream infrastructure logs, those of the daemon, the web interface and the mesh process included |
 | `seedling-ctl mesh status` | This host's place in its mesh, or why the mesh process cannot say |
 | `seedling-ctl mesh nodes` | The other nodes, with how each is reached and when it was last heard from |
+| `seedling-ctl mesh services list` | The services this host exposes, who can use each, and any whose target is missing |
+| `seedling-ctl mesh services offered <node>` | What a peer lets this host use, asked of the peer now |
+| `seedling-ctl mesh connections list` | Connections to services over the mesh, refused ones included, with why |
 
 Run any command with `--help` for full usage.
 
@@ -58,6 +61,38 @@ it, and the socket the daemon directs it through.
 | `mesh_state_unusable` | The version it names, or the cause of the change that failed. Installing the right version loses nothing. The last resort, which costs the node its identity, is in [deploying.md](../deploying.md#the-mesh) |
 | `mesh_port_blocked` | The firewalls between the two hosts, for UDP 6374. A listing with `tcpdump -n udp port 6374` on each host shows which way the packets are lost |
 | A peer that is `unreachable` with no fault | Whether any address of the peer answers at all. A ticket that has expired and a node that has been removed get no answer either |
+
+#### A link that does not work
+
+A link is an endpoint of a site service that names another node. Traffic goes from the
+pod, through mount translation, to the device `sdl-mesh`, where the mesh process answers
+it. The client's connection completes only once the far end has accepted, so a client
+that is refused was refused by something in the way, and one that times out was dropped.
+On the host that has the link:
+
+1. `seedling-ctl faults --app _system`. `site_service_endpoint_refused` means that the
+   peer does not expose the service, or not to this host.
+   `runtime_endpoint_unreachable` for `mesh` means that containers do not reach the
+   device, and that the host's firewall drops forwarded traffic if the daemon says that
+   the mesh process is listening.
+2. `seedling-ctl mesh nodes`, for whether the peer is reached at all, and
+   `mesh services offered <node>`, for what it says it lets this host use.
+3. `seedling-ctl mesh connections list --direction out`. A refused connection says which
+   end it failed at: `node_unreachable`, `not_offered`, `target_refused` or
+   `target_unreachable`, or `given_up` where the client stopped waiting first. **No entry at all** means that the connection never reached the
+   mesh process.
+4. In that case, `ip link show sdl-mesh`, `ip -6 route show fd6d:6573:6800::/64` (which
+   should go to it), and `nft list table inet seedling_net` for the translation of the mount.
+   `tcpdump -ni sdl-mesh` shows whether the packets arrive.
+
+On the host that exposes the service, `mesh services list` marks a target that is missing,
+which also files `mesh_service_target_missing`, and `mesh connections list --direction in`
+shows what it refused. A `target_unreachable` for an app's service with its pods ready
+points at a firewall that drops traffic from `sdl-mesh` to `sdp-*`.
+
+`connections.db` beside `mesh.db` holds the connection log. One that is damaged files
+`mesh_connection_log_failed` and stops nothing else. Move it away and the mesh process
+begins another.
 
 Never copy `mesh/` to another machine, or start a restored copy beside the
 original: both would have one identity, and each would file `mesh_identity_shared`.
@@ -159,7 +194,7 @@ Where apps do not answer over HTTPS, or containers cannot resolve outside
 names, look for `runtime_endpoint_unreachable` in `seedling-ctl faults --app
 _system`. It means a container cannot reach the daemon on the host. If the
 fault says the daemon is listening, look for `[UFW BLOCK]` lines naming
-`sdl-proxy`, `sdl-resolver` or `sdp-*` in `journalctl -k`, and see "Host
+`sdl-proxy`, `sdl-resolver`, `sdl-mesh` or `sdp-*` in `journalctl -k`, and see "Host
 firewall" in `docs/deploying.md`. If it says the daemon is not listening, look
 for "cannot bind cert serve endpoint" in the daemon's log.
 

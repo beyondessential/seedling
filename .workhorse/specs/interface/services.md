@@ -46,7 +46,7 @@ An endpoint is identified by all four members together.
 
 `remote_host` MUST be one of:
 
-- an IPv6 address in the IPv6 text form, with no enclosing brackets and no zone index, other than the loopback address `::1`, the unspecified address `::`, and an IPv4-mapped IPv6 address within `::ffff:127.0.0.0/104`;
+- an IPv6 address in the IPv6 text form, with no enclosing brackets and no zone index, other than the loopback address `::1`, the unspecified address `::`, an IPv4-mapped IPv6 address within `::ffff:127.0.0.0/104`, and an address in the [mesh prefix](../mesh/addresses.md#mesh-addresses);
 - an IPv4 address as four decimal numbers from 0 to 255 separated by dots, none with a leading zero, outside the loopback range `127.0.0.0/8` and other than the unspecified address `0.0.0.0`;
 - a DNS name.
 
@@ -60,7 +60,8 @@ The name MUST NOT be `localhost` or a `.localhost` name, compared case-insensiti
 > A name of digits and dots alone would be read as a malformed IPv4 address.
 
 A DNS name ending in `.mesh.internal` is a [mesh name](../mesh/addresses.md#mesh-names), and the endpoint is a [link](../mesh/services.md#links).
-The server MUST refuse such an endpoint with `requirements_invalid` where its `protocol` is `"http"`, where the runtime knows no node of that name, or where the site service is [exposed](../mesh/services.md#exposed-services).
+The server MUST refuse such an endpoint with `requirements_invalid` where its `protocol` is `"http"`, where the runtime knows no node of that name, where the name is that of one of the host's own [identities](../mesh/identity.md#several-identities), or where the site service is [exposed](../mesh/services.md#exposed-services).
+While the runtime cannot ask the [mesh process](../mesh/overview.md#mesh-process) which nodes it knows, the server MUST refuse to add a link with `mesh_unavailable`.
 
 How the runtime routes each form of `remote_host` is specified in [endpoint addressing](../runtime/site-resources.md#endpoint-addressing).
 
@@ -99,6 +100,8 @@ Its result is an array with one record for each site service, ordered by name in
 | `created_at` | string | when the site service was created, as an [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) timestamp |
 | `endpoints` | array of [endpoint objects](#endpoint-objects) | the site service's endpoints, ordered by `service_port`, then `protocol`, `remote_host` and `remote_port`, the numbers in ascending order and the strings in ascending byte order |
 
+An endpoint object in this listing that is a [link](../mesh/services.md#links) MUST also have `node_id`, the [node ID](../mesh/identity.md#node-id) recorded with it.
+
 The method emits no event and records no audit entry.
 
 ## Site service deletion
@@ -112,7 +115,8 @@ The method emits no event and records no audit entry.
 The server MUST refuse a `name` that breaks the name rules with `requirements_invalid`.
 The server MUST refuse a `name` under which no site service exists with `not_found`.
 The server MUST refuse the request with `requirements_invalid` while an external service mapping targets the site service, as [site service lifecycle](../runtime/site-resources.md#site-service-lifecycle) requires, and its `message` MUST name such a mapping's app and external name.
-The runtime MUST check for mappings and delete the site service as one indivisible step, so that no mapping is left targeting a deleted site service.
+The server MUST likewise refuse it while the site service is the target of an [exposed service](../mesh/services.md#exposed-services), and its `message` MUST name that service.
+The runtime MUST check for mappings and exposed services and delete the site service as one indivisible step, so that nothing is left targeting a deleted site service.
 
 On success the result is `{ "deleted": true }`.
 The server MUST then emit a `SiteServiceDeleted` [event](events.md#site-resource-events) carrying the request's actor, which the audit log records.
@@ -176,6 +180,7 @@ The result of `/services/exported/list` MUST hold only exported services.
 | `service_name` | string | the service's name |
 | `http` | boolean | whether the service is an [HTTP service](../language/http-service.md#http-service) |
 | `exported` | boolean | whether the service is exported; present in `/services/app/list` only |
+| `ports` | array | each port of the service that a pod of its app [binds](../language/pod.md#port-bindings), as an object with `port`, an integer, and `protocol`, `"tcp"` or `"udp"`, a port bound for HTTP being `"tcp"`; ordered by port and then by protocol |
 | `description` | string | the service's export description; absent where the service is not exported or was exported with none |
 
 Neither method emits an event or records an audit entry.
