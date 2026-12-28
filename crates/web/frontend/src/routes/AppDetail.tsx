@@ -892,7 +892,6 @@ function ResourcesSection({
                 <RefreshIcon sx={{ fontSize: 14 }} />
               </IconActionButton>
             )}
-            {/* UI#shells */}
             {/* spec: UI#shells */}
             {!r.dynamic && r.type === "volume" && (
               <>
@@ -2037,7 +2036,7 @@ function ActionsSection({
                       {a.description}
                     </TableCell>
                     <TableCell align="right">
-                      {/* UI#shells */}
+                      {/* spec: UI#shells */}
                       {a.kind === "shell" ? (
                         <OutlinedActionButton
                           safety="write"

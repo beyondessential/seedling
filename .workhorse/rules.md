@@ -27,7 +27,7 @@ This replaces the plain-bullet, keyword-free criteria shown in `spec-format.md`.
 
 Specs reference each other with relative markdown links, deep-linking a heading anchor where one section is meant.
 Code cites the spec it implements with an inline `// spec: ID` or `// spec: ID#section-slug` comment.
-`etc/ci/check-spec-citations.sh` fails on a citation naming no spec or heading, and the Specs workflow checks every link and anchor.
+`workhorse-local specs check` fails on a missing or duplicate id, and on a link or citation naming no spec or heading; the Specs workflow runs it.
 
 ## What, not how
 

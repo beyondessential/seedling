@@ -20,7 +20,7 @@
 - Prefer using `cargo add` to set dependencies, or if doing it manually, always write the full version numbers in Cargo.toml; `clap = "4.5.60"`, not `clap = "4"`.
 - To silence a warning, use `#[expect(..., reason = "...")]` instead of `#[allow(...)]`.
 - Don't use double spaces after punctuation.
-- Run `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh` and `etc/ci/check-spec-citations.sh` before finishing an edit round.
+- Run `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh` and `workhorse-local specs check` before finishing an edit round.
 - Also run these *before* starting any work, and fix anything outstanding. Having everything clean avoids having to evaluate whether a clippy warning was introduced before a work's changes or not.
 - Specs in `.workhorse/specs/` must describe **what** the system requires, not **how** the code achieves it. Keep tool names (`sfdisk`, `qemu-img`), exact command lines, syscall names (`splice(2)`), internal API details (`MetadataExt::rdev()`), env var names used only by the implementation, and similar out of spec text. Acceptable: interface contracts (config file paths, partition UUIDs, crypttab option values) that external actors or other components depend on. When in doubt, ask whether someone re-implementing the feature from scratch would be constrained to the same choice; if not, it is an implementation detail.
 - When adding or changing features, or when fixing bugs, first change the spec in `.workhorse/specs/`, then implement, then add tests whenever possible.
