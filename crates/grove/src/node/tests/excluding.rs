@@ -336,6 +336,8 @@ async fn a_connection_comes_to_be_excluded_until_its_address_is_given() {
     let (_mesh, one, _two) = connected_over_tailnet().await;
     let excluded = || one.peer().excluded_at;
     assert_eq!(excluded(), Some(tailnet(2)));
+    let all = one.node.excluded_connections();
+    assert_eq!(all, BTreeMap::from([(id(2), tailnet(2))]));
 
     // The port isn't what the operator chose.
     let given = SocketAddr::new(tailnet(2).ip(), 7000);

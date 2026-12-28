@@ -122,13 +122,11 @@ impl Process {
             .collect();
         // spec: MPRC#excluded-interfaces
         conditions.excluded = node
-            .peers()
+            .excluded_connections()
             .into_iter()
-            .filter_map(|peer| {
-                Some(Excluded {
-                    node: forms::summary(node, peer.node),
-                    address: peer.excluded_at?.to_string(),
-                })
+            .map(|(peer, address)| Excluded {
+                node: forms::summary(node, peer),
+                address: address.to_string(),
             })
             .collect();
         conditions

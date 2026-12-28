@@ -119,11 +119,7 @@ impl Node {
         let changing = self.inner.changing.lock().unwrap();
         let book = &changing.book;
         let connected = changing.connected();
-        let mut excluded_at: BTreeMap<_, _> = changing
-            .live()
-            .filter(|connection| changing.is_excluded(connection))
-            .map(|connection| (connection.peer(), connection.remote_address()))
-            .collect();
+        let mut excluded_at = changing.excluded_connections();
         book.others()
             .map(|(node, node_type)| {
                 let contact = book.contact(node);

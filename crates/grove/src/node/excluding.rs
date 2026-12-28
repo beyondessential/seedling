@@ -2,7 +2,7 @@
 //! which connections run over one all the same.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     net::{IpAddr, SocketAddr},
     sync::Arc,
     time::Duration,
@@ -119,6 +119,13 @@ impl Node {
         inner.changed();
         Ok(())
     }
+
+    /// Each peer that this node has an excluded connection with, and where that
+    /// runs to.
+    // spec: MPRC#excluded-interfaces
+    pub fn excluded_connections(&self) -> BTreeMap<NodeId, SocketAddr> {
+        self.inner.changing.lock().unwrap().excluded_connections()
+    }
 }
 
 impl Changing {
@@ -173,6 +180,13 @@ impl Changing {
     // spec: MPRC#excluded-interfaces
     pub(super) fn is_excluded(&self, connection: &Connection) -> bool {
         self.way_now(connection) == Some(Way::Excluded { unasked: true })
+    }
+
+    pub(super) fn excluded_connections(&self) -> BTreeMap<NodeId, SocketAddr> {
+        self.live()
+            .filter(|connection| self.is_excluded(connection))
+            .map(|connection| (connection.peer(), connection.remote_address()))
+            .collect()
     }
 
     /// Every node that this one has a connection open with that isn't excluded.
