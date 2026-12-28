@@ -40,7 +40,11 @@ use crate::{
 };
 
 use self::{
-    admission::Joining, beacons::Called, dial::ConnectError, excluding::Way, finding::Silences,
+    admission::Joining,
+    beacons::Called,
+    dial::ConnectError,
+    excluding::{Destination, Way},
+    finding::Silences,
     services::Services,
 };
 #[cfg(fuzzing)]
@@ -195,10 +199,10 @@ struct Changing {
     /// The address the other end of each connection sees this node at.
     seen_at: HashMap<ConnectionNumber, IpAddr>,
     /// Which way each connection with a host leads, once that has been told,
-    /// and the address it was told for. A connection whose remote address has
-    /// changed since is to be told of again.
+    /// and what it was told for. A connection that has moved elsewhere since is
+    /// to be told of again.
     // spec: MPRC#excluded-interfaces
-    ways: HashMap<ConnectionNumber, (SocketAddr, Way)>,
+    ways: HashMap<ConnectionNumber, (Destination, Way)>,
     /// The addresses of each host that were left out when it was last tried.
     left_out: BTreeMap<NodeId, BTreeSet<SocketAddr>>,
     /// Every address that each name an operator gave has led to.

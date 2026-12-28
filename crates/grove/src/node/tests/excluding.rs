@@ -110,7 +110,7 @@ impl Running {
     fn way_told_for(&self, address: SocketAddr, way: Way) {
         let number = self.only_connection();
         let changing = &mut *self.node.inner.changing.lock().unwrap();
-        changing.ways.insert(number, (address, way));
+        changing.ways.insert(number, (address.into(), way));
     }
 
     /// Take in a report of where the other end of its one connection sees it.
@@ -580,6 +580,45 @@ async fn a_way_told_for_another_address_does_not_stand() {
     let outside: SocketAddr = "203.0.113.7:40000".parse().unwrap();
     one.is_seen_at(outside.ip());
     assert_eq!(one.node.announced(id(1)).unwrap().learned, []);
+
+    // Nothing else has to happen for it to be told again.
+    tokio::time::sleep(Duration::from_secs(31)).await;
+    assert_eq!(one.peer().excluded_at, Some(tailnet(2)));
+
+    // Another port of the same address leads the same way.
+    let other_port = SocketAddr::new(tailnet(2).ip(), 7000);
+    one.way_told_for(other_port, Way::Excluded { unasked: true });
+    assert_eq!(one.peer().excluded_at, Some(tailnet(2)));
+}
+
+// spec: MPRC#excluded-interfaces
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_moves_is_told_of_again() {
+    let mesh = Mesh::on_tailnet();
+    let (inside, outside) = (address(2), SocketAddr::new(tailnet(2).ip(), 40000));
+    mesh.network.translate(inside, outside, false);
+    let one = mesh.start(mesh.setup(1).keeping_off());
+    let two = mesh.node(2);
+    let opened = two.reach(&one).await.unwrap();
+    settle().await;
+    assert_eq!(one.peer().excluded_at, Some(outside));
+
+    let rebound = SocketAddr::new(outside.ip(), 40001);
+    mesh.network.translate(inside, rebound, false);
+    for _ in 0..60 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(one.peer().excluded_at, one.runs_to().pop());
+    }
+    assert_eq!(one.runs_to(), [rebound]);
+
+    let elsewhere: SocketAddr = "203.0.113.7:40000".parse().unwrap();
+    for (moved, excluded_at) in [(elsewhere, None), (outside, Some(outside))] {
+        mesh.network.translate(inside, moved, false);
+        minutes(1).await;
+        assert_eq!(one.runs_to(), [moved]);
+        assert_eq!(one.peer().excluded_at, excluded_at);
+    }
+    assert!(!opened.is_closed());
 }
 
 /// Two hosts connected over the tailnet, which the first leaves out, with a

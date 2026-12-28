@@ -119,9 +119,12 @@ impl Network {
         self.0.lock().unwrap().networks.insert(address, network);
     }
 
-    /// Have everyone off its own local network see `inside` as `outside`.
+    /// Have everyone off its own local network see `inside` as `outside`, in
+    /// place of any address before.
     pub(crate) fn translate(&self, inside: SocketAddr, outside: SocketAddr, forwards: bool) {
-        self.0.lock().unwrap().translations.push(Translation {
+        let translations = &mut self.0.lock().unwrap().translations;
+        translations.retain(|other| other.inside != inside);
+        translations.push(Translation {
             inside,
             outside,
             called: HashSet::new(),

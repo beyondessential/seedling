@@ -1,7 +1,12 @@
 //! Leaving alone the interfaces that a node does not use by itself, and telling
 //! which connections run over one all the same.
 
-use std::{collections::BTreeSet, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
 
 use futures_util::future::join_all;
 use tokio::time::Instant;
@@ -23,6 +28,25 @@ const TO_LOOK_UP: Duration = Duration::from_secs(5 * 60);
 /// have come from an answer that DNS has since moved on from, so a name leads
 /// to more than its answer of the moment, but not without end.
 const LED_TO_MOST: usize = 32;
+
+/// As much of an address as settles which way it leads, which its port doesn't.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Destination {
+    ip: IpAddr,
+    /// The interface that a link-local address is on.
+    scope: u32,
+}
+
+impl From<SocketAddr> for Destination {
+    fn from(address: SocketAddr) -> Self {
+        let scope = match address {
+            SocketAddr::V6(address) => address.scope_id(),
+            SocketAddr::V4(_) => 0,
+        };
+        let ip = address.ip().to_canonical();
+        Self { ip, scope }
+    }
+}
 
 /// Which way a connection leads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,11 +147,18 @@ impl Changing {
     }
 
     /// Which way a connection leads, where that was told of the address it
-    /// runs to now. A connection that has moved since is yet to be told of.
+    /// runs to now. A connection that has moved since is yet to be told of,
+    /// but not one whose port alone has changed.
     // spec: MPRC#excluded-interfaces
     pub(super) fn way_now(&self, connection: &Connection) -> Option<Way> {
-        let (address, way) = self.ways.get(&connection.number())?;
-        (*address == connection.remote_address()).then_some(*way)
+        let (told_for, way) = self.ways.get(&connection.number())?;
+        (*told_for == connection.remote_address().into()).then_some(*way)
+    }
+
+    /// Whether it has been told which way each connection with a host leads now.
+    fn is_all_told(&self) -> bool {
+        let mut hosts = self.live().filter(|one| one.peer_type().host);
+        hosts.all(|connection| self.way_now(connection).is_some())
     }
 
     /// Whether a connection runs over an interface that this node does not use
@@ -211,11 +242,20 @@ impl Inner {
         loop {
             rerouted.borrow_and_update();
             let unsettled = self.tell_ways().await;
-            tokio::select! {
-                changed = rerouted.changed() => if changed.is_err() {
-                    return;
-                },
-                () = tokio::time::sleep(ASK_AGAIN), if unsettled => {}
+            loop {
+                tokio::select! {
+                    changed = rerouted.changed() => match changed {
+                        Ok(()) => break,
+                        Err(_) => return,
+                    },
+                    // Nothing goes off when a connection moves to another
+                    // address.
+                    () = tokio::time::sleep(ASK_AGAIN) => {
+                        if unsettled || !self.changing.lock().unwrap().is_all_told() {
+                            break;
+                        }
+                    }
+                }
             }
         }
     }
@@ -235,12 +275,12 @@ impl Inner {
         let mut is_changed = false;
         {
             let changing = &mut *self.changing.lock().unwrap();
-            for (connection, (address, found)) in connections.iter().zip(found) {
+            for (connection, (told_for, found)) in connections.iter().zip(found) {
                 let number = connection.number();
                 if let Some(way) = found.way()
                     && changing.connections.contains_key(&number)
                 {
-                    let told = (address, way);
+                    let told = (told_for, way);
                     is_changed |= changing.ways.insert(number, told) != Some(told);
                 }
             }
@@ -253,10 +293,11 @@ impl Inner {
         unsettled
     }
 
-    /// Which way a connection leads, and the address that was told of.
-    async fn way_of(&self, connection: &Connection) -> (SocketAddr, Found) {
+    /// Which way a connection leads, and what that was told for.
+    async fn way_of(&self, connection: &Connection) -> (Destination, Found) {
         let (peer, address) = (connection.peer(), connection.remote_address());
-        (address, self.way_to(connection, peer, address).await)
+        let found = self.way_to(connection, peer, address).await;
+        (address.into(), found)
     }
 
     async fn way_to(&self, connection: &Connection, peer: NodeId, address: SocketAddr) -> Found {
@@ -287,7 +328,7 @@ impl Inner {
         if looking.any(|since| Instant::now() < *since + TO_LOOK_UP) {
             // It may be from one of these that the connection came about.
             let before = changing.ways.get(&connection.number());
-            let unasked = before == Some(&(address, Way::Excluded { unasked: true }));
+            let unasked = before == Some(&(address.into(), Way::Excluded { unasked: true }));
             return Found::ForNow(Way::Excluded { unasked });
         }
         Found::Told(Way::Excluded { unasked: true })
