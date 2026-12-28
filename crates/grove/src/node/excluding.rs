@@ -11,7 +11,7 @@ use std::{
 use futures_util::future::join_all;
 use tokio::time::Instant;
 
-use super::{Changing, Connection, Inner, Node, NodeError, dial::Lead};
+use super::{Changing, Connection, Inner, Node, NodeError, dial::Lead, lookup::LeadsBy};
 use crate::{
     address::{Excluded, NamedPort, Place},
     id::NodeId,
@@ -336,10 +336,10 @@ impl Inner {
     }
 
     async fn way_to(&self, connection: &Connection, peer: NodeId, address: SocketAddr) -> Found {
-        match self.leads_over_excluded(address).await {
-            Some(true) => {}
-            Some(false) => return Found::Told(Way::Clear),
-            None => return Found::Untold,
+        match self.leads_by(address).await {
+            LeadsBy::Excluded(_) => {}
+            LeadsBy::Clear => return Found::Told(Way::Clear),
+            LeadsBy::Untold => return Found::Untold,
         }
         let names = {
             let changing = self.changing.lock().unwrap();

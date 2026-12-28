@@ -272,20 +272,17 @@ impl Changing {
         (needless, again)
     }
 
-    /// Begin the search again for each node with addresses that were left out,
-    /// which may be so no longer. Containers that come and go change what is
-    /// excluded all the time, so every other search goes on as it was.
+    /// Begin the search again for each node with an address that was left out
+    /// for an interface that is excluded no longer. Containers that come and go
+    /// change what is excluded all the time, so every other search goes on as it
+    /// was.
     // spec: MPRC#excluded-interfaces
-    fn hurry_left_out(&self, search: &mut Search) {
-        for node in self.left_out.keys() {
-            if let Some(seek) = search.hosts.get_mut(node) {
-                seek.hurry();
-            }
-        }
-        if let Some(anybody) = &mut search.anybody
-            && !self.left_out.is_empty()
-        {
-            anybody.hurry();
+    fn hurry_left_out(&self, search: &mut Search, excluded: &Excluded) {
+        let is_freed = |by: &u32| !excluded.interfaces.contains(by);
+        let freed = self.left_out.iter();
+        for (node, _) in freed.filter(|(_, left_out)| left_out.values().any(is_freed)) {
+            let seeks = search.hosts.get_mut(node).into_iter();
+            seeks.chain(&mut search.anybody).for_each(Seek::hurry);
         }
     }
 
@@ -333,7 +330,11 @@ impl Inner {
                 },
                 // spec: MPRC#excluded-interfaces
                 changed = excluded.changed() => match changed {
-                    Ok(()) => self.changing.lock().unwrap().hurry_left_out(&mut search),
+                    Ok(()) => {
+                        let now = self.excluded.borrow().clone();
+                        let changing = self.changing.lock().unwrap();
+                        changing.hurry_left_out(&mut search, &now);
+                    }
                     Err(_) => return,
                 },
                 Some(tried) = tries.join_next() => match tried {

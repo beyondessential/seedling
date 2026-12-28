@@ -71,6 +71,17 @@ impl Routes for AnyRoute {
     }
 }
 
+/// By which interface this machine would send to an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LeadsBy {
+    /// One that the node may use, or none.
+    Clear,
+    /// This one, which the node does not use by itself.
+    Excluded(u32),
+    /// That can't be told.
+    Untold,
+}
+
 impl Inner {
     /// Look a name up, for the addresses that another node could be reached at.
     // spec: MCON#finding-peers
@@ -82,13 +93,12 @@ impl Inner {
         found
     }
 
-    /// Whether this machine would send to an address by an interface that the
-    /// node does not use by itself, or nothing where that can't be told.
+    /// Whether an address leads by an interface that the node does not use by
+    /// itself.
     // spec: MCON#finding-peers
-    pub(super) async fn leads_over_excluded(&self, address: SocketAddr) -> Option<bool> {
-        let interfaces = self.excluded.borrow().interfaces.clone();
-        if interfaces.is_empty() {
-            return Some(false);
+    pub(super) async fn leads_by(&self, address: SocketAddr) -> LeadsBy {
+        if self.excluded.borrow().interfaces.is_empty() {
+            return LeadsBy::Clear;
         }
         let interface = match address {
             // A link-local address says which way it leads.
@@ -96,10 +106,13 @@ impl Inner {
             _ => self.routes.sends_by(address.ip().to_canonical()).await,
         };
         match interface {
-            Ok(interface) => Some(interface.is_some_and(|by| interfaces.contains(&by))),
+            Ok(Some(by)) if self.excluded.borrow().interfaces.contains(&by) => {
+                LeadsBy::Excluded(by)
+            }
+            Ok(_) => LeadsBy::Clear,
             Err(error) => {
                 warn!(%address, "cannot tell which interface leads to a node: {error}");
-                None
+                LeadsBy::Untold
             }
         }
     }

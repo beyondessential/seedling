@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     future::Future,
     net::SocketAddr,
     pin::Pin,
@@ -14,6 +14,7 @@ use tracing::debug;
 use super::{
     Event, Inner,
     connection::{ADMISSIONS_LIMIT, Connection, Failure, Opened, Reception, Shaken},
+    lookup::LeadsBy,
 };
 use crate::{
     address::{NamedPort, Place},
@@ -64,8 +65,8 @@ pub(super) struct Raced<T> {
     pub(super) is_through: bool,
     /// Every address that was dialled.
     pub(super) tried: BTreeSet<SocketAddr>,
-    /// What was not tried, for leading over an excluded interface.
-    pub(super) left_out: BTreeSet<SocketAddr>,
+    /// What was not tried, for leading by this excluded interface.
+    pub(super) left_out: BTreeMap<SocketAddr, u32>,
     /// Those of the places that were tried, as they were given. A name was
     /// where one of the addresses it led to was, or where it led to none.
     // spec: MSHM#joining
@@ -224,8 +225,7 @@ impl Inner {
     {
         enum Step<T> {
             Found(NamedPort, Vec<SocketAddr>, bool),
-            /// Whether it leads over an excluded interface.
-            Led(SocketAddr, bool),
+            Led(SocketAddr, LeadsBy),
             Tried(SocketAddr, Result<T, Failure>),
         }
 
@@ -248,7 +248,7 @@ impl Inner {
         }
 
         let (mut asked, mut tried) = (BTreeSet::new(), BTreeSet::new());
-        let (mut answered, mut left_out) = (BTreeSet::new(), BTreeSet::new());
+        let (mut answered, mut left_out) = (BTreeSet::new(), BTreeMap::new());
         let mut led_to = HashMap::new();
         let mut open = Vec::new();
         let mut failed = Failure::NoAnswer;
@@ -259,12 +259,7 @@ impl Inner {
                 } else if asked.insert(address) {
                     // spec: MCON#finding-peers
                     let inner = self.clone();
-                    steps.spawn(async move {
-                        // One that can't be told is tried, since a node that
-                        // left everything out would be cut off.
-                        let leads_over = inner.leads_over_excluded(address).await;
-                        Step::Led(address, leads_over.unwrap_or(false))
-                    });
+                    steps.spawn(async move { Step::Led(address, inner.leads_by(address).await) });
                 }
             }
             for address in open.drain(..) {
@@ -288,10 +283,12 @@ impl Inner {
                     found.extend(addresses.iter().map(|address| (*address, given)));
                     led_to.insert(name, addresses);
                 }
-                Ok(Step::Led(address, true)) => {
-                    left_out.insert(address);
+                Ok(Step::Led(address, LeadsBy::Excluded(by))) => {
+                    left_out.insert(address, by);
                 }
-                Ok(Step::Led(address, false)) => open.push(address),
+                // One that can't be told is tried, since a node that left
+                // everything out would be cut off.
+                Ok(Step::Led(address, LeadsBy::Clear | LeadsBy::Untold)) => open.push(address),
                 Ok(Step::Tried(_, Ok(opened))) => break (Ok(opened), false),
                 Ok(Step::Tried(_, Err(Failure::NoAnswer))) => {}
                 Ok(Step::Tried(_, Err(failure))) if failure.is_final(node) => {
@@ -305,10 +302,10 @@ impl Inner {
             }
         };
         // It may also have been given.
-        left_out.retain(|address| !tried.contains(address));
+        left_out.retain(|address, _| !tried.contains(address));
         // spec: MCON#blocked-port
         let mut silences = self.silences.lock().unwrap();
-        for address in &left_out {
+        for address in left_out.keys() {
             silences.break_at(*address);
         }
         let places = leads.iter().map(|lead| &lead.place);
@@ -337,7 +334,7 @@ impl Inner {
             let noted = &mut self.changing.lock().unwrap().left_out;
             let before = noted.get(&node).cloned().unwrap_or_default();
             let now = match raced {
-                Raced { outcome: Ok(_), .. } => BTreeSet::new(),
+                Raced { outcome: Ok(_), .. } => BTreeMap::new(),
                 // It was cut short before it could say.
                 Raced {
                     is_through: false, ..
@@ -346,8 +343,10 @@ impl Inner {
                 Raced {
                     tried, left_out, ..
                 } => {
-                    let others = before.difference(tried).copied();
-                    others.chain(left_out.iter().copied()).collect()
+                    let mut now = before.clone();
+                    now.retain(|address, _| !tried.contains(address));
+                    now.extend(left_out);
+                    now
                 }
             };
             let is_changed = before != now;

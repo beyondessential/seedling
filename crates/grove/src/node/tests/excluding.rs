@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     address::MESH_PORT,
-    state::{State, StateError},
+    state::{Contact, ReachedAddress, State, StateError},
 };
 
 const LAN: u32 = 2;
@@ -96,7 +96,8 @@ impl Running {
     fn leaves_out(&self, other: u8) -> BTreeSet<SocketAddr> {
         let changing = self.node.inner.changing.lock().unwrap();
         let left_out = changing.left_out.get(&id(other));
-        left_out.cloned().unwrap_or_default()
+        let left_out = left_out.into_iter().flat_map(BTreeMap::keys);
+        left_out.copied().collect()
     }
 
     /// Take in that another node says it is at this address alone.
@@ -461,6 +462,46 @@ async fn a_host_that_nothing_was_left_out_of_waits_out_its_back_off() {
     assert_eq!(mesh.sent_to(address(3)), before);
     minutes(6).await;
     assert!(mesh.sent_to(address(3)) > before);
+}
+
+// spec: MPRC#excluded-interfaces
+#[tokio::test(start_paused = true)]
+async fn an_interface_that_comes_and_goes_hurries_nobody_left_out_for_another() {
+    let mesh = Mesh::on_tailnet();
+    // It is dormant, so that it is tried about once in an hour, and so is
+    // anybody else who is where it was.
+    let known = [address(2), tailnet(2)].map(|address| ReachedAddress {
+        address,
+        local: false,
+    });
+    let known = Change::Contact {
+        node: id(2),
+        contact: Contact {
+            addresses: known.to_vec(),
+            last_connected: None,
+            idle: false,
+        },
+    };
+    let known = [known, heard(2, Duration::ZERO), Change::Ran(DAY * 40)];
+    let one = mesh.start(mesh.finder(1).knowing(known).keeping_off());
+    minutes(4 * 60).await;
+    assert_eq!(one.leaves_out(2), BTreeSet::from([tailnet(2)]));
+
+    let mut with_another = without_tailnet();
+    with_another.interfaces.insert(TAILNET + 1);
+    let mut busy = 0;
+    for nth in 0..4 * 60 {
+        let before = mesh.sent_to(address(2));
+        one.node
+            .exclude(match nth % 2 {
+                0 => with_another.clone(),
+                _ => without_tailnet(),
+            })
+            .unwrap();
+        minutes(1).await;
+        busy += usize::from(mesh.sent_to(address(2)) > before);
+    }
+    assert!((1..60).contains(&busy), "it was tried in {busy} minutes");
 }
 
 /// A state that can be made to refuse to save anything.

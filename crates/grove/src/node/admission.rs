@@ -529,7 +529,7 @@ impl Inner {
             let raced = self.race(&secrets, Some(node), &leads, open).await;
             *sought = Sought {
                 tried: raced.places,
-                left_out: raced.left_out.into_iter().collect(),
+                left_out: raced.left_out.into_keys().collect(),
             };
             let candidate = raced.outcome?;
             match self.check_counter(&candidate.0).await {

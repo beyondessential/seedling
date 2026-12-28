@@ -203,8 +203,9 @@ struct Changing {
     /// to be told of again.
     // spec: MPRC#excluded-interfaces
     ways: HashMap<ConnectionNumber, (Destination, Way)>,
-    /// The addresses of each host that were left out when it was last tried.
-    left_out: BTreeMap<NodeId, BTreeSet<SocketAddr>>,
+    /// The addresses of each host that were left out when it was last tried,
+    /// and the interface that each was left out for.
+    left_out: BTreeMap<NodeId, BTreeMap<SocketAddr, u32>>,
     /// What came of looking up each name an operator gave, for as long as it is
     /// given.
     // spec: MPRC#excluded-connection
