@@ -7,6 +7,7 @@ import type {
   MeshNode,
   MeshNodeSummary,
   MeshNodeType,
+  MeshRelayedPair,
   MeshRemoval,
   MeshReview,
   RunningMesh,
@@ -25,6 +26,10 @@ const summary = (id: string, members: Partial<MeshNodeSummary> = {}): MeshNodeSu
   dormant: false,
   ...members,
 });
+const relayedPair = (
+  nodes: [MeshNodeSummary, MeshNodeSummary],
+  members: Partial<MeshRelayedPair> = {},
+): MeshRelayedPair => ({ nodes, use: "in_use", rate: 2_900_000, carried: 1_800_000_000, ...members });
 const own = summary("own", { description: "Tamanu central" });
 const node = (id: string, members: Partial<MeshNode> = {}): MeshNode => ({
   ...summary(id),
@@ -35,6 +40,7 @@ const node = (id: string, members: Partial<MeshNode> = {}): MeshNode => ({
   admitted_by: own,
   admitted_by_revoked: false,
   addresses: [],
+  relays: [],
   ...members,
 });
 
@@ -61,6 +67,7 @@ const status: RunningMesh = {
   canopy_nodes: [],
   former_secrets: 0,
   secret_changed_at: ago(49),
+  relaying: { enabled: true, limit: 10_000_000, rate: 3_400_000 },
 };
 const alone: RunningMesh = { ...status, alone: true };
 const facility = node("facility", { description: "Facility C" });
@@ -92,6 +99,7 @@ function show(
       "/mesh/nodes/list": nodes,
       "/mesh/invites/list": [],
       "/mesh/removals/list": removals,
+      "/mesh/relaying/list": [],
       ...fixtures,
     },
   });
@@ -206,6 +214,93 @@ describe("Mesh", () => {
     expect(screen.getByText("what is wrong")).toBeTruthy();
     expect(screen.queryByText("This host")).toBeNull();
     expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
+  });
+});
+
+// spec: UI#mesh
+describe("Relaying", () => {
+  const pairs = [
+    relayedPair([summary("a", { description: "Facility A" }), backup]),
+    relayedPair([facility, summary("b", { description: "Facility B" })], {
+      use: "backup",
+      rate: 0,
+      carried: 12_000_000,
+    }),
+  ];
+  const relaying = (of: Partial<RunningMesh> = {}, fixtures = {}) =>
+    show(of, { "/mesh/relaying/list": pairs, "/mesh/relaying/set": {}, ...fixtures });
+
+  it("says how much of the limit is in use, and what is relayed for whom", async () => {
+    relaying();
+    expect(await screen.findByText("On, 3.4 of 10 Mbit/s in use")).toBeTruthy();
+    const table = await screen.findByRole("table", { name: "Relaying for" });
+    const inUse = within(table).getByText("Facility A ↔ Backup central").closest("tr")!;
+    expect(inUse.textContent).toContain("2.9 Mbit/s");
+    expect(inUse.textContent).toContain("1.7 GiB");
+    const spare = within(table).getByText("Facility C ↔ Facility B").closest("tr")!;
+    expect(spare.textContent).toContain("backup");
+    expect(spare.textContent).not.toContain("0 bit/s");
+  });
+
+  it("gives the rate on its own where nothing holds it back", async () => {
+    relaying({ relaying: { enabled: true, limit: null, rate: 3_400_000 } });
+    expect(await screen.findByText("On, 3.4 Mbit/s in use")).toBeTruthy();
+  });
+
+  it("names the relays a node is reached through", async () => {
+    show({ nodes: [{ ...facility, route: "relayed", relays: [backup] }] });
+    expect((await rowOf("Facility C")).textContent).toContain("via Backup central");
+  });
+
+  it("sets a limit in megabits, and takes one away", async () => {
+    const { request, sent } = relaying();
+    await screen.findByText("On, 3.4 of 10 Mbit/s in use");
+    fireEvent.click(button("Edit relaying"));
+    expect((dialog().getByLabelText("Limit (Mbit/s)") as HTMLInputElement).value).toBe("10");
+    type("Limit (Mbit/s)", "half");
+    expect((dialog().getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect(request).not.toHaveBeenCalledWith("/mesh/relaying/set", expect.anything());
+    type("Limit (Mbit/s)", "2.5");
+    press("Save");
+    await sent("/mesh/relaying/set", { limit: 2_500_000 });
+    await closed();
+
+    fireEvent.click(button("Edit relaying"));
+    type("Limit (Mbit/s)", "  ");
+    press("Save");
+    await sent("/mesh/relaying/set", { limit: null });
+  });
+
+  it("says who is cut off before relaying is turned off", async () => {
+    const { request, sent } = relaying();
+    await screen.findByText("On, 3.4 of 10 Mbit/s in use");
+    fireEvent.click(button("Edit relaying"));
+    press("Turn off");
+    expect(dialog().getByText(/no other path is cut off/)).toBeTruthy();
+    expect(dialog().getByText("Facility A ↔ Backup central")).toBeTruthy();
+    expect(request).not.toHaveBeenCalledWith("/mesh/relaying/set", expect.anything());
+    press("Turn off");
+    await sent("/mesh/relaying/set", { enabled: false });
+    await closed();
+  });
+
+  it("keeps turning relaying off behind dangerous mode, where a limit is not", async () => {
+    show({}, { "/mesh/relaying/list": pairs, "/mesh/relaying/set": {} }, "write");
+    await screen.findByText("On, 3.4 of 10 Mbit/s in use");
+    fireEvent.click(button("Edit relaying"));
+    const can = (name: string) =>
+      !(dialog().getByRole("button", { name }) as HTMLButtonElement).disabled;
+    expect(can("Save")).toBe(true);
+    expect(can("Turn off")).toBe(false);
+  });
+
+  it("turns relaying back on from the row that says it is off", async () => {
+    const { sent } = relaying({ relaying: { enabled: false, limit: null, rate: 0 } });
+    expect(await screen.findByText("Off")).toBeTruthy();
+    fireEvent.click(button("Turn on"));
+    await sent("/mesh/relaying/set", { enabled: true });
   });
 });
 

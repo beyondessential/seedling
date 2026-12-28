@@ -31,4 +31,11 @@ export async function enableWriteMode(page: Page) {
   await page.getByRole("menuitem", { name: /^Write/ }).click();
 }
 
+/** Dangerous mode, which also allows everything write mode does. */
+export async function enableDangerousMode(page: Page) {
+  await page.getByText(/^(Read-only|Write)/).first().click();
+  await page.getByRole("menuitem", { name: /^Dangerous/ }).click();
+  await page.getByRole("button", { name: "Enable Dangerous mode" }).click();
+}
+
 export { expect };

@@ -618,6 +618,27 @@ export interface RunningMesh {
   canopy_nodes: MeshNodeSummary[];
   former_secrets: number;
   secret_changed_at: string | null;
+  relaying: MeshRelaying;
+}
+
+/** How the host relays for other nodes, and how fast it is relaying now. */
+export interface MeshRelaying {
+  enabled: boolean;
+  /** The most it may relay, in bits per second, or null for no limit. */
+  limit: number | null;
+  /** How fast it is relaying for every pair together, in bits per second. */
+  rate: number;
+}
+
+/** An entry of `/mesh/relaying/list`: two nodes the host carries traffic
+ *  between. */
+export interface MeshRelayedPair {
+  nodes: [MeshNodeSummary, MeshNodeSummary];
+  use: "in_use" | "backup";
+  /** Over the last 10 seconds, in bits per second. */
+  rate: number;
+  /** Bytes over the last 24 hours. */
+  carried: number;
 }
 
 /** A host with no node to show. Every other member but its description comes
@@ -630,7 +651,10 @@ export interface StoppedMesh {
 /** An entry of `/mesh/nodes/list`. */
 export interface MeshNode extends MeshNodeSummary {
   mesh_address: string;
-  route: "direct" | "idle" | "none";
+  route: "direct" | "relayed" | "idle" | "none";
+  /** The relays it is reached through, in order from the host. Empty unless
+   *  it is reached through relays. */
+  relays: MeshNodeSummary[];
   last_connected_at: string | null;
   last_heard_at: string | null;
   admitted_by: MeshNodeSummary;

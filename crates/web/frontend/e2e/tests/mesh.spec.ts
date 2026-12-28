@@ -2,7 +2,7 @@
 
 import type { Page } from "@playwright/test";
 
-import { enableWriteMode, expect, test } from "../test-fixtures";
+import { enableDangerousMode, enableWriteMode, expect, test } from "../test-fixtures";
 
 test("a new host is alone in its mesh, and gives out a ticket once", async ({ page, stack }) => {
   await page.goto(`${stack.baseUrl}/mesh`);
@@ -89,4 +89,51 @@ test("a service is exposed, a peer's is linked, and connections are searched", a
   const saved = page.waitForEvent("download");
   await page.getByRole("button", { name: "Export" }).click();
   expect((await saved).suggestedFilename()).toMatch(/^mesh-connections-.*\.csv$/);
+});
+
+
+/** Joins the stub's mesh where the stack is not in it already, since the
+ *  tests of one file share a stack. */
+const joinStub = async (page: Page) => {
+  const ticket = page.getByLabel("Ticket");
+  if (!(await ticket.isVisible())) return;
+  await ticket.fill("seedling-stub-ticket-0");
+  await page.getByRole("button", { name: "Join", exact: true }).click();
+  await page.getByRole("button", { name: "Close" }).click();
+};
+
+// spec: UI#mesh
+test("a host relays for two nodes, under a limit the operator sets", async ({ page, stack }) => {
+  await page.goto(`${stack.baseUrl}/mesh`);
+  await enableWriteMode(page);
+  await joinStub(page);
+
+  await expect(page.getByText("On, 2.9 Mbit/s in use")).toBeVisible();
+  const relayed = page.getByRole("table", { name: "Relaying for" }).getByRole("row");
+  await expect(relayed.nth(1)).toContainText("2.9 Mbit/s");
+  await expect(relayed.nth(2)).toContainText("backup");
+  await expect(
+    page.getByRole("table", { name: "Host nodes" }).getByRole("row").filter({ hasText: "via" }),
+  ).toContainText("via Northern clinic");
+
+  await page.getByRole("button", { name: "Edit relaying" }).click();
+  const dialog = page.getByRole("dialog");
+  // Turning relaying off is a dangerous action, where setting a limit is not.
+  await expect(dialog.getByRole("button", { name: "Turn off" })).toBeDisabled();
+  await dialog.getByLabel("Limit (Mbit/s)").fill("5");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText("On, 2.9 of 5 Mbit/s in use")).toBeVisible();
+
+  await enableDangerousMode(page);
+  await page.getByRole("button", { name: "Edit relaying" }).click();
+  await dialog.getByRole("button", { name: "Turn off" }).click();
+  await expect(dialog.getByText(/no other path is cut off/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Turn off" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("table", { name: "Relaying for" })).toBeHidden();
+
+  // Left as it was found, since the tests of one file share a stack.
+  await page.getByRole("button", { name: "Turn on" }).click();
+  await expect(page.getByText("On, 2.9 of 5 Mbit/s in use")).toBeVisible();
 });

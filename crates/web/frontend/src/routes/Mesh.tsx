@@ -22,6 +22,7 @@ import { HostPanel, type Departed } from "../components/mesh/HostPanel";
 import { InviteDialog } from "../components/mesh/InviteDialog";
 import { JoinDialog, JoinOutcome, JoinPanel, useJoin } from "../components/mesh/JoinDialog";
 import { listOf, Mono, mono, nameOf } from "../components/mesh/nodes";
+import { RelayedTable } from "../components/mesh/RelayedTable";
 import { InvitesTable, NodeTables } from "../components/mesh/NodeTables";
 import { RemoveDialog } from "../components/mesh/RemoveDialog";
 import { OiErrorAlert } from "../components/OiErrorAlert";
@@ -35,6 +36,7 @@ import type {
   MeshInvite,
   MeshNode,
   MeshNodeSummary,
+  MeshRelayedPair,
   MeshRemoval,
   MeshStatus,
   RunningMesh,
@@ -192,17 +194,27 @@ function Running({
   const invites = useOiQuery<MeshInvite[]>("/mesh/invites/list", {});
   const removals = useOiQuery<MeshRemoval[]>("/mesh/removals/list", {});
   const services = useOiQuery<MeshExposedService[]>("/mesh/services/list", {});
+  const relayed = useOiQuery<MeshRelayedPair[]>("/mesh/relaying/list", {});
   const { refetch: refetchNodes } = nodes;
   const { refetch: refetchInvites } = invites;
   const { refetch: refetchRemovals } = removals;
   const { refetch: refetchServices } = services;
+  const { refetch: refetchRelayed } = relayed;
   const refresh = useCallback(() => {
     refetchStatus();
     refetchNodes();
     refetchInvites();
     refetchRemovals();
     refetchServices();
-  }, [refetchStatus, refetchNodes, refetchInvites, refetchRemovals, refetchServices]);
+    refetchRelayed();
+  }, [
+    refetchStatus,
+    refetchNodes,
+    refetchInvites,
+    refetchRemovals,
+    refetchServices,
+    refetchRelayed,
+  ]);
 
   const joining = useJoin(refresh);
   const [inviting, setInviting] = useState(false);
@@ -223,9 +235,14 @@ function Running({
       New invite
     </SolidActionButton>
   );
-  const errors = [error, nodes.error, invites.error, removals.error, services.error].filter(
-    (e) => e !== null,
-  );
+  const errors = [
+    error,
+    nodes.error,
+    invites.error,
+    removals.error,
+    services.error,
+    relayed.error,
+  ].filter((e) => e !== null);
 
   return (
     <Page
@@ -259,7 +276,15 @@ function Running({
         ))}
       </Stack>
       <Stack spacing={4} divider={<Divider />}>
-        <HostPanel status={status} onChanged={refresh} onDeparted={onDeparted} />
+        <HostPanel
+          status={status}
+          relayed={relayed.data ?? []}
+          onChanged={refresh}
+          onDeparted={onDeparted}
+        />
+        {!!relayed.data?.length && (
+          <RelayedTable pairs={relayed.data} heading="Relaying for" carried />
+        )}
         {status.alone ? (
           <Box
             sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, gap: 2 }}

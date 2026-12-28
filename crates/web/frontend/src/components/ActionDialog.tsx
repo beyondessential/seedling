@@ -16,6 +16,9 @@ interface Props {
   maxWidth?: "sm" | "md";
   /** The space above the content, which a field there needs for its label. */
   pt?: number;
+  /** Another way out of the dialog, shown apart from Cancel and the submit
+   *  control. */
+  aside?: ReactNode;
   /** A request is in flight. */
   loading: boolean;
   /** The server's answer to the last attempt, left on screen so the operator
@@ -36,6 +39,7 @@ export function ActionDialog({
   canSubmit = true,
   maxWidth = "sm",
   pt = 1,
+  aside,
   loading,
   error,
   onSubmit,
@@ -51,6 +55,7 @@ export function ActionDialog({
         </Box>
       </DialogContent>
       <DialogActions>
+        {aside && <Box sx={{ mr: "auto" }}>{aside}</Box>}
         <Button onClick={onClose} disabled={loading}>
           Cancel
         </Button>

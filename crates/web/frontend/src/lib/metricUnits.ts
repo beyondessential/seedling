@@ -30,6 +30,33 @@ export function formatBytes(value: number): string {
   return `${v.toFixed(Math.abs(v) < 10 ? 1 : 0)} ${BYTE_UNITS[unit]}`;
 }
 
+const BIT_UNITS = ["bit/s", "kbit/s", "Mbit/s", "Gbit/s", "Tbit/s"];
+
+/** What to divide a rate in bits per second by to show it, and what to call
+ *  the result. */
+function bitUnit(bits: number): [number, string] {
+  let per = 1;
+  let unit = 0;
+  while (Math.abs(bits) >= per * 1000 && unit < BIT_UNITS.length - 1) {
+    per *= 1000;
+    unit += 1;
+  }
+  return [per, BIT_UNITS[unit]];
+}
+
+const oneDecimal = (value: number) => value.toFixed(1).replace(/\.0$/, "");
+
+export function formatBitsPerSecond(bits: number): string {
+  const [per, unit] = bitUnit(bits);
+  return `${oneDecimal(bits / per)} ${unit}`;
+}
+
+/** A rate against the limit it is held to, both in the same unit. */
+export function formatRateOfLimit(bits: number, limit: number): string {
+  const [per, unit] = bitUnit(Math.max(bits, limit));
+  return `${oneDecimal(bits / per)} of ${oneDecimal(limit / per)} ${unit}`;
+}
+
 export function formatNumber(value: number): string {
   if (value === 0) return "0";
   if (Math.abs(value) < 1) return value.toFixed(2);

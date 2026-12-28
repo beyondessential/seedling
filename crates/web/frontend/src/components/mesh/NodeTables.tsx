@@ -6,7 +6,16 @@ import { formatRelative, formatUntil } from "../../lib/relative";
 import type { MeshInvite, MeshNode, MeshNodeSummary } from "../../lib/types";
 import { IconActionButton } from "../ActionButton";
 import { ConfirmDialog } from "../ConfirmDialog";
-import { isDevice, isSigner, nameOf, NodeName, secondary, TableSection, TYPE_NAMES } from "./nodes";
+import {
+  isDevice,
+  isSigner,
+  listOf,
+  nameOf,
+  NodeName,
+  secondary,
+  TableSection,
+  TYPE_NAMES,
+} from "./nodes";
 
 function At({ at, as = formatRelative }: { at: string; as?: (at: string) => string }) {
   return <span title={new Date(at).toLocaleString()}>{as(at)}</span>;
@@ -26,6 +35,8 @@ function typeIn(node: MeshNode): string {
 function RouteCell({ node }: { node: MeshNode }) {
   if (node.dormant) return node.last_heard_at ? <At at={node.last_heard_at} /> : <>never</>;
   if (node.route === "direct") return <>direct</>;
+  // spec: UI#mesh
+  if (node.route === "relayed") return <>via {listOf(node.relays)}</>;
   return (
     <>
       {node.route === "idle" ? (

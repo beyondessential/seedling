@@ -3,13 +3,21 @@ import { Box, Paper, TextField, Typography } from "@mui/material";
 import { useState, type ReactNode } from "react";
 import { useDialogAction } from "../../hooks/useDialogAction";
 import { useOiAction } from "../../hooks/useOiAction";
+import { formatBitsPerSecond, formatRateOfLimit } from "../../lib/metricUnits";
 import { formatRelative } from "../../lib/relative";
-import type { MeshIdentity, MeshLeaveResult, RunningMesh } from "../../lib/types";
+import type {
+  MeshIdentity,
+  MeshLeaveResult,
+  MeshRelayedPair,
+  MeshRelaying,
+  RunningMesh,
+} from "../../lib/types";
 import { IconActionButton, OutlinedActionButton } from "../ActionButton";
 import { ActionDialog } from "../ActionDialog";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { OiErrorAlert } from "../OiErrorAlert";
 import { listOf, Mono, mono, TYPE_NAMES } from "./nodes";
+import { RelayingDialog } from "./RelayingDialog";
 
 type Open =
   | "description"
@@ -17,6 +25,7 @@ type Open =
   | "drop-secret"
   | "add-identity"
   | "leave"
+  | "relaying"
   | { giveUp: MeshIdentity };
 
 /** Who heard that a node of this host is gone, for the page to show. */
@@ -100,14 +109,27 @@ function secretState(status: RunningMesh): string {
   return status.former_secrets ? `${changed}, the old one still works` : changed;
 }
 
+/** Whether the host relays for other nodes, and how fast it is doing so. */
+// spec: UI#mesh
+function relayingState(relaying: MeshRelaying): string {
+  if (!relaying.enabled) return "Off";
+  const rate =
+    relaying.limit === null
+      ? formatBitsPerSecond(relaying.rate)
+      : formatRateOfLimit(relaying.rate, relaying.limit);
+  return `On, ${rate} in use`;
+}
+
 /** The host's own node, and what can be changed about it. */
 // spec: UI#mesh
 export function HostPanel({
   status,
+  relayed,
   onChanged,
   onDeparted,
 }: {
   status: RunningMesh;
+  relayed: MeshRelayedPair[];
   onChanged: () => void;
   onDeparted: (departed: Departed) => void;
 }) {
@@ -216,6 +238,25 @@ export function HostPanel({
               {secretState(status)}
             </Row>
           )}
+          <Row
+            term="Relaying"
+            action={
+              status.relaying.enabled ? (
+                <Edit what="relaying" onClick={() => show("relaying")} />
+              ) : (
+                <OutlinedActionButton
+                  safety="write"
+                  size="small"
+                  disabled={direct.loading}
+                  onClick={() => void change("/mesh/relaying/set", { enabled: true })}
+                >
+                  Turn on
+                </OutlinedActionButton>
+              )
+            }
+          >
+            {relayingState(status.relaying)}
+          </Row>
           {others.map((identity, i) => (
             <Row
               key={identity.node_id}
@@ -336,6 +377,14 @@ export function HostPanel({
             slotProps={{ htmlInput: { style: { ...mono, fontSize: "0.875rem" } } }}
           />
         </ActionDialog>
+      )}
+      {on === "relaying" && (
+        <RelayingDialog
+          relaying={status.relaying}
+          relayed={relayed}
+          onChanged={onChanged}
+          onClose={dialog.onClose}
+        />
       )}
       {on === "drop-secret" && (
         <ConfirmDialog
