@@ -1,3 +1,5 @@
+use std::sync::atomic::AtomicBool;
+
 use rustls::crypto::aws_lc_rs::kx_group;
 
 use super::*;

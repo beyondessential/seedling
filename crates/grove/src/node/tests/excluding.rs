@@ -4,7 +4,10 @@ use super::{
     finding::{HOUR, heard, minutes, reached},
     *,
 };
-use crate::address::MESH_PORT;
+use crate::{
+    address::MESH_PORT,
+    state::{State, StateError},
+};
 
 const LAN: u32 = 2;
 const TAILNET: u32 = 7;
@@ -371,4 +374,80 @@ async fn a_host_is_tried_again_as_soon_as_it_is_no_longer_left_out() {
         one.runs_to().contains(&tailnet(2)),
         "it waits out its back-off"
     );
+}
+
+/// A state that can be made to refuse to save anything.
+struct Failing {
+    saved: Mutex<Saved>,
+    fails: AtomicBool,
+}
+
+impl Failing {
+    fn new(saved: Saved) -> Self {
+        Self {
+            saved: Mutex::new(saved),
+            fails: AtomicBool::new(false),
+        }
+    }
+
+    fn fails(&self, fails: bool) {
+        self.fails.store(fails, Ordering::Relaxed);
+    }
+}
+
+impl State for Failing {
+    fn load(&self) -> Result<Saved, StateError> {
+        Ok(self.saved.lock().unwrap().clone())
+    }
+
+    fn save(&self, changes: &[Change]) -> Result<(), StateError> {
+        if self.fails.load(Ordering::Relaxed) {
+            return Err(StateError::save("no space left"));
+        }
+        let mut saved = self.saved.lock().unwrap();
+        for change in changes {
+            saved.apply(change);
+        }
+        Ok(())
+    }
+}
+
+// spec: MPRC#excluded-interfaces
+// spec: MWIR#announcements
+#[tokio::test(start_paused = true)]
+async fn an_interface_is_left_out_again_when_that_could_not_be_announced() {
+    let mesh = Mesh::on_tailnet();
+    let state = Arc::new(Failing::new(admitted(&[1], &mesh.nodes)));
+    let both = vec![address(1), tailnet(1)];
+    let (node, _events) = Node::start_accepting(
+        mesh.network.socket(address(1)),
+        Config {
+            identities: vec![identity(1)],
+            announces: Announces {
+                addresses: both.clone(),
+                ..Announces::default()
+            },
+            state: state.clone(),
+            resolver: Arc::new(SystemResolver),
+            networks: vec![],
+            excluded: Excluded::default(),
+            routes: Arc::new(Table::default()),
+            finds_hosts: false,
+        },
+        Accepted::default(),
+    )
+    .unwrap();
+    node.announce(Announces {
+        addresses: both.clone(),
+        ..Announces::default()
+    })
+    .unwrap();
+    let announced = || node.announced(id(1)).unwrap().addresses;
+    assert_eq!(announced(), both);
+
+    state.fails(true);
+    node.exclude(without_tailnet()).unwrap_err();
+    state.fails(false);
+    node.exclude(without_tailnet()).unwrap();
+    assert_eq!(announced(), [address(1)]);
 }

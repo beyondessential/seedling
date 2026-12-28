@@ -53,29 +53,40 @@ impl Node {
     // spec: MPRC#excluded-interfaces
     pub fn exclude(&self, excluded: Excluded) -> Result<(), NodeError> {
         let inner = &self.inner;
-        let is_changed = inner.excluded.send_if_modified(|now| {
-            let is_changed = *now != excluded;
-            if is_changed {
-                now.clone_from(&excluded);
+        let mut before = None;
+        inner.excluded.send_if_modified(|now| {
+            if *now == excluded {
+                return false;
             }
-            is_changed
+            before = Some(std::mem::replace(now, excluded.clone()));
+            true
         });
-        if !is_changed {
+        let Some(before) = before else {
             return Ok(());
-        }
+        };
         inner.rerouted.send_replace(());
-        {
+        let announced = {
             let mut changing = inner.changing.lock().unwrap();
             let said = changing.book.announced(changing.primary().node_id());
-            if said.is_none_or(|said| {
+            match said.is_none_or(|said| {
                 said.addresses == changing.announceable_own(&excluded)
                     && said.learned == changing.announceable_learned(&excluded)
             }) {
-                return Ok(());
+                true => Ok(false),
+                false => inner.announce(&mut changing).map(|()| true),
             }
-            inner.announce(&mut changing)?;
+        };
+        match announced {
+            Ok(true) => inner.changed(),
+            Ok(false) => {}
+            // What is announced is what the node leaves out, so the next call
+            // is to try both again.
+            Err(error) => {
+                inner.excluded.send_replace(before);
+                inner.rerouted.send_replace(());
+                return Err(error);
+            }
         }
-        inner.changed();
         Ok(())
     }
 }
