@@ -129,6 +129,8 @@ A node that is trying to reach host nodes and is connected to none MUST also try
 
 Whichever addresses it is trying, a host MUST leave out each one that its routes, as they stand when it tries, would have it send to by an [excluded interface](process.md#excluded-interfaces), whether it holds the address itself or found it from a DNS name.
 It MUST NOT leave out an address that an operator gave it for a peer, or that it found from a DNS name an operator gave it for one.
+A host MUST try an address whose route it cannot determine.
+It MUST then judge whether the connection it opens there is an [excluded connection](process.md#excluded-connection), as [excluded interfaces](process.md#excluded-interfaces) sets out for any other.
 
 > [!NOTE]
 > A server that replaces another is a new node, and often has the old one's address or name.
@@ -136,6 +138,8 @@ It MUST NOT leave out an address that an operator gave it for a peer, or that it
 >
 > A tailnet can carry traffic for a whole site's network, so a peer's ordinary local address can lead over the tailnet as well as its tailnet one does.
 > Only the route tells.
+>
+> Leaving out an address for want of its route could cut a host off from its whole mesh over one failed query, and the judging of the open connection still catches a path that runs over an excluded interface.
 
 Finding peers MUST go on working without DNS and without DHCP, over link-local addresses where a node has no others.
 

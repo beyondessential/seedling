@@ -139,7 +139,8 @@ It MUST accept a connection that arrives on an excluded interface as it would on
 When the excluded interfaces change, the mesh process MUST go by the new ones without restarting.
 It MUST keep an open connection that comes to run over an excluded interface, whether the interfaces or the routes changed, for as long as the connection works.
 
-While a host has an [excluded connection](#excluded-connection) with a peer, it MUST go on looking for a path to that peer that uses no excluded interface, and MUST move the connection to one without closing it, as [changing paths](relaying.md#changing-paths) sets out.
+While a host has an [excluded connection](#excluded-connection) with a peer, it MUST go on looking for a path to that peer that uses no excluded interface.
+The mesh process MUST move the connection to such a path without closing it, as [changing paths](relaying.md#changing-paths) sets out.
 The runtime MUST hold a [`mesh_connection_excluded`](../runtime/faults.md#mesh-faults) fault for each peer the host has an excluded connection with.
 The mesh process MUST determine whether a connection is an excluded one each time:
 

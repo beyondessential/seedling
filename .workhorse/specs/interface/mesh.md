@@ -189,7 +189,8 @@ It MUST refuse the request with `mesh_refused` where the other host or this one 
 A host member that trusts any other node MUST refuse to join a host unless the two already trust each other.
 It MUST refuse the request with `mesh_unreachable` where no address in the ticket answers, or the exchange is cut off.
 The `message` of a `mesh_unreachable` refusal MUST name the addresses tried and the port and protocol a firewall has to allow, and MUST say that a ticket which has expired or been used or cancelled gets no answer either.
-Where the host [left out](../mesh/connections.md#finding-peers) addresses in the ticket because of an excluded interface, the `message` MUST name them apart from those it tried, and MUST say that the two hosts need another route to join.
+Where the host [left out](../mesh/connections.md#finding-peers) addresses in the ticket because of an excluded interface, the `message` MUST name them apart from those it tried.
+Where the host left out addresses in the ticket because of an excluded interface, the `message` MUST say that the two hosts need another route to join.
 
 > [!NOTE]
 > A node [gives no sign of being there](../mesh/connections.md#hiding) to someone whose stealth secret it no longer accepts, so the two cases look the same from here.

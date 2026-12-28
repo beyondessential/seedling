@@ -326,7 +326,9 @@ A `mesh_removal_pending` fault MUST name the node to be removed, what confirming
 A `mesh_removed` fault MUST name the signer of the removal, and say that the host can return only as a new node.
 A `mesh_environments_mixed` fault MUST name the environments' Canopy nodes that the host knows of, and MUST say either to move the host in Canopy or to have it [leave](../mesh/joining.md#leaving) its mesh.
 A `mesh_port_blocked` fault MUST name the peer, the address, and the port and protocol a firewall has to allow.
-A `mesh_connection_excluded` fault MUST name the peer and the address the connection runs to, MUST say that the mesh port may be blocked on the route meant for the mesh, and MUST say that giving the peer that address is how an operator has the mesh use that route.
+A `mesh_connection_excluded` fault MUST name the peer and the address the connection runs to.
+A `mesh_connection_excluded` fault MUST say that the mesh port may be blocked on the route meant for the mesh.
+A `mesh_connection_excluded` fault MUST say that giving the peer that address is how an operator has the mesh use that route.
 Each fault about a peer MUST give its [description](../mesh/addresses.md#descriptions) as well as its mesh name.
 
 ## Reporting faults
