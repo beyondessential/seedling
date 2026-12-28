@@ -1,0 +1,3 @@
+# Each database holds these to the hash it recorded, so a citation in one can
+# never follow a reworded heading.
+crates/core/src/runtime/db/numbered/*.sql -spec-references

@@ -6,24 +6,50 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
-  links:
-    name: Spec links and anchors
+  references:
+    name: Spec references
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          package-manager-cache: false
+      # As `workhorse-local specs help` gives it.
+      - name: Ids, links and code citations resolve
+        run: |
+          archive=$(mktemp -d)
+          curl -fsSL --retry 3 -o "$archive/workhorse-ci.zip" https://workhorse.bes.au/api/local-mode/ci-archive
+          curl -fsSL --retry 3 -o "$archive/workhorse-ci.zip.sha256" https://workhorse.bes.au/api/local-mode/ci-archive/sha256
+          (cd "$archive" && sha256sum -c workhorse-ci.zip.sha256)
+          if node --help | grep -- --vfs-load > /dev/null; then
+            node --experimental-vfs --vfs-load="$archive/workhorse-ci.zip" -- specs check
+          else
+            unzip -q "$archive/workhorse-ci.zip" -d "$archive/workhorse"
+            node "$archive/workhorse/scripts/local-cli.mjs" specs check
+          fi
+
+  style:
+    name: Spec style
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Spec style
+        run: etc/ci/check-spec-style.sh
+
+  docs:
+    name: Docs links and anchors
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Check links and heading anchors
         uses: lycheeverse/lychee-action@v2.9.0
         with:
-          args: --offline --include-fragments=anchor-only --no-progress '.workhorse/specs/**/*.md' 'docs/*.md' README.md
+          args: --offline --include-fragments=anchor-only --no-progress 'docs/*.md' README.md
           fail: true
-
-  style:
-    name: Spec style and citations
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - name: Spec style
-        run: etc/ci/check-spec-style.sh
-      - name: Code citations resolve
-        run: etc/ci/check-spec-citations.sh

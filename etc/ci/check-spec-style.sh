@@ -1,21 +1,30 @@
 #!/usr/bin/env bash
 # Fail on spec files that break the mechanical parts of the house style in
-# .workhorse/rules.md: frontmatter ids, heading anchors, em-dashes, and
-# requirement keywords inside non-normative notes.
+# .workhorse/rules.md: the shape of frontmatter ids, repeated headings,
+# em-dashes, and requirement keywords inside non-normative notes.
+#
+# `workhorse-local specs check` covers what this leaves out: missing and
+# duplicate ids, links between specs, and citations in code.
 
 set -euo pipefail
 
 root="${1:-.workhorse/specs}"
-here="$(dirname "$0")"
 problems=()
 
 while IFS= read -r -d '' file; do
     id="$(awk 'NR == 1 && $0 != "---" { exit } NR > 1 && /^---$/ { exit } /^id: / { print $2; exit }' "$file")"
-    if [[ -z "$id" ]]; then
-        problems+=("$file: no frontmatter id")
-    elif [[ ! "$id" =~ ^[A-Z][A-Z0-9]{1,5}$ ]]; then
+    if [[ -n "$id" && ! "$id" =~ ^[A-Z][A-Z0-9]{1,5}$ ]]; then
         problems+=("$file: id '$id' is not 2-6 uppercase letters and digits")
     fi
+
+    # GitHub numbers the anchors of repeated headings by their order, so
+    # adding or moving one would silently repoint citations of the others.
+    while IFS= read -r anchor; do
+        problems+=("$file: more than one heading has the anchor #$anchor")
+    done < <(awk '/^```/ { fence = !fence } !fence && /^#{1,6} / { sub(/^#+ +/, ""); print }' "$file" |
+        tr '[:upper:]' '[:lower:]' |
+        sed -E 's/[^a-z0-9 _-]//g; s/ /-/g' |
+        sort | uniq -d)
 
     while IFS= read -r hit; do
         problems+=("$file:$hit: em-dash")
@@ -32,10 +41,6 @@ while IFS= read -r -d '' file; do
         }
     ' "$file")
 done < <(find "$root" -name '*.md' -print0 | sort -z)
-
-while IFS= read -r dup; do
-    problems+=("duplicate spec id or heading anchor: $dup")
-done < <("$here/spec-slugs.sh" "$root" | cut -f1 | sort | uniq -d)
 
 if ((${#problems[@]})); then
     echo "error: spec style problems:" >&2

@@ -866,7 +866,6 @@ export default function Volumes() {
                         <TableCell sx={{ color: "text.secondary" }}>
                           {new Date(v.created_at).toLocaleString()}
                         </TableCell>
-                        {/* UI#shells */}
                         {/* spec: UI#shells */}
                         <TableCell align="right" sx={{ px: 0.5, whiteSpace: "nowrap" }}>
                           <IconActionButton
