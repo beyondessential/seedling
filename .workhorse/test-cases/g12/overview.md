@@ -32,7 +32,8 @@ What needs real hosts, a real poor link or somebody's judgement is among the car
 - [ ] The node that asked is given the result and the node it came from, from each place along a path of three relays: relaying off, next node out of reach, next node not trusted, either end not trusted, link too small, too many paths (verifies spec: MWIR)
 - [ ] After a refusal the next best path is tried at once, and the refused one only after a route it depends on changes or 30 seconds pass (verifies spec: MWIR)
 - [ ] A relay that never answers is given up on after 10 seconds by the node that asked, and no relay gives up before it (verifies spec: MWIR)
-- [ ] A request that names the receiver, or any node twice, is refused as not trusted (verifies spec: MWIR)
+- [ ] A request that names any node twice, or doesn't name the receiver after the start, is refused as not trusted (verifies spec: MWIR)
+- [ ] Both ends of a path through three relays know every relay on it, in order (verifies spec: MSHM)
 - [ ] A request or an answer that is malformed, or over 65,536 bytes, resets its stream and leaves the connection open (verifies spec: MWIR)
 - [ ] A node that isn't trusted can't open a path through a relay (verifies spec: MWIR)
 

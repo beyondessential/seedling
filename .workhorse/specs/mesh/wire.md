@@ -808,9 +808,11 @@ A node opens a path by opening a stream of kind 10 to the first relay on it, and
 Each of these streams MUST be on a [hop connection](#hop-connections), which the node opening the stream MUST open first where the two nodes have none.
 After the kind, it MUST send a request, which is a CBOR array of:
 
-1. the node ID of the node the path starts at, a byte string;
-2. the node IDs of the nodes that come after the receiver, in order, the last being the node at the other end, an array of byte strings, empty where the receiver is that node;
-3. the use of the path, an unsigned integer: 1 where it is in use, and 2 where it is a [backup](relaying.md#changing-paths).
+1. the node IDs of every node on the path, in order from the node it starts at to the node at the other end, an array of byte strings;
+2. the use of the path, an unsigned integer: 1 where it is in use, and 2 where it is a [backup](relaying.md#changing-paths).
+
+The receiver MUST take its own place on the path from where the request names it, and MUST send the node after it the same request.
+It is the node at the other end where it is the last that the request names.
 
 The receiver MUST answer on the same stream with a CBOR array of a result from the table below, an unsigned integer, and then the node ID of the node whose result it is, a byte string.
 
@@ -826,7 +828,7 @@ The receiver MUST answer on the same stream with a CBOR array of a result from t
 A relay MUST answer 0 only once the node after it has, and MUST otherwise pass back the answer it was given.
 It MUST answer 2 where it cannot connect to the next node, or loses its hop to that node before the answer comes.
 The node the path starts at MUST reset its stream where it has no answer after 10 seconds, and a relay MUST NOT set a limit of its own on the wait.
-A node MUST answer 3 to a request that names it, or names any node twice.
+A node MUST answer 3 to a request that names any node twice, or that does not name it after the node the path starts at.
 A node MUST reset the stream where a request or an answer is one it cannot decode or is longer than 65,536 bytes, and MUST take a stream reset before it is answered, and a result it does not know, as 2.
 
 A node whose request is refused or times out MUST pass over that path and ask for the next best one it knows of.
@@ -838,6 +840,7 @@ A relay that sees one of its two streams end MUST end the other.
 A relay MUST close a path when its relaying is turned off, when it loses the hop on either side, and when it stops trusting the next node or a node at either end.
 
 > [!NOTE]
+> With the whole path in the request, the node at the other end can show an operator each relay that it is [reached through](../interface/mesh.md#listing-nodes).
 > Relays that each timed the wait would give up in order from the first, before one further along could say what was wrong.
 > A relay further along takes the word of the one before it for where a path starts.
 > It goes by that only to refuse a node it has removed and to show an operator [what is relayed](relaying.md#relay-activity).

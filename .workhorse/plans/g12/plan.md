@@ -16,6 +16,7 @@ The build is in two parts for that reason. The first uses one path for each conn
 - **A route names its relays,** so it can't go in a circle, and each node can check the cost against the default for each kind of node.
 - **A device is told only of routes to host nodes.** Phones coming and going at a busy node would otherwise wake every other phone.
 - **The node that starts a path names every relay on it,** and each link carries relayed packets directly. If a link could itself be a relayed path, each crossing would add a layer of encryption, and a path could lead back into itself.
+- **A request to open a path names the whole path,** and each relay passes it on as it came. The far end would otherwise know only the last relay, and MSHM has it show them all.
 - **A path's number is the stream ID of its stream,** as F12 numbers UDP connections, so there is nothing to allocate.
 - **The opener of a connection chooses its paths,** and the acceptor follows the path status that QUIC multipath already carries. `noq` does not copy a status to the other end by itself.
 - **Relayed amounts are saved every 5 minutes,** and are the one part of the mesh state not saved before it is acted on.
@@ -81,7 +82,7 @@ Each section leaves clippy, fmt, the tests it touches and both spec checks passi
 ### Before starting
 
 - [x] Run **Update** on the card for R10's later changes
-- [ ] Read `docs/failure-modes.md`, and get clippy and fmt clean
+- [x] Read `docs/failure-modes.md`, and get clippy and fmt clean
 - [x] Draft `.workhorse/test-cases/g12/overview.md` for what tests cover, and add manual test cases to the card for what needs three hosts or a real poor link
 
 ## Part one: one path for each connection
