@@ -19,6 +19,11 @@ const ASK_AGAIN: Duration = Duration::from_secs(30);
 /// connection is taken not to have been found from it.
 const TO_LOOK_UP: Duration = Duration::from_secs(5 * 60);
 
+/// How many addresses a name is remembered to have led to. A connection may
+/// have come from an answer that DNS has since moved on from, so a name leads
+/// to more than its answer of the moment, but not without end.
+const LED_TO_MOST: usize = 32;
+
 /// Which way a connection leads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Way {
@@ -153,10 +158,17 @@ impl Inner {
     // spec: MPRC#excluded-connection
     pub(super) async fn look_up_given(&self, name: &NamedPort) -> Vec<SocketAddr> {
         let found = self.look_up(name).await;
-        if !found.is_empty() {
-            let ips = found.iter().map(|address| address.ip().to_canonical());
+        let ips: BTreeSet<_> = found
+            .iter()
+            .map(|address| address.ip().to_canonical())
+            .collect();
+        if !ips.is_empty() {
             let led_to = &mut self.changing.lock().unwrap().led_to;
-            led_to.entry(name.clone()).or_default().extend(ips);
+            let led = led_to.entry(name.clone()).or_default();
+            led.extend(ips.iter().copied());
+            if led.len() > LED_TO_MOST {
+                *led = ips;
+            }
         }
         found
     }

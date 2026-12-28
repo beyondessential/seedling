@@ -485,3 +485,25 @@ async fn trying_one_address_says_nothing_of_the_others_left_out() {
     one.node.connect(Some(id(2)), &[other]).await.unwrap_err();
     assert_eq!(left_out(), BTreeSet::from([tailnet(2)]));
 }
+
+// spec: MPRC#excluded-connection
+#[tokio::test(start_paused = true)]
+async fn a_name_whose_answers_rotate_leads_only_so_far_back() {
+    let mesh = Mesh::on_tailnet();
+    let names = Arc::new(Names::default());
+    let one = mesh.start(Setup {
+        resolver: names.clone(),
+        ..mesh.setup(1).routed()
+    });
+    let rotating = name("many.example.org");
+    for nth in 0..40 {
+        let at = SocketAddr::from(([10, 1, 0, nth], MESH_PORT));
+        names.point("many.example.org", [at]);
+        one.node.inner.look_up_given(&rotating).await;
+    }
+
+    let changing = one.node.inner.changing.lock().unwrap();
+    let led = &changing.led_to[&rotating];
+    assert!(led.len() <= 32, "{} addresses", led.len());
+    assert!(led.contains(&IpAddr::from([10, 1, 0, 39])));
+}
