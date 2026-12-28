@@ -1390,8 +1390,8 @@ workload.
 `seedling-mesh` is the one process that connects this host to others. It runs in
 `seedling-mesh.service`, a unit file the daemon writes so that it starts with the
 host, whether or not the daemon does. It listens on UDP 6374 on every address of
-the host, IPv4 and IPv6, and does nothing on Seedling's own container interfaces,
-which the daemon names to it. It writes no nftables rule: the
+the host, IPv4 and IPv6, and leaves some interfaces alone (see
+[Interfaces the mesh does not use](#interfaces-the-mesh-does-not-use)). It writes no nftables rule: the
 [isolation table](#mesh-addresses) keeps pods from sending to mesh addresses other
 than through a mount, and the host's firewall has to [let the port in](deploying.md#host-firewall).
 
@@ -1399,17 +1399,39 @@ than through a mount, and the host's firewall has to [let the port in](deploying
   packet that is not under one gets no answer of any kind, so a scan of the port
   looks the same as a firewall that drops packets.
 - **On the local network**: a beacon to the multicast and broadcast addresses of
-  each interface that is not Seedling's own, sent while some peer is out of reach.
+  each interface that the mesh uses, sent while some peer is out of reach.
   A node of the same mesh answers with its address.
 - **To containers**: packets, through the device `sdl-mesh`. See
   [Services over the mesh](#services-over-the-mesh).
 - **To the daemon**: JSON over the socket `mesh/mesh.sock` in the data directory,
   open to the daemon's user only. The daemon tells it the host's description,
-  names and interfaces each time it connects, and takes the changes it reports.
+  names and excluded networks each time it connects, and takes the changes it
+  reports.
 
 The process goes on by what it was last told while the daemon is away. When the
 host's addresses change it keeps the connections that still work and makes the
 others again.
+
+### Interfaces the mesh does not use
+
+The daemon tells the mesh process a list of networks, and any interface with an address
+in one of them is excluded. The mesh process is not told why. The list has:
+
+- the networks of Seedling's own containers;
+- each of the host's own tailnet addresses, as a network of one address. The daemon
+  reads them from the Tailscale daemon's local API and keeps the last answer in its
+  database, for when Tailscale is not up yet. It does not go by the range
+  `100.64.0.0/10`, which internet providers use for address translation as well.
+
+The NAT64 translator's interface and `sdl-mesh` are excluded by name.
+
+The mesh process announces no address on an excluded interface, sends no beacon there
+and answers none. Before it tries an address for a peer, it asks the kernel which
+interface the host would send by, as `ip route get` does, and leaves the address out
+where that is an excluded one. This covers a peer's LAN address that is reached through
+a Tailscale subnet router. An address that an operator gave for the peer is tried
+whichever way it leads, and a connection that arrives on an excluded interface is
+accepted.
 
 ### Services over the mesh
 
