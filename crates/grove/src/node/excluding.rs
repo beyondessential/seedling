@@ -48,6 +48,14 @@ impl From<SocketAddr> for Destination {
     }
 }
 
+/// What came of looking up a name that an operator gave.
+pub(super) enum LookedUp {
+    /// It has led nowhere since it was first looked up, which was then.
+    Failing(Instant),
+    /// Every address that it has led to.
+    LedTo(BTreeSet<IpAddr>),
+}
+
 /// Which way a connection leads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Way {
@@ -184,8 +192,16 @@ impl Changing {
         let mut given = self.given.get(&node).into_iter().flatten();
         given.any(|place| match place {
             Place::Address(given) => given.ip().to_canonical() == ip,
-            Place::Name(name) => self.led_to.get(name).is_some_and(|led| led.contains(&ip)),
+            Place::Name(name) => {
+                matches!(self.looked_up.get(name), Some(LookedUp::LedTo(led)) if led.contains(&ip))
+            }
         })
+    }
+
+    /// Whether an operator still gives a name for any node.
+    fn is_name_given(&self, name: &NamedPort) -> bool {
+        let mut given = self.given.values().flatten();
+        given.any(|place| matches!(place, Place::Name(given) if given == name))
     }
 
     fn names_given(&self, node: NodeId) -> Vec<NamedPort> {
@@ -199,7 +215,8 @@ impl Changing {
 }
 
 impl Inner {
-    /// Look up a name that an operator gave, and remember where it led.
+    /// Look up a name that an operator gave, and remember where it led if it is
+    /// still given by then.
     // spec: MPRC#excluded-connection
     pub(super) async fn look_up_given(&self, name: &NamedPort) -> Vec<SocketAddr> {
         let found = self.look_up(name).await;
@@ -209,21 +226,24 @@ impl Inner {
             .collect();
         let is_first = {
             let changing = &mut *self.changing.lock().unwrap();
-            let is_known = changing.led_to.contains_key(name);
-            if ips.is_empty() {
-                if !is_known {
-                    let since = changing.unresolved.entry(name.clone());
-                    since.or_insert_with(Instant::now);
+            if !changing.is_name_given(name) {
+                return found;
+            }
+            let before = changing.looked_up.entry(name.clone());
+            let before = before.or_insert_with(|| LookedUp::Failing(Instant::now()));
+            match before {
+                _ if ips.is_empty() => false,
+                LookedUp::Failing(_) => {
+                    *before = LookedUp::LedTo(ips.into_iter().take(LED_TO_MOST).collect());
+                    true
                 }
-                false
-            } else {
-                changing.unresolved.remove(name);
-                let led = changing.led_to.entry(name.clone()).or_default();
-                led.extend(ips.iter().copied());
-                if led.len() > LED_TO_MOST {
-                    *led = ips.into_iter().take(LED_TO_MOST).collect();
+                LookedUp::LedTo(led) => {
+                    led.extend(ips.iter().copied());
+                    if led.len() > LED_TO_MOST {
+                        *led = ips.into_iter().take(LED_TO_MOST).collect();
+                    }
+                    false
                 }
-                !is_known
             }
         };
         if is_first {
@@ -320,11 +340,11 @@ impl Inner {
         }
         // A name has its own time to be looked up in, however long each
         // connection has been open, and whatever it led to before.
-        let unknown = names
-            .iter()
-            .filter(|name| !changing.led_to.contains_key(*name));
-        let mut looking = unknown.filter_map(|name| changing.unresolved.get(name));
-        if looking.any(|since| Instant::now() < *since + TO_LOOK_UP) {
+        let mut looked_up = names.iter().filter_map(|name| changing.looked_up.get(name));
+        if looked_up.any(|so_far| match so_far {
+            LookedUp::Failing(since) => since.elapsed() < TO_LOOK_UP,
+            LookedUp::LedTo(_) => false,
+        }) {
             // It may be from one of these that the connection came about.
             let before = changing.ways.get(&connection.number());
             let unasked = before == Some(&(address.into(), Way::Excluded { unasked: true }));

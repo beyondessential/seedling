@@ -43,7 +43,7 @@ use self::{
     admission::Joining,
     beacons::Called,
     dial::ConnectError,
-    excluding::{Destination, Way},
+    excluding::{Destination, LookedUp, Way},
     finding::Silences,
     services::Services,
 };
@@ -205,12 +205,10 @@ struct Changing {
     ways: HashMap<ConnectionNumber, (Destination, Way)>,
     /// The addresses of each host that were left out when it was last tried.
     left_out: BTreeMap<NodeId, BTreeSet<SocketAddr>>,
-    /// Every address that each name an operator gave has led to.
-    led_to: HashMap<NamedPort, BTreeSet<IpAddr>>,
-    /// When each name an operator gave was first looked up without leading
-    /// anywhere, for as long as it is given and leads nowhere.
+    /// What came of looking up each name an operator gave, for as long as it is
+    /// given.
     // spec: MPRC#excluded-connection
-    unresolved: HashMap<NamedPort, Instant>,
+    looked_up: HashMap<NamedPort, LookedUp>,
     /// The nodes that an operator has given other addresses for, until they are
     /// tried there.
     given_anew: BTreeSet<NodeId>,
@@ -316,8 +314,7 @@ impl Node {
                 seen_at: HashMap::new(),
                 ways: HashMap::new(),
                 left_out: BTreeMap::new(),
-                led_to: HashMap::new(),
-                unresolved: HashMap::new(),
+                looked_up: HashMap::new(),
                 given_anew: BTreeSet::new(),
             }),
             called: Mutex::default(),

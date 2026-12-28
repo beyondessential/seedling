@@ -659,6 +659,7 @@ async fn a_name_whose_answers_rotate_leads_only_so_far_back() {
         ..mesh.setup(1).routed()
     });
     let rotating = name("many.example.org");
+    one.gives(2, &[Place::Name(rotating.clone())]);
     for nth in 0..40 {
         let at = SocketAddr::from(([10, 1, 0, nth], MESH_PORT));
         names.point("many.example.org", [at]);
@@ -666,7 +667,10 @@ async fn a_name_whose_answers_rotate_leads_only_so_far_back() {
     }
     let led = || {
         let changing = one.node.inner.changing.lock().unwrap();
-        changing.led_to[&rotating].clone()
+        match &changing.looked_up[&rotating] {
+            LookedUp::LedTo(led) => led.clone(),
+            LookedUp::Failing(_) => panic!("it has led somewhere"),
+        }
     };
     assert!(led().len() <= 32, "{} addresses", led().len());
     assert!(led().contains(&IpAddr::from([10, 1, 0, 39])));
@@ -680,6 +684,45 @@ async fn a_name_whose_answers_rotate_leads_only_so_far_back() {
     assert_eq!(led().len(), 32);
     let is_latest = |ip: &IpAddr| matches!(ip, IpAddr::V4(ip) if ip.octets()[1] == 2);
     assert!(led().iter().all(is_latest));
+}
+
+/// Finds the same for every name, but only after a while.
+struct Slow(Vec<SocketAddr>);
+
+impl Resolver for Slow {
+    fn look_up(&self, _name: &NamedPort) -> Looking {
+        let found = self.0.clone();
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            found
+        })
+    }
+}
+
+// spec: MPRC#excluded-connection
+#[tokio::test(start_paused = true)]
+async fn an_answer_that_comes_after_its_name_is_withdrawn_is_not_remembered() {
+    for answer in [vec![tailnet(2)], vec![]] {
+        let mesh = Mesh::on_tailnet();
+        let one = mesh.start(Setup {
+            resolver: Arc::new(Slow(answer.clone())),
+            ..mesh.setup(1).routed()
+        });
+        let name = name("two.example.org");
+        let given = [Place::Name(name.clone())];
+        one.gives(2, &given);
+        let withdraw = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            one.gives(2, &[]);
+        };
+        let (found, ()) = tokio::join!(one.node.inner.look_up_given(&name), withdraw);
+        assert_eq!(found, answer);
+
+        one.gives(2, &given);
+        let changing = one.node.inner.changing.lock().unwrap();
+        assert!(!changing.looked_up.contains_key(&name));
+        assert!(!changing.is_given(id(2), tailnet(2)));
+    }
 }
 
 // spec: MPRC#excluded-interfaces
