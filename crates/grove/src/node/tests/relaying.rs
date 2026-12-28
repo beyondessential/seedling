@@ -411,7 +411,7 @@ async fn a_relay_sees_nothing_of_what_it_carries() {
     }
 }
 
-// spec: MESH#nodes-and-the-mesh
+// spec: MESH#confidentiality
 #[tokio::test(start_paused = true)]
 async fn what_a_relay_alters_is_dropped_and_sent_again() {
     let (mesh, one, two, mut three) = relayed_by_one().await;
