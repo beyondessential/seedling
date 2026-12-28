@@ -729,6 +729,7 @@ A QUIC datagram MUST begin with its kind, a CBOR unsigned integer:
 | --- | --- |
 | 1 | a UDP connection's number, a CBOR unsigned integer, and then the payload of one packet of it |
 | 2 | an ICMPv6 message, from its type to its end |
+| 3 | a path's number, a CBOR unsigned integer, and then a [relayed packet](#relayed-packets) |
 
 A node MUST drop a datagram of a kind it does not know.
 The checksum of an ICMPv6 message MUST be that of a packet from the [mesh address](addresses.md#mesh-address) of the node that sends it to that of the node it is for.
@@ -859,10 +860,9 @@ Either end MAY open streams of kind 10 on it, whichever of them opened the conne
 
 ### Relayed packets
 
-Every node MUST offer, in its transport parameters, to receive QUIC datagrams.
-A packet between the two ends of a path MUST be carried over each hop as one QUIC datagram on the hop connection that has the path's stream, which holds, in order:
+A packet between the two ends of a path MUST be carried over each hop as one QUIC datagram of [kind 3](#service-datagrams) on the hop connection that has the path's stream, which holds, in order:
 
-1. its kind, the CBOR unsigned integer 3;
+1. its kind;
 2. the path's number on that hop, which is the stream ID of the path's stream there, a CBOR unsigned integer;
 3. the packet, which is what the two ends would have sent each other as the payload of one UDP datagram.
 
