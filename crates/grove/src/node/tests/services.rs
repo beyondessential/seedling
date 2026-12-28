@@ -655,6 +655,8 @@ async fn an_excluded_connection_carries_only_what_it_already_did() {
     let mut two = mesh.start(mesh.finder(2));
     two.node.offer(vec![sync()]);
     let proper = one.reach(&two).await.unwrap();
+    // A service goes over whichever connection opened last.
+    tokio::time::sleep(Duration::from_secs(1)).await;
     let excluded = one.node.connect(Some(id(2)), &[tailnet(2)]).await.unwrap();
     let carried = |connection: &Connection| connection.carries().load(Ordering::Relaxed);
     let (mut client, mut target, _) = joined(&one, &mut two).await;
