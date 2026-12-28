@@ -103,6 +103,8 @@ pub struct Config {
     /// The interfaces to leave alone, but for what an operator asks for.
     // spec: MPRC#excluded-interfaces
     pub excluded: Excluded,
+    /// Which way this machine sends. It has to be the machine's real routes
+    /// where anything is excluded, or be it only later.
     pub routes: Arc<dyn Routes>,
     /// Whether to go looking for the hosts of the mesh and keep a connection
     /// with each, as a host does.
@@ -201,6 +203,10 @@ struct Changing {
     left_out: BTreeMap<NodeId, BTreeSet<SocketAddr>>,
     /// Every address that each name an operator gave has led to.
     led_to: HashMap<NamedPort, BTreeSet<IpAddr>>,
+    /// When each name an operator gave was first looked up without leading
+    /// anywhere, for as long as it is given and leads nowhere.
+    // spec: MPRC#excluded-connection
+    unresolved: HashMap<NamedPort, Instant>,
     /// The nodes that an operator has given other addresses for, until they are
     /// tried there.
     given_anew: BTreeSet<NodeId>,
@@ -307,6 +313,7 @@ impl Node {
                 ways: HashMap::new(),
                 left_out: BTreeMap::new(),
                 led_to: HashMap::new(),
+                unresolved: HashMap::new(),
                 given_anew: BTreeSet::new(),
             }),
             called: Mutex::default(),

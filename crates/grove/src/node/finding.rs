@@ -157,6 +157,8 @@ impl Node {
                 .into_iter()
                 .collect();
             changing.led_to.retain(|name, _| names.contains(name));
+            // spec: MPRC#excluded-connection
+            changing.unresolved.retain(|name, _| names.contains(name));
             changing.given = places;
         }
         // spec: MPRC#excluded-interfaces

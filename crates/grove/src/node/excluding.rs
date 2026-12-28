@@ -36,19 +36,26 @@ pub(super) enum Way {
 }
 
 /// What was found of which way a connection leads.
-struct Found {
-    /// Nothing where whatever was known before still stands.
-    way: Option<Way>,
-    /// Whether it is to be asked again before long.
-    unsettled: bool,
+#[derive(Clone, Copy)]
+enum Found {
+    Told(Way),
+    /// To go by until it is asked again, before long.
+    ForNow(Way),
+    /// Nothing, so that whatever was known before still stands until it is
+    /// asked again, before long.
+    Untold,
 }
 
 impl Found {
-    fn settled(way: Way) -> Self {
-        Self {
-            way: Some(way),
-            unsettled: false,
+    fn way(self) -> Option<Way> {
+        match self {
+            Self::Told(way) | Self::ForNow(way) => Some(way),
+            Self::Untold => None,
         }
+    }
+
+    fn is_settled(self) -> bool {
+        matches!(self, Self::Told(_))
     }
 }
 
@@ -170,13 +177,28 @@ impl Inner {
             .iter()
             .map(|address| address.ip().to_canonical())
             .collect();
-        if !ips.is_empty() {
-            let led_to = &mut self.changing.lock().unwrap().led_to;
-            let led = led_to.entry(name.clone()).or_default();
-            led.extend(ips.iter().copied());
-            if led.len() > LED_TO_MOST {
-                *led = ips;
+        let is_first = {
+            let changing = &mut *self.changing.lock().unwrap();
+            let is_known = changing.led_to.contains_key(name);
+            if ips.is_empty() {
+                if !is_known {
+                    let since = changing.unresolved.entry(name.clone());
+                    since.or_insert_with(Instant::now);
+                }
+                false
+            } else {
+                changing.unresolved.remove(name);
+                let led = changing.led_to.entry(name.clone()).or_default();
+                led.extend(ips.iter().copied());
+                if led.len() > LED_TO_MOST {
+                    *led = ips;
+                }
+                !is_known
             }
+        };
+        if is_first {
+            // A connection may turn out to have come about from this name.
+            self.rerouted.send_replace(());
         }
         found
     }
@@ -209,13 +231,13 @@ impl Inner {
                 .collect()
         };
         let found = join_all(connections.iter().map(|one| self.way_of(one))).await;
-        let unsettled = found.iter().any(|(_, found)| found.unsettled);
+        let unsettled = found.iter().any(|(_, found)| !found.is_settled());
         let mut is_changed = false;
         {
             let changing = &mut *self.changing.lock().unwrap();
             for (connection, (address, found)) in connections.iter().zip(found) {
                 let number = connection.number();
-                if let Some(way) = found.way
+                if let Some(way) = found.way()
                     && changing.connections.contains_key(&number)
                 {
                     let told = (address, way);
@@ -240,18 +262,13 @@ impl Inner {
     async fn way_to(&self, connection: &Connection, peer: NodeId, address: SocketAddr) -> Found {
         match self.leads_over_excluded(address).await {
             Some(true) => {}
-            Some(false) => return Found::settled(Way::Clear),
-            None => {
-                return Found {
-                    way: None,
-                    unsettled: true,
-                };
-            }
+            Some(false) => return Found::Told(Way::Clear),
+            None => return Found::Untold,
         }
         let names = {
             let changing = self.changing.lock().unwrap();
             if changing.is_given(peer, address) {
-                return Found::settled(Way::Excluded { unasked: false });
+                return Found::Told(Way::Excluded { unasked: false });
             }
             changing.names_given(peer)
         };
@@ -259,21 +276,20 @@ impl Inner {
 
         let changing = self.changing.lock().unwrap();
         if changing.is_given(peer, address) {
-            return Found::settled(Way::Excluded { unasked: false });
+            return Found::Told(Way::Excluded { unasked: false });
         }
-        let unknown = !names.iter().all(|name| changing.led_to.contains_key(name));
-        if unknown && Instant::now() < connection.opened() + TO_LOOK_UP {
+        // A name has its own time to be looked up in, however long each
+        // connection has been open, and whatever it led to before.
+        let unknown = names
+            .iter()
+            .filter(|name| !changing.led_to.contains_key(*name));
+        let mut looking = unknown.filter_map(|name| changing.unresolved.get(name));
+        if looking.any(|since| Instant::now() < *since + TO_LOOK_UP) {
             // It may be from one of these that the connection came about.
             let before = changing.ways.get(&connection.number());
             let unasked = before == Some(&(address, Way::Excluded { unasked: true }));
-            return Found {
-                way: Some(Way::Excluded { unasked }),
-                unsettled: true,
-            };
+            return Found::ForNow(Way::Excluded { unasked });
         }
-        Found {
-            way: Some(Way::Excluded { unasked: true }),
-            unsettled: unknown,
-        }
+        Found::Told(Way::Excluded { unasked: true })
     }
 }

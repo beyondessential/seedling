@@ -287,9 +287,10 @@ async fn a_connection_is_not_excluded_once_a_name_that_leads_to_it_is_given() {
     let names = Arc::new(Names::default());
     let one = mesh.start(Setup {
         resolver: names.clone(),
-        ..mesh.setup(1).routed()
+        ..mesh.finder(1).routed()
     });
-    let _two = mesh.node(2);
+    let two = mesh.node(2);
+    two.says_nothing_of_where_it_is();
     one.node.connect(Some(id(2)), &[tailnet(2)]).await.unwrap();
     // While the name can't be looked up, it could be where this came from.
     one.gives(2, &[Place::Name(name("two.example.org"))]);
@@ -299,8 +300,9 @@ async fn a_connection_is_not_excluded_once_a_name_that_leads_to_it_is_given() {
     minutes(3).await;
     assert_eq!(one.peer().excluded_at, Some(tailnet(2)));
 
+    // The search for a path to the other host is what looks it up again.
     names.point("two.example.org", [tailnet(2)]);
-    minutes(1).await;
+    minutes(5).await;
     assert_eq!(one.peer().excluded_at, None);
     // It has led there, wherever it leads later.
     names.point("two.example.org", [address(2)]);
@@ -548,4 +550,63 @@ async fn a_way_told_for_another_address_does_not_stand() {
     let outside: SocketAddr = "203.0.113.7:40000".parse().unwrap();
     one.is_seen_at(outside.ip());
     assert_eq!(one.node.announced(id(1)).unwrap().learned, []);
+}
+
+/// Two hosts connected over the tailnet, which the first leaves out, with a
+/// name given for the second that cannot be looked up.
+async fn connected_under_a_name_that_fails(names: &Arc<Names>) -> (Mesh, Running, Running) {
+    let mesh = Mesh::on_tailnet();
+    let one = mesh.start(Setup {
+        resolver: names.clone(),
+        ..mesh.setup(1).routed()
+    });
+    let two = mesh.node(2);
+    one.node.connect(Some(id(2)), &[tailnet(2)]).await.unwrap();
+    one.gives(2, &[Place::Name(name("two.example.org"))]);
+    one.node.exclude(without_tailnet()).unwrap();
+    minutes(6).await;
+    assert_eq!(one.peer().excluded_at, Some(tailnet(2)));
+    (mesh, one, two)
+}
+
+// spec: MPRC#excluded-connection
+#[tokio::test(start_paused = true)]
+async fn a_name_that_has_been_failing_gives_a_new_connection_no_grace() {
+    let names = Arc::new(Names::default());
+    let (_mesh, one, _two) = connected_under_a_name_that_fails(&names).await;
+    one.node.connections().remove(0).close();
+    settle().await;
+
+    let given = dial::Lead {
+        place: Place::Address(tailnet(2)),
+        given: true,
+    };
+    one.node.inner.connect(Some(id(2)), &[given]).await.unwrap();
+    settle().await;
+    assert_eq!(one.peer().excluded_at, Some(tailnet(2)));
+}
+
+// spec: MPRC#excluded-connection
+#[tokio::test(start_paused = true)]
+async fn a_name_that_cannot_be_looked_up_is_not_asked_after_for_ever() {
+    let names = Arc::new(Names::default());
+    let (_mesh, one, _two) = connected_under_a_name_that_fails(&names).await;
+    let asked = names.asked();
+
+    minutes(30).await;
+    assert_eq!(names.asked(), asked);
+    assert_eq!(one.peer().excluded_at, Some(tailnet(2)));
+}
+
+// spec: MPRC#excluded-connection
+#[tokio::test(start_paused = true)]
+async fn a_name_that_at_last_leads_to_where_a_connection_runs_makes_it_asked_for() {
+    let names = Arc::new(Names::default());
+    let (_mesh, one, _two) = connected_under_a_name_that_fails(&names).await;
+
+    names.point("two.example.org", [tailnet(2)]);
+    let name = name("two.example.org");
+    one.node.inner.look_up_given(&name).await;
+    settle().await;
+    assert_eq!(one.peer().excluded_at, None);
 }

@@ -1,4 +1,4 @@
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 use rustls::crypto::aws_lc_rs::kx_group;
 
@@ -96,17 +96,26 @@ impl Setup {
 
 /// A stand-in for DNS, which finds only what it is given.
 #[derive(Default)]
-struct Names(Mutex<HashMap<String, Vec<SocketAddr>>>);
+struct Names {
+    pointed: Mutex<HashMap<String, Vec<SocketAddr>>>,
+    asked: AtomicUsize,
+}
 
 impl Names {
     fn point(&self, name: &str, at: impl Into<Vec<SocketAddr>>) {
-        self.0.lock().unwrap().insert(name.into(), at.into());
+        self.pointed.lock().unwrap().insert(name.into(), at.into());
+    }
+
+    /// How often anything has been looked up here.
+    fn asked(&self) -> usize {
+        self.asked.load(Ordering::Relaxed)
     }
 }
 
 impl Resolver for Names {
     fn look_up(&self, name: &NamedPort) -> Looking {
-        let names = self.0.lock().unwrap();
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        let names = self.pointed.lock().unwrap();
         let found = names.get(name.name.as_str()).cloned().unwrap_or_default();
         Box::pin(async move { found })
     }
