@@ -351,8 +351,8 @@ fn silence(connection: &Connection, error: &io::Error) -> Silent {
 
 impl Inner {
     /// The newest connection with a node, as soon as there is one, or nothing
-    /// where the node isn't trusted. One over an excluded interface is taken only
-    /// where there is no other.
+    /// where the node isn't trusted. One with this node's primary identity
+    /// goes before any other, and then one that isn't excluded.
     async fn connection_to(
         self: &Arc<Self>,
         node: NodeId,

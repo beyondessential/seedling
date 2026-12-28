@@ -22,6 +22,7 @@ const ASK_AGAIN: Duration = Duration::from_secs(30);
 
 /// How long a name that an operator gave has to be looked up, before a
 /// connection is taken not to have been found from it.
+// spec: MPRC#excluded-interfaces
 const TO_LOOK_UP: Duration = Duration::from_secs(5 * 60);
 
 /// How many addresses a name is remembered to have led to. A connection may
@@ -370,6 +371,7 @@ impl Inner {
         }
         // A name has its own time to be looked up in, however long each
         // connection has been open, and whatever it led to before.
+        // spec: MPRC#excluded-interfaces
         let mut looked_up = names.iter().filter_map(|name| changing.looked_up.get(name));
         if looked_up.any(|so_far| match so_far {
             LookedUp::Failing(since) => since.elapsed() < TO_LOOK_UP,
