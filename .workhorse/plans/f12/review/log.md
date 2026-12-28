@@ -22,3 +22,9 @@ Findings (none critical):
 - nit: 64 KiB allocation per packet from an outside UDP target (e1ddfacd)
 
 Clean by Medium's rule (no critical). Fixing all four, then the checkpoint.
+
+Fixed, each with a test that failed first where it was a defect: e8e916483 (at most 64 large packets in flight per connection), b3915f71b (a taken port is drawn again, up to 16 times), 69d77b010 (written entries let go first, uncounted), 948fb143f (one receive buffer per outside socket). Each fix read again by the orchestrator.
+
+Checkpoint: workspace clippy, fmt, spec style and citations pass; grove and seedling-mesh tests pass.
+
+Done: round 1 clean by Medium's rule, every lens clean, checkpoint green, nothing open.
