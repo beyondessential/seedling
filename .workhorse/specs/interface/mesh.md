@@ -70,7 +70,7 @@ Each entry is a node summary that also has these members.
 | --- | --- | --- |
 | `mesh_address` | string | the node's [mesh address](../mesh/addresses.md#mesh-address) |
 | `route` | string | `direct` while a connection with the node is open, `idle` while none is because the last was closed for being [out of use](../mesh/connections.md#open-connections) and the host has not failed to reach the node since, otherwise `none` |
-| `route_excluded` | boolean | whether the connection with the node [runs over an interface the mesh does not use by itself](../mesh/process.md#excluded-interfaces) |
+| `route_excluded` | boolean | whether the host has an [excluded connection](../mesh/process.md#excluded-connection) with the node |
 | `last_connected_at` | string or null | when a connection with the node was last open, `null` where none has been |
 | `last_heard_at` | string or null | when the host last [heard from](../mesh/trust.md#nodes-not-heard-from) the node, `null` where it has received no announcement by it |
 | `admitted_by` | object | a node summary of the node whose [admission](../mesh/trust.md#admission) of it the host goes by, which is the host's own where that is one |

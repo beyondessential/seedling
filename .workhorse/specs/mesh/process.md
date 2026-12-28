@@ -32,6 +32,10 @@ The interface through which the runtime directs the mesh process.
 
 One of the host's network interfaces that the runtime has told the mesh process the mesh does not use by itself.
 
+### Excluded connection
+
+A connection between two [host nodes](overview.md#host-node-and-device-node) whose traffic a host sends straight to the other by an excluded interface, at an address that no operator of that host gave for the other, nor gave a DNS name for that it was found from.
+
 ## Mesh directory contents
 
 The mesh directory MUST be the directory `mesh` in the [data directory](../runtime/actuation.md#data-directory), and MUST be closed to every user but the one the daemon runs as.
@@ -133,9 +137,15 @@ It MUST accept a connection that arrives on an excluded interface as it would on
 
 When the excluded interfaces change, the mesh process MUST go by the new ones without restarting.
 It MUST keep an open connection that comes to run over an excluded interface, whether the interfaces or the routes changed, for as long as the connection works.
-While a connection with a peer runs over an excluded interface, the host MUST go on looking for a route to that peer that uses none, and MUST move the connection to one without closing it, as [changing paths](relaying.md#changing-paths) sets out.
-The mesh process MUST determine whether a connection runs over an excluded interface each time a connection is opened and each time the excluded interfaces change.
-The runtime MUST hold a [`mesh_connection_excluded`](../runtime/faults.md#mesh-faults) fault for each peer it has such a connection with, unless the connection is at an address an operator of this host [gave for that peer](connections.md#finding-peers).
+
+While a host has an [excluded connection](#excluded-connection) with a peer, it MUST go on looking for a path to that peer that uses no excluded interface, and MUST move the connection to one without closing it, as [changing paths](relaying.md#changing-paths) sets out.
+The runtime MUST hold a [`mesh_connection_excluded`](../runtime/faults.md#mesh-faults) fault for each peer the host has an excluded connection with.
+The mesh process MUST determine whether a connection is an excluded one each time:
+
+- a path to the peer is opened;
+- the connection's traffic moves to another path;
+- the excluded interfaces change;
+- the addresses an operator has given for the peer change.
 
 > [!NOTE]
 > A beacon on a pod network would reach the host's own containers, and an address there means nothing to another host.
@@ -147,8 +157,11 @@ The runtime MUST hold a [`mesh_connection_excluded`](../runtime/faults.md#mesh-f
 > A VPN that an operator set up as the route between two sites is that route, so the mesh uses it as it does any other network.
 >
 > Cutting a connection an app is using, to move it off the administrators' network, would trade a working link for a tidy one, and where the tailnet is the only route it would cut the two hosts off altogether.
-> A route can move a connection onto an excluded interface between those two moments, and the connection is kept either way, so nothing turns on finding it as it happens.
+> A route can move a connection onto an excluded interface at some other moment, and the connection is kept either way, so nothing turns on finding it as it happens.
 > What the operator acts on is the fault: the mesh port may be blocked on the route meant for it, a route may have failed, or the tailnet may be the route they want, which they say by giving the peer that address.
+> Each host goes by what its own operators gave, so two hosts that both exclude the interface are each given the other's address.
+>
+> A person's laptop can reach a server over the tailnet wherever it happens to be, which says nothing about a site's firewall and gives an operator nothing to act on.
 
 ### Reports
 
