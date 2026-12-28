@@ -191,7 +191,7 @@ impl Inner {
                 let led = changing.led_to.entry(name.clone()).or_default();
                 led.extend(ips.iter().copied());
                 if led.len() > LED_TO_MOST {
-                    *led = ips;
+                    *led = ips.into_iter().take(LED_TO_MOST).collect();
                 }
                 !is_known
             }

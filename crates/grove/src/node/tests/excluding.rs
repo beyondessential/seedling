@@ -547,11 +547,22 @@ async fn a_name_whose_answers_rotate_leads_only_so_far_back() {
         names.point("many.example.org", [at]);
         one.node.inner.look_up_given(&rotating).await;
     }
+    let led = || {
+        let changing = one.node.inner.changing.lock().unwrap();
+        changing.led_to[&rotating].clone()
+    };
+    assert!(led().len() <= 32, "{} addresses", led().len());
+    assert!(led().contains(&IpAddr::from([10, 1, 0, 39])));
 
-    let changing = one.node.inner.changing.lock().unwrap();
-    let led = &changing.led_to[&rotating];
-    assert!(led.len() <= 32, "{} addresses", led.len());
-    assert!(led.contains(&IpAddr::from([10, 1, 0, 39])));
+    // One answer can be longer than that by itself.
+    let many: Vec<_> = (0..40)
+        .map(|nth| SocketAddr::from(([10, 2, 0, nth], MESH_PORT)))
+        .collect();
+    names.point("many.example.org", many);
+    one.node.inner.look_up_given(&rotating).await;
+    assert_eq!(led().len(), 32);
+    let is_latest = |ip: &IpAddr| matches!(ip, IpAddr::V4(ip) if ip.octets()[1] == 2);
+    assert!(led().iter().all(is_latest));
 }
 
 // spec: MPRC#excluded-interfaces
