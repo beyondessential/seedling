@@ -90,6 +90,17 @@ if ! grep -qx 'ENABLED=no' /etc/ufw/ufw.conf; then
   echo "FAILED: installing the package enabled ufw" >&2
   failed=1
 fi
+# ufw goes by the first rule that matches, so this reads them in its order.
+added="$("$real_ufw" show added 2> /dev/null | sed -n "s/ comment '.*'\$//; s/^ufw //p")"
+position() { grep -nxF -- "$1" <<< "$added" | cut -d: -f1 || true; }
+broad="$(position "route allow in on sdp-+")"
+for traffic in "in on sdp-+ out on sdl-resolver" "in on sdp-+ out on sdp-+"; do
+  narrow="$(position "route allow $traffic")"
+  if [ -z "$narrow" ] || [ -z "$broad" ] || [ "$narrow" -ge "$broad" ]; then
+    printf 'FAILED: a first install adds the rule for "%s" before the one for "in on sdp-+"\n--- found\n%s\n' "$traffic" "$added" >&2
+    failed=1
+  fi
+done
 "$real_ufw" delete allow in on sdp-+ to any port 7895 proto tcp > /dev/null 2>&1
 "$real_ufw" route delete allow in on sdl-proxy > /dev/null 2>&1
 install_deb new.deb

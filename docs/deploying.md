@@ -132,7 +132,12 @@ that is no longer needed, such as the one for the metadata endpoint at port 80.
   same traffic, such as `ufw deny in on sdl-resolver to any port 53`. The package
   adds nothing where ufw has a rule for the same traffic, but adds back a rule
   that is only deleted. To keep apps off the internet and the local network, but
-  leave them everything on the host, use `ufw route deny in on sdp-+`.
+  leave them everything on the host, use `ufw route deny in on sdp-+` once the
+  package's rules are there: ufw then changes the package's rule where it sits,
+  after the narrower ones. A deny added before Seedling was installed, or with
+  `ufw route prepend`, comes before them, as does one in place when an upgrade
+  adds back a narrower rule you deleted. It then also cuts containers off from
+  the resolver or the services they mount, which no fault reports.
 - **To block some of the traffic a rule allows**, put your rule ahead of it, as ufw
   goes by the first that matches: `ufw route prepend deny in on sdp-+ to 2001:db8::/32`.
 - **With another firewall**, add the equivalent rules to it. The first table's

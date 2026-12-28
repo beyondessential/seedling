@@ -107,7 +107,7 @@ The package MUST likewise ensure that ufw has a rule allowing the host to forwar
 | the [resolver](../runtime/resolver.md)'s connections beyond the host | `sdl-resolver` | any interface |
 | pods' connections to IPv4 addresses, once [translated](../runtime/nat64.md) | `sdl-nat64` | any interface |
 
-Where the package adds both a rule for traffic between two of these interfaces and one for traffic from the same interface to any other, the first MUST take precedence.
+The package MUST add each rule for traffic between two of these interfaces before any rule it adds for traffic from the same interface to any interface.
 
 The package MUST add the rules whether or not ufw is enabled, and MUST NOT enable or disable ufw.
 On a first install, the package MUST add the rules before it starts the daemon.
@@ -127,7 +127,10 @@ On such a failure, the package MUST print a warning naming the rule.
 > Where it denies forwarded traffic, no app answers the network, and containers reach neither the resolver, nor each other's services, nor anything beyond the host.
 > The [interface names](linux.md#network-interfaces) are Seedling's own, and the runtime's [forwarding policy](../runtime/infrastructure.md#forwarding-policy) still applies, so the rules open nothing to the network but the ports the proxy serves.
 > A rule for incoming traffic does not decide who reaches those ports, since requests to the proxy are forwarded.
+> ufw applies the first rule that matches, so the order of two rules decides which governs the traffic both cover.
 > With the narrower rules first, an operator can deny pods' connections beyond the host and leave those they need on it.
+> A rule ufw already holds keeps its place, which the order the package adds its own rules in does not change.
+> A broader rule an operator added before Seedling was installed therefore governs the traffic of the narrower rules below it, as does one ufw holds when the package adds again a narrower rule the operator deleted.
 > ufw treats an allow and a deny of the same traffic as one rule, so adding an allow replaces an operator's deny.
 > A rule of the package's that an operator deletes returns with the next upgrade, while a deny put in its place stays.
 > Where ufw is installed or reset after Seedling, the rules are missing until the next upgrade, and the runtime's [endpoint checks](../runtime/infrastructure.md#runtime-endpoint-checks) report what that blocks.
