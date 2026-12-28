@@ -58,7 +58,7 @@ impl Changing {
     /// be on a local network.
     // spec: MCON#beacons
     fn misses_a_neighbour(&self) -> bool {
-        let connected = self.connected();
+        let connected = self.directly_connected();
         let (reached, missed): (Vec<_>, Vec<_>) = self
             .book
             .other_hosts()
@@ -230,8 +230,9 @@ impl Inner {
     fn is_connected_to(&self, address: SocketAddr) -> bool {
         let changing = self.changing.lock().unwrap();
         let mut connections = changing.connections.values();
-        connections
-            .any(|connection| !connection.is_closed() && connection.remote_address() == address)
+        connections.any(|connection| {
+            !connection.is_closed() && connection.remote_address() == Some(address)
+        })
     }
 
     /// Whether an address is on one of this node's local networks.

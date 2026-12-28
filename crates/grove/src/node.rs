@@ -46,6 +46,7 @@ use self::{
     excluding::{Destination, LookedUp, Way},
     finding::Silences,
     lookup::ROUTES_ASKED,
+    relaying::Relaying,
     services::Services,
 };
 #[cfg(fuzzing)]
@@ -60,6 +61,7 @@ pub use self::{
     finding::Unanswered,
     invites::{InviteError, Offer},
     lookup::{AnyRoute, Looking, Resolver, Routes, Routing, SystemResolver},
+    relaying::{PathUse, RelaySettings, RelayedPair},
     services::{
         Connected, Local, NotConnected, Open, Request, TcpTraffic, TurnedAway, UdpSender,
         UdpTraffic, Volume,
@@ -71,12 +73,15 @@ pub use self::{
 mod admission;
 mod beacons;
 mod connection;
+mod datagrams;
 mod dial;
 mod excluding;
 mod finding;
 mod held;
 mod invites;
 mod lookup;
+mod relaying;
+mod routes;
 mod services;
 mod streams;
 mod trusting;
@@ -115,6 +120,8 @@ pub struct Config {
     /// with each, as a host does.
     // spec: MCON#open-connections
     pub finds_hosts: bool,
+    /// How it relays for others, until it's [told otherwise](Node::set_relaying).
+    pub relaying: RelaySettings,
 }
 
 /// What a node says of itself to the others.
@@ -197,13 +204,16 @@ struct Changing {
     ended: HashMap<NodeId, End>,
     /// Where to try each node, as an operator gave it.
     given: BTreeMap<NodeId, Vec<Place>>,
+    /// The nodes whose last connection went through relays, and was closed for
+    /// being out of use.
+    reached_by_relays: BTreeSet<NodeId>,
     /// The address the other end of each connection sees this node at.
     seen_at: HashMap<ConnectionNumber, IpAddr>,
     /// Which way each connection with a host leads, once that has been told,
     /// and what it was told for. A connection that has moved elsewhere since is
     /// to be told of again.
     // spec: MPRC#excluded-interfaces
-    ways: HashMap<ConnectionNumber, (Destination, Way)>,
+    ways: HashMap<ConnectionNumber, (Option<Destination>, Way)>,
     /// The addresses of each host that were left out when it was last tried,
     /// and the interface that each was left out for.
     left_out: BTreeMap<NodeId, BTreeMap<SocketAddr, u32>>,
@@ -235,6 +245,8 @@ struct Inner {
     rerouted: watch::Sender<()>,
     /// Taken only after what is changing, where both are.
     services: Mutex<Services>,
+    /// Its lock is taken after either of those.
+    relaying: Relaying,
     finds_hosts: bool,
     /// Goes off when who is within reach, or who is to be, may have changed.
     stirred: watch::Sender<()>,
@@ -315,6 +327,7 @@ impl Node {
                 joining: None,
                 ended: HashMap::new(),
                 given: BTreeMap::new(),
+                reached_by_relays: BTreeSet::new(),
                 seen_at: HashMap::new(),
                 ways: HashMap::new(),
                 left_out: BTreeMap::new(),
@@ -324,6 +337,7 @@ impl Node {
             called: Mutex::default(),
             silences: Mutex::default(),
             services: Mutex::default(),
+            relaying: Relaying::new(config.relaying),
             finds_hosts: config.finds_hosts,
             networks: watch::Sender::new(config.networks),
             excluded: watch::Sender::new(config.excluded),
@@ -343,6 +357,8 @@ impl Node {
             tokio::spawn(inner.clone().tick()).abort_handle(),
             tokio::spawn(inner.clone().hear_beacons()).abort_handle(),
             tokio::spawn(inner.clone().follow_routes()).abort_handle(),
+            tokio::spawn(inner.clone().know_paths()).abort_handle(),
+            tokio::spawn(inner.clone().relay()).abort_handle(),
         ];
         if config.finds_hosts {
             tasks.extend([

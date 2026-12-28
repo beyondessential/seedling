@@ -523,6 +523,7 @@ async fn a_ticket_can_be_redeemed_by_a_name_alone() {
         excluded: Excluded::default(),
         routes: Arc::new(AnyRoute),
         finds_hosts: false,
+        relaying: RelaySettings::default(),
     };
     let socket = network.network.socket(address(2));
     let (joiner, _events) = Node::start(socket, config).unwrap();

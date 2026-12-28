@@ -27,9 +27,11 @@ pub struct About {
 
 /// How a node can be reached now.
 // spec: MSHM#listing-nodes
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
     Direct,
+    /// Through these relays, in order from this node.
+    Relayed(Vec<NodeId>),
     /// The last connection was closed for being out of use, and the node has
     /// not been out of reach since.
     Idle,
@@ -118,18 +120,22 @@ impl Node {
     pub fn peers(&self) -> Vec<Peer> {
         let changing = self.inner.changing.lock().unwrap();
         let book = &changing.book;
-        let connected = changing.connected();
+        let connected = |node| changing.first_with(node, |_| true);
         let mut excluded_at = changing.excluded_connections();
         book.others()
             .map(|(node, node_type)| {
                 let contact = book.contact(node);
-                let route = if connected.contains(&node) {
-                    Route::Direct
+                let route = if let Some(connection) = connected(node) {
+                    match connection.is_direct() {
+                        true => Route::Direct,
+                        false => Route::Relayed(connection.relays().to_vec()),
+                    }
                 } else if contact.is_some_and(|last| last.idle) {
                     Route::Idle
                 } else {
                     Route::None
                 };
+                let direct = route == Route::Direct;
                 let view = book.view();
                 let is_revoked = |signer: &NodeId| {
                     let mut removals = view.removed(*signer).iter();
@@ -149,9 +155,7 @@ impl Node {
                         .expect("a node is trusted by an admission"),
                     admitted_by_revoked: book.statements().admitters(node).any(is_revoked),
                     excluded_at: excluded_at.remove(&node),
-                    left_out: node_type.host
-                        && !connected.contains(&node)
-                        && changing.left_out.contains_key(&node),
+                    left_out: node_type.host && !direct && changing.left_out.contains_key(&node),
                 }
             })
             .collect()

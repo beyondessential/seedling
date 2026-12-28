@@ -17,7 +17,7 @@ pub const MESH_PORT: u16 = 6374;
 
 /// The bytes that begin every mesh address.
 // spec: MADR#mesh-addresses
-const MESH_PREFIX: [u8; 8] = [0xfd, 0x6d, 0x65, 0x73, 0x68, 0, 0, 0];
+pub(crate) const MESH_PREFIX: [u8; 8] = [0xfd, 0x6d, 0x65, 0x73, 0x68, 0, 0, 0];
 
 /// How many learned addresses, or names, an announcement can give.
 // spec: MWIR#announcements

@@ -55,9 +55,7 @@ fn say(table: &mut Table, from: u8, connection: u64, relay_cost: Cost, routes: &
 
 fn ways(paths: &Paths, to: u8) -> Vec<(Vec<NodeId>, Cost)> {
     let paths = paths.to(node(to)).iter();
-    paths
-        .map(|path| (path.relays.clone(), path.cost))
-        .collect()
+    paths.map(|path| (path.relays.clone(), path.cost)).collect()
 }
 
 // spec: MRLY#path-choice
@@ -158,24 +156,27 @@ fn a_neighbour_is_told_the_best_route_that_is_not_through_it() {
 fn only_a_change_that_matters_is_told() {
     let now = |cost| BTreeMap::from([(node(9), route(9, &[1], cost))]);
     let mut told = Told::default();
-    let first = told.change_to(HOST_COST, &now(5_000));
+    let first = told.change_to(Some(HOST_COST), &now(5_000));
     assert_eq!((first.relay_cost, first.routes.len()), (Some(HOST_COST), 1));
     told.note(&first);
     for cost in [5_000, 5_500, 4_500] {
-        assert!(told.change_to(HOST_COST, &now(cost)).is_empty(), "{cost}");
+        assert!(
+            told.change_to(Some(HOST_COST), &now(cost)).is_empty(),
+            "{cost}"
+        );
     }
     for cost in [5_501, 4_499] {
-        assert_eq!(told.change_to(HOST_COST, &now(cost)).routes.len(), 1);
+        assert_eq!(told.change_to(Some(HOST_COST), &now(cost)).routes.len(), 1);
     }
     let elsewhere = BTreeMap::from([(node(9), route(9, &[2], 5_000))]);
-    assert_eq!(told.change_to(HOST_COST, &elsewhere).routes.len(), 1);
-    let gone = told.change_to(HOST_COST, &BTreeMap::new());
+    assert_eq!(told.change_to(Some(HOST_COST), &elsewhere).routes.len(), 1);
+    let gone = told.change_to(Some(HOST_COST), &BTreeMap::new());
     assert_eq!(gone.gone, [node(9)]);
 
     // By more than a tenth is not enough where that is next to nothing.
-    told.note(&told.change_to(HOST_COST, &now(10)));
-    assert!(told.change_to(HOST_COST, &now(110)).is_empty());
-    assert!(!told.change_to(HOST_COST, &now(111)).is_empty());
+    told.note(&told.change_to(Some(HOST_COST), &now(10)));
+    assert!(told.change_to(Some(HOST_COST), &now(110)).is_empty());
+    assert!(!told.change_to(Some(HOST_COST), &now(111)).is_empty());
 }
 
 // spec: MWIR#routes
@@ -302,7 +303,7 @@ impl Mesh {
         for ((_, to), told) in self.told.range_mut((from, 0)..=(from, u8::MAX)) {
             let cost = default_cost(self.types[usize::from(from)]);
             let routes = paths.to_tell(node(*to), self.types[usize::from(*to)]);
-            let change = told.change_to(cost, &routes);
+            let change = told.change_to(Some(cost), &routes);
             if !change.is_empty() {
                 told.note(&change);
                 self.on_the_way.push_back((from, *to, change));

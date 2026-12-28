@@ -16,6 +16,8 @@ use noq::{
     AsyncUdpSocket, UdpSender,
     udp::{RecvMeta, Transmit},
 };
+use rand::{RngExt, SeedableRng, rngs::StdRng};
+use tokio::{sync::mpsc, time::Instant};
 
 use crate::{
     id::NodeId,
@@ -68,6 +70,64 @@ struct Received {
     at: Option<IpAddr>,
 }
 
+/// What there is between two addresses, in each direction.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Link {
+    pub(crate) is_up: bool,
+    /// In bits per second, where it isn't as fast as can be.
+    pub(crate) rate: Option<u64>,
+    pub(crate) delay: Duration,
+    /// The proportion of datagrams that are lost.
+    pub(crate) loss: f64,
+    /// The longest payload of a datagram that gets through.
+    pub(crate) largest: usize,
+}
+
+impl Default for Link {
+    fn default() -> Self {
+        Self {
+            is_up: true,
+            rate: None,
+            delay: Duration::ZERO,
+            loss: 0.0,
+            largest: 1_472,
+        }
+    }
+}
+
+/// How long a datagram waits for a link that is busy before it's lost.
+const QUEUE: Duration = Duration::from_millis(100);
+
+/// What an IP and a UDP header come to.
+const HEADERS: usize = 28;
+
+struct Linked {
+    link: Link,
+    chance: StdRng,
+    busy_until: Instant,
+    on_the_way: mpsc::UnboundedSender<(Instant, Datagram)>,
+}
+
+impl Linked {
+    fn carry(&mut self, datagram: Datagram) {
+        let now = Instant::now();
+        let begins = self.busy_until.max(now);
+        let len = datagram.bytes.len();
+        if !self.link.is_up || len > self.link.largest || begins - now > QUEUE {
+            return;
+        }
+        self.busy_until = begins;
+        if let Some(rate) = self.link.rate {
+            let bits = (len + HEADERS) as f64 * 8.0;
+            self.busy_until += Duration::from_secs_f64(bits / rate as f64);
+        }
+        if self.link.loss == 0.0 || !self.chance.random_bool(self.link.loss) {
+            let there = self.busy_until + self.link.delay;
+            let _ = self.on_the_way.send((there, datagram));
+        }
+    }
+}
+
 type Rule = Box<dyn FnMut(&Datagram) -> Fate + Send>;
 
 #[derive(Debug, Default)]
@@ -80,6 +140,9 @@ struct State {
     /// Those of the sockets last opened at each address.
     inboxes: HashMap<SocketAddr, Arc<Mutex<Inbox>>>,
     recorded: Vec<Datagram>,
+    links: HashMap<(SocketAddr, SocketAddr), Linked>,
+    /// Whether to keep what is sent, which a long transfer makes too much of.
+    records: bool,
     rule: Rule,
     /// The local network that each address is on, apart from those on none.
     networks: HashMap<SocketAddr, u32>,
@@ -106,6 +169,8 @@ impl Network {
         Self(Arc::new(Mutex::new(State {
             inboxes: HashMap::new(),
             recorded: Vec::new(),
+            links: HashMap::new(),
+            records: true,
             rule: Box::new(|_| Fate::Deliver),
             networks: HashMap::new(),
             translations: Vec::new(),
@@ -155,6 +220,46 @@ impl Network {
         self.0.lock().unwrap().rule = Box::new(rule);
     }
 
+    /// Put a link between two addresses, in place of any there was.
+    pub(crate) fn link(&self, one: SocketAddr, other: SocketAddr, link: Link) {
+        for (nth, ends) in [(one, other), (other, one)].into_iter().enumerate() {
+            let state = &mut *self.0.lock().unwrap();
+            if let Some(linked) = state.links.get_mut(&ends) {
+                linked.link = link;
+                continue;
+            }
+            let (on_the_way, mut arriving) = mpsc::unbounded_channel::<(Instant, Datagram)>();
+            let seed = u64::from(ends.0.port()) << 32 | state.links.len() as u64 | nth as u64;
+            let linked = Linked {
+                link,
+                chance: StdRng::seed_from_u64(seed),
+                busy_until: Instant::now(),
+                on_the_way,
+            };
+            state.links.insert(ends, linked);
+            let network = self.clone();
+            tokio::spawn(async move {
+                while let Some((at, datagram)) = arriving.recv().await {
+                    tokio::time::sleep_until(at).await;
+                    network.deliver(datagram);
+                }
+            });
+        }
+    }
+
+    pub(crate) fn cut(&self, one: SocketAddr, other: SocketAddr) {
+        let link = Link {
+            is_up: false,
+            ..Link::default()
+        };
+        self.link(one, other, link);
+    }
+
+    /// Keep nothing of what is sent from here on.
+    pub(crate) fn stop_recording(&self) {
+        self.0.lock().unwrap().records = false;
+    }
+
     /// Everything sent since the start or the last [`Self::forget`], whether or
     /// not it was delivered.
     pub(crate) fn recorded(&self) -> Vec<Datagram> {
@@ -176,7 +281,14 @@ impl Network {
         let fate = {
             let mut state = self.0.lock().unwrap();
             let fate = (state.rule)(&datagram);
-            state.recorded.push(datagram.clone());
+            if state.records {
+                state.recorded.push(datagram.clone());
+            }
+            if matches!(fate, Fate::Deliver)
+                && let Some(linked) = state.links.get_mut(&(datagram.from, datagram.to))
+            {
+                return linked.carry(datagram);
+            }
             fate
         };
         match fate {

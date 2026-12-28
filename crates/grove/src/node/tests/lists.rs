@@ -161,7 +161,8 @@ async fn nodes_that_hold_the_same_send_each_other_only_summaries() {
             .iter()
             .map(|datagram| datagram.bytes.len())
             .sum();
-        assert!(sent < 60_000, "{sent} bytes to agree on everything");
+        // Finding out what the link can carry takes a third of this.
+        assert!(sent < 80_000, "{sent} bytes to agree on everything");
         let compared = connection.compared().borrow().clone();
         assert_eq!(*compared.listed.unwrap(), held::Buckets::default());
         connection.close();

@@ -75,7 +75,7 @@ impl Told {
     /// What to say for the neighbour to know this instead, less any change too
     /// small to matter.
     // spec: MWIR#routes
-    pub(crate) fn change_to(&self, cost: Cost, routes: &BTreeMap<NodeId, Route>) -> Change {
+    pub(crate) fn change_to(&self, cost: Option<Cost>, routes: &BTreeMap<NodeId, Route>) -> Change {
         let is_new = |route: &&Route| {
             self.routes.get(&route.node).is_none_or(|told| {
                 let by = told.cost.abs_diff(route.cost);
@@ -85,7 +85,7 @@ impl Told {
         };
         let gone = self.routes.keys().filter(|node| !routes.contains_key(node));
         Change {
-            relay_cost: (self.relay_cost != Some(cost)).then_some(cost),
+            relay_cost: cost.filter(|_| self.relay_cost != cost),
             routes: routes.values().filter(is_new).cloned().collect(),
             gone: gone.copied().collect(),
         }

@@ -708,6 +708,18 @@ impl Book {
         self.commit(&[Change::Contact { node, contact }], None)
     }
 
+    /// Note that a node was out of reach when there was a use for it.
+    pub(crate) fn note_unreached(&mut self, node: NodeId) -> Result<(), StateError> {
+        let Some(contact) = self.contact(node).filter(|contact| contact.idle) else {
+            return Ok(());
+        };
+        let contact = Contact {
+            idle: false,
+            ..contact.clone()
+        };
+        self.commit(&[Change::Contact { node, contact }], None)
+    }
+
     /// Every other node known to be a host, whether it is still trusted or not.
     // spec: MCON#finding-peers
     pub(crate) fn known_hosts(&self) -> impl Iterator<Item = NodeId> {

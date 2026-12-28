@@ -9,7 +9,7 @@ const NEXT_HEADER: u32 = 58;
 /// The reply to an echo request, and nothing for any other message or one that
 /// was not made for this node.
 // spec: MWIR#service-datagrams
-pub(super) fn answer(message: &[u8], from: Ipv6Addr, to: Ipv6Addr) -> Option<Vec<u8>> {
+pub(in crate::node) fn answer(message: &[u8], from: Ipv6Addr, to: Ipv6Addr) -> Option<Vec<u8>> {
     let is_whole = message.len() >= 8 && checksum(message, from, to) == 0;
     if !is_whole || message[..2] != [ECHO_REQUEST, 0] {
         return None;

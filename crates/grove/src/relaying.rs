@@ -31,7 +31,7 @@ pub enum PathUse {
 }
 
 /// Whether any node is named twice.
-fn names_twice<'a>(nodes: impl IntoIterator<Item = &'a NodeId>) -> bool {
+pub(crate) fn names_twice<'a>(nodes: impl IntoIterator<Item = &'a NodeId>) -> bool {
     let mut seen = std::collections::BTreeSet::new();
     !nodes.into_iter().all(|node| seen.insert(node))
 }

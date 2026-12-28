@@ -1,7 +1,6 @@
 //! Keeping a connection open with every other host of the mesh.
 
 use std::{
-    cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap},
     net::{IpAddr, SocketAddr},
     sync::{Arc, atomic::Ordering},
@@ -14,7 +13,10 @@ use tokio::{task::JoinSet, time::Instant};
 use tracing::{debug, error};
 
 use super::{
-    Changing, ConnectError, Event, Inner, Node, beacons::shortened, connection::End, dial::Lead,
+    Changing, ConnectError, Event, Inner, Node,
+    beacons::shortened,
+    connection::End,
+    dial::{Lead, alone_for},
     excluding::Way,
 };
 use crate::{
@@ -113,12 +115,15 @@ impl Seek {
 #[derive(Default)]
 struct Search {
     hosts: BTreeMap<NodeId, Seek>,
+    /// For the hosts that there is no connection with, through relays.
+    relayed: BTreeMap<NodeId, Seek>,
     /// For whoever is now where some host has been.
     anybody: Option<Seek>,
 }
 
 enum Target {
     Host(NodeId),
+    ThroughRelays(NodeId),
     Anybody,
 }
 
@@ -175,8 +180,8 @@ impl Node {
 
     /// The addresses that a host announces as its own, isn't known by any name
     /// for, and has not answered at since this node began to try them. A host
-    /// that is connected, or dormant, has none, but for one whose connections
-    /// are all excluded.
+    /// that is connected directly by a connection that isn't excluded, or
+    /// dormant, has none.
     // spec: MCON#blocked-port
     pub fn unanswered(&self) -> Vec<Unanswered> {
         let changing = self.inner.changing.lock().unwrap();
@@ -199,6 +204,23 @@ impl Node {
     }
 }
 
+/// Where a connection comes among those between the same two nodes, the first
+/// being the one that both ends begin everything on.
+// spec: MWIR#connections-over-several-paths
+fn place_in_order(connection: &Connection) -> impl Ord + use<> {
+    (
+        !connection.is_direct(),
+        connection.opener(),
+        std::cmp::Reverse(connection.opened()),
+    )
+}
+
+/// Whether both ends are sure to put `first` ahead of `other`. Of two that one
+/// end opened at nearly the same moment, only that end knows which came last.
+fn is_sure(first: &Connection, other: &Connection) -> bool {
+    first.is_opener() || first.is_direct() != other.is_direct() || first.opener() != other.opener()
+}
+
 impl Changing {
     /// Every connection now open with a node that is trusted.
     pub(super) fn live(&self) -> impl Iterator<Item = &Connection> {
@@ -209,6 +231,35 @@ impl Changing {
     /// Every node that this one has a connection open with.
     pub(super) fn connected(&self) -> BTreeSet<NodeId> {
         self.live().map(Connection::peer).collect()
+    }
+
+    /// Every node that this one has a connection open with that goes through no
+    /// relay.
+    pub(super) fn directly_connected(&self) -> BTreeSet<NodeId> {
+        let live = self.live().filter(|connection| connection.is_direct());
+        live.map(Connection::peer).collect()
+    }
+
+    /// The connection with a node to begin everything on, of those that `may` be
+    /// used: one of this node's primary identity where there is one, and then
+    /// the first by the order that both ends go by.
+    pub(super) fn first_with(
+        &self,
+        node: NodeId,
+        may: impl Fn(&Connection) -> bool,
+    ) -> Option<&Connection> {
+        let primary = self.primary().node_id();
+        self.live()
+            .filter(|connection| connection.peer() == node && may(connection))
+            // spec: MPRC#excluded-interfaces
+            .min_by_key(|connection| {
+                let is_excluded = self.is_excluded(connection);
+                (
+                    connection.local() != primary,
+                    is_excluded,
+                    place_in_order(connection),
+                )
+            })
     }
 
     /// Everywhere a node could be.
@@ -238,32 +289,33 @@ impl Changing {
 
     /// The connections that others with the same nodes make needless, and when
     /// to look again.
-    ///
-    /// Two hosts often connect to each other at the same moment. The one with
-    /// the lower node ID settles it, so that the two don't each close another.
+    // spec: MWIR#connections-over-several-paths
     // spec: MCON#open-connections
     fn needless(&self) -> (Vec<Connection>, Option<Instant>) {
         let mut open: BTreeMap<_, Vec<&Connection>> = BTreeMap::new();
         for connection in self.live() {
-            if connection.local() < connection.peer() {
-                open.entry(connection.ends()).or_default().push(connection);
-            }
+            open.entry(connection.ends()).or_default().push(connection);
         }
         let mut needless = Vec::new();
         let mut again = None;
         for mut open in open.into_values().filter(|open| open.len() > 1) {
-            let newest = open.iter().map(|connection| connection.opened()).max();
-            let settled = newest.expect("there are several") + BOTH_FOR;
             // spec: MPRC#excluded-interfaces
             open.sort_by_key(|connection| {
-                (self.is_excluded(connection), Reverse(connection.opened()))
+                (self.is_excluded(connection), place_in_order(connection))
             });
+            let newest = open.iter().map(|connection| connection.opened()).max();
+            let settled = newest.expect("there are several") + BOTH_FOR;
             if settled <= Instant::now() {
-                // One that carries an app's connection is in use, and is looked
-                // at again once it carries none.
-                let unused = open[1..]
-                    .iter()
-                    .filter(|other| other.carries().load(Ordering::Relaxed) == 0);
+                let first = open[0];
+                // One that carries an app's connection or a path is in use, and
+                // is looked at again once it carries none.
+                // Each end judges for itself whether a connection is excluded,
+                // so one put first for that alone is not sure to be first at both.
+                let unused = open[1..].iter().filter(|other| {
+                    other.carries().load(Ordering::Relaxed) == 0
+                        && is_sure(first, other)
+                        && self.is_excluded(first) == self.is_excluded(other)
+                });
                 needless.extend(unused.copied().cloned());
             } else {
                 again = Some(again.map_or(settled, |again: Instant| again.min(settled)));
@@ -312,14 +364,19 @@ impl Inner {
         let mut stirred = self.stirred.subscribe();
         let mut networks = self.networks.subscribe();
         let mut excluded = self.excluded.subscribe();
+        let mut known = self.relaying.known.subscribe();
         let mut search = Search::default();
         let mut tries = JoinSet::new();
         loop {
             stirred.borrow_and_update();
+            known.borrow_and_update();
             let next = self.look(&mut search, &mut tries);
             tokio::select! {
                 () = tokio::time::sleep_until(next) => {}
                 changed = stirred.changed() => if changed.is_err() {
+                    return;
+                },
+                changed = known.changed() => if changed.is_err() {
                     return;
                 },
                 // Whatever is being tried goes on, and is tried again straight
@@ -357,7 +414,7 @@ impl Inner {
             connection.close();
         }
 
-        let connected = changing.connected();
+        let connected = changing.directly_connected();
         let hosts: Vec<_> = changing.book.other_hosts().collect();
         let reaches_none = !hosts.iter().any(|node| connected.contains(node));
         // spec: MPRC#excluded-interfaces
@@ -401,6 +458,35 @@ impl Inner {
             }
         }
 
+        // spec: MRLY#relaying
+        let connected = changing.connected();
+        let through_relays = |node: &NodeId| sought.contains(node) && !connected.contains(node);
+        search
+            .relayed
+            .retain(|node, seek| seek.trying || through_relays(node));
+        for node in sought.iter().filter(|node| through_relays(node)) {
+            let seek = search.relayed.entry(*node);
+            let seek = seek.or_insert_with(|| Seek::after(alone_for()));
+            if !seek.is_due() {
+                continue;
+            }
+            match self.relaying.next_path(*node) {
+                Ok(_) => {
+                    seek.trying = true;
+                    let (inner, node) = (self.clone(), *node);
+                    tries.spawn(async move {
+                        let reached = inner.connect_through_relays(node).await;
+                        (Target::ThroughRelays(node), reached)
+                    });
+                }
+                // Any that is told of meanwhile has this look again.
+                Err(Some(again)) => {
+                    next = Some(next.map_or(again, |next| next.min(again)));
+                }
+                Err(None) => {}
+            }
+        }
+
         // spec: MCON#finding-peers
         if sought.is_empty() || !reaches_none {
             search.anybody.take_if(|seek| !seek.trying);
@@ -425,7 +511,8 @@ impl Inner {
             }
         }
 
-        let seeks = search.hosts.values().chain(&search.anybody);
+        let relayed = search.relayed.values().filter(|seek| !seek.is_due());
+        let seeks = search.hosts.values().chain(&search.anybody).chain(relayed);
         for seek in seeks.filter(|seek| !seek.trying) {
             next = Some(next.map_or(seek.at, |next| next.min(seek.at)));
         }
@@ -446,6 +533,8 @@ impl Inner {
                     false => (seek, LAST_WAIT),
                 }
             }
+            // One that was refused is passed over for a while.
+            Target::ThroughRelays(node) => (search.relayed.get_mut(&node), FIRST_WAIT),
             Target::Anybody => (search.anybody.as_mut(), DORMANT_WAIT),
         };
         if let Some(seek) = seek {
@@ -463,6 +552,24 @@ impl Inner {
         }
     }
 
+    /// Note that a node could not be reached when there was a use for it, so that
+    /// it is no longer taken to be within reach.
+    // spec: MWIR#routes
+    pub(super) fn note_unreached(&self, node: NodeId) {
+        let noted = {
+            let changing = &mut *self.changing.lock().unwrap();
+            if changing.connected().contains(&node) || changing.book.has_left() {
+                return;
+            }
+            self.relaying.table(|table| table.unreached(node));
+            changing.book.note_unreached(node)
+        };
+        if let Err(error) = noted {
+            error!("could not remember that a node was out of reach: {error}");
+        }
+        self.stir();
+    }
+
     /// Note that nothing answered at these addresses.
     // spec: MCON#blocked-port
     pub(super) fn note_silence(&self, addresses: impl IntoIterator<Item = SocketAddr>) {
@@ -477,7 +584,10 @@ impl Inner {
     // spec: MCON#learned-addresses
     // spec: MWIR#address-reports
     pub(super) async fn learn_from(&self, connection: &Connection) {
-        if !connection.trusted().await || !connection.peer_type().host {
+        // One through relays shows only the address the other end has for it.
+        // spec: MWIR#address-reports
+        let is_told = connection.is_direct() && connection.trusted().await;
+        if !is_told || !connection.peer_type().host {
             return;
         }
         let mut observed = connection.quic().observed_external_addr();

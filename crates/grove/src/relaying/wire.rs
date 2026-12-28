@@ -174,6 +174,10 @@ impl PathUse {
 
     /// What is sent of an open path when its use changes.
     // spec: MWIR#paths-through-relays
+    pub(crate) fn encode(self) -> Vec<u8> {
+        cbor::encode(|out| out.u8(self.number()).map(drop))
+    }
+
     pub(crate) fn decode(encoded: &[u8]) -> Option<Self> {
         if !cbor::is_deterministic(encoded) {
             return None;
@@ -404,6 +408,7 @@ mod tests {
             assert_eq!(request.encode(), written);
             assert_eq!(PathRequest::decode(&written), Some(request));
             assert_eq!(PathUse::decode(&hex(number)), Some(usage));
+            assert_eq!(usage.encode(), hex(number));
         }
         assert!(PathRequest::decode(&hex(&format!("8382{a}{b}01f6"))).is_some());
         for (written, why) in [

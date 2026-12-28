@@ -143,7 +143,7 @@ impl Running {
     fn way_told_for(&self, address: SocketAddr, way: Way) {
         let number = self.only_connection();
         let changing = &mut *self.node.inner.changing.lock().unwrap();
-        changing.ways.insert(number, (address.into(), way));
+        changing.ways.insert(number, (Some(address.into()), way));
     }
 
     /// Take in a report of where the other end of its one connection sees it.
@@ -156,7 +156,7 @@ impl Running {
 
     fn runs_to(&self) -> Vec<SocketAddr> {
         let connections = self.node.connections().into_iter();
-        connections.map(|one| one.remote_address()).collect()
+        connections.filter_map(|one| one.remote_address()).collect()
     }
 }
 
@@ -219,7 +219,7 @@ async fn a_name_that_leads_by_an_excluded_interface_goes_by_who_gave_it() {
     one.gives(2, std::slice::from_ref(&place));
     let given = [dial::Lead { place, given: true }];
     let connected = one.node.inner.connect(Some(id(2)), &given).await.unwrap();
-    assert_eq!(connected.remote_address(), tailnet(2));
+    assert_eq!(connected.remote_address(), Some(tailnet(2)));
     settle().await;
     // spec: MPRC#excluded-connection
     assert_eq!(one.peer().excluded_at, None);
@@ -601,6 +601,7 @@ async fn an_interface_is_left_out_again_when_that_could_not_be_announced() {
             excluded: Excluded::default(),
             routes: Arc::new(Table::default()),
             finds_hosts: false,
+            relaying: RelaySettings::default(),
         },
         Accepted::default(),
     )

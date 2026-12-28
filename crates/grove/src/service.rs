@@ -373,20 +373,23 @@ pub(crate) enum Datagram<'a> {
     /// A packet of the UDP connection with this number.
     Packet(u64, &'a [u8]),
     Icmp(&'a [u8]),
+    /// A packet between two nodes, on the path with this number.
+    // spec: MWIR#relayed-packets
+    Relayed(u64, &'a [u8]),
 }
 
 mod datagram {
     pub(super) const PACKET: u8 = 1;
     pub(super) const ICMP: u8 = 2;
+    pub(super) const RELAYED: u8 = 3;
 }
 
 impl<'a> Datagram<'a> {
     pub(crate) fn encode(&self) -> Vec<u8> {
+        let numbered = |kind, number| cbor::encode(|out| out.u8(kind)?.u64(number).map(drop));
         let (mut encoded, rest) = match self {
-            Self::Packet(number, payload) => {
-                let head = cbor::encode(|out| out.u8(datagram::PACKET)?.u64(*number).map(drop));
-                (head, payload)
-            }
+            Self::Packet(number, payload) => (numbered(datagram::PACKET, *number), payload),
+            Self::Relayed(number, packet) => (numbered(datagram::RELAYED, *number), packet),
             Self::Icmp(message) => (
                 cbor::encode(|out| out.u8(datagram::ICMP).map(drop)),
                 message,
@@ -402,6 +405,9 @@ impl<'a> Datagram<'a> {
         match u8::try_from(kind).ok()? {
             datagram::PACKET => split_number(rest).map(|(number, rest)| Self::Packet(number, rest)),
             datagram::ICMP => Some(Self::Icmp(rest)),
+            datagram::RELAYED => {
+                split_number(rest).map(|(number, rest)| Self::Relayed(number, rest))
+            }
             _ => None,
         }
     }
@@ -611,11 +617,12 @@ mod tests {
             (Datagram::Packet(4, b"hi"), "01046869"),
             (Datagram::Packet(1000, b""), "011903e8"),
             (Datagram::Icmp(&[128, 0]), "028000"),
+            (Datagram::Relayed(300, &[64, 1]), "0319012c4001"),
         ] {
             assert_eq!(hex::encode(datagram.encode()), written);
             assert_eq!(Datagram::decode(&hex(written)), Some(datagram));
         }
-        for text in ["", "01", "03", "0300", "18010400", "011804", "191900"] {
+        for text in ["", "01", "03", "0400", "18010400", "011804", "191900"] {
             assert_eq!(Datagram::decode(&hex(text)), None, "{text}");
         }
     }

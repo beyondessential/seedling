@@ -11,7 +11,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use noq::{RecvStream, SendStream, VarInt};
+use noq::{SendStream, VarInt};
 use tokio::{
     io::{AsyncReadExt, BufReader},
     sync::{Semaphore, mpsc, watch},
@@ -26,7 +26,6 @@ use super::{
     streams::{Reader, encode_kind, kind, refuse},
 };
 use crate::{
-    address::mesh_address,
     book::ConnectionNumber,
     cbor,
     id::NodeId,
@@ -45,7 +44,7 @@ mod traffic;
 const REDIAL: Duration = Duration::from_secs(2);
 
 /// What a stream is reset with. The other end learns nothing more from it.
-const CUT: VarInt = VarInt::from_u32(0);
+pub(super) const CUT: VarInt = VarInt::from_u32(0);
 
 /// Whatever else a node sends goes ahead of the traffic of services.
 const PRIORITY: i32 = -1;
@@ -98,7 +97,7 @@ pub(super) struct Carrying {
 }
 
 impl Carrying {
-    fn on(inner: &Arc<Inner>, connection: &Connection) -> Self {
+    pub(super) fn on(inner: &Arc<Inner>, connection: &Connection) -> Self {
         connection.carries().fetch_add(1, Ordering::Relaxed);
         Self {
             inner: inner.clone(),
@@ -350,9 +349,8 @@ fn silence(connection: &Connection, error: &io::Error) -> Silent {
 }
 
 impl Inner {
-    /// The newest connection with a node, as soon as there is one, or nothing
-    /// where the node isn't trusted. One with this node's primary identity
-    /// goes before any other, and then one that isn't excluded.
+    /// The connection to begin something on with a node, as soon as there is
+    /// one, or nothing where the node isn't trusted.
     async fn connection_to(
         self: &Arc<Self>,
         node: NodeId,
@@ -364,21 +362,10 @@ impl Inner {
             let is_sought = {
                 let changing = self.changing.lock().unwrap();
                 changing.book.standing(node).trusted()?;
-                let primary = changing.primary().node_id();
-                let open = changing.live().filter(|connection| {
-                    connection.peer() == node && !lost.contains(&connection.number())
-                });
-                let newest = open.max_by_key(|connection| {
-                    // spec: MPRC#excluded-interfaces
-                    let is_wanted = !changing.is_excluded(connection);
-                    (
-                        connection.local() == primary,
-                        is_wanted,
-                        connection.opened(),
-                    )
-                });
-                if let Some(newest) = newest {
-                    return Some(newest.clone());
+                let first =
+                    changing.first_with(node, |connection| !lost.contains(&connection.number()));
+                if let Some(first) = first {
+                    return Some(first.clone());
                 }
                 // spec: MCON#open-connections
                 self.finds_hosts && !changing.book.contact(node).is_some_and(|last| last.idle)
@@ -398,11 +385,11 @@ impl Inner {
         }
         let inner = self.clone();
         tokio::spawn(async move {
-            let places = inner.changing.lock().unwrap().places_of(node);
-            match inner.connect(Some(node), &places).await {
+            match inner.connect_any_way(node).await {
                 Ok(connection) => inner.tell(Event::Connected(connection)).await,
                 Err(error) => {
                     debug!(%node, "could not connect for a service: {error}");
+                    inner.note_unreached(node);
                     tokio::time::sleep(REDIAL).await;
                 }
             }
@@ -483,32 +470,19 @@ impl Inner {
         closed
     }
 
-    /// Act on a stream of both directions that a peer opened.
-    // spec: MWIR#streams
-    pub(super) async fn receive_two_way(
+    /// Act on a stream that asks something of this node's services.
+    pub(super) async fn receive_service(
         self: Arc<Self>,
         connection: &Connection,
-        mut send: SendStream,
-        receive: RecvStream,
+        kind: u64,
+        send: SendStream,
+        receive: Reader,
     ) {
-        let (kind, receive) = match super::streams::read_kind(receive).await {
-            Ok(begun) => begun,
-            Err(error) => {
-                debug!(peer = %connection.peer(), "a stream did not begin: {error}");
-                let _ = send.reset(CUT);
-                return;
-            }
-        };
         let mut streams = Streams::new(send, receive);
-        // spec: MWIR#untrusted-nodes
-        if !connection.trusted().await {
-            return;
-        }
         let served = match kind {
-            Some(kind::TCP) => self.serve(connection, streams, Protocol::Tcp).await,
-            Some(kind::UDP) => self.serve(connection, streams, Protocol::Udp).await,
-            Some(kind::SERVICE_QUERY) => self.answer_query(connection, &mut streams).await,
-            _ => return,
+            kind::TCP => self.serve(connection, streams, Protocol::Tcp).await,
+            kind::UDP => self.serve(connection, streams, Protocol::Udp).await,
+            _ => self.answer_query(connection, &mut streams).await,
         };
         if let Err(error) = served {
             debug!(peer = %connection.peer(), "a request came to nothing: {error}");
@@ -618,33 +592,6 @@ impl Inner {
         streams.write(&offered).await?;
         streams.finish().await
     }
-
-    /// Act on what comes in datagrams.
-    // spec: MWIR#service-datagrams
-    pub(super) async fn receive_datagrams(&self, connection: &Connection) {
-        while let Ok(datagram) = connection.quic().read_datagram().await {
-            // spec: MWIR#untrusted-nodes
-            if !connection.is_trusted() {
-                continue;
-            }
-            match Datagram::decode(&datagram) {
-                Some(Datagram::Packet(number, payload)) => {
-                    connection.pass_packet(number, datagram.slice_ref(payload));
-                }
-                Some(Datagram::Icmp(message)) => {
-                    let ends = (
-                        mesh_address(connection.peer()),
-                        mesh_address(connection.local()),
-                    );
-                    if let Some(reply) = icmp::answer(message, ends.0, ends.1) {
-                        let reply = Datagram::Icmp(&reply).encode();
-                        let _ = connection.quic().send_datagram(reply.into());
-                    }
-                }
-                None => {}
-            }
-        }
-    }
 }
 
 /// Take in a UDP packet that is on a stream for being too large for a datagram.
@@ -704,7 +651,7 @@ impl Connection {
     }
 
     // spec: MWIR#udp-connections
-    fn pass_packet(&self, number: u64, payload: Bytes) {
+    pub(super) fn pass_packet(&self, number: u64, payload: Bytes) {
         let packets = self.packets().lock().unwrap();
         if let Some(takes) = packets.get(&number) {
             // One that is read too slowly loses packets, as any other would.

@@ -45,6 +45,8 @@ pub(super) mod kind {
     pub(in super::super) const UDP: u64 = 7;
     pub(in super::super) const LARGE_PACKET: u64 = 8;
     pub(in super::super) const SERVICE_QUERY: u64 = 9;
+    pub(in super::super) const PATH: u64 = 10;
+    pub(in super::super) const ROUTES: u64 = 11;
 }
 
 // spec: MWIR#counter-refusals
@@ -81,7 +83,7 @@ pub(super) fn encode_kind(kind: u64) -> Vec<u8> {
 
 /// Open a stream of one direction, and begin it with its kind.
 // spec: MWIR#streams
-async fn open(quic: &noq::Connection, kind: u64) -> io::Result<SendStream> {
+pub(super) async fn open(quic: &noq::Connection, kind: u64) -> io::Result<SendStream> {
     let mut stream = quic.open_uni().await?;
     stream.write_all(&encode_kind(kind)).await?;
     Ok(stream)
@@ -509,6 +511,39 @@ impl Inner {
         while streams.join_next().await.is_some() {}
     }
 
+    /// Act on a stream of both directions that a peer opened.
+    // spec: MWIR#streams
+    async fn receive_two_way(
+        self: Arc<Self>,
+        connection: &Connection,
+        mut send: SendStream,
+        receive: RecvStream,
+    ) {
+        let (kind, receive) = match read_kind(receive).await {
+            Ok(begun) => begun,
+            Err(error) => {
+                debug!(peer = %connection.peer(), "a stream did not begin: {error}");
+                let _ = send.reset(UNREAD);
+                return;
+            }
+        };
+        // spec: MWIR#untrusted-nodes
+        let kind = match connection.trusted().await {
+            true => kind,
+            false => None,
+        };
+        match kind {
+            Some(kind::PATH) => self.answer_path(connection, send, receive).await,
+            Some(kind @ (kind::TCP | kind::UDP | kind::SERVICE_QUERY)) => {
+                self.receive_service(connection, kind, send, receive).await;
+            }
+            _ => {
+                let _ = send.reset(UNREAD);
+                refuse(receive);
+            }
+        }
+    }
+
     async fn receive(self: Arc<Self>, connection: &Connection, stream: RecvStream) {
         let (kind, mut stream) = match read_kind(stream).await {
             Ok(begun) => begun,
@@ -526,10 +561,8 @@ impl Inner {
                     connection.received(Reception::CounterRefused);
                     // The end that opened the connection opens it again.
                     if !connection.is_opener() {
-                        tokio::spawn(
-                            self.clone()
-                                .reconnect(connection.peer(), connection.remote_address()),
-                        );
+                        let (peer, address) = (connection.peer(), connection.remote_address());
+                        tokio::spawn(self.clone().reconnect(peer, address));
                     }
                 }
                 connection.close_as(Closing::Refused);
@@ -557,6 +590,7 @@ impl Inner {
                     }
                 }
             }
+            Some(kind::ROUTES) => self.hear_routes(connection, stream).await,
             Some(kind::LARGE_PACKET) => services::receive_packet(connection, stream).await,
             // spec: MWIR#streams
             _ => refuse(stream),

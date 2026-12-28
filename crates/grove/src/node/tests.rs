@@ -20,6 +20,7 @@ mod excluding;
 mod finding;
 mod joining;
 mod lists;
+mod relaying;
 mod services;
 mod viewing;
 
@@ -76,6 +77,7 @@ struct Setup {
     state: Arc<MemoryState>,
     networks: Vec<LocalAddress>,
     finds_hosts: bool,
+    relaying: RelaySettings,
     names: Vec<NamedPort>,
     resolver: Arc<dyn Resolver>,
     excluded: Excluded,
@@ -222,6 +224,7 @@ impl Mesh {
             state: Arc::new(MemoryState::new(admitted(&[seed], nodes))),
             networks: vec![],
             finds_hosts: false,
+            relaying: RelaySettings::default(),
             names: vec![],
             resolver: Arc::new(SystemResolver),
             excluded: Excluded::default(),
@@ -250,6 +253,7 @@ impl Mesh {
                 excluded: setup.excluded,
                 routes: setup.routes,
                 finds_hosts: setup.finds_hosts,
+                relaying: setup.relaying,
             },
             setup.accepted,
         )
@@ -289,7 +293,7 @@ async fn two_nodes_that_trust_each_other_connect() {
     let connection = two.reach(&one).await.unwrap();
     assert_eq!(connection.peer(), one.id());
     assert_eq!(connection.peer_type(), HOST_SIGNER);
-    assert_eq!(connection.remote_address(), address(1));
+    assert_eq!(connection.remote_address(), Some(address(1)));
     assert_eq!(connection.opened_under(), first_secret().id());
 
     let other_end = one.connected().await;
@@ -1175,6 +1179,7 @@ async fn two_nodes_connect_over_udp() {
                 excluded: Excluded::default(),
                 routes: Arc::new(AnyRoute),
                 finds_hosts: false,
+                relaying: RelaySettings::default(),
             },
         )
         .unwrap()

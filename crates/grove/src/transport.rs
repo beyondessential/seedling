@@ -14,7 +14,8 @@ use std::{
 
 use noq::{
     AsyncUdpSocket, ConnectError, Connecting, ConnectionError, EndpointConfig, IdleTimeout,
-    NoneTokenStore, TokioRuntime, TransportConfig, UdpSender, VarInt,
+    MtuDiscoveryConfig, NoneTokenStore, TokioRuntime, TransportConfig, UdpSender, VarInt,
+    congestion::Bbr3Config,
     crypto::rustls::{QuicClientConfig, QuicServerConfig},
     udp::Transmit,
 };
@@ -22,17 +23,21 @@ use tokio::sync::{Mutex, mpsc};
 
 use crate::{id::NodeId, secret::StealthSecret};
 
-pub(crate) use self::socket::Arrived;
 use self::{
     connection_id::UnansweredConnectionIds,
     door::Door,
     session::{Answering, Opening},
     socket::HiddenSocket,
 };
+pub(crate) use self::{
+    relayed::{HOP_ROOM, Hop, RelayedPaths, is_carried, is_relayed},
+    socket::Arrived,
+};
 
 mod connection_id;
 mod door;
 mod initial;
+mod relayed;
 mod session;
 mod socket;
 
@@ -60,7 +65,7 @@ const IDLE: Duration = Duration::from_secs(30);
 
 /// How many streams a peer may have open at once in each direction. Each
 /// connection to a service takes one, and a DNS query is a connection for two
-/// minutes.
+/// minutes. So does each path through this node.
 const MAX_STREAMS: VarInt = VarInt::from_u32(4096);
 
 /// How much may wait to be read, on one stream and on all of a connection's. It
@@ -69,12 +74,28 @@ const MAX_STREAMS: VarInt = VarInt::from_u32(4096);
 const MAX_STREAM_WAITING: VarInt = VarInt::from_u32(1 << 20);
 const MAX_WAITING_BYTES: VarInt = VarInt::from_u32(256 << 20);
 
+/// How much of what goes in datagrams waits to be sent. What waits longer than
+/// this holds only makes a path through relays look slower than it is, so the
+/// oldest is dropped.
+const DATAGRAMS_WAITING: usize = 128 << 10;
+
 /// Beacons received and not looked at yet.
 const MAX_BEACONS: usize = 64;
 
 fn transport_config(reports: bool) -> Arc<TransportConfig> {
+    // A relayed packet takes nearly all that the smallest link can carry, so
+    // coming within a few bytes of the most is not enough.
+    let mut discovery = MtuDiscoveryConfig::default();
+    discovery.minimum_change(1);
+
     let mut config = TransportConfig::default();
     config
+        // The mesh is for sites whose links are poor, and this does far better
+        // than the default on one that loses packets. It has to be on the hops
+        // and on what they carry alike.
+        .congestion_controller_factory(Arc::new(Bbr3Config::default()))
+        .mtu_discovery_config(Some(discovery))
+        .datagram_send_buffer_size(DATAGRAMS_WAITING)
         .keep_alive_interval(Some(KEEP_ALIVE))
         // spec: MSVC#traffic
         .max_concurrent_bidi_streams(MAX_STREAMS)
@@ -94,6 +115,9 @@ pub(crate) struct Transport {
     endpoint: noq::Endpoint,
     door: Arc<Door>,
     config: Arc<TransportConfig>,
+    /// For connections through relays, where there is nothing to report.
+    relayed_config: Arc<TransportConfig>,
+    relayed: RelayedPaths,
     is_ipv6: bool,
     beacons: Mutex<mpsc::Receiver<Arrived>>,
     sender: Mutex<Pin<Box<dyn UdpSender>>>,
@@ -107,6 +131,7 @@ impl Transport {
         let sender = Mutex::new(socket.create_sender());
         let (arrived, beacons) = mpsc::channel(MAX_BEACONS);
         let door = Arc::new(Door::default());
+        let relayed = RelayedPaths::new(is_ipv6);
 
         let mut endpoint = EndpointConfig::default();
         endpoint
@@ -124,13 +149,20 @@ impl Transport {
         let endpoint = noq::Endpoint::new_with_abstract_socket(
             endpoint,
             Some(server),
-            Box::new(HiddenSocket::new(socket, door.clone(), arrived)),
+            Box::new(HiddenSocket::new(
+                socket,
+                door.clone(),
+                arrived,
+                relayed.clone(),
+            )),
             Arc::new(TokioRuntime),
         )?;
         Ok(Self {
             endpoint,
             door,
             config: transport_config(reports),
+            relayed_config: transport_config(false),
+            relayed,
             is_ipv6,
             beacons: Mutex::new(beacons),
             sender,
@@ -139,6 +171,19 @@ impl Transport {
 
     pub(crate) fn local_addr(&self) -> io::Result<SocketAddr> {
         self.endpoint.local_addr()
+    }
+
+    /// The paths through relays that end here.
+    pub(crate) fn relayed(&self) -> &RelayedPaths {
+        &self.relayed
+    }
+
+    // spec: MWIR#address-reports
+    fn config_for(&self, address: SocketAddr) -> Arc<TransportConfig> {
+        match is_relayed(address) {
+            true => self.relayed_config.clone(),
+            false => self.config.clone(),
+        }
     }
 
     /// Answer packets under these secrets from here on, and no others.
@@ -154,9 +199,9 @@ impl Transport {
             match self.door.take(&incoming.orig_dst_cid()) {
                 Some(secret) => {
                     return Some(Arrival {
+                        config: self.config_for(incoming.remote_address()),
                         incoming,
                         secret,
-                        config: self.config.clone(),
                     });
                 }
                 None => incoming.ignore(),
@@ -175,7 +220,7 @@ impl Transport {
         let mut config = noq::ClientConfig::new(Arc::new(Opening::new(tls, secret.clone())));
         config
             .version(QUIC_VERSION)
-            .transport_config(self.config.clone())
+            .transport_config(self.config_for(address))
             .token_store(Arc::new(NoneTokenStore));
         if let Some(node) = node {
             // spec: MWIR#first-packets

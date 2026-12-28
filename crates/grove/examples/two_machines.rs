@@ -29,7 +29,7 @@ use std::{
 use grove::{
     address::Excluded,
     key::{IdentityKey, generate_identity_seed},
-    node::{Announces, AnyRoute, Config, Event, Node, Offer, SystemResolver, begin},
+    node::{Announces, AnyRoute, Config, Event, Node, Offer, RelaySettings, SystemResolver, begin},
     state::{Asker, MemoryState},
     ticket::Ticket,
     trust::NodeType,
@@ -55,6 +55,7 @@ impl Machine {
             excluded: Excluded::default(),
             routes: Arc::new(AnyRoute),
             finds_hosts: true,
+            relaying: RelaySettings::default(),
         };
         Ok(Node::start_on(self.socket.try_clone()?, config)?)
     }
@@ -104,11 +105,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     loop {
         tokio::select! {
             event = events.recv() => match event {
-                Some(Event::Connected(connection)) => println!(
-                    "connected to {} at {}",
-                    connection.peer(),
-                    connection.remote_address()
-                ),
+                Some(Event::Connected(connection)) => println!("connected: {connection:?}"),
                 Some(Event::IdentityShared(node)) => {
                     println!("another machine is running as {node}");
                 }

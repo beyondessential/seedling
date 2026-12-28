@@ -642,7 +642,7 @@ impl Inner {
     fn come_back(self: &Arc<Self>, peer: NodeId, candidate: &Candidate) {
         let connected = self.changing.lock().unwrap().connected().contains(&peer);
         if !connected {
-            tokio::spawn(self.clone().reconnect(peer, candidate.0.address));
+            tokio::spawn(self.clone().reconnect(peer, Some(candidate.0.address)));
         }
     }
 

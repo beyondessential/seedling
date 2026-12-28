@@ -1,0 +1,981 @@
+//! Paths through relays: opening one, answering at the end of one, and joining
+//! two hops of one that is for others.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use bytes::Bytes;
+use noq::{PathId, SendStream, VarInt};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    sync::{oneshot, watch},
+    time::{Instant, timeout},
+};
+use tracing::debug;
+
+use self::queue::{Carrier, Pair};
+use super::{
+    Changing, Connection, Event, Inner, Node,
+    services::Carrying,
+    streams::{Reader, encode_kind, kind},
+};
+pub use crate::relaying::PathUse;
+use crate::{
+    book::ConnectionNumber,
+    cbor,
+    id::NodeId,
+    relaying::{
+        Cost, default_cost, names_twice,
+        quality::{Packets, Quality},
+        routes::{Around, Path, Paths, Table},
+        wire::{MAX_REQUEST, Outcome, PathAnswer, PathRequest, Refusal},
+    },
+    transport::{HOP_ROOM, Hop, is_carried},
+};
+
+mod queue;
+
+/// How often to measure each hop.
+const MEASURE_EVERY: Duration = Duration::from_secs(5);
+
+/// How long the node a path starts at waits for an answer, and how long to try
+/// to reach the first relay for.
+// spec: MWIR#paths-through-relays
+const ANSWER_LIMIT: Duration = Duration::from_secs(10);
+
+/// How long a hop that has just opened has to find out how large a packet it
+/// can carry, and how often to help that along.
+const ROOM_LIMIT: Duration = Duration::from_secs(4);
+const ROOM_CHECK: Duration = Duration::from_millis(20);
+
+/// How long to leave a path that was refused, unless its route changes.
+// spec: MWIR#paths-through-relays
+const PASSED_OVER: Duration = Duration::from_secs(30);
+
+/// How many paths to relay at once, for each neighbour and altogether. Each
+/// takes one of the streams a neighbour can have open, and most of those are for
+/// connections to services.
+// spec: MWIR#paths-through-relays
+const MAX_EACH: usize = 512;
+const MAX_PATHS: usize = 4096;
+
+/// How long the other end of a path has to hear that the connection over it has
+/// closed, before the path does.
+const LINGER: Duration = Duration::from_secs(3);
+
+/// What a stream of a path is reset with.
+const OVER: VarInt = VarInt::from_u32(0);
+
+/// How a node relays for others.
+// spec: MRLY#relaying
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RelaySettings {
+    pub enabled: bool,
+    /// The most to relay, in bits per second.
+    pub limit: Option<u64>,
+    /// What the node gives itself as its relay cost, in thousandths, where that
+    /// is above the default for its kind of node.
+    // spec: MRLY#relay-cost
+    pub cost: Option<u64>,
+}
+
+impl Default for RelaySettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            limit: None,
+            cost: None,
+        }
+    }
+}
+
+/// Two nodes that this one relays for.
+// spec: MRLY#relay-activity
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RelayedPair {
+    pub nodes: [NodeId; 2],
+    pub usage: PathUse,
+    /// How fast it has relayed for them over the last 10 seconds, in bits per
+    /// second.
+    pub rate: u64,
+}
+
+/// What a node has worked out of the paths there are.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Known {
+    pub(super) paths: Paths,
+    /// What this node costs as a relay, where it is one.
+    pub(super) own_cost: Option<Cost>,
+}
+
+#[derive(Default)]
+struct State {
+    settings: RelaySettings,
+    table: Table,
+    quality: HashMap<NodeId, Quality>,
+    /// Until when to pass over a path to a node, unless it is told of again.
+    passed_over: HashMap<(NodeId, Vec<NodeId>), (Instant, u64)>,
+    /// The paths that end here, by the address `noq` has for each.
+    ends: HashMap<SocketAddr, Arc<PathEnd>>,
+    /// How many paths each neighbour has asked to go through here.
+    through: HashMap<NodeId, usize>,
+}
+
+pub(super) struct Relaying {
+    state: Mutex<State>,
+    carrier: Carrier,
+    /// Goes off when a neighbour has told of its routes.
+    pub(super) told: watch::Sender<()>,
+    pub(super) known: watch::Sender<Arc<Known>>,
+}
+
+impl Relaying {
+    pub(super) fn new(settings: RelaySettings) -> Self {
+        Self {
+            carrier: Carrier::new(settings.limit),
+            state: Mutex::new(State {
+                settings,
+                ..State::default()
+            }),
+            told: watch::Sender::new(()),
+            known: watch::Sender::default(),
+        }
+    }
+
+    pub(super) fn is_enabled(&self) -> bool {
+        self.state.lock().unwrap().settings.enabled
+    }
+
+    /// Change what is held of the routes that others have told of.
+    pub(super) fn table<T>(&self, change: impl FnOnce(&mut Table) -> T) -> T {
+        change(&mut self.state.lock().unwrap().table)
+    }
+
+    /// The path that ends here at an address of `noq`'s, while it's open.
+    pub(super) fn end_at(&self, address: SocketAddr) -> Option<Arc<PathEnd>> {
+        self.state.lock().unwrap().ends.get(&address).cloned()
+    }
+
+    /// Pass over a path until it's told of again, or for a while.
+    // spec: MWIR#paths-through-relays
+    fn pass_over(&self, node: NodeId, path: &Path) {
+        let now = Instant::now();
+        let passed_over = &mut self.state.lock().unwrap().passed_over;
+        passed_over.retain(|_, (until, _)| *until > now);
+        passed_over.insert(
+            (node, path.relays.clone()),
+            (now + PASSED_OVER, path.version),
+        );
+    }
+
+    /// The best path through relays to a node that isn't being passed over, or
+    /// when there next could be one.
+    // spec: MWIR#paths-through-relays
+    pub(super) fn next_path(&self, node: NodeId) -> Result<Path, Option<Instant>> {
+        let known = self.known.borrow().clone();
+        let now = Instant::now();
+        let state = self.state.lock().unwrap();
+        let mut again = None;
+        for path in known.paths.to(node) {
+            if path.relays.is_empty() {
+                continue;
+            }
+            match state.passed_over.get(&(node, path.relays.clone())) {
+                Some((until, version)) if *until > now && *version == path.version => {
+                    again = Some(again.map_or(*until, |again: Instant| again.min(*until)));
+                }
+                _ => return Ok(path.clone()),
+            }
+        }
+        Err(again)
+    }
+}
+
+/// One end of a path through relays.
+pub(super) struct PathEnd {
+    address: SocketAddr,
+    /// In order from this node.
+    relays: Vec<NodeId>,
+    over: watch::Sender<bool>,
+}
+
+impl PathEnd {
+    pub(super) fn relays(&self) -> &[NodeId] {
+        &self.relays
+    }
+
+    /// Wait until the path has closed.
+    pub(super) async fn over(&self) {
+        let _ = self.over.subscribe().wait_for(|over| *over).await;
+    }
+}
+
+/// A path that this node has opened, which closes when this is dropped.
+pub(super) struct OpenPath {
+    end: Arc<PathEnd>,
+    _wanted: oneshot::Sender<()>,
+}
+
+impl OpenPath {
+    pub(super) fn address(&self) -> SocketAddr {
+        self.end.address
+    }
+
+    /// Hold the path open for as long as a connection over it lasts, and a
+    /// little longer.
+    pub(super) fn hold_for(self, connection: &Connection) {
+        let connection = connection.clone();
+        tokio::spawn(async move {
+            connection.closed().await;
+            drop(connection);
+            tokio::time::sleep(LINGER).await;
+            drop(self);
+        });
+    }
+}
+
+/// Where the packets of a path go that come over one of its hops.
+#[derive(Clone)]
+pub(super) enum Onward {
+    /// The path ends here, at this address.
+    Here(SocketAddr),
+    /// To another node, for these two.
+    To(Pair, Hop),
+}
+
+/// Where the packets of each path on a hop go, by its number there.
+pub(super) type Onwards = Mutex<HashMap<u64, Onward>>;
+
+/// Act on a packet of a path.
+// spec: MWIR#relayed-packets
+pub(super) fn pass_on(inner: &Inner, connection: &Connection, number: u64, packet: Bytes) {
+    let onward = connection.onwards().lock().unwrap().get(&number).cloned();
+    match onward {
+        Some(Onward::Here(address)) => inner.transport.relayed().arrived(address, packet),
+        Some(Onward::To(pair, hop)) if is_carried(&packet) => {
+            inner.relaying.carrier.carry(pair, &hop, packet);
+        }
+        Some(Onward::To(..)) | None => {}
+    }
+}
+
+/// Has the packets of one path on one hop go where they are to, until dropped.
+struct Joined {
+    connection: Connection,
+    number: u64,
+    _carrying: Carrying,
+}
+
+impl Joined {
+    fn new(inner: &Arc<Inner>, connection: &Connection, number: u64, onward: Onward) -> Self {
+        let mut onwards = connection.onwards().lock().unwrap();
+        onwards.insert(number, onward);
+        drop(onwards);
+        Self {
+            connection: connection.clone(),
+            number,
+            _carrying: Carrying::on(inner, connection),
+        }
+    }
+}
+
+impl Drop for Joined {
+    fn drop(&mut self) {
+        self.connection
+            .onwards()
+            .lock()
+            .unwrap()
+            .remove(&self.number);
+    }
+}
+
+/// An end of a path that is known to `noq`, until dropped.
+struct Ended {
+    inner: Arc<Inner>,
+    end: Arc<PathEnd>,
+    _joined: Joined,
+}
+
+impl Ended {
+    fn new(inner: &Arc<Inner>, connection: &Connection, number: u64, relays: Vec<NodeId>) -> Self {
+        let address = inner.transport.relayed().open(Hop {
+            quic: connection.quic().clone(),
+            number,
+        });
+        let end = Arc::new(PathEnd {
+            address,
+            relays,
+            over: watch::Sender::new(false),
+        });
+        let mut state = inner.relaying.state.lock().unwrap();
+        state.ends.insert(address, end.clone());
+        drop(state);
+        Self {
+            inner: inner.clone(),
+            end,
+            _joined: Joined::new(inner, connection, number, Onward::Here(address)),
+        }
+    }
+}
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        let address = self.end.address;
+        let mut state = self.inner.relaying.state.lock().unwrap();
+        state.ends.remove(&address);
+        drop(state);
+        self.inner.transport.relayed().close(address);
+        self.end.over.send_replace(true);
+    }
+}
+
+/// The stream of a path on one hop, reset in both directions when dropped.
+// spec: MWIR#paths-through-relays
+struct PathStream {
+    send: SendStream,
+    receive: Reader,
+}
+
+impl PathStream {
+    async fn open(connection: &Connection, request: &PathRequest) -> std::io::Result<Self> {
+        let (send, receive) = connection.quic().open_bi().await?;
+        let mut stream = Self {
+            send,
+            receive: BufReader::new(receive),
+        };
+        let asked = [encode_kind(kind::PATH), request.encode()].concat();
+        stream.send.write_all(&asked).await?;
+        Ok(stream)
+    }
+
+    fn number(&self) -> u64 {
+        VarInt::from(self.send.id()).into_inner()
+    }
+
+    async fn item(&mut self) -> Option<Vec<u8>> {
+        let item = cbor::read_item(&mut self.receive, MAX_REQUEST).await;
+        item.ok().flatten()
+    }
+
+    /// Wait for the other end to end it, or to send what it has no reason to.
+    async fn over(&mut self) {
+        tokio::select! {
+            _ = self.receive.fill_buf() => {}
+            _ = self.send.stopped() => {}
+        }
+    }
+
+    async fn answer(&mut self, answer: &PathAnswer) -> std::io::Result<()> {
+        self.send.write_all(&answer.encode()).await?;
+        Ok(())
+    }
+
+    /// Give an answer that is the last thing to say.
+    async fn refuse(mut self, answer: &PathAnswer) {
+        if self.answer(answer).await.is_ok() {
+            let _ = self.send.finish();
+            let _ = self.send.stopped().await;
+        }
+    }
+
+    /// The next change to the use of the path, or nothing once the stream has
+    /// ended.
+    async fn next_use(&mut self) -> Option<PathUse> {
+        let item = tokio::select! {
+            item = cbor::read_item(&mut self.receive, MAX_REQUEST) => item.ok().flatten(),
+            _ = self.send.stopped() => None,
+        };
+        PathUse::decode(&item?)
+    }
+}
+
+impl Drop for PathStream {
+    fn drop(&mut self) {
+        // Neither does anything to a direction that is done with.
+        let _ = self.send.reset(OVER);
+        let _ = self.receive.get_mut().stop(OVER);
+    }
+}
+
+/// Wait for a hop to find out that it can carry the packets of a path, where it
+/// can.
+// spec: MWIR#paths-through-relays
+async fn has_room(connection: &Connection) -> bool {
+    let quic = connection.quic();
+    let found = async {
+        while quic.max_datagram_size().is_none_or(|size| size < HOP_ROOM) {
+            // It finds out from what comes back, so something has to be sent.
+            if let Some(path) = quic.path(PathId::ZERO) {
+                let _ = path.ping();
+            }
+            tokio::time::sleep(ROOM_CHECK).await;
+        }
+    };
+    timeout(ROOM_LIMIT, found).await.is_ok()
+}
+
+/// Keeps count of a path that a neighbour has asked for.
+struct Counted {
+    inner: Arc<Inner>,
+    by: NodeId,
+}
+
+impl Counted {
+    fn new(inner: &Arc<Inner>, by: NodeId) -> Option<Self> {
+        let through = &mut inner.relaying.state.lock().unwrap().through;
+        if through.values().sum::<usize>() >= MAX_PATHS
+            || through.get(&by).is_some_and(|count| *count >= MAX_EACH)
+        {
+            return None;
+        }
+        *through.entry(by).or_default() += 1;
+        Some(Self {
+            inner: inner.clone(),
+            by,
+        })
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        let through = &mut self.inner.relaying.state.lock().unwrap().through;
+        if let Some(count) = through.get_mut(&self.by) {
+            *count -= 1;
+            if *count == 0 {
+                through.remove(&self.by);
+            }
+        }
+    }
+}
+
+/// Counts a pair as being relayed for, until dropped.
+struct Relayed<'a> {
+    carrier: &'a Carrier,
+    pair: Pair,
+    usage: PathUse,
+}
+
+impl<'a> Relayed<'a> {
+    fn new(carrier: &'a Carrier, pair: Pair, usage: PathUse) -> Self {
+        carrier.open(pair, usage);
+        Self {
+            carrier,
+            pair,
+            usage,
+        }
+    }
+
+    fn change(&mut self, usage: PathUse) {
+        self.carrier.change(self.pair, self.usage, usage);
+        self.usage = usage;
+    }
+}
+
+impl Drop for Relayed<'_> {
+    fn drop(&mut self) {
+        self.carrier.close(self.pair, self.usage);
+    }
+}
+
+/// Where a node is on a path that it is asked for.
+enum Place {
+    /// It is the far end, with these relays in order from it.
+    End(Vec<NodeId>),
+    Relay {
+        next: NodeId,
+    },
+}
+
+impl Node {
+    /// Change how this node relays for others. Turning it off closes every path
+    /// through it.
+    // spec: MRLY#relaying
+    pub fn set_relaying(&self, settings: RelaySettings) {
+        let relaying = &self.inner.relaying;
+        let before = {
+            let mut state = relaying.state.lock().unwrap();
+            std::mem::replace(&mut state.settings, settings)
+        };
+        if before.limit != settings.limit {
+            relaying.carrier.set_limit(settings.limit);
+        }
+        if before != settings {
+            self.inner.stir();
+        }
+    }
+
+    /// Every pair of nodes that this one has a path open for, the fastest now
+    /// first.
+    // spec: MRLY#relay-activity
+    pub fn relayed(&self) -> Vec<RelayedPair> {
+        let mut pairs: Vec<_> = self
+            .inner
+            .relaying
+            .carrier
+            .pairs()
+            .into_iter()
+            .map(|(nodes, usage, rate)| RelayedPair { nodes, usage, rate })
+            .collect();
+        pairs.sort_by_key(|pair| std::cmp::Reverse(pair.rate));
+        pairs
+    }
+
+    /// How fast this node is relaying for everyone together, in bits per second.
+    // spec: MRLY#relay-activity
+    pub fn relaying_rate(&self) -> u64 {
+        self.inner.relaying.carrier.rate()
+    }
+
+    /// How many bytes this node has relayed for each pair since this was last
+    /// asked, for the program to keep.
+    // spec: MRLY#relay-activity
+    pub fn take_relayed(&self) -> BTreeMap<[NodeId; 2], u64> {
+        self.inner.relaying.carrier.take()
+    }
+}
+
+impl Changing {
+    /// The connection that a hop to a node goes over, where there is one with a
+    /// direct path in use.
+    // spec: MWIR#relayed-packets
+    fn hop_with(&self, node: NodeId) -> Option<&Connection> {
+        self.first_with(node, |connection| connection.is_direct())
+    }
+
+    /// What this node knows of its surroundings.
+    fn around(&self, costs: &HashMap<NodeId, Quality>) -> Around {
+        let trusted: BTreeMap<_, _> = self.book.others().collect();
+        let direct = self.directly_connected();
+        let connected = self.connected();
+        // spec: MWIR#routes
+        let within_reach = trusted.keys().copied().filter(|node| {
+            direct.contains(node)
+                || (!connected.contains(node)
+                    && !self.reached_by_relays.contains(node)
+                    && self.book.contact(*node).is_some_and(|last| last.idle))
+        });
+        let hops = within_reach
+            .map(|node| (node, costs.get(&node).map_or(0, Quality::cost)))
+            .collect();
+        Around {
+            own: self.book.identities().iter().copied().collect(),
+            hops,
+            trusted,
+        }
+    }
+}
+
+impl Inner {
+    /// Pass on what waits for others.
+    pub(super) async fn relay(self: Arc<Self>) {
+        self.relaying.carrier.run().await;
+    }
+
+    /// Keep up with which paths there are.
+    pub(super) async fn know_paths(self: Arc<Self>) {
+        let mut stirred = self.stirred.subscribe();
+        let mut told = self.relaying.told.subscribe();
+        let mut measuring = tokio::time::interval(MEASURE_EVERY);
+        measuring.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut all = true;
+        loop {
+            stirred.borrow_and_update();
+            told.borrow_and_update();
+            let measured = self.measure(all);
+            let known = self.find_paths();
+            self.relaying.known.send_if_modified(|now| {
+                let changed = **now != known;
+                if changed {
+                    *now = Arc::new(known);
+                }
+                changed
+            });
+            all = tokio::select! {
+                changed = stirred.changed() => match changed {
+                    Ok(()) => false,
+                    Err(_) => return,
+                },
+                changed = told.changed() => match changed {
+                    Ok(()) => false,
+                    Err(_) => return,
+                },
+                _ = measuring.tick(), if measured => true,
+            };
+        }
+    }
+
+    fn find_paths(&self) -> Known {
+        let changing = self.changing.lock().unwrap();
+        let state = self.relaying.state.lock().unwrap();
+        let around = changing.around(&state.quality);
+        let own_cost = changing
+            .own_type()
+            .filter(|_| state.settings.enabled)
+            .map(|own| {
+                let least = default_cost(own);
+                state.settings.cost.map_or(least, |cost| cost.max(least))
+            });
+        Known {
+            paths: state.table.paths(&around),
+            own_cost,
+        }
+    }
+
+    /// Measure every hop, or only those that never have been, and say whether
+    /// there are any.
+    // spec: MRLY#measured-quality
+    fn measure(&self, all: bool) -> bool {
+        let changing = self.changing.lock().unwrap();
+        let mut state = self.relaying.state.lock().unwrap();
+        let trusted: BTreeSet<_> = changing.book.others().map(|(node, _)| node).collect();
+        state.quality.retain(|node, _| trusted.contains(node));
+        let mut any = false;
+        for node in changing.directly_connected() {
+            any = true;
+            if !all && state.quality.contains_key(&node) {
+                continue;
+            }
+            let hop = changing.hop_with(node);
+            let stats = hop.and_then(|hop| hop.quic().path_stats(PathId::ZERO));
+            if let Some((hop, stats)) = hop.zip(stats) {
+                let quality = state.quality.entry(node).or_default();
+                quality.measure(hop.number(), stats.rtt, Packets::of(&stats));
+            }
+        }
+        any
+    }
+
+    /// A connection to carry a path's packets to a node over, which is opened
+    /// where there is none.
+    // spec: MRLY#relaying
+    // spec: MWIR#paths-through-relays
+    async fn hop_to(self: &Arc<Self>, node: NodeId) -> Option<Connection> {
+        let find = || self.changing.lock().unwrap().hop_with(node).cloned();
+        if let Some(open) = find() {
+            return Some(open);
+        }
+        let places = {
+            let changing = self.changing.lock().unwrap();
+            changing.book.standing(node).trusted()?;
+            changing.places_of(node)
+        };
+        match self.connect(Some(node), &places).await {
+            Ok(connection) => {
+                self.tell(Event::Connected(connection)).await;
+            }
+            Err(error) => {
+                debug!(%node, "could not connect for a path: {error}");
+                self.note_unreached(node);
+            }
+        }
+        find()
+    }
+
+    /// Open a path to a node through these relays.
+    // spec: MWIR#paths-through-relays
+    async fn open_path(
+        self: &Arc<Self>,
+        node: NodeId,
+        relays: &[NodeId],
+    ) -> Result<OpenPath, PathAnswer> {
+        let start = self.changing.lock().unwrap().primary().node_id();
+        let refused = |why| PathAnswer {
+            outcome: Outcome::Refused(why),
+            from: start,
+        };
+        let unreachable = refused(Refusal::NextUnreachable);
+        let first = relays.first().ok_or(unreachable)?;
+        let connection = timeout(ANSWER_LIMIT, self.hop_to(*first)).await;
+        let connection = connection.ok().flatten().ok_or(unreachable)?;
+        if !has_room(&connection).await {
+            return Err(refused(Refusal::HopTooSmall));
+        }
+        let request = PathRequest {
+            nodes: [&[start], relays, &[node]].concat(),
+            usage: PathUse::InUse,
+        };
+        let asking = async {
+            let mut stream = PathStream::open(&connection, &request).await.ok()?;
+            let answer = PathAnswer::decode(&stream.item().await?)?;
+            Some((stream, answer))
+        };
+        let asked = timeout(ANSWER_LIMIT, asking).await.ok().flatten();
+        let (mut stream, answer) = asked.ok_or(unreachable)?;
+        if answer.outcome != Outcome::Open {
+            return Err(answer);
+        }
+
+        let ended = Ended::new(self, &connection, stream.number(), relays.to_vec());
+        let end = ended.end.clone();
+        let (wanted, unwanted) = oneshot::channel();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = stream.over() => {}
+                _ = connection.closed() => {}
+                _ = unwanted => {}
+            }
+            drop(ended);
+        });
+        Ok(OpenPath {
+            end,
+            _wanted: wanted,
+        })
+    }
+
+    /// Open the best path to a node that will open.
+    // spec: MWIR#paths-through-relays
+    pub(super) async fn open_best_path(self: &Arc<Self>, node: NodeId) -> Option<(Path, OpenPath)> {
+        while let Ok(path) = self.relaying.next_path(node) {
+            match self.open_path(node, &path.relays).await {
+                Ok(open) => return Some((path, open)),
+                Err(answer) => {
+                    debug!(%node, by = %answer.from, "a path was refused: {:?}", answer.outcome);
+                    self.relaying.pass_over(node, &path);
+                }
+            }
+        }
+        None
+    }
+
+    /// Leave a path alone for a while that opened and led to nothing.
+    pub(super) fn pass_over(&self, node: NodeId, path: &Path) {
+        self.relaying.pass_over(node, path);
+    }
+
+    /// Where this node is on a path that it is asked for, and which of its
+    /// identities is.
+    // spec: MWIR#paths-through-relays
+    fn place_on(&self, request: &PathRequest) -> Result<(NodeId, Place), Refusal> {
+        let nodes = &request.nodes;
+        let changing = self.changing.lock().unwrap();
+        let is_own = |node: &NodeId| changing.identity(*node).is_some();
+        let at = nodes.iter().position(is_own).ok_or(Refusal::NotTrusted)?;
+        if at == 0 || names_twice(nodes) {
+            return Err(Refusal::NotTrusted);
+        }
+        let own = nodes[at];
+        let place = match nodes.get(at + 1) {
+            Some(next) => Place::Relay { next: *next },
+            None => Place::End(nodes[1..at].iter().rev().copied().collect()),
+        };
+        drop(changing);
+        if matches!(place, Place::Relay { .. }) && !self.relaying.is_enabled() {
+            return Err(Refusal::DoesNotRelay);
+        }
+        match self.trusts_ends(request, &place) {
+            true => Ok((own, place)),
+            false => Err(Refusal::NotTrusted),
+        }
+    }
+
+    fn trusts_ends(&self, request: &PathRequest, place: &Place) -> bool {
+        let changing = self.changing.lock().unwrap();
+        let trusts = |node: NodeId| {
+            let standing = changing.book.standing(node);
+            changing.identity(node).is_none() && standing.trusted().is_some()
+        };
+        let start = request.nodes.first().copied();
+        let end = request.nodes.last().copied();
+        start.is_some_and(trusts)
+            && match place {
+                Place::End(_) => true,
+                Place::Relay { next } => trusts(*next) && end.is_some_and(trusts),
+            }
+    }
+
+    /// Wait until this node may no longer have its part in a path.
+    // spec: MWIR#paths-through-relays
+    async fn disallowed(&self, request: &PathRequest, place: &Place) {
+        let mut stirred = self.stirred.subscribe();
+        loop {
+            stirred.borrow_and_update();
+            let is_allowed = match place {
+                Place::End(_) => true,
+                Place::Relay { .. } => self.relaying.is_enabled(),
+            };
+            if !is_allowed || !self.trusts_ends(request, place) || stirred.changed().await.is_err()
+            {
+                return;
+            }
+        }
+    }
+
+    /// Answer a neighbour that asks for a path, and have this node's part in it
+    /// for as long as it's open.
+    // spec: MWIR#paths-through-relays
+    pub(super) async fn answer_path(
+        self: Arc<Self>,
+        connection: &Connection,
+        send: SendStream,
+        receive: Reader,
+    ) {
+        let mut stream = PathStream { send, receive };
+        let request = stream.item().await;
+        let Some(request) = request.and_then(|request| PathRequest::decode(&request)) else {
+            return;
+        };
+        let (own, place) = match self.place_on(&request) {
+            Ok(placed) => placed,
+            Err(why) => {
+                let answer = PathAnswer {
+                    outcome: Outcome::Refused(why),
+                    from: connection.local(),
+                };
+                return stream.refuse(&answer).await;
+            }
+        };
+        match &place {
+            Place::End(relays) => {
+                self.end_path(connection, stream, &request, own, relays, &place)
+                    .await;
+            }
+            Place::Relay { next } => {
+                self.relay_path(connection, stream, &request, own, *next, &place)
+                    .await;
+            }
+        }
+    }
+
+    async fn end_path(
+        self: &Arc<Self>,
+        connection: &Connection,
+        mut stream: PathStream,
+        request: &PathRequest,
+        own: NodeId,
+        relays: &[NodeId],
+        place: &Place,
+    ) {
+        if !has_room(connection).await {
+            let answer = PathAnswer {
+                outcome: Outcome::Refused(Refusal::HopTooSmall),
+                from: own,
+            };
+            return stream.refuse(&answer).await;
+        }
+        // The first packet can come as soon as the answer has gone.
+        let _ended = Ended::new(self, connection, stream.number(), relays.to_vec());
+        let answer = PathAnswer {
+            outcome: Outcome::Open,
+            from: own,
+        };
+        if stream.answer(&answer).await.is_err() {
+            return;
+        }
+        tokio::select! {
+            () = async { while stream.next_use().await.is_some() {} } => {}
+            _ = connection.closed() => {}
+            () = self.disallowed(request, place) => {}
+        }
+    }
+
+    // spec: MRLY#relaying
+    async fn relay_path(
+        self: &Arc<Self>,
+        connection: &Connection,
+        mut near: PathStream,
+        request: &PathRequest,
+        own: NodeId,
+        next: NodeId,
+        place: &Place,
+    ) {
+        let refused = |why| PathAnswer {
+            outcome: Outcome::Refused(why),
+            from: own,
+        };
+        let Some(_counted) = Counted::new(self, connection.peer()) else {
+            return near.refuse(&refused(Refusal::TooManyPaths)).await;
+        };
+        let onward = async {
+            let unreachable = refused(Refusal::NextUnreachable);
+            let far = self.hop_to(next).await.ok_or(unreachable)?;
+            // Each end of a hop finds out for itself how much it can carry, and
+            // packets are to go both ways.
+            if !has_room(&far).await || !has_room(connection).await {
+                return Err(refused(Refusal::HopTooSmall));
+            }
+            let mut stream = PathStream::open(&far, request)
+                .await
+                .map_err(|_| unreachable)?;
+            let answer = stream.item().await;
+            let answer = answer.and_then(|answer| PathAnswer::decode(&answer));
+            let answer = answer.ok_or(unreachable)?;
+            match answer.outcome {
+                Outcome::Open => Ok((far, stream, answer)),
+                Outcome::Refused(_) => Err(answer),
+            }
+        };
+        let onward = tokio::select! {
+            onward = onward => onward,
+            () = near.over() => return,
+            _ = connection.closed() => return,
+            () = self.disallowed(request, place) => return,
+        };
+        let (far, mut far_stream, answer) = match onward {
+            Ok(onward) => onward,
+            Err(answer) => return near.refuse(&answer).await,
+        };
+
+        let mut pair = [request.nodes[0], request.nodes[request.nodes.len() - 1]];
+        pair.sort();
+        let (near_number, far_number) = (near.number(), far_stream.number());
+        let hop = |connection: &Connection, number| Hop {
+            quic: connection.quic().clone(),
+            number,
+        };
+        let mut relayed = Relayed::new(&self.relaying.carrier, pair, request.usage);
+        let _joined = [
+            Joined::new(
+                self,
+                connection,
+                near_number,
+                Onward::To(pair, hop(&far, far_number)),
+            ),
+            Joined::new(
+                self,
+                &far,
+                far_number,
+                Onward::To(pair, hop(connection, near_number)),
+            ),
+        ];
+        self.stir();
+        if near.answer(&answer).await.is_ok() {
+            let pass_on_use = async {
+                while let Some(usage) = near.next_use().await {
+                    relayed.change(usage);
+                    if far_stream.send.write_all(&usage.encode()).await.is_err() {
+                        break;
+                    }
+                }
+            };
+            tokio::select! {
+                () = pass_on_use => {}
+                () = over(&mut far_stream.receive) => {}
+                _ = connection.closed() => {}
+                _ = far.closed() => {}
+                () = self.disallowed(request, place) => {}
+            }
+        }
+        drop(relayed);
+        self.stir();
+    }
+}
+
+/// Wait for the end of the direction of a stream that nothing is said on.
+async fn over(receive: &mut Reader) {
+    while let Ok(read) = receive.fill_buf().await {
+        let len = read.len();
+        if len == 0 {
+            return;
+        }
+        receive.consume(len);
+    }
+}
+
+/// Which connection a number is of matters to nobody but a table of routes.
+pub(super) fn open_numbers(changing: &Changing) -> BTreeSet<ConnectionNumber> {
+    changing.connections.keys().copied().collect()
+}
