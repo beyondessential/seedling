@@ -1,14 +1,10 @@
 //! Operator interface for the TLS certificate subsystem.
 //!
-//! Three sub-surfaces live here:
-//!
-//! - DNS providers (`/tls/dns-providers/*`) — credentials used by the
-//!   ACME-DNS issuance flow.
-//! - Policies (`/tls/policies/*`) — per-hostname strategy overrides.
-//! - Certificates (`/tls/certificates/*`) — list, plus an explicit
-//!   ACME-DNS issuance trigger.
-//!
-//! Manual cert upload and the CSR flow are added in phases 3/4.
+//! - DNS providers (`/tls/dns-providers/*`): credentials DNS-01 uses.
+//! - Policies (`/tls/policies/*`): which strategy a hostname is pinned to.
+//! - Certificates (`/tls/certificates/*`): the store, uploads, the CSR flow,
+//!   and operator-driven issuance and retries.
+//! - Hostnames (`/tls/hostnames/list`): what each managed hostname is doing.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -23,10 +19,11 @@ use super::HandlerResult;
 use crate::oi::state::OiState;
 use crate::runtime::tls::{
     AttemptOutcome, DnsProviderKind, KeyType, RetryBlockSource, TlsCertOrigin, TlsCertState,
-    TlsCertificate, TlsPolicy,
+    TlsCertificate,
     chain::{self, Strategy},
-    keypair, parse, state,
-    state::NextSource,
+    issuance, keypair, parse,
+    site::{self, PinRefused},
+    state::{self, ChainAct, Decision, Declarer, DnsCover, PinSource},
     store,
     store::CertMetadata,
     validate::{self, ValidateError},
@@ -50,6 +47,7 @@ pub(crate) fn list_dns_providers(state: &OiState) -> HandlerResult {
                 "kind": p.kind.as_str(),
                 "created_at": p.created_at,
                 "updated_at": p.updated_at,
+                "zones": p.zones,
             })
         })
         .collect();
@@ -93,14 +91,14 @@ pub(crate) fn upsert_dns_provider(
     let config_secret = SecretString::new(config_json.into());
     let cipher = Arc::clone(&state.cipher);
     let name = params.name;
-    let outcome = state
+    state
         .db
         .call(move |db| store::upsert_dns_provider(db, &cipher, &name, kind, &config_secret))
         .map_err(db_error)?;
-    Ok(json!({
-        "ok": true,
-        "auto_policy_created": outcome.auto_policy_created,
-    }))
+    // spec: TLS#dns-providers
+    state.tls_coordinator.read_zones_soon();
+    decisions_have_moved(state);
+    Ok(json!({ "ok": true }))
 }
 
 #[derive(Deserialize)]
@@ -113,7 +111,7 @@ pub(crate) fn delete_dns_provider(state: &OiState, params: DnsProviderNameParams
     let name = params.name.clone();
     let removed = state
         .db
-        .call(move |db| store::delete_dns_provider(db, &name))
+        .call(move |db| issuance::delete_provider(db, &name))
         .map_err(|e| {
             // FK refusal surfaces as a sqlite ConstraintViolation; map it to
             // a clear precondition error so the operator sees "in use".
@@ -135,6 +133,7 @@ pub(crate) fn delete_dns_provider(state: &OiState, params: DnsProviderNameParams
             params.name
         )));
     }
+    decisions_have_moved(state);
     Ok(json!({ "ok": true }))
 }
 
@@ -147,32 +146,21 @@ pub(crate) fn list_policies(state: &OiState) -> HandlerResult {
     let rows = state.db.call(store::list_policies).map_err(db_error)?;
     let result: Vec<Value> = rows
         .into_iter()
-        .map(|row| match row.policy {
-            TlsPolicy::AcmeDns { dns_provider } => json!({
+        .map(|row| {
+            let mut policy = json!({
                 "hostname": row.hostname,
-                "strategy": "acme_dns",
-                "dns_provider": dns_provider,
+                "strategy": row.strategy.as_str(),
                 "updated_at": row.updated_at,
-            }),
-            // spec: TCAN#canopy-only-policy
-            TlsPolicy::Canopy => json!({
-                "hostname": row.hostname,
-                "strategy": "canopy",
-                "updated_at": row.updated_at,
-            }),
+            });
+            if let Some(provider) = row.dns_provider {
+                policy["dns_provider"] = json!(provider);
+            }
+            policy
         })
         .collect();
     Ok(json!({ "policies": result }))
 }
 
-#[derive(Deserialize)]
-pub(crate) struct SetAcmeDnsParams {
-    /// Hostname or wildcard pattern (`*`, `*.example.com`).
-    pub hostname: String,
-    pub dns_provider: String,
-}
-
-// spec: TLSM#policies
 /// Validate a TLS policy hostname pattern.
 ///
 /// `TLS#policies` defines the shapes: the catch-all `*`, a
@@ -199,75 +187,82 @@ fn validate_policy_hostname(hostname: &str) -> Result<(), OiError> {
     }
 }
 
-pub(crate) fn set_policy_acme_dns(state: &OiState, params: SetAcmeDnsParams) -> HandlerResult {
-    let SetAcmeDnsParams {
+#[derive(Deserialize)]
+pub(crate) struct SetPolicyParams {
+    /// Hostname or wildcard pattern (`*`, `*.example.com`).
+    pub hostname: String,
+    pub strategy: String,
+    #[serde(default)]
+    pub dns_provider: Option<String>,
+}
+
+enum PolicyRefused {
+    NoSuchProvider(String),
+    Pin(PinRefused),
+}
+
+// spec: TLSM#policies
+pub(crate) fn set_policy(state: &OiState, params: SetPolicyParams) -> HandlerResult {
+    let SetPolicyParams {
         hostname,
+        strategy,
         dns_provider,
     } = params;
+    let invalid = |message: String| OiError::new(ErrorCode::RequirementsInvalid, message);
 
     // A pattern that matches nothing is a policy row nothing will ever use,
     // and it looked identical to a working one in the policy list.
     validate_policy_hostname(&hostname)?;
-
-    let hostname_for_db = hostname.clone();
-    let dns_provider_for_db = dns_provider.clone();
-    let provider_for_check = dns_provider.clone();
-    state
-        .db
-        .call(move |db| {
-            // Checked here rather than left to the foreign key: the FK refusal
-            // arrived as `not_found: db error: FOREIGN KEY constraint failed`,
-            // which names neither the provider nor what to do about it, and
-            // gave a client the wrong error code to key off. Inside the same
-            // closure, so nothing can delete the provider in between.
-            if store::get_dns_provider_raw(db, &provider_for_check)?.is_none() {
-                return Ok(false);
-            }
-            store::set_policy_acme_dns(db, &hostname_for_db, &dns_provider_for_db).map(|()| true)
-        })
-        .map_err(db_error)?
-        .then_some(())
-        .ok_or_else(|| {
-            OiError::new(
-                ErrorCode::RequirementsInvalid,
-                format!("DNS provider {dns_provider:?} does not exist; add it first"),
-            )
-        })?;
-
-    // Issuance for an exact hostname kicks in via the issuance coordinator.
-    // For wildcard policies there's no concrete hostname to issue against
-    // until an ingress for a matching name appears, at which point the
-    // reconciler hands it to the coordinator.
-    decisions_have_moved(state);
-    let mut auto_issue_kicked = false;
-    if !hostname.contains('*') {
-        state.tls_coordinator.ensure(&hostname);
-        auto_issue_kicked = true;
+    let Some(strategy) = Strategy::POLICY
+        .into_iter()
+        .find(|s| s.as_str() == strategy)
+    else {
+        let names = Strategy::POLICY.map(Strategy::as_str).join(", ");
+        return Err(invalid(format!(
+            "strategy {strategy:?} must be one of {names}"
+        )));
+    };
+    if dns_provider.is_some() && strategy != Strategy::Acme {
+        return Err(invalid(format!(
+            "dns_provider is for the acme strategy only, not {strategy}"
+        )));
     }
 
-    Ok(json!({ "ok": true, "auto_issue_kicked": auto_issue_kicked }))
+    let refused = state
+        .db
+        .call(move |db| {
+            // Checked and written in one step, so that neither the provider nor
+            // a conflicting pin can change in between.
+            db.atomically(|db| {
+                if let Some(provider) = &dns_provider
+                    && store::get_dns_provider_raw(db, provider)?.is_none()
+                {
+                    return Ok(Some(PolicyRefused::NoSuchProvider(provider.clone())));
+                }
+                if let Some(refused) = site::policy_refused(db, &hostname, strategy)? {
+                    return Ok(Some(PolicyRefused::Pin(refused)));
+                }
+                store::set_policy(db, &hostname, strategy, dns_provider.as_deref())?;
+                Ok::<_, rusqlite::Error>(None)
+            })
+        })
+        .map_err(db_error)?;
+    match refused {
+        None => {}
+        Some(PolicyRefused::NoSuchProvider(provider)) => {
+            return Err(invalid(format!(
+                "DNS provider {provider:?} does not exist; add it first"
+            )));
+        }
+        Some(PolicyRefused::Pin(refused)) => return Err(invalid(refused.to_string())),
+    }
+    decisions_have_moved(state);
+    Ok(json!({ "ok": true }))
 }
 
 #[derive(Deserialize)]
 pub(crate) struct HostnameParams {
     pub hostname: String,
-}
-
-// spec: TLSM#policies
-// spec: TCAN#canopy-only-policy
-pub(crate) fn set_policy_canopy(state: &OiState, params: HostnameParams) -> HandlerResult {
-    let hostname = params.hostname;
-    validate_policy_hostname(&hostname)?;
-    let for_db = hostname.clone();
-    state
-        .db
-        .call(move |db| store::set_policy_canopy(db, &for_db))
-        .map_err(db_error)?;
-    // A usable certificate is left until its renewal point, and a hostname with
-    // none is picked up by the next Canopy report tick, so there is nothing to
-    // kick here. The chain the proxy is told about does change, though.
-    decisions_have_moved(state);
-    Ok(json!({ "ok": true }))
 }
 
 // spec: TLSM#policies
@@ -365,12 +360,9 @@ pub(crate) struct IssueAcmeDnsParams {
 
 /// Synchronously run an ACME-DNS issuance for a hostname via the issuance
 /// coordinator. Blocks the OI worker for the duration of the flow
-/// (typically tens of seconds). The hostname must resolve to an
-/// `acme_dns` policy; the coordinator handles the rest, including
-/// recording the attempt and filing a fault on failure.
-///
-/// `contact_email` and `directory_url` are no longer accepted as
-/// per-call overrides — the global setting is the source of truth.
+/// (typically tens of seconds). `acme` must be in the hostname's chain; the
+/// coordinator handles the rest, including recording the attempt and filing a
+/// fault on failure.
 // spec: TLSM#operator-driven-issuance
 pub(crate) fn issue_acme_dns(state: &OiState, params: IssueAcmeDnsParams) -> HandlerResult {
     let coord = Arc::clone(&state.tls_coordinator);
@@ -388,13 +380,14 @@ pub(crate) fn issue_acme_dns(state: &OiState, params: IssueAcmeDnsParams) -> Han
             let code = match e {
                 // spec: TLSM#operator-driven-issuance
                 // The request could not proceed as asked; nothing failed.
-                E::NoPolicy { .. }
+                E::NotAStrategy { .. }
+                | E::NoZone { .. }
+                | E::Undetermined { .. }
                 | E::Paused { .. }
-                | E::NoContactEmail
-                | E::TakesTailscale { .. } => ErrorCode::RequirementsInvalid,
+                | E::NoContactEmail => ErrorCode::RequirementsInvalid,
                 // spec: TLS#issuance
                 E::IssuanceRunning { .. } => ErrorCode::OperationInProgress,
-                _ => ErrorCode::Internal,
+                E::Storage { .. } | E::StateUnreadable | E::Failed { .. } => ErrorCode::Internal,
             };
             Err(OiError::new(code, format!("acme-dns issuance failed: {e}")))
         }
@@ -951,15 +944,6 @@ pub(crate) fn csr_cancel(state: &OiState, params: CertIdParams) -> HandlerResult
     }
 }
 
-/// Forget the chain decisions, because what was just written is something they
-/// rest on.
-///
-/// Every handler that writes a policy or a certificate calls this. The
-/// decisions are made against one reading of the world, held for a window, and
-/// served from there to the certificate endpoint, to the proxy's renewal points
-/// and to an operator retry: without this they would all go on acting on the
-/// world as it was before the write.
-// spec: CHAIN#cycles
 /// The hostname a request names, checked to be a hostname, and spelt as the
 /// managed hostname it matches ignoring ASCII case, where it matches one.
 // spec: TLSM#conventions
@@ -970,10 +954,7 @@ fn request_hostname(state: &OiState, hostname: String) -> Result<String, OiError
             format!("{hostname:?} is not a hostname"),
         ));
     }
-    let managed = {
-        let reg = state.registry.read();
-        state::managed_ingresses(&reg)
-    };
+    let managed = state.managed_ingresses().map_err(db_error)?;
     Ok(managed
         .into_iter()
         .map(|m| m.hostname)
@@ -981,8 +962,17 @@ fn request_hostname(state: &OiState, hostname: String) -> Result<String, OiError
         .unwrap_or(hostname))
 }
 
-fn decisions_have_moved(state: &OiState) {
+/// Have the chain decisions made afresh and acted on now, because what was just
+/// written is something they rest on.
+///
+/// The decisions are made against one reading of the world, held for a window,
+/// and served from there to the certificate endpoint, to the proxy's renewal
+/// points and to an operator retry: without this they would all go on acting on
+/// the world as it was before the write.
+// spec: CHAIN#cycles
+pub(super) fn decisions_have_moved(state: &OiState) {
     state.tls_coordinator.forget_chain_state();
+    state.tick_notify.notify_one();
 }
 
 fn map_validate_error(e: ValidateError) -> OiError {
@@ -995,30 +985,38 @@ pub(crate) struct RetryParams {
 }
 
 /// Operator-driven retry: clears any operator pause for `hostname`,
-/// records the persistent force-retry signal, and ensures the issuance
-/// coordinator picks it up immediately. Returns immediately; the
-/// reconciler / coordinator runs the actual ACME flow in the background.
-/// Survives a daemon restart between this call and the actual flow:
-/// the force-retry row stays in the DB until consumed.
+/// records the persistent force-retry signal, and has the coordinator act on
+/// it. Issuance runs in the background, and the signal stays in the DB until
+/// whatever strategy it starts at takes it, so it survives a restart.
 // spec: TLSM#operator-driven-issuance
 pub(crate) fn retry(state: &OiState, params: RetryParams) -> HandlerResult {
     let hostname = request_hostname(state, params.hostname)?;
-    let host_for_db = hostname.clone();
+    let host = hostname.clone();
     state
         .db
-        .call(move |db| -> rusqlite::Result<()> {
-            store::clear_retry_block(db, &host_for_db)?;
-            store::set_force_retry(db, &host_for_db)?;
-            Ok(())
+        .call(move |db| {
+            db.atomically(|db| {
+                store::clear_retry_block(db, &host)?;
+                store::set_force_retry(db, &host)
+            })
         })
         .map_err(db_error)?;
-    state.tls_coordinator.ensure(&hostname);
-    // The decision below is to rest on what was just written, not on what the
-    // coordinator read up to half a minute ago.
     decisions_have_moved(state);
-    // A hostname on a chain Canopy is not part of has nothing else to take the
-    // retry; the coordinator knows which that is.
-    state.tls_coordinator.settle_retry(&hostname);
+    // spec: TLS#dns-providers
+    // Read once, for the retry as it is made: while it stays queued, a read
+    // that fails is repeated by the reader at its own pace.
+    let waits_on_a_zone = state
+        .tls_coordinator
+        .chain_decisions(Some(&hostname))
+        .is_none_or(|decisions| {
+            decisions
+                .get(&hostname)
+                .is_some_and(|c| c.act == ChainAct::Undetermined)
+        });
+    if waits_on_a_zone {
+        state.tls_coordinator.read_zones_soon();
+    }
+    state.tls_coordinator.drive();
     Ok(json!({ "ok": true }))
 }
 
@@ -1042,33 +1040,26 @@ pub(crate) fn list_hostnames(state: &OiState, params: ListHostnamesParams) -> Ha
     {
         return Err(OiError::not_found(format!("app not found: {app}")));
     }
-    // Use the same managed-ingresses enumeration the issuance
-    // coordinator and expiry sweep consume, so the rollup cannot
-    // disagree with them about which hostnames the runtime is
-    // managing. A hostname may be claimed by more than one app (shared
-    // ingress); collect all of them.
-    let mut hostname_apps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let all_managed = {
-        let reg = state.registry.read();
-        state::managed_ingresses(&reg)
-    };
+    // A hostname may be declared more than once; collect all of them.
+    let mut declared: BTreeMap<String, Declared> = BTreeMap::new();
+    let all_managed = state.managed_ingresses().map_err(db_error)?;
     for managed in &all_managed {
         if let Some(filter) = params.app.as_deref()
-            && managed.app.as_str() != filter
+            && managed.app().is_some_and(|app| app.as_str() != filter)
         {
             continue;
         }
-        hostname_apps
-            .entry(managed.hostname.clone())
-            .or_default()
-            .insert(managed.app.as_str().to_owned());
+        let by = declared.entry(managed.hostname.clone()).or_default();
+        match &managed.declarer {
+            Declarer::Ingress { app, .. } => by.apps.insert(app.as_str().to_owned()),
+            Declarer::SiteIngress(name) => by.site_ingresses.insert(name.as_str().to_owned()),
+        };
+    }
+    // spec: TLSM#hostname-view
+    if params.app.is_some() {
+        declared.retain(|_, by| !by.apps.is_empty());
     }
 
-    // Load the unified snapshot once. The OI then asks the same
-    // `compute_state` function the issuance coordinator uses, projecting
-    // the result into the JSON shape the operator UI expects. Because
-    // both call sites read from the same function, what the operator
-    // sees here is exactly what the runtime will do.
     // The chain depends on what Canopy and the proxy are doing as well as on
     // the database, and on every app declaring a hostname, not just the ones
     // the filter keeps.
@@ -1080,9 +1071,9 @@ pub(crate) fn list_hostnames(state: &OiState, params: ListHostnamesParams) -> Ha
         .call(move |db| state::Snapshot::load(db, env))
         .map_err(db_error)?;
 
-    let result: Vec<Value> = hostname_apps
+    let result: Vec<Value> = declared
         .into_iter()
-        .map(|(hostname, apps)| {
+        .map(|(hostname, declared)| {
             let st = state::compute_state(&snapshot, &hostname);
             // What the proxy holds was read when the chain's facts were
             // gathered, so it is taken from there rather than read and parsed a
@@ -1091,11 +1082,18 @@ pub(crate) fn list_hostnames(state: &OiState, params: ListHostnamesParams) -> Ha
                 Some(state::ProxyHolding::Holds(cert)) => Some(cert),
                 Some(state::ProxyHolding::Nothing | state::ProxyHolding::Unreadable) | None => None,
             };
-            project_hostname_state(&hostname, &apps, &snapshot, &st, caddy_cert)
+            project_hostname_state(&declared, &snapshot, &st, caddy_cert)
         })
         .collect();
 
     Ok(json!({ "hostnames": result }))
+}
+
+/// What declares a hostname.
+#[derive(Default)]
+struct Declared {
+    apps: BTreeSet<String>,
+    site_ingresses: BTreeSet<String>,
 }
 
 /// Render a [`state::HostnameState`] as the JSON the OI rollup serves.
@@ -1103,28 +1101,11 @@ pub(crate) fn list_hostnames(state: &OiState, params: ListHostnamesParams) -> Ha
 /// show issuer / expiry / "last issued" for certificates the runtime does not
 /// own.
 fn project_hostname_state(
-    hostname: &str,
-    apps: &BTreeSet<String>,
+    declared: &Declared,
     snapshot: &state::Snapshot,
     st: &state::HostnameState<'_>,
     caddy_cert: Option<&state::ProxyCert>,
 ) -> Value {
-    let policy_json = match st.policy.map(|p| (&p.policy, p.hostname.as_str())) {
-        None => json!({ "strategy": "default" }),
-        Some((TlsPolicy::AcmeDns { dns_provider }, pattern)) => json!({
-            "strategy": "acme_dns",
-            "dns_provider": dns_provider,
-            "pattern": pattern,
-            "is_wildcard_match": pattern != hostname,
-        }),
-        // spec: TCAN#canopy-only-policy
-        Some((TlsPolicy::Canopy, pattern)) => json!({
-            "strategy": "canopy",
-            "pattern": pattern,
-            "is_wildcard_match": pattern != hostname,
-        }),
-    };
-
     let active_cert_json = match (st.active_cert, caddy_cert) {
         (Some(c), _) => json!({
             "id": c.id,
@@ -1156,22 +1137,23 @@ fn project_hostname_state(
         .filter(|a| a.outcome == AttemptOutcome::Failure)
         .and_then(|a| a.error.clone())
         .or_else(|| match &st.decision {
-            state::Decision::Chain(c) => c.last_error.clone(),
-            _ => None,
+            Decision::Chain(c) => c.last_error.clone(),
+            Decision::Undecided => None,
         });
-    let chain_json = project_chain(st);
+    let chain_json = project_chain(&st.decision);
     // spec: TLS#certificate-status
     let status = state::certificate_status(snapshot, st).map(state::CertStatus::as_str);
-    let (next_issuance_at, next_issuance_source) = decision_next_issuance(st);
+    let (next_issuance_at, next_issuance_source) = next_issuance(&st.decision);
     let block_json = st.retry_block.map_or(
         Value::Null,
         |b| json!({ "set_at": b.set_at, "reason": b.reason }),
     );
 
     json!({
-        "hostname": hostname,
-        "apps": apps.iter().cloned().collect::<Vec<_>>(),
-        "policy": policy_json,
+        "hostname": st.hostname,
+        "apps": declared.apps,
+        "site_ingresses": declared.site_ingresses,
+        "pin": st.pin.as_ref().map(project_pin),
         "status": status,
         "chain": chain_json,
         "active_cert": active_cert_json,
@@ -1184,90 +1166,80 @@ fn project_hostname_state(
     })
 }
 
-/// The `chain` object of the hostname view: the strategy responsible, when it
-/// falls through, and when the next cycle starts. Null for a hostname with no
-/// chain to report.
-// spec: TLS#hostname-state
-fn project_chain(st: &state::HostnameState<'_>) -> Value {
-    use state::Decision::*;
-    match &st.decision {
-        Chain(c) => match &c.cycle {
-            // Nothing running, so the strategy named is the one that will act
-            // when the next cycle starts. What produced the certificate serving
-            // the hostname meanwhile is its own origin, under `active_cert`.
-            chain::Cycle::Idle { next_cycle_at } => json!({
-                "responsible": c.strategies.first().map_or("acme_http01", |s| s.as_str()),
-                "fall_through_at": null,
-                "next_cycle_at": (*next_cycle_at != i64::MAX).then_some(*next_cycle_at),
-            }),
-            chain::Cycle::Running(r) => json!({
-                "responsible": r.responsible.as_str(),
-                "fall_through_at": r.fall_through_at,
-                "next_cycle_at": null,
-            }),
-        },
-        // A hostname bound to a policy that names one strategy is on no chain:
-        // there is no ladder to report, and what it is doing and when is in the
-        // policy and the next-issuance fields already.
-        Default
-        | Blocked { .. }
-        | NoContactEmail
-        | Debounced { .. }
-        | Scheduled { .. }
-        | IssueNow { .. } => Value::Null,
+// spec: TLSM#hostname-view
+fn project_pin(pin: &state::Pin<'_>) -> Value {
+    let mut out = json!({ "strategy": pin.strategy.as_str() });
+    match pin.source {
+        PinSource::SiteIngress(_) => out["source"] = json!("site_ingress"),
+        PinSource::Policy(policy) => {
+            out["source"] = json!("policy");
+            out["pattern"] = json!(policy.hostname);
+        }
     }
+    if let Some(provider) = pin.dns_provider {
+        out["dns_provider"] = json!(provider);
+    }
+    out
 }
 
-/// Map the unified decision to `(next_issuance_at, source)`.
-fn decision_next_issuance(st: &state::HostnameState<'_>) -> (Option<i64>, Option<&'static str>) {
-    use state::Decision::*;
-    use state::IssueReason as R;
-    match &st.decision {
-        Default | Blocked { .. } | NoContactEmail => (None, None),
-        Chain(c) => match &c.cycle {
-            chain::Cycle::Idle { next_cycle_at } if *next_cycle_at != i64::MAX => {
-                let source = if st.active_cert.is_some_and(|c| c.ari_window_start.is_some()) {
-                    NextSource::Ari
-                } else {
-                    NextSource::Fallback
-                };
+/// The `chain` object of the hostname view: the strategies, the one
+/// responsible, when it falls through, and when the next cycle starts.
+// spec: TLSM#hostname-view
+fn project_chain(decision: &Decision) -> Value {
+    let Decision::Chain(c) = decision else {
+        return Value::Null;
+    };
+    let strategies: Vec<&str> = c.strategies.iter().map(|s| s.as_str()).collect();
+    let (responsible, fall_through_at, next_cycle_at) = match &c.cycle {
+        // What produced the certificate serving the hostname meanwhile is its
+        // own origin, under `active_cert`.
+        chain::Cycle::Idle { next_cycle_at, .. } => (
+            strategies.first().copied(),
+            None,
+            (*next_cycle_at != i64::MAX).then_some(*next_cycle_at),
+        ),
+        chain::Cycle::Running(r) => (Some(r.responsible.as_str()), r.fall_through_at, None),
+    };
+    json!({
+        "strategies": strategies,
+        "responsible": responsible,
+        "fall_through_at": fall_through_at,
+        "next_cycle_at": next_cycle_at,
+    })
+}
+
+/// `next_issuance_at` and `next_issuance_source`.
+// spec: TLSM#hostname-view
+fn next_issuance(decision: &Decision) -> (Option<i64>, Option<&'static str>) {
+    let Decision::Chain(c) = decision else {
+        return (None, None);
+    };
+    if let chain::Cycle::Idle { next_cycle_at, .. } = &c.cycle {
+        return match c.renewal {
+            Some((_, source)) if *next_cycle_at != i64::MAX => {
                 (Some(*next_cycle_at), Some(source.as_str()))
             }
-            chain::Cycle::Idle { .. } => (None, None),
-            // Waiting out the after-failure cadence: say when, as the ACME-DNS
-            // path does, rather than claiming the next ask is immediate.
-            chain::Cycle::Running(r) if r.responsible == Strategy::Canopy => match &c.act {
-                state::ChainAct::Debounced { until } => (Some(*until), Some("debounce")),
-                // Nothing asks Canopy until an operator acts, so no issuance is
-                // coming to be promised.
-                state::ChainAct::Blocked { .. } | state::ChainAct::CannotAskCanopy => (None, None),
-                _ => (None, Some("immediate")),
-            },
-            chain::Cycle::Running(_) => (None, None),
-        },
-        // Debounce after a failure: surface the time the runtime is
-        // willing to retry, with a distinct source so the UI can render
-        // "retry blocked until …" rather than "queued for next tick".
-        Debounced { until } => (Some(*until), Some("debounce")),
-        Scheduled { next_at, source } => (Some(*next_at), Some(source.as_str())),
-        IssueNow {
-            reason: R::First | R::ForceRetry,
-        } => (None, Some("immediate")),
-        IssueNow {
-            reason: R::Renewal {
-                scheduled_at,
-                source,
-            },
-        } => (Some(*scheduled_at), Some(source.as_str())),
+            _ => (None, None),
+        };
+    }
+    match &c.act {
+        ChainAct::Issue | ChainAct::AskCanopy => (None, Some("immediate")),
+        ChainAct::Debounced { until } => (Some(*until), Some("debounce")),
+        // Nothing is asked until something changes, or the proxy has it, so no
+        // issuance is coming to be promised.
+        ChainAct::Wait
+        | ChainAct::Blocked { .. }
+        | ChainAct::Undetermined
+        | ChainAct::NoContactEmail
+        | ChainAct::CannotAsk(_) => (None, None),
     }
 }
 
 /// Build the `last_issuance` object: prefer the active cert's metadata
 /// for manual uploads (which never go through the attempt log), fall
 /// back to the latest successful attempt whose certificate is still
-/// stored, then to the
-/// active cert's bare creation timestamp, then — for default-strategy
-/// hostnames — to whatever Caddy's on-disk store has.
+/// stored, then to the active cert's
+/// bare creation timestamp, then to whatever the proxy holds.
 fn build_last_issuance(
     st: &state::HostnameState<'_>,
     caddy_cert: Option<&state::ProxyCert>,
@@ -1294,10 +1266,11 @@ fn build_last_issuance(
     // ACME-DNS, Tailscale and Canopy all log attempts, so the kind is taken
     // from the certificate the attempt produced rather than assumed.
     if let (Some(att), Some(cert)) = (st.last_success, st.last_success_cert) {
-        let provider = match (cert.origin, st.policy.map(|p| &p.policy)) {
-            (TlsCertOrigin::AcmeDns, Some(TlsPolicy::AcmeDns { dns_provider })) => {
-                Some(dns_provider.clone())
-            }
+        let provider = match (cert.origin, &st.decision) {
+            (TlsCertOrigin::AcmeDns, Decision::Chain(c)) => match &c.dns {
+                DnsCover::Provider(provider) => Some(provider.as_str()),
+                DnsCover::None | DnsCover::Unread => None,
+            },
             _ => None,
         };
         return json!({
@@ -1414,6 +1387,7 @@ pub(crate) fn set_retry_block(state: &OiState, params: SetRetryBlockParams) -> H
             store::set_retry_block(db, &hostname, RetryBlockSource::Operator, reason.as_deref())
         })
         .map_err(db_error)?;
+    decisions_have_moved(state);
     Ok(json!({ "ok": true }))
 }
 
@@ -1424,6 +1398,7 @@ pub(crate) fn clear_retry_block(state: &OiState, params: HostnameParams) -> Hand
         .db
         .call(move |db| store::clear_retry_block(db, &hostname))
         .map_err(db_error)?;
+    decisions_have_moved(state);
     Ok(json!({ "ok": true, "cleared": cleared }))
 }
 
@@ -1485,6 +1460,7 @@ pub(crate) fn set_settings(state: &OiState, params: SetSettingsParams) -> Handle
             Ok(())
         })
         .map_err(db_error)?;
+    decisions_have_moved(state);
     Ok(json!({ "ok": true }))
 }
 

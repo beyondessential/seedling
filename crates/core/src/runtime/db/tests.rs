@@ -294,6 +294,106 @@ fn an_http2_attachment_becomes_an_http_one_and_the_older_of_two_on_a_port_is_kep
     );
 }
 
+// spec: CHAIN#strategy-identifiers
+#[test]
+fn stored_policies_modes_and_positions_become_the_strategies_they_meant() {
+    let db = Db::open_in_memory_before("20261227095503-tls-strategies")
+        .expect("open before the migration");
+    db.conn
+        .execute_batch(
+            "INSERT INTO site_ingresses (name, hostname, source, tls_provider, created_at)
+                 VALUES
+                 ('a', 'a.example', 'manual', 'acme', 't'),
+                 ('b', 'b.example', 'manual', 'internal', 't'),
+                 ('c', 'c.example', 'discovered', 'tailscale', 't'),
+                 ('d', 'd.example', 'manual', 'none', 't');
+             INSERT INTO tls_dns_providers (name, kind, config_ciphertext, created_at, updated_at)
+                 VALUES ('first', 'route53', x'00', 10, 40), ('second', 'route53', x'00', 20, 20);
+             INSERT INTO tls_policies (hostname, strategy, dns_provider, cert_id, updated_at)
+                 VALUES
+                 ('*', 'acme_dns', 'first', NULL, 10),
+                 ('*.internal', 'acme_dns', 'first', NULL, 11),
+                 ('API.example.com', 'acme_dns', 'second', NULL, 12),
+                 ('api.example.com', 'canopy', NULL, NULL, 13),
+                 ('portal.example.com', 'acme_dns', 'second', NULL, 14),
+                 ('old.example.com', 'manual', NULL, 1, 15),
+                 ('lan', 'acme_dns', 'first', NULL, 16),
+                 ('10.0.0.1', 'acme_dns', 'first', NULL, 17),
+                 ('db.INTERNAL', 'canopy', NULL, NULL, 18);
+             INSERT INTO tls_chain_state (hostname, replacing_not_after, step, step_since, updated_at)
+                 VALUES ('api.example.com', 90, 0, 5, 6), ('portal.example.com', 90, 1, 5, 6);",
+        )
+        .expect("seed the data");
+    db.finish_migrations().expect("migrate to the latest");
+
+    let pairs = |sql: &str| -> Vec<(String, String)> {
+        let mut stmt = db.conn.prepare(sql).unwrap();
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let expect = |found: Vec<(String, String)>, wanted: &[(&str, &str)]| {
+        let found: Vec<(&str, &str)> = found
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        assert_eq!(found, wanted);
+    };
+    expect(
+        pairs("SELECT name, tls_provider FROM site_ingresses ORDER BY name"),
+        &[
+            ("a", "auto"),
+            ("b", "internal"),
+            ("c", "tailscale"),
+            ("d", "none"),
+        ],
+    );
+    expect(
+        pairs(
+            "SELECT hostname, strategy || ':' || coalesce(dns_provider, '')
+             FROM tls_policies ORDER BY hostname",
+        ),
+        &[
+            ("*.internal", "acme:first"),
+            ("api.example.com", "canopy:"),
+            ("portal.example.com", "acme:second"),
+        ],
+    );
+    expect(
+        pairs("SELECT hostname, strategy FROM tls_chain_state ORDER BY hostname"),
+        &[
+            ("api.example.com", "canopy"),
+            ("portal.example.com", "http01"),
+        ],
+    );
+}
+
+// spec: CHAIN#strategy-identifiers
+#[test]
+fn a_catch_all_policy_an_operator_wrote_is_kept() {
+    let db = Db::open_in_memory_before("20261227095503-tls-strategies")
+        .expect("open before the migration");
+    db.conn
+        .execute_batch(
+            "INSERT INTO tls_dns_providers (name, kind, config_ciphertext, created_at, updated_at)
+                 VALUES ('first', 'route53', x'00', 10, 10);
+             INSERT INTO tls_policies (hostname, strategy, dns_provider, cert_id, updated_at)
+                 VALUES ('*', 'acme_dns', 'first', NULL, 11);",
+        )
+        .expect("seed the data");
+    db.finish_migrations().expect("migrate to the latest");
+    let strategy: String = db
+        .conn
+        .query_row(
+            "SELECT strategy FROM tls_policies WHERE hostname = '*'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("the policy is kept");
+    assert_eq!(strategy, "acme");
+}
+
 fn change_seq(db: &Db) -> i64 {
     db.conn
         .query_row("SELECT change_seq FROM backup_config_state", [], |r| {
@@ -376,6 +476,8 @@ fn a_write_to_runtime_state_leaves_configuration_unchanged() {
              INSERT INTO action_schedules (app, action, cronexpr) VALUES ('a', 'x', '* * * * *');
              INSERT INTO site_ingresses (name, hostname, source, tls_provider, created_at)
                 VALUES ('i', 'h', 'manual', 'none', 't');
+             INSERT INTO tls_dns_providers (name, kind, config_ciphertext, created_at, updated_at)
+                VALUES ('p', 'route53', x'00', 0, 0);
              INSERT INTO image_pins (app, reference, pinned_at) VALUES ('a', 'r', 0);",
         )
         .expect("seed configuration");
@@ -384,6 +486,7 @@ fn a_write_to_runtime_state_leaves_configuration_unchanged() {
         "UPDATE registered_apps SET installed = 1, uninstalling = 1, set_up = 1 WHERE name = 'a'",
         "UPDATE action_schedules SET last_fired_at = 't' WHERE app = 'a'",
         "UPDATE site_ingresses SET stale = 1 WHERE name = 'i'",
+        "UPDATE tls_dns_providers SET zones = '[]', zones_read_at = 9 WHERE name = 'p'",
         "UPDATE image_pins SET expires_at = 9 WHERE app = 'a'",
         "UPDATE image_pins SET expires_at = NULL WHERE app = 'a'",
         "INSERT INTO resource_instances (id, app, kind, display_name, created_at)

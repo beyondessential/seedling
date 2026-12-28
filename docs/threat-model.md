@@ -130,7 +130,7 @@ endpoint defined in
   configuration or its restart-replay cache.
 - DNS-provider credentials must not be passed to the proxy as
   environment variables, file mounts, or anywhere the proxy could log
-  them; the runtime drives ACME-DNS itself precisely so credentials
+  them; the runtime drives DNS-01 itself precisely so credentials
   never leave the daemon.
 - The cert-serving endpoint must restrict access by binding to a
   bridge address, dropping packets that reach it from anywhere but the
@@ -240,8 +240,9 @@ rotate DNS-provider credentials promptly if compromise is suspected.
 ### N9b. Outbound network reach from the daemon
 
 The daemon makes outbound HTTPS requests to the configured ACME
-directory and to the DNS-provider API endpoints (Route 53 today). A
-firewall blocking those endpoints will stall ACME-DNS issuance and
+directory and to the DNS-provider API endpoints (Route 53 today), to
+read the zones a provider holds as well as to answer challenges. A
+firewall blocking those endpoints will stall DNS-01 issuance and
 renewal; the runtime files faults but cannot work around the lack of
 egress. Operators are responsible for permitting the necessary egress
 or supplying an alternative directory via
@@ -523,7 +524,7 @@ TLS handshake.
   ([TLS#acme-accounts-and-settings](../.workhorse/specs/runtime/tls/certificates.md#acme-accounts-and-settings),
   [TLS#dns-providers](../.workhorse/specs/runtime/tls/certificates.md#dns-providers), [TLS#certificate-selection](../.workhorse/specs/runtime/tls/certificates.md#certificate-selection),
   [TLS#certificate-signing-requests](../.workhorse/specs/runtime/tls/certificates.md#certificate-signing-requests)).
-- **Daemon-driven ACME-DNS** so DNS-provider credentials never
+- **Daemon-driven DNS-01** so DNS-provider credentials never
   reach the proxy or its persistent configuration. The runtime runs
   the ACME client itself, publishes the DNS-01 TXT record via the
   `DnsProvider` trait, and only then hands the resulting certificate
@@ -551,8 +552,8 @@ TLS handshake.
   contract additionally requires that a server-generated private key
   never leaves the host
   ([TLS#certificate-signing-requests](../.workhorse/specs/runtime/tls/certificates.md#certificate-signing-requests)).
-- **Autonomous renewal** of ACME-DNS certificates by a background
-  task, before expiry, so a stalled operator does not turn into a
+- **Autonomous renewal** of certificates obtained over DNS-01 or from
+  Tailscale by the runtime, before expiry, so a stalled operator does not turn into a
   served-cert outage. Manual and CSR-derived certs are flagged via
   the `cert_expiring_soon` fault ([TLS#expiring-certificates](../.workhorse/specs/runtime/tls/certificates.md#expiring-certificates)).
 

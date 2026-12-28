@@ -36,7 +36,8 @@ pub enum Intent {
 /// Where `hostname` is headed.
 ///
 /// `candidate` is the hostname's entry among the candidates, and `complete`
-/// whether every app was read, so that its absence means it is no candidate.
+/// whether everything that could declare it was read, so that its absence means
+/// it is no candidate.
 // spec: CDNS#publishing
 // spec: CDNS#withdrawing
 pub fn intent(
@@ -58,7 +59,13 @@ pub fn intent(
     match candidate {
         Some(candidate) => {
             let app_type = candidate.app_type().map(str::to_owned);
-            if held && record.held_type() != app_type.as_deref() {
+            // One that carries no type goes to whichever application holds the
+            // name, and one held under no type is held by whichever Canopy
+            // chose, so only two types that differ stand in each other's way.
+            if let (Some(wanted), Some(under)) = (&app_type, record.held_type())
+                && held
+                && wanted != under
+            {
                 // spec: CDNS#withdrawing
                 // Released from the application holding it before it is
                 // claimed for the next. While an app cannot be read, the type

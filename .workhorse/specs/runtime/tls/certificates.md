@@ -24,7 +24,12 @@ Applies to how the [runtime](../../overview.md#runtime) obtains, stores, selects
 
 ### Managed hostname
 
-A hostname declared by an ingress that terminates TLS, DTLS or HTTPS, per [ingress termination](../../language/ingress.md#termination), of an [app](../../overview.md#app) whose [install phase](../../overview.md#install-phase) is not `NotInstalled`.
+A hostname declared by either of:
+
+- an ingress that terminates TLS, DTLS or HTTPS, per [ingress termination](../../language/ingress.md#termination), of an [app](../../overview.md#app) whose [install phase](../../overview.md#install-phase) is not `NotInstalled`;
+- a [site ingress](../site-resources.md#site-ingress) that has an `http` [attachment](../site-resources.md#attachments), whose [TLS provisioning mode](../site-resources.md#tls-provisioning-modes) is not `none`, and that is not [stale](../site-resources.md#sources).
+
+The ingresses and site ingresses that make a hostname a managed hostname are the ones declaring it.
 
 ### Internal name
 
@@ -33,10 +38,14 @@ A hostname that is an IP address literal, has a single label, or is `localhost`,
 > [!NOTE]
 > Public certificate authorities do not issue certificates for internal names.
 
+### Tailnet name
+
+The hostname of the site ingress the [Tailscale discovery provider](../site-resources.md#tailscale-discovery) maintains, whether or not that site ingress is stale.
+
 ### Strategy
 
-One way of obtaining a certificate for a hostname.
-The strategies are Canopy, defined in [TCAN](canopy.md); ACME HTTP-01 and the proxy's internal CA, both carried out by the ingress proxy; and ACME DNS-01 and [Tailscale](#tailscale-certificates), both carried out by the runtime.
+One way of obtaining a certificate for a hostname, listed under [strategy identifiers](chains.md#strategy-identifiers).
+ACME HTTP-01 and the internal CA are carried out by the ingress proxy, and the others by the runtime.
 
 ### Policy
 
@@ -103,15 +112,16 @@ The runtime MUST NOT serve a certificate in any state other than `active`.
 
 ## Policies
 
-Except for a hostname that takes a [Tailscale certificate](#tailscale-certificates), the runtime MUST obtain the certificate of a managed hostname that no policy matches through the [default chain](chains.md#default-chain).
+The runtime MUST obtain the certificate of a managed hostname through its [strategy chain](chains.md#strategy-chain): the [default chain](chains.md#default-chain), or the one strategy the hostname is [pinned](chains.md#pinned-chains) to.
 A definition declares only that an ingress terminates TLS for a hostname, never which strategy obtains its certificate.
 
-The policies an operator can bind are ACME DNS-01 through a named DNS provider, and the [Canopy-only policy](canopy.md#canopy-only-policy).
+A policy binds a hostname or pattern to one of `canopy`, `acme`, `http01` and `internal`, and pins to that strategy every hostname it applies to.
+A policy binding `acme` MAY name the [DNS provider](#dns-providers) to use.
 
 A policy names an exact hostname, the catch-all pattern `*`, or a subdomain pattern `*.<suffix>`.
 The runtime MUST refuse a policy whose pattern is none of these, or whose hostname or suffix is not a valid DNS name.
 An exact pattern MUST match a hostname equal to it, ignoring ASCII case.
-The pattern `*` MUST match every hostname that is not an internal name.
+The pattern `*` MUST match every hostname that is neither an internal name nor a tailnet name.
 The pattern `*.<suffix>` MUST match every hostname that ends in `.<suffix>` and is longer than it, at any depth: `*.example.com` matches `foo.example.com` and `a.b.example.com`, and not `example.com`.
 
 > [!NOTE]
@@ -119,12 +129,21 @@ The pattern `*.<suffix>` MUST match every hostname that ends in `.<suffix>` and 
 > A policy is operator configuration, and one pattern is meant to cover a whole zone.
 
 Where several policies match a hostname, the runtime MUST apply the most specific: an exact pattern before any wildcard, a longer `*.<suffix>` before a shorter one, and `*` last.
-A wildcard pattern MUST NOT match an internal name.
-An exact policy for an internal name MUST apply.
+A wildcard pattern MUST NOT match an internal name or a tailnet name.
+The runtime MUST refuse a policy whose exact hostname is an internal name and whose strategy is not `internal`, and one whose exact hostname is a tailnet name.
 
-When an operator adds a DNS provider while none exists and no `*` policy exists, the runtime MUST create a `*` policy binding ACME DNS-01 through that provider, in the same transaction as the provider.
-The runtime MUST NOT create that policy on any later addition of a provider.
-An operator MAY change or remove the created policy as any other.
+### Conflicting pins
+
+A site ingress pins its hostname while its [TLS provisioning mode](../site-resources.md#tls-provisioning-modes) is a strategy and it [declares](#managed-hostname) the hostname.
+The runtime MUST refuse, changing nothing, a request that would leave two of these naming different strategies for one hostname: the exact policies, and the modes of the site ingresses with that hostname, whether or not each declares it at the time.
+The refusal MUST name the policy or site ingress it conflicts with.
+
+> [!NOTE]
+> A hostname has one certificate however many ingresses serve it, so two strategies chosen for the same hostname cannot both be meant.
+> Counting a site ingress that declares nothing yet means that attaching to it later cannot bring a conflict about.
+> A wildcard policy is not a conflict, since a choice made for one hostname is the more specific.
+
+### Policy changes
 
 A policy change MUST take effect within the reconciliation that follows it, without any further operator step.
 The runtime MUST rebuild the proxy configuration to match.
@@ -135,6 +154,19 @@ A DNS provider entry is a named set of credentials the runtime uses to publish D
 The runtime MUST store provider credentials encrypted at rest with the [secret key](../secrets.md#secret-key), and MUST NOT return them through any interface.
 Several policies MAY name the same provider.
 The runtime MUST refuse to delete a provider that any policy names.
+
+The runtime MUST read the zones each provider holds when the provider is added or changed, when the runtime starts, before each issuance through the provider, and when an operator [retries](#retry-blocks-and-retries) a hostname waiting to learn whether the provider covers it.
+It SHOULD also read them every hour.
+The runtime MUST store the zones it read durably.
+A provider holds a zone covering a hostname when the hostname equals the zone's name or ends in `.` followed by it.
+A zone that does not answer public queries, such as a private zone, MUST NOT count as one the provider holds.
+When a read fails, the runtime MUST read again within five minutes, and MUST go on doing so until a read succeeds.
+Meanwhile it MUST go on using the zones it last read under the provider's current credentials.
+While it has read none under those credentials, whether the provider covers a hostname is undetermined, and so is the [admission](chains.md#strategy-admission) of `acme` for a hostname no other provider covers.
+While the runtime cannot read a provider's zones, it MUST hold a [`dns_provider_unreadable`](../faults.md#certificate-faults) fault for the provider.
+
+Where a hostname is pinned to `acme`, by a policy or a site ingress, and the policy that [matches](#policies) it binds `acme` and names a provider, the runtime MUST use that provider alone, and `acme` admits the hostname only where that provider holds a zone covering it.
+Otherwise the runtime MUST use the provider holding the longest zone that covers the hostname, and among providers holding the same zone, the first by name in ascending byte order.
 
 The provider kinds and their credentials are listed in [TLSM](../../interface/tls.md#dns-providers).
 
@@ -147,7 +179,9 @@ It MUST store the account private key encrypted at rest with the secret key.
 All issuance against a directory MUST use that one account, whatever the strategy, hostname or contact email.
 
 The runtime MUST persist one contact email for the host, empty until an operator sets it.
-While the contact email is empty, the runtime MUST NOT start an ACME DNS-01 issuance, and MUST report each issuance it declines for that reason as the `cert_issue_failed` fault of [ACME DNS-01 issuance](#acme-dns-01-issuance).
+While the contact email is empty, the runtime MUST NOT start an ACME DNS-01 issuance.
+The runtime MUST report each issuance that reconciliation would have started, and that it declines for that reason, as the `cert_issue_failed` fault of [ACME DNS-01 issuance](#acme-dns-01-issuance).
+A direct ACME DNS-01 issuance an operator asks for is instead refused with an error saying that a contact email is needed, as [operator-driven issuance](../../interface/tls.md#operator-driven-issuance) specifies.
 The runtime MUST register a new account with the contact email as a `mailto:` contact.
 
 If the contact email differs from the one recorded for an existing account, the runtime MUST update the account's contacts at the directory, per RFC 8555 §7.3.2, before its next issuance against that directory.
@@ -167,8 +201,7 @@ The operator surface for these settings is specified in [TLSM](../../interface/t
 
 ## ACME DNS-01 issuance
 
-For a hostname bound to an ACME DNS-01 policy, the runtime MUST carry out the ACME flow itself, publishing challenge records through the policy's DNS provider.
-The runtime MUST start ACME DNS-01 issuance for a hostname bound to an ACME DNS-01 policy that is served no usable certificate, as [issuance](#issuance) and [retry blocks](#retry-blocks-and-retries) permit, unless the hostname takes a [Tailscale certificate](#tailscale-certificates).
+While `acme` is a hostname's [responsible strategy](chains.md#responsible-strategy) in a [cycle](chains.md#cycle), the runtime MUST carry out the ACME flow itself, publishing challenge records through the hostname's [DNS provider](#dns-providers), as [issuance](#issuance) and [retry blocks](#retry-blocks-and-retries) permit.
 The runtime MUST NOT give DNS provider credentials to the ingress proxy or write them into its configuration.
 
 The runtime MUST publish each challenge record at the name RFC 8555 §8.4 specifies.
@@ -185,8 +218,8 @@ If an issuance fails, the runtime MUST file a [`cert_issue_failed`](../faults.md
 
 ## Tailscale certificates
 
-A hostname that a [Tailscale-discovered site ingress](../site-resources.md#tailscale-discovery) names, while that site ingress is not stale and its TLS provisioning mode is `tailscale`, MUST obtain its certificate from the host's Tailscale facility, whatever policy matches it.
-The runtime MUST NOT request a certificate for such a hostname from a public certificate authority.
+A [tailnet name](#tailnet-name) MUST obtain its certificate from the host's Tailscale facility, whatever policy or other site ingress names it.
+The runtime MUST NOT attempt to obtain one while the site ingress naming it is [stale](../site-resources.md#sources).
 
 The runtime MUST store a certificate obtained this way, with its private key, as a runtime-managed certificate of origin `tailscale`.
 It MUST obtain a fresh certificate once the stored one reaches its renewal point.
@@ -194,12 +227,9 @@ Obtaining one MUST pass the same [retry gate](#retry-blocks-and-retries) as any 
 
 ## Renewal
 
-For a hostname under an ACME DNS-01 policy, the runtime MUST renew the hostname's certificate once it reaches its renewal point.
-A renewal MUST replace the earlier certificate without interrupting service: until the new certificate is stored, the earlier one MUST go on being served, and handshakes in progress MUST NOT fail because of the replacement.
+A certificate the runtime obtains MUST replace the earlier certificate without interrupting service: until the new certificate is stored, the earlier one MUST go on being served, and handshakes in progress MUST NOT fail because of the replacement.
 
-When a hostname under an ACME DNS-01 policy is served a certificate of any other origin, including a `manual` or `csr` certificate, and the hostname does not take a [Tailscale certificate](#tailscale-certificates), the runtime MUST start ACME DNS-01 issuance for it once that certificate reaches its renewal point.
-
-After issuing a certificate, the runtime SHOULD fetch its renewal information if the directory offers it.
+After issuing a certificate through ACME DNS-01, the runtime SHOULD fetch its renewal information if the directory offers it.
 While the runtime uses renewal information for a certificate, it MUST fetch it again on the schedule of RFC 9773 §4.3.
 The runtime MUST persist, with the certificate, the start and end of the suggested window and the time it last fetched the information.
 A certificate MUST become due at the start of its suggested window.
@@ -383,9 +413,9 @@ A lookup for a hostname that no stored certificate could cover MUST be answered 
 
 ## Expiring certificates
 
-While the certificate selected for a managed hostname is a `manual` or `csr` certificate whose `notAfter` is within fourteen days, the runtime MUST hold a fault of kind `cert_expiring_soon` against each ingress declaring the hostname.
+While the certificate selected for a managed hostname is a `manual` or `csr` certificate whose `notAfter` is within fourteen days, the runtime MUST hold a fault of kind `cert_expiring_soon` against each ingress and site ingress declaring the hostname.
 The fault MUST name the hostname, the certificate's origin, its expiry and its identifier, and MUST direct the operator to [renew it](#certificate-signing-requests) or upload a replacement.
-The runtime MUST clear the fault when the certificate selected for the hostname is no longer such a certificate, or when the ingress no longer exists.
+The runtime MUST clear the fault when the certificate selected for the hostname is no longer such a certificate, or when the ingress or site ingress no longer declares the hostname.
 
 Certificates of other origins are renewed by the runtime or by a strategy chain, and MUST NOT raise this fault.
 
@@ -393,9 +423,9 @@ Certificates of other origins are renewed by the runtime or by a strategy chain,
 
 For each managed hostname, the runtime MUST make available to the [Operator Interface](../../overview.md#operator-interface):
 
-- the apps declaring it;
-- the policy that applies, and the pattern it matched;
-- for a hostname on a strategy chain, its [responsible strategy](chains.md#responsible-strategy);
+- the apps and the site ingresses declaring it;
+- the pin that applies, and whether a policy, with the pattern it matched, or a site ingress makes it;
+- its strategy chain and its [responsible strategy](chains.md#responsible-strategy);
 - the selected or proxy-held certificate, with its origin, issuer, `notBefore` and `notAfter`;
 - its [certificate status](#certificate-status);
 - the outcome and error of its latest issuance attempt;
@@ -404,7 +434,6 @@ For each managed hostname, the runtime MUST make available to the [Operator Inte
 
 These values MUST be derived from the decision of [issuance](#issuance), so that the view matches the issuance the runtime carries out.
 The view MUST be available filtered to the hostnames one app declares.
-A hostname declared only by an app whose install phase is `NotInstalled` MUST NOT appear.
 
 The wire form of the view is specified in [TLSM](../../interface/tls.md#hostname-view).
 
@@ -416,7 +445,7 @@ Every managed hostname has a certificate status, one of these values.
 | --- | --- |
 | `blocked` | a [retry block](#retry-blocks-and-retries) is set for the hostname |
 | `expired` | no usable certificate is served for the hostname, and its [selected](#certificate-selection) or proxy-held certificate is past its `notAfter` |
-| `error` | the latest attempt to obtain a certificate for the hostname failed and the runtime is waiting to try again, or the runtime cannot attempt one until a condition changes, as when the contact email is missing or Canopy cannot be asked about it |
+| `error` | the latest attempt to obtain a certificate for the hostname failed and the runtime is waiting to try again, or the runtime cannot attempt one until a condition changes, as when the contact email is missing, Canopy cannot be asked about it, or the strategy it is pinned to does not admit it |
 | `pending` | an acquisition is in progress for the hostname |
 | `active` | a usable certificate is served for the hostname |
 | `none` | no usable certificate is served for the hostname, and no acquisition is in progress |

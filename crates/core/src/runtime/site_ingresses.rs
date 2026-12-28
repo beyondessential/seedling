@@ -7,7 +7,13 @@ use rusqlite::{
 use seedling_protocol::names::SiteIngressName;
 use serde::{Deserialize, Serialize};
 
-use crate::runtime::db::Db;
+use crate::runtime::{
+    db::Db,
+    tls::{
+        chain::Strategy,
+        site::{self, PinRefused},
+    },
+};
 
 // spec: SITE#site-ingresses
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,29 +92,61 @@ impl FromSql for DiscoveryProvider {
     }
 }
 
+// spec: SITE#tls-provisioning-modes
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TlsProvider {
-    /// Public-PKI ACME issuance. Goes through the runtime's existing
-    /// Coordinator/ACME flow.
-    Acme,
-    /// Issued by the host's local Tailscale facility. Only legal on a
-    /// site ingress whose source is the Tailscale discovery provider.
+    /// The hostname's strategy chain.
+    Auto,
+    /// The host's Tailscale facility. Only legal on a site ingress whose source
+    /// is the Tailscale discovery provider.
     Tailscale,
-    /// The runtime's internal CA.
+    Canopy,
+    /// ACME over DNS-01.
+    Acme,
+    /// ACME over HTTP-01.
+    Http01,
+    /// The proxy's internal CA.
     Internal,
-    /// No TLS termination. Only plaintext attachments are permitted on
-    /// this site ingress.
+    /// No TLS termination: the site ingress's `http` attachments are plaintext.
     None,
 }
 
 impl TlsProvider {
+    /// The modes a manual site ingress can take.
+    // spec: SITE#tls-provisioning-modes
+    pub const MANUAL: [Self; 6] = [
+        Self::Auto,
+        Self::Canopy,
+        Self::Acme,
+        Self::Http01,
+        Self::Internal,
+        Self::None,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Acme => "acme",
+            Self::Auto => "auto",
             Self::Tailscale => "tailscale",
+            Self::Canopy => "canopy",
+            Self::Acme => "acme",
+            Self::Http01 => "http01",
             Self::Internal => "internal",
             Self::None => "none",
+        }
+    }
+
+    /// The strategy the mode pins the site ingress's hostname to, if it pins it
+    /// to one.
+    // spec: TLS#conflicting-pins
+    pub fn strategy(self) -> Option<Strategy> {
+        match self {
+            Self::Auto | Self::None => None,
+            Self::Tailscale => Some(Strategy::Tailscale),
+            Self::Canopy => Some(Strategy::Canopy),
+            Self::Acme => Some(Strategy::Acme),
+            Self::Http01 => Some(Strategy::Http01),
+            Self::Internal => Some(Strategy::Internal),
         }
     }
 }
@@ -123,13 +161,14 @@ impl FromStr for TlsProvider {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
-            "acme" => Ok(Self::Acme),
+            "auto" => Ok(Self::Auto),
             "tailscale" => Ok(Self::Tailscale),
+            "canopy" => Ok(Self::Canopy),
+            "acme" => Ok(Self::Acme),
+            "http01" => Ok(Self::Http01),
             "internal" => Ok(Self::Internal),
             "none" => Ok(Self::None),
-            other => Err(format!(
-                "invalid TLS provider {other:?}, expected \"acme\", \"tailscale\", \"internal\", or \"none\""
-            )),
+            other => Err(format!("invalid TLS provisioning mode {other:?}")),
         }
     }
 }
@@ -221,15 +260,28 @@ pub fn create(db: &Db, def: &SiteIngressDef) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Create a site ingress unless one of either source already has the name.
-/// Gives `false` when one does, and then stores nothing.
+/// What [`create_if_absent`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Creation {
+    Created,
+    /// A site ingress has the name already.
+    NameTaken,
+    /// The mode cannot be the hostname's.
+    Refused(PinRefused),
+}
+
+/// Create a site ingress, unless one of either source already has the name or
+/// something else pins the hostname otherwise.
 // spec: INGM#creation
-pub fn create_if_absent(db: &Db, def: &SiteIngressDef) -> rusqlite::Result<bool> {
+pub fn create_if_absent(db: &Db, def: &SiteIngressDef) -> rusqlite::Result<Creation> {
     if get(db, &def.name)?.is_some() {
-        return Ok(false);
+        return Ok(Creation::NameTaken);
+    }
+    if let Some(refused) = site::mode_refused(db, &def.name, &def.hostname, def.tls_provider)? {
+        return Ok(Creation::Refused(refused));
     }
     create(db, def)?;
-    Ok(true)
+    Ok(Creation::Created)
 }
 
 pub fn list(db: &Db) -> rusqlite::Result<Vec<SiteIngressDef>> {
@@ -360,6 +412,8 @@ pub enum Update {
     Absent,
     /// The site ingress is discovered, so an operator cannot update it.
     Discovered,
+    /// The mode cannot be the hostname's, so nothing was changed.
+    Refused(PinRefused),
     /// The update changed neither description nor mode.
     Unchanged(SiteIngressDef),
     /// The update changed something; this is the site ingress as it now is.
@@ -388,6 +442,11 @@ pub fn update_manual(
     let new_tls = tls_provider.unwrap_or(def.tls_provider);
     if new_description == def.description && new_tls == def.tls_provider {
         return Ok(Update::Unchanged(def));
+    }
+    if new_tls != def.tls_provider
+        && let Some(refused) = site::mode_refused(db, name, &def.hostname, new_tls)?
+    {
+        return Ok(Update::Refused(refused));
     }
     update_description(db, name, new_description.as_deref())?;
     update_tls_provider(db, name, new_tls)?;

@@ -1,5 +1,4 @@
 import AddIcon from "@mui/icons-material/Add";
-import BoltIcon from "@mui/icons-material/Bolt";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutlineOutlined";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import {
@@ -36,6 +35,7 @@ import type { OiQueryError } from "../hooks/useOi";
 import { useOiQuery } from "../hooks/useOi";
 import { useOiAction } from "../hooks/useOiAction";
 import { formatUnixTime } from "../lib/relative";
+import { POLICY_STRATEGIES, STRATEGY_LABEL, TLS_MODE_HELP } from "../lib/strategies";
 import type {
   TlsCertificate,
   TlsCertificatesResponse,
@@ -46,6 +46,7 @@ import type {
   TlsHostnamesResponse,
   TlsPoliciesResponse,
   TlsPolicy,
+  TlsPolicyStrategy,
 } from "../lib/types";
 
 // spec: UI#certificates
@@ -107,9 +108,10 @@ export default function Certificates() {
         variant="body2"
         sx={{ color: "text.secondary", mb: 2 }}
       >
-        Per-domain rollup of every TLS-terminating ingress in the system.
-        Domains without an explicit policy get their certificate from Canopy
-        where it applies, then from the proxy's own ACME HTTP-01 or internal CA.
+        Per-domain rollup of every TLS-terminating ingress in the system. A
+        domain that nothing pins gets its certificate from the first that applies
+        of Canopy, ACME DNS-01 and ACME HTTP-01. Tailnet names use Tailscale, and
+        internal names the internal CA.
       </Typography>
 
       {actionError && (
@@ -177,15 +179,16 @@ export default function Certificates() {
         />
       </Stack>
 
-      <SetPolicyDialog
-        open={policyDialog}
-        providers={providers?.providers ?? []}
-        onClose={() => setPolicyDialog(false)}
-        onSubmitted={() => {
-          refetchPolicies();
-          setPolicyDialog(false);
-        }}
-      />
+      {policyDialog && (
+        <SetPolicyDialog
+          providers={providers?.providers ?? []}
+          onClose={() => setPolicyDialog(false)}
+          onSubmitted={() => {
+            refetchPolicies();
+            setPolicyDialog(false);
+          }}
+        />
+      )}
       <UploadManualCertDialog
         open={uploadDialog}
         onClose={() => setUploadDialog(false)}
@@ -224,7 +227,7 @@ export default function Certificates() {
         title="Delete certificate"
         body={
           deletingCert
-            ? `Delete cert #${deletingCert.id} (${deletingCert.hostname})? Refused if a manual policy still references it.`
+            ? `Delete cert #${deletingCert.id} (${deletingCert.hostname})?`
             : ""
         }
         confirmLabel="Delete"
@@ -240,11 +243,7 @@ export default function Certificates() {
       <ConfirmDialog
         open={removingPolicy !== null}
         title="Clear policy"
-        body={
-          removingPolicy
-            ? `Clear the policy for "${removingPolicy}"? The domain will revert to the default Caddy issuance strategy.`
-            : ""
-        }
+        body={removingPolicy ? `Clear the policy for "${removingPolicy}"?` : ""}
         confirmLabel="Clear"
         safety="dangerous"
         onClose={() => setRemovingPolicy(null)}
@@ -294,14 +293,14 @@ function PoliciesSection({
         </OutlinedActionButton>
       </Box>
       <Typography variant="caption" sx={{ color: "text.secondary", mb: 1, display: "block" }}>
-        Domains absent here follow the default chain: Canopy where it applies, then
-        the proxy's ACME HTTP-01 or internal CA.
+        A policy pins its domains to one strategy. Domains absent here follow the
+        default order, unless a site ingress pins them.
       </Typography>
       {error && <OiErrorAlert error={error} />}
       {loading && <CircularProgress size={20} />}
       {policies.length === 0 && (loading || error) ? null : policies.length === 0 ? (
         <Typography variant="body2" sx={{ color: "text.secondary" }}>
-          No operator policies — every TLS-terminating domain follows the default chain.
+          No policies.
         </Typography>
       ) : (
         <TableContainer component={Paper} variant="outlined">
@@ -310,7 +309,7 @@ function PoliciesSection({
               <TableRow>
                 <TableCell>Domain pattern</TableCell>
                 <TableCell>Strategy</TableCell>
-                <TableCell>Source</TableCell>
+                <TableCell>DNS provider</TableCell>
                 <TableCell>Updated</TableCell>
                 <TableCell align="right" />
               </TableRow>
@@ -323,14 +322,16 @@ function PoliciesSection({
                   </TableCell>
                   <TableCell>
                     <Chip
-                      label={p.strategy === "canopy" ? "canopy only" : "acme-dns"}
+                      label={STRATEGY_LABEL[p.strategy]}
                       size="small"
                       color="primary"
                       variant="outlined"
                     />
                   </TableCell>
-                  <TableCell sx={{ fontFamily: "monospace", fontSize: "0.85rem" }}>
-                    {p.strategy === "acme_dns" ? `provider: ${p.dns_provider}` : "—"}
+                  <TableCell
+                    sx={{ fontFamily: p.dns_provider ? "monospace" : undefined, fontSize: "0.85rem" }}
+                  >
+                    {p.dns_provider ?? (p.strategy === "acme" ? "any" : "—")}
                   </TableCell>
                   <TableCell>
                     <Typography variant="caption" sx={{ color: "text.secondary" }}>
@@ -607,89 +608,42 @@ function ManualCertsSection({
 // ---------------------------------------------------------------------------
 
 interface SetPolicyDialogProps {
-  open: boolean;
   providers: TlsDnsProvider[];
   onClose: () => void;
   onSubmitted: () => void;
 }
 
-function SetPolicyDialog({
-  open,
-  providers,
-  onClose,
-  onSubmitted,
-}: SetPolicyDialogProps) {
+const ANY_PROVIDER = "";
+
+function zonesLabel(zones: string[] | null): string {
+  if (zones === null) return "zones not read";
+  return zones.length === 0 ? "no zones" : zones.join(", ");
+}
+
+function SetPolicyDialog({ providers, onClose, onSubmitted }: SetPolicyDialogProps) {
   const [hostname, setHostname] = useState("");
-  const [provider, setProvider] = useState(providers[0]?.name ?? "");
-  // ACME-DNS needs a provider to bind to; Canopy does not, so with no provider
-  // the only strategy on offer is Canopy. Held rather than derived, so a
-  // providers list that resolves while the dialog is open cannot change the
-  // strategy under the operator after they have seen it.
-  const [strategy, setStrategy] = useState<"acme_dns" | "canopy">(
-    providers.length === 0 ? "canopy" : "acme_dns",
+  // ACME DNS-01 can cover nothing without a DNS provider, so it is not the
+  // starting choice when there is none.
+  const [strategy, setStrategy] = useState<TlsPolicyStrategy>(
+    providers.length === 0 ? "canopy" : "acme",
   );
-  const [submitting, setSubmitting] = useState(false);
-  const { execute, error, clearError } = useOiAction();
-
-  // Keep provider selection in sync with the available list when it loads.
-  if (provider === "" && providers.length > 0) {
-    setProvider(providers[0].name);
-  }
-
-  // Settled when the dialog opens, from the providers known then, and left
-  // alone after: a list that resolves while it is open adds ACME-DNS to the
-  // choices without changing the one on screen.
-  useEffect(() => {
-    if (open) {
-      setStrategy(providers.length === 0 ? "canopy" : "acme_dns");
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
-
-  const reset = () => {
-    setHostname("");
-    clearError();
-  };
-
-  const close = () => {
-    reset();
-    onClose();
-  };
+  const [provider, setProvider] = useState(ANY_PROVIDER);
+  const { execute, loading, error } = useOiAction();
 
   const trimmedHost = hostname.trim();
-  const isExact = trimmedHost.length > 0 && !trimmedHost.includes("*");
-  const valid =
-    trimmedHost.length > 0 && (strategy === "canopy" || provider.length > 0);
 
   const submit = async () => {
-    setSubmitting(true);
-    try {
-      const result =
-        strategy === "canopy"
-          ? await execute("/tls/policies/set-canopy", { hostname: trimmedHost })
-          : await execute("/tls/policies/set-acme-dns", {
-              hostname: trimmedHost,
-              dns_provider: provider,
-            });
-      if (result !== null) {
-        reset();
-        onSubmitted();
-      }
-    } finally {
-      setSubmitting(false);
-    }
+    const params: Record<string, unknown> = { hostname: trimmedHost, strategy };
+    if (strategy === "acme" && provider !== ANY_PROVIDER) params.dns_provider = provider;
+    if ((await execute("/tls/policies/set", params)) === null) return;
+    onSubmitted();
   };
 
   return (
-    <Dialog open={open} onClose={close} fullWidth maxWidth="sm">
+    <Dialog open onClose={loading ? undefined : onClose} fullWidth maxWidth="sm">
       <DialogTitle>Bind domain</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ mt: 1 }}>
-          {error && (
-            <Alert severity="error" onClose={clearError}>
-              {error.message}
-            </Alert>
-          )}
           <TextField
             label="Domain or wildcard"
             placeholder="e.g. example.com, *.example.com, *"
@@ -697,67 +651,71 @@ function SetPolicyDialog({
             onChange={(e) => setHostname(e.target.value)}
             fullWidth
             slotProps={{ htmlInput: { style: { fontFamily: "monospace" } } }}
-            helperText={
-              <span>
-                Exact (<code>example.com</code>), shell-glob subdomain
-                wildcard (<code>*.example.com</code> covers
-                <code>foo.example.com</code> and{" "}
-                <code>a.b.example.com</code> — any depth), or catch-all
-                (<code>*</code>). Most-specific match wins, so a more
-                specific pattern overrides a broader one.
-              </span>
-            }
+            helperText="A wildcard covers subdomains at any depth; the most specific match wins."
           />
+          {/* spec: UI#certificates */}
           <TextField
             select
             label="Strategy"
             value={strategy}
-            onChange={(e) => setStrategy(e.target.value as "acme_dns" | "canopy")}
+            onChange={(e) => setStrategy(e.target.value as TlsPolicyStrategy)}
             fullWidth
-            helperText={
-              strategy === "canopy"
-                ? "Never handed on to HTTP-01 or the internal CA."
-                : undefined
-            }
+            helperText={TLS_MODE_HELP[strategy]}
           >
-            <MenuItem value="acme_dns" disabled={providers.length === 0}>
-              ACME-DNS
-            </MenuItem>
-            <MenuItem value="canopy">Canopy only</MenuItem>
+            {POLICY_STRATEGIES.map((s) => (
+              <MenuItem key={s} value={s}>
+                {STRATEGY_LABEL[s]}
+              </MenuItem>
+            ))}
           </TextField>
-          {strategy === "acme_dns" && (
+          {/* spec: UI#certificates */}
+          {strategy === "acme" && (
             <TextField
               select
               label="DNS provider"
               value={provider}
               onChange={(e) => setProvider(e.target.value)}
               fullWidth
+              slotProps={{
+                inputLabel: { shrink: true },
+                select: {
+                  displayEmpty: true,
+                  renderValue: (value) => {
+                    const chosen = providers.find((p) => p.name === value);
+                    return chosen
+                      ? `${chosen.name} (${chosen.kind})`
+                      : "Any that covers the domain";
+                  },
+                },
+              }}
             >
+              <MenuItem value={ANY_PROVIDER}>Any that covers the domain</MenuItem>
               {providers.map((p) => (
                 <MenuItem key={p.name} value={p.name}>
-                  {p.name} ({p.kind})
+                  <Box>
+                    {p.name} ({p.kind})
+                    <Typography
+                      variant="caption"
+                      sx={{ color: "text.secondary", display: "block" }}
+                    >
+                      {zonesLabel(p.zones)}
+                    </Typography>
+                  </Box>
                 </MenuItem>
               ))}
             </TextField>
           )}
-          {strategy === "acme_dns" && isExact && (
-            <Typography variant="caption" sx={{ color: "text.secondary" }}>
-              When the global contact email is configured, the daemon will
-              auto-fire a one-shot ACME-DNS issuance for this exact domain
-              if no active cert exists yet.
-            </Typography>
-          )}
+          {error && <OiErrorAlert error={error} />}
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={close} disabled={submitting}>
+        <Button onClick={onClose} disabled={loading}>
           Cancel
         </Button>
         <SolidActionButton
           safety="write"
           onClick={submit}
-          disabled={!valid || submitting}
-          startIcon={strategy === "acme_dns" && isExact ? <BoltIcon /> : undefined}
+          disabled={trimmedHost.length === 0 || loading}
         >
           Save
         </SolidActionButton>

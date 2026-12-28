@@ -26,11 +26,11 @@ import {
   OutlinedActionButton,
   SolidActionButton,
 } from "../components/ActionButton";
-import { CanopyDnsSection, acceptedHostnames } from "../components/CanopyDns";
 import { OiErrorAlert } from "../components/OiErrorAlert";
 import { useEventRefresh } from "../hooks/useEventRefresh";
 import { useOiQuery } from "../hooks/useOi";
 import { useOiAction } from "../hooks/useOiAction";
+import { acceptedHostnames } from "../lib/canopyDns";
 import type {
   CanopyDnsStatus,
   CanopyExport,
@@ -144,7 +144,6 @@ export default function Canopy() {
   useEventRefresh(refetch, matchCanopy);
   const dns = useOiQuery<CanopyDnsStatus>("/canopy/dns/status", {});
   const matchDns = useCallback((ev: SeedlingEvent) => DNS_EVENTS.has(ev.type), []);
-  // spec: UI#canopy-dns-names
   useEventRefresh(dns.refetch, matchDns);
   const keepsNames = acceptedHostnames(dns.data).length > 0;
 
@@ -251,6 +250,7 @@ export default function Canopy() {
       </Box>
 
       {error && <OiErrorAlert error={error} />}
+      {dns.error && <OiErrorAlert error={dns.error} />}
       {exporter.error && <OiErrorAlert error={exporter.error} />}
       {loading && !data && (
         <Box sx={{ display: "flex", justifyContent: "center", mt: 4 }}>
@@ -377,16 +377,6 @@ export default function Canopy() {
               )}
             </Paper>
           </Box>
-
-          {dns.error && <OiErrorAlert error={dns.error} />}
-          {dns.data && (
-            <CanopyDnsSection
-              dns={dns.data}
-              registration={data.state}
-              onChanged={dns.refetch}
-              onPoll={dns.refetchInBackground}
-            />
-          )}
         </Stack>
       )}
 

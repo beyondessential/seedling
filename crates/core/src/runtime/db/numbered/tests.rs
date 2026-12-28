@@ -92,7 +92,7 @@ fn backup_tables_are_dropped_and_their_active_faults_retired() {
 }
 
 // spec: TCAN#applicability-and-availability
-// spec: TCAN#canopy-only-policy
+// spec: TCAN#hostnames-pinned-to-canopy
 // spec: CHAIN#fall-through
 // spec: TLS#certificate-signing-requests
 #[test]
@@ -119,9 +119,11 @@ fn canopy_migration_keeps_policies_certificates_and_attempt_links() {
 
     db.finish_migrations().expect("migrate to the latest");
 
-    let policies: Vec<(String, String, Option<i64>)> = db
+    // What this migration carried over, as the later one that names strategies
+    // leaves it: a policy binding a certificate by id is dropped there.
+    let policies: Vec<(String, String, Option<String>)> = db
         .conn
-        .prepare("SELECT hostname, strategy, cert_id FROM tls_policies ORDER BY hostname")
+        .prepare("SELECT hostname, strategy, dns_provider FROM tls_policies ORDER BY hostname")
         .unwrap()
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .unwrap()
@@ -129,14 +131,11 @@ fn canopy_migration_keeps_policies_certificates_and_attempt_links() {
         .unwrap();
     assert_eq!(
         policies,
-        vec![
-            ("*.example.com".to_owned(), "acme_dns".to_owned(), None),
-            (
-                "legacy.example.com".to_owned(),
-                "manual".to_owned(),
-                Some(7)
-            ),
-        ]
+        vec![(
+            "*.example.com".to_owned(),
+            "acme".to_owned(),
+            Some("p".to_owned())
+        )]
     );
 
     let certs: Vec<(i64, String, Option<String>)> = db
@@ -172,23 +171,24 @@ fn canopy_migration_keeps_policies_certificates_and_attempt_links() {
 
     db.conn
         .execute_batch(
-            "INSERT INTO tls_policies (hostname, strategy, dns_provider, cert_id, updated_at)
-                 VALUES ('c.example.com', 'canopy', NULL, NULL, 1);
+            "INSERT INTO tls_policies (hostname, strategy, dns_provider, updated_at)
+                 VALUES ('c.example.com', 'canopy', NULL, 1);
              INSERT INTO tls_certificates
                  (hostname, state, key_ciphertext, key_type, created_at, updated_at, origin)
                  VALUES ('c.example.com', 'csr_pending', x'03', 'ecdsa_p256', 1, 1, 'canopy'),
                         ('d.example.com', 'revoked', x'', 'ecdsa_p256', 1, 1, 'canopy');
              INSERT INTO tls_chain_state
-                 (hostname, replacing_cert_id, replacing_not_after, step, step_since, updated_at)
-                 VALUES ('c.example.com', NULL, NULL, 0, 1, 1);",
+                 (hostname, replacing_cert_id, replacing_not_after, strategy, strategy_since,
+                  updated_at)
+                 VALUES ('c.example.com', NULL, NULL, 'canopy', 1, 1);",
         )
         .expect("the Canopy policy, origin, revoked state and chain row are accepted");
 
     assert!(
         db.conn
             .execute(
-                "INSERT INTO tls_policies (hostname, strategy, dns_provider, cert_id, updated_at)
-                     VALUES ('e.example.com', 'canopy', 'p', NULL, 1)",
+                "INSERT INTO tls_policies (hostname, strategy, dns_provider, updated_at)
+                     VALUES ('e.example.com', 'canopy', 'p', 1)",
                 [],
             )
             .is_err(),

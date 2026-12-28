@@ -31,6 +31,7 @@ fn typed(types: &[&str]) -> Candidate {
             .enumerate()
             .map(|(i, t)| (AppName::new_unchecked(format!("app{i}")), (*t).to_owned()))
             .collect(),
+        site_ingresses: Default::default(),
     }
 }
 
@@ -222,6 +223,28 @@ fn a_type_change_withdraws_under_the_old_type_first() {
     assert_eq!(
         decide(Some(&c), false, &record, &on(&["203.0.113.7"]), NOW),
         None
+    );
+}
+
+// spec: CDNS#withdrawing
+#[test]
+fn a_name_is_not_withdrawn_for_gaining_or_losing_its_type() {
+    let settings = on(&["198.51.100.1"]);
+    let typed_name = accepted(&["203.0.113.7"], Some("tamanu"), NOW - 60, true);
+    assert_eq!(
+        decide(Some(&typed(&[])), true, &typed_name, &settings, NOW),
+        register(&["198.51.100.1"], None)
+    );
+    let untyped_name = accepted(&["203.0.113.7"], None, NOW - 60, true);
+    assert_eq!(
+        decide(
+            Some(&typed(&["tamanu"])),
+            true,
+            &untyped_name,
+            &settings,
+            NOW
+        ),
+        register(&["198.51.100.1"], Some("tamanu"))
     );
 }
 

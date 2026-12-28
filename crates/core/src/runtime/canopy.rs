@@ -2043,8 +2043,8 @@ mod tests {
         .unwrap();
         oi.install("shop");
         oi.call(
-            "/tls/policies/set-canopy",
-            json!({ "hostname": "shop.example.com" }),
+            "/tls/policies/set",
+            json!({ "hostname": "shop.example.com", "strategy": "canopy" }),
         )
         .unwrap();
 

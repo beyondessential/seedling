@@ -17,6 +17,7 @@ use crate::{
         external_service_mappings::ExternalServiceSnapshot,
         identity::InstanceId,
         site_services::resolve::{ResolveCtx, ResolveOutcome, UnroutableReason, resolve_endpoint},
+        tls::issuance::ProxyDirections,
     },
     system::{
         System,
@@ -339,7 +340,7 @@ pub(super) fn compute_nftables_rules(
         // app's ingresses could not be built or the site ingresses could not
         // be read.
         coverage: Coverage::of(dropped)
-            .and(proxy_build.coverage)
+            .and(proxy_build.contributors)
             .and(Coverage::of_read(ext_snapshot)),
     }
 }
@@ -350,6 +351,9 @@ pub(super) struct ProxyBuildResult {
     /// could not be built, or the site ingresses could not be read. Their
     /// virtual hosts and L4 routes are absent from `config`, which replaces
     /// the proxy's whole configuration.
+    pub contributors: Coverage,
+    /// Whether `config` is whole: `contributors`, and `Partial` too when there
+    /// is no decision on how one of its hostnames is to get its certificate.
     pub coverage: Coverage,
     pub observations: Vec<(
         crate::runtime::identity::ResourceInstance,
@@ -365,7 +369,7 @@ pub(super) struct ProxyBuildResult {
     /// detected this tick. The reconciler files faults on both parties for
     /// new conflicts and clears them when a `(host, port)` drops out of the
     /// set. Both sides are dropped from the proxy config. `None` unless
-    /// `coverage` is complete: an app or site ingress missing from the build
+    /// `contributors` is complete: an app or site ingress missing from the build
     /// is absent rather than unclaimed, so no conflict can be decided.
     // spec: SITE#ingress-conflicts
     // spec: SITE#unreadable-site-ingresses
@@ -373,11 +377,11 @@ pub(super) struct ProxyBuildResult {
     /// Site-ingress attachments that couldn't be resolved this tick (target
     /// app/service missing, unsupported protocol, etc). Each entry produces
     /// a `site_ingress_target_missing` fault under the `_system` app. `None`
-    /// unless `coverage` is complete: the target of an attachment may be an
+    /// unless `contributors` is complete: the target of an attachment may be an
     /// app missing from the build.
     pub unresolved_site_attachments: Option<Vec<super::site_proxy::UnresolvedAttachment>>,
     /// The `(app, ingress)` of each DTLS ingress the proxy is given to serve,
-    /// whose refused sessions are held as faults. `None` unless `coverage` is
+    /// whose refused sessions are held as faults. `None` unless `contributors` is
     /// complete: an ingress missing from the build is absent, not removed.
     // spec: PRX#dtls-terminating-ingresses
     pub dtls_ingresses: Option<Vec<(AppName, String)>>,
@@ -386,7 +390,7 @@ pub(super) struct ProxyBuildResult {
     /// ingress claims is served at both, and this is the one the rules follow.
     pub service_ports: BTreeMap<HttpServiceRef, u16>,
     /// The HTTP services there is no way to have the proxy serve. `None`
-    /// unless `coverage` is complete. A service left unserved for this tick
+    /// unless `contributors` is complete. A service left unserved for this tick
     /// alone, for want of an established reach of the data plane in force, is
     /// not among them: nothing is wrong with it.
     // spec: FLT#ingress-and-service-faults
@@ -413,7 +417,7 @@ pub(super) fn warm_cert_targets(
                 name: std::sync::Arc::new(ing_name.clone()),
             };
             let Some(crate::defs::resource::Resource::Ingress(ing)) =
-                app.app_def.resources.get(&resource_id)
+                app.declarations.resources.get(&resource_id)
             else {
                 continue;
             };
@@ -461,7 +465,8 @@ pub(super) fn warm_cert_targets(
 }
 
 /// `app_coverage` says whether `apps` holds every app contributing to the
-/// proxy, or the tick held some back. `session_ports` holds the proxy's
+/// proxy, or the tick held some back. `directions` is `None` where nothing
+/// decides how a hostname's certificate is obtained. `session_ports` holds the proxy's
 /// listener ports the mount translations the data plane holds for live shell
 /// sessions still send traffic to.
 #[expect(
@@ -476,7 +481,7 @@ pub(super) fn compute_proxy_config(
     node_prefix: &Ipv6Net,
     registry: &dyn InstanceRegistry,
     cert_endpoint_url: Option<&str>,
-    renewal_ratios: &std::collections::BTreeMap<String, f64>,
+    directions: Option<&ProxyDirections>,
     ledger: &Ledger,
     session_ports: &BTreeSet<u16>,
 ) -> ProxyBuildResult {
@@ -523,16 +528,17 @@ pub(super) fn compute_proxy_config(
         ready_observations.extend(build.ready_observations);
         // spec: RT#certificate-warming
         // Translate ingress resource *names* in OperationProgress to ingress
-        // *hostnames* by looking them up in the AppDef. Ignore non-TLS
+        // *hostnames* by looking them up in the declarations the proxy
+        // routes, which are the ones a chain is decided for. Ignore non-TLS
         // ingresses; Caddy can't pre-warm a cert without TLS configured.
         for ing_name in &app.warm_cert_hostnames {
-            if let Some(crate::defs::resource::Resource::Ingress(ing)) =
-                app.app_def
-                    .resources
-                    .get(&crate::defs::resource::ResourceId {
-                        kind: crate::defs::resource::ResourceKind::Ingress,
-                        name: std::sync::Arc::new(ing_name.clone()),
-                    })
+            if let Some(crate::defs::resource::Resource::Ingress(ing)) = app
+                .declarations
+                .resources
+                .get(&crate::defs::resource::ResourceId {
+                    kind: crate::defs::resource::ResourceKind::Ingress,
+                    name: std::sync::Arc::new(ing_name.clone()),
+                })
             {
                 let ing_def = ing.def.lock();
                 if ing_def.tls {
@@ -553,7 +559,7 @@ pub(super) fn compute_proxy_config(
     // Without the site ingresses no conflict can be decided and no attachment
     // resolved, so neither is reported, and the build is partial: the config
     // lacks every site ingress, which applied would withdraw them.
-    let (surviving_app, surviving_site, conflicts, coverage) = match site_snapshot {
+    let (surviving_app, surviving_site, conflicts, contributors) = match site_snapshot {
         None => (
             all_ingresses,
             site_proxy::SiteProxyData::default(),
@@ -591,7 +597,7 @@ pub(super) fn compute_proxy_config(
             )
         }
     };
-    let decided = coverage.is_complete();
+    let decided = contributors.is_complete();
 
     // spec: PRX#http-service-serving
     // Which of the ingresses that survived the conflicts this tick serves is
@@ -667,13 +673,22 @@ pub(super) fn compute_proxy_config(
         served.dtls,
         all_warm,
         cert_endpoint_url,
-        renewal_ratios,
+        directions.unwrap_or(&ProxyDirections::default()),
     );
     // spec: PRX#http-service-serving
     config.service_listeners = assignment.listeners;
     ProxyBuildResult {
+        // spec: CHAIN#proxy-strategies
+        // The proxy orders a certificate from a public CA for a hostname it is
+        // told nothing of, whatever the hostname's chain. A definition that
+        // changed since the decisions were made can leave one here undecided.
+        coverage: directions
+            .map_or(Coverage::Complete, |directions| {
+                undecided(&config, directions)
+            })
+            .and(contributors),
+        contributors,
         config,
-        coverage,
         observations,
         ready_observations,
         conflicts: conflicts.filter(|_| decided),
@@ -689,6 +704,23 @@ pub(super) fn compute_proxy_config(
         unserved_services: (decided && assignment.waiting.is_empty())
             .then_some(assignment.unserved),
     }
+}
+
+/// `Partial` while the proxy would obtain a certificate for a hostname there is
+/// no decision for.
+fn undecided(config: &crate::system::types::ProxyConfig, directions: &ProxyDirections) -> Coverage {
+    let hostnames: Vec<&str> = config
+        .certificate_subjects()
+        .into_iter()
+        .filter(|hostname| !directions.decided.contains(*hostname))
+        .collect();
+    if !hostnames.is_empty() {
+        tracing::warn!(
+            ?hostnames,
+            "no decision yet on how these hostnames get their certificates"
+        );
+    }
+    Coverage::of(hostnames.len())
 }
 
 /// Point a route for an HTTP service at the listener the service's traffic is
@@ -748,12 +780,13 @@ fn finish_proxy_config(
     dtls_routes: Vec<crate::system::types::DtlsRoute>,
     warm: std::collections::BTreeSet<String>,
     cert_endpoint_url: Option<&str>,
-    renewal_ratios: &std::collections::BTreeMap<String, f64>,
+    directions: &ProxyDirections,
 ) -> crate::system::types::ProxyConfig {
     config.l4_routes = l4_routes;
     config.dtls_routes = dtls_routes;
     crate::system::translate::proxy::augment_with_warm_certs(&mut config, warm);
     config.cert_endpoint_url = cert_endpoint_url.map(str::to_owned);
-    config.renewal_ratios = renewal_ratios.clone();
+    config.renewal_ratios = directions.renewal_ratios.clone();
+    config.internal_ca = directions.internal_ca.clone();
     config
 }

@@ -4,7 +4,7 @@ id: TCAN
 
 # Canopy certificates
 
-Applies to the Canopy [strategy](certificates.md#strategy), by which the [runtime](../../overview.md#runtime) obtains a [managed hostname](certificates.md#managed-hostname)'s certificate from Canopy, and to the Canopy-only policy.
+Applies to the Canopy [strategy](certificates.md#strategy), by which the [runtime](../../overview.md#runtime) obtains a [managed hostname](certificates.md#managed-hostname)'s certificate from Canopy, and to hostnames pinned to Canopy.
 
 ## Borrowed terms
 
@@ -16,7 +16,11 @@ Applies to the Canopy [strategy](certificates.md#strategy), by which the [runtim
 
 ## Applicability and availability
 
-Canopy applies to a hostname when the hostname is not an [internal name](certificates.md#internal-name) and at least one app declaring it has a [Canopy application type](../../language/app.md#canopy-type).
+Canopy applies to a hostname when the hostname is neither an [internal name](certificates.md#internal-name) nor a [tailnet name](certificates.md#tailnet-name), and either of these [declares](certificates.md#managed-hostname) it:
+
+- an app with a [Canopy application type](../../language/app.md#canopy-type);
+- a [site ingress](../site-resources.md#site-ingress).
+
 Canopy is available for a hostname it applies to while the host is [enrolled](../canopy.md#enrolled).
 
 Seedling holds the key and submits a CSR; Canopy proves control of the name, issues, and renews.
@@ -63,6 +67,10 @@ A request is a `POST` to `/certificates/request` with a JSON body:
 The CSR's SAN set MUST name exactly the hostname.
 A wildcard policy MUST result in a request for each concrete hostname it matches, and never in a request for the wildcard.
 The request MUST carry `application_type` when the typed apps declaring the hostname share exactly one type, and MUST omit it otherwise.
+A site ingress declaring the hostname MUST NOT count towards the type, whatever its attachments forward to.
+
+> [!NOTE]
+> Canopy works out which application a request without a type is for, and puts one it cannot place before an administrator, who assigns the name once.
 
 The runtime MUST ask Canopy about certificates only on a [report tick](../canopy-reporting.md#report-schedule) whose [Seedling report](../canopy-reporting.md#seedling-report) succeeded.
 The runtime SHOULD make its requests one at a time, and never alongside a [name registration](../canopy-dns.md#requests), SHOULD make no more than 8 in one tick, and SHOULD start none once 20 seconds of the tick have passed.
@@ -75,9 +83,11 @@ Canopy answers a first request as pending, and delivers the certificate when ask
 While an order is open for a hostname, the runtime MUST ask again on every report tick, whichever strategy is responsible.
 Once a Canopy certificate serving a hostname reaches its [renewal point](certificates.md#renewal-point), the runtime MUST ask again on every report tick until it has stored a certificate expiring later than the one it holds.
 The runtime MUST NOT ask Canopy about a hostname except to open an order while Canopy is the hostname's responsible strategy, to collect as this section specifies, or to request a certificate for a new key as [revocation](#revocation) or [key replacement](#key-replacement) specifies.
+The runtime MUST NOT ask Canopy, for any of these, about a hostname whose [strategy chain](chains.md#strategy-chain) does not hold `canopy`.
 
 > [!NOTE]
 > Asking from the renewal point is how the runtime collects a renewal Canopy has carried out.
+> A hostname pinned to another strategy is not asked about, since a renewal collected from Canopy would be served ahead of the certificate the operator chose.
 
 After a refusal in the current [cycle](chains.md#cycle), the runtime MUST NOT ask to collect a renewal until the next cycle.
 After a refusal, a failed order or a rejected CSR, the runtime MUST NOT ask again for that hostname until the [after-failure interval](certificates.md#after-failure-interval) has passed, unless an operator retries it.
@@ -196,38 +206,36 @@ An open Canopy order MUST count as an acquisition in progress for the hostname's
 
 ## Attempt log entries
 
-Each Canopy order MUST be one entry in the [attempt log](certificates.md#attempt-log), opened by the request that creates it and closed when the certificate is stored, the order fails, Canopy refuses, or the order is [discarded](#registration-changes).
-An entry whose order is discarded MUST close as `failure`, with an error saying the registration was discarded.
+Each Canopy order MUST be one entry in the [attempt log](certificates.md#attempt-log), opened by the request that creates it and closed when the certificate is stored, the order fails, Canopy refuses, or the order is discarded, on a [deregistration](#registration-changes) or because Canopy [left the hostname's chain](chains.md#fall-through).
+An entry whose order is discarded MUST close as `failure`, with an error saying which.
 Asking again about an open order MUST NOT add an entry.
 
 ## Faults
 
-The runtime MUST hold a fault of kind `canopy_certificate_failed` against each ingress declaring a hostname while any of these holds, unless the hostname is served a usable certificate and its responsible strategy has a fall-through point it has not reached:
+The runtime MUST hold a fault of kind `canopy_certificate_failed` against each ingress and site ingress declaring a hostname while any of these holds, unless the hostname is served a usable certificate and its responsible strategy has a fall-through point it has not reached:
 
 - Canopy is the responsible strategy for the hostname and cannot be asked about it;
-- the hostname is under the [Canopy-only policy](#canopy-only-policy) and Canopy cannot be asked about it;
-- the last answer Canopy gave for the hostname rejected the runtime's CSR;
+- the hostname is [pinned to Canopy](#hostnames-pinned-to-canopy) and Canopy cannot be asked about it;
+- the hostname's chain includes Canopy, and the last answer Canopy gave for the hostname rejected the runtime's CSR;
 - the hostname's chain includes Canopy, a cycle is running, no usable certificate serves the hostname, and a reason is recorded for the responsible strategy's last failure;
-- a cycle replacing a certificate has reached the last strategy of a chain of more than one.
+- the hostname's chain includes Canopy and at least one other strategy, and a cycle replacing a certificate has reached the last of them.
 
 The fault MUST name the hostname and the reason.
-The runtime MUST clear the fault when none of these holds, or when the ingress no longer exists.
+The runtime MUST clear the fault when none of these holds, or when the ingress or site ingress no longer declares the hostname.
 The runtime MUST bring these faults into line on every report tick, whether or not the Seedling report succeeded, and MUST log each fault it files.
 
 > [!NOTE]
 > A hostname excepted from the fault has a chain still working on its certificate.
 
-## Canopy-only policy
+## Hostnames pinned to Canopy
 
-An operator MAY bind a hostname or hostname pattern to the Canopy-only policy, which makes Canopy the only strategy in the hostname's chain.
-Its identifier in policy listings is `canopy`.
-A hostname under the policy MUST NOT pass to HTTP-01 or the internal CA.
+A hostname [pinned](chains.md#pinned-chains) to `canopy`, by a [policy](certificates.md#policies) or by a [site ingress](../site-resources.md#tls-provisioning-modes), has Canopy as the only strategy in its chain.
 
 > [!NOTE]
-> The policy suits a hostname whose traffic does not yet reach the host, for which a challenge could not succeed.
+> Pinning to Canopy suits a hostname whose traffic does not yet reach the host, for which an HTTP-01 challenge could not succeed.
 
-A hostname under the policy follows [cycles](chains.md#cycles) and [hostnames with no certificate](chains.md#hostnames-with-no-certificate): a usable certificate is left alone until its renewal point, and a failing or refused request is retried without limit, with the fault of [faults](#faults) held while it fails.
+Such a hostname follows [cycles](chains.md#cycles) and [hostnames with no certificate](chains.md#hostnames-with-no-certificate): a usable certificate is left alone until its renewal point, and a failing or refused request is retried without limit, with the fault of [faults](#faults) held while it fails.
 Canopy MUST NOT be skipped for such a hostname because the host is not enrolled.
 
-When Canopy cannot be asked about a hostname under the policy, because no app declaring it has a Canopy type or because it is an internal name, the `canopy_certificate_failed` fault MUST say which.
-It clears when a declaring app gains a type, when the policy is changed or cleared, or when no ingress declares the hostname.
+When Canopy cannot be asked about a hostname pinned to it because Canopy does not [apply](#applicability-and-availability) to it, the `canopy_certificate_failed` fault MUST say that no app with a Canopy type and no site ingress declares it.
+It clears when Canopy applies to the hostname, when the hostname is no longer pinned to Canopy, or when no ingress or site ingress declares the hostname.

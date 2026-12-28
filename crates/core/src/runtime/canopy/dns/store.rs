@@ -111,12 +111,17 @@ impl NameRecord {
         self.accepted.is_some() || self.sending.is_some()
     }
 
-    /// The application type a withdrawal carries: the one the registration it
-    /// undoes was sent under.
+    /// The application type a withdrawal carries: the latest the hostname was
+    /// registered under.
     // spec: CDNS#withdrawing
     pub fn held_type(&self) -> Option<&str> {
         match (&self.sending, &self.accepted) {
-            (Some(s), _) => s.app_type.as_deref(),
+            // One sent without a type leaves the name with the application
+            // that held it.
+            (Some(s), a) => s
+                .app_type
+                .as_deref()
+                .or(a.as_ref().and_then(|a| a.app_type.as_deref())),
             (None, Some(a)) => a.app_type.as_deref(),
             (None, None) => None,
         }
@@ -460,7 +465,8 @@ pub fn record_answer(db: &Db, hostname: &str, answer: &Answered, now: i64) -> ru
         } => {
             db.conn.execute(
                 "UPDATE canopy_dns_names SET
-                     accepted_addresses = ?2, accepted_type = ?3, accepted_at = ?4,
+                     accepted_addresses = ?2,
+                     accepted_type = COALESCE(?3, accepted_type), accepted_at = ?4,
                      published = ?5, sending_addresses = NULL, sending_type = NULL,
                      last_at = ?4, last_withdrawal = 0, last_outcome = 'accepted',
                      last_reason = NULL, wait_until = NULL, wait_withdrawal = NULL,

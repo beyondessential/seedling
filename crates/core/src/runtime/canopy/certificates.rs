@@ -32,13 +32,13 @@ use crate::{
         },
         faults::{self, FaultKey, FaultMeta, FaultScope},
         tls::{
-            AttemptTrigger,
+            AttemptOutcome, AttemptTrigger,
             canopy::{self, Ask, CanopyRelay, CertificateRelay, Engine},
             chain::{self, Identity, Strategy},
-            state::AUTO_RETRY_DEBOUNCE_SECS,
+            site,
             state::{
-                self, CanopyStanding, ChainAct, ChainDecision, Decision, ManagedIngress,
-                ServingSource, Snapshot,
+                self, AUTO_RETRY_DEBOUNCE_SECS, CanopyStanding, ChainAct, ChainDecision, Decision,
+                HostnameState, ManagedIngress, Obstacle, Snapshot,
             },
             store,
         },
@@ -76,10 +76,7 @@ pub(crate) async fn run(
     if !canopy_is_in_play(state) {
         return None;
     }
-    let managed = {
-        let registry = state.registry.read();
-        state::managed_ingresses(&registry)
-    };
+    let managed = managed(state)?;
     let engine = Engine::new(
         state.db.clone(),
         Arc::clone(&state.cipher),
@@ -93,7 +90,7 @@ pub(crate) async fn run(
     // which decides from what the revocation recorded.
     let snapshot = snapshot(state, &managed)?;
     let asked_before = budget.asked;
-    let replaced = replace_condemned(state, &engine, &snapshot, names, budget).await;
+    let replaced = replace_condemned(state, &engine, &managed, &snapshot, names, budget).await;
     ask_canopy(state, &engine, &managed, &snapshot, &replaced, budget).await;
 
     let wrote = !replaced.is_empty() || budget.asked > asked_before;
@@ -142,9 +139,8 @@ pub fn sync_all_faults(state: &Arc<OiState>) {
     if !canopy_is_in_play(state) {
         return;
     }
-    let managed = {
-        let registry = state.registry.read();
-        state::managed_ingresses(&registry)
+    let Some(managed) = managed(state) else {
+        return;
     };
     let Some(snapshot) = snapshot(state, &managed) else {
         return;
@@ -152,11 +148,23 @@ pub fn sync_all_faults(state: &Arc<OiState>) {
     sync_faults(state, &managed, &snapshot);
 }
 
+/// Every ingress and site ingress declaring a managed hostname, or `None` when
+/// they cannot be read.
+fn managed(state: &Arc<OiState>) -> Option<Vec<ManagedIngress>> {
+    state
+        .managed_ingresses()
+        .inspect_err(|e| {
+            tracing::error!(error = %e, "canopy certificates: cannot read what declares the hostnames");
+        })
+        .ok()
+}
+
 /// Whether Canopy has anything to do with this instance's certificates.
 ///
 /// Asked before the whole chain machinery runs, every minute, on an install
-/// where Canopy may play no part at all: no app declaring a type, no policy
-/// naming it, and no fault of its left to clear. One narrow question, so the
+/// where Canopy may play no part at all: no app declaring a type, no site
+/// ingress, no policy naming it, and no fault of its left to clear. One narrow
+/// question, so the
 /// common case costs that rather than a reading of the world.
 ///
 /// Errs towards doing the work: a question that could not be answered is not an
@@ -171,10 +179,18 @@ fn canopy_is_in_play(state: &Arc<OiState>) -> bool {
                 return true;
             }
         };
-        let policy = match store::any_canopy_policy(db) {
+        let pinned = match store::any_canopy_pin(db) {
             Ok(any) => any,
             Err(e) => {
-                tracing::warn!(error = %e, "canopy certificates: cannot read the policies");
+                tracing::warn!(error = %e, "canopy certificates: cannot read the pins");
+                return true;
+            }
+        };
+        // spec: TCAN#applicability-and-availability
+        let site_ingress = match site::list(db) {
+            Ok(sites) => sites.iter().any(|s| s.declares() && !s.tailnet),
+            Err(e) => {
+                tracing::warn!(error = %e, "canopy certificates: cannot read the site ingresses");
                 return true;
             }
         };
@@ -185,7 +201,7 @@ fn canopy_is_in_play(state: &Arc<OiState>) -> bool {
                 return true;
             }
         };
-        typed_app || policy || filed
+        typed_app || pinned || site_ingress || filed
     })
 }
 
@@ -208,17 +224,37 @@ fn snapshot(state: &Arc<OiState>, managed: &[ManagedIngress]) -> Option<Snapshot
 }
 
 /// What to say to Canopy for a hostname whose decision is `c`, or `None` when
-/// no cycle is running to say it for.
-fn ask_for(hostname: &str, c: &ChainDecision, forced: bool) -> Option<Ask> {
-    let chain::Cycle::Running(running) = &c.cycle else {
-        return None;
-    };
+/// Canopy is not to be asked about it.
+fn ask_for(hostname: &str, c: &ChainDecision, forced: bool, now: i64) -> Option<Ask> {
     let CanopyStanding::Applies { app_type } = &c.canopy else {
         return None;
     };
+    let (replacing, strategy, since, running) = match (&c.cycle, &c.row) {
+        (chain::Cycle::Running(running), _) => {
+            (running.identity, running.responsible, running.since, true)
+        }
+        (
+            chain::Cycle::Idle {
+                open_order: true, ..
+            },
+            Some(row),
+        ) => match c.renewal {
+            // spec: TCAN#collection
+            // An order open ahead of the cycle it is for, which starts at the
+            // renewal point of what serves the hostname meanwhile.
+            Some((renewal_point, _)) if row.identity != c.replacing() || !row.begun(now) => {
+                (c.replacing(), *c.strategies.first()?, renewal_point, false)
+            }
+            // spec: CHAIN#cycles
+            // Nothing known serves the hostname, or its cycle has begun, so
+            // where the order was recorded is where the hostname still stands.
+            _ => (row.identity, row.strategy, row.since, false),
+        },
+        (chain::Cycle::Idle { .. }, _) => return None,
+    };
     let trigger = if forced {
         AttemptTrigger::Manual
-    } else if running.identity.is_none() {
+    } else if replacing.is_none() {
         AttemptTrigger::OnDemand
     } else {
         AttemptTrigger::Renewal
@@ -226,11 +262,11 @@ fn ask_for(hostname: &str, c: &ChainDecision, forced: bool) -> Option<Ask> {
     Some(Ask {
         hostname: hostname.to_owned(),
         app_type: app_type.clone(),
-        replacing: running.identity,
-        step: running.step,
-        since: running.since,
-        chain_len: c.strategies.len(),
-        canopy_responsible: running.responsible == Strategy::Canopy,
+        replacing,
+        strategy,
+        since,
+        chain: c.strategies.clone(),
+        canopy_responsible: running && strategy == Strategy::Canopy,
         trigger,
     })
 }
@@ -239,6 +275,7 @@ fn ask_for(hostname: &str, c: &ChainDecision, forced: bool) -> Option<Ask> {
 async fn replace_condemned<R: CertificateRelay>(
     state: &Arc<OiState>,
     engine: &Engine<R>,
+    managed: &[ManagedIngress],
     snap: &Snapshot,
     names: &Entitlements,
     budget: &mut Budget,
@@ -260,7 +297,7 @@ async fn replace_condemned<R: CertificateRelay>(
         let st = state::compute_state(snap, &c.hostname);
         let ask = match &st.decision {
             Decision::Chain(chain) => revocation_ask(&c.hostname, chain, snap.now),
-            _ => None,
+            Decision::Undecided => None,
         };
         tracing::warn!(
             hostname = %c.hostname,
@@ -294,16 +331,21 @@ async fn replace_condemned<R: CertificateRelay>(
                     record_engine_failure(state, engine.registration(), &e);
                 }
             }
-            // The hostname has left its chain: the certificate must still stop
-            // being served, and nothing more can be said about what replaces it.
+            // Canopy is not in the hostname's chain: the certificate must still
+            // stop being served, and what replaces it is the chain's to obtain.
             None => {
-                let id = c.cert_id;
+                let (id, hostname, now) = (c.cert_id, c.hostname.clone(), snap.now);
+                let cycle = managed
+                    .iter()
+                    .any(|m| m.hostname == c.hostname)
+                    .then_some(&st.decision)
+                    .and_then(cycle_for_a_revocation);
                 let registration = engine.registration();
                 // spec: TCAN#registration-changes
                 if let Err(e) = link::write_if_current(&state.db, registration, move |db| {
-                    store::revoke_canopy_certificate(db, id)
+                    canopy::revoke_outside_the_chain(db, &hostname, id, cycle, now)
                 })
-                .unwrap_or(Ok(false))
+                .unwrap_or(Ok(()))
                 {
                     tracing::error!(hostname = %c.hostname, error = %e, "canopy certificates: stopping a revoked certificate failed");
                 }
@@ -313,7 +355,20 @@ async fn replace_condemned<R: CertificateRelay>(
     replaced
 }
 
-/// What to say to Canopy for a hostname whose certificate it has revoked.
+/// The strategy that takes over a hostname whose chain does not hold Canopy when
+/// Canopy condemns its certificate, or `None` where a cycle is running already.
+// spec: TCAN#revocation
+fn cycle_for_a_revocation(decision: &Decision) -> Option<Strategy> {
+    match decision {
+        Decision::Chain(c) if matches!(c.cycle, chain::Cycle::Idle { .. }) => {
+            c.strategies.first().copied()
+        }
+        Decision::Chain(_) | Decision::Undecided => None,
+    }
+}
+
+/// What to say to Canopy for a hostname whose certificate it has revoked, or
+/// `None` where Canopy is not in its chain.
 ///
 /// A revocation starts a cycle whenever it finds one not already running: the
 /// certificate it condemns was the one serving the hostname, so the hostname has
@@ -322,8 +377,11 @@ async fn replace_condemned<R: CertificateRelay>(
 /// would read as never having had a certificate and stay with Canopy.
 // spec: TCAN#revocation
 fn revocation_ask(hostname: &str, c: &ChainDecision, now: i64) -> Option<Ask> {
+    if !c.strategies.contains(&Strategy::Canopy) {
+        return None;
+    }
     match &c.cycle {
-        chain::Cycle::Running(_) => ask_for(hostname, c, false),
+        chain::Cycle::Running(_) => ask_for(hostname, c, false, now),
         chain::Cycle::Idle { .. } => {
             let CanopyStanding::Applies { app_type } = &c.canopy else {
                 return None;
@@ -335,9 +393,9 @@ fn revocation_ask(hostname: &str, c: &ChainDecision, now: i64) -> Option<Ask> {
                 // is being replaced: `apply_revocation` reads it from the row it
                 // is given rather than from here.
                 replacing: Identity::NONE,
-                step: 0,
+                strategy: Strategy::Canopy,
                 since: now,
-                chain_len: c.strategies.len(),
+                chain: c.strategies.clone(),
                 canopy_responsible: true,
                 trigger: AttemptTrigger::Renewal,
             })
@@ -389,22 +447,22 @@ async fn ask_canopy<R: CertificateRelay>(
         }
         // What the decision says, taken out of it so that the reading can be
         // amended below without a borrow of it outstanding.
-        let (due, retry_queued, replacing, unforced) = {
+        let (due, retry_queued, start, unforced) = {
             let st = state::compute_state(&snap, hostname);
             let Decision::Chain(c) = &st.decision else {
                 continue;
             };
-            let due = match &c.act {
-                ChainAct::AskCanopy => true,
-                ChainAct::Debounced { .. } | ChainAct::Wait => c.collect_canopy,
-                // An operator pause, or nothing that can be asked.
-                ChainAct::Blocked { .. } | ChainAct::CannotAskCanopy => false,
-            };
+            // spec: TLS#retry-blocks-and-retries
+            let due =
+                st.retry_block.is_none() && (c.act == ChainAct::AskCanopy || c.collect_canopy);
             (
                 due,
                 st.force_retry_at.is_some(),
-                c.replacing(),
-                ask_for(hostname, c, false),
+                match &c.cycle {
+                    chain::Cycle::Running(running) => Some((running.identity, running.responsible)),
+                    chain::Cycle::Idle { .. } => None,
+                },
+                ask_for(hostname, c, false, snap.now),
             )
         };
         if !due {
@@ -413,11 +471,11 @@ async fn ask_canopy<R: CertificateRelay>(
 
         // An operator retry is consumed here, in the same write that records
         // the cycle it starts, so a restart cannot lose it.
-        let forced = if retry_queued {
+        let forced = if retry_queued && let Some((replacing, first)) = start {
             let now = snap.now;
             let host = hostname.to_owned();
             match state.db.call(move |db| {
-                let queued = store::start_cycle_for_force_retry(db, &host, replacing, now)?;
+                let queued = store::start_cycle_for_force_retry(db, &host, replacing, first, now)?;
                 let row = store::get_chain_row(db, &host)?;
                 Ok::<_, rusqlite::Error>((queued, row))
             }) {
@@ -445,7 +503,7 @@ async fn ask_canopy<R: CertificateRelay>(
             let Decision::Chain(c) = &st.decision else {
                 continue;
             };
-            ask_for(hostname, c, true)
+            ask_for(hostname, c, true, snap.now)
         } else {
             unforced
         };
@@ -486,7 +544,7 @@ fn record_engine_failure(
     let reason = format!("the request to Canopy could not be made: {error}");
     tracing::error!(hostname = %ask.hostname, "{reason}");
     let hostname = ask.hostname.clone();
-    let (identity, step, since) = (ask.replacing, ask.step, ask.since);
+    let (identity, strategy, since) = (ask.replacing, ask.strategy, ask.since);
     let now = jiff::Timestamp::now().as_second();
     // spec: TCAN#registration-changes
     // Nothing is recorded once the registration the request was to go out
@@ -500,7 +558,7 @@ fn record_engine_failure(
             &hostname,
             &chain::Row {
                 identity,
-                step,
+                strategy,
                 since,
                 // Nothing was learnt about an order already open, so it stays
                 // open; a fresh question that could not be put opens none.
@@ -522,7 +580,7 @@ fn record_engine_failure(
 /// certificate for, keyed by the ingress, so it clears when the ingress no
 /// longer needs it and never clears another kind of fault.
 // spec: TCAN#faults
-// spec: TCAN#canopy-only-policy
+// spec: TCAN#hostnames-pinned-to-canopy
 fn sync_faults(state: &Arc<OiState>, managed: &[ManagedIngress], snap: &Snapshot) {
     let mut desired: BTreeMap<FaultKey, (FaultMeta, String)> = BTreeMap::new();
     for ingress in managed {
@@ -530,19 +588,13 @@ fn sync_faults(state: &Arc<OiState>, managed: &[ManagedIngress], snap: &Snapshot
         let Decision::Chain(c) = &st.decision else {
             continue;
         };
-        let Some(description) = trouble(&ingress.hostname, c) else {
+        let Some(description) = trouble(snap, &st, c) else {
             continue;
         };
+        let (app, kind, name) = ingress.fault_resource();
         desired.insert(
-            FaultKey::new(&ingress.app, FAULT_KIND, ingress.ingress_name.clone()),
-            (
-                FaultMeta {
-                    resource_type: Some("ingress".to_owned()),
-                    resource_name: Some(ingress.ingress_name.clone()),
-                    instance_id: None,
-                },
-                description,
-            ),
+            FaultKey::new(&app, FAULT_KIND, name),
+            (FaultMeta::resource(kind, name), description),
         );
     }
 
@@ -568,7 +620,8 @@ fn sync_faults(state: &Arc<OiState>, managed: &[ManagedIngress], snap: &Snapshot
 /// strategy still has a fall-through point ahead is not in trouble: the chain
 /// is still working on it.
 // spec: TCAN#faults
-fn trouble(hostname: &str, c: &ChainDecision) -> Option<String> {
+fn trouble(snap: &Snapshot, st: &HostnameState<'_>, c: &ChainDecision) -> Option<String> {
+    let hostname = &st.hostname;
     let canopy_only = c.strategies == [Strategy::Canopy];
     let (responsible, fall_through_ahead) = match &c.cycle {
         chain::Cycle::Running(r) => (r.responsible, r.fall_through_at.is_some()),
@@ -580,15 +633,23 @@ fn trouble(hostname: &str, c: &ChainDecision) -> Option<String> {
         return None;
     }
 
-    if !c.canopy.applies() && (canopy_only || responsible == Strategy::Canopy) {
-        let why = match c.canopy {
-            CanopyStanding::NotPublicName => "no public CA can issue for it",
-            _ => "no app declaring it has a Canopy type, so Canopy cannot be asked",
-        };
+    let unaskable = if !c.canopy.applies() {
+        Some(Obstacle::CanopyDoesNotApply.to_string())
+    } else if snap.env.canopy_not_enrolled {
+        Some(Obstacle::NotEnrolled.to_string())
+    } else {
+        None
+    };
+    if let Some(why) = unaskable
+        && (canopy_only || responsible == Strategy::Canopy)
+    {
         return Some(if canopy_only {
-            format!("{hostname} is bound to the Canopy-only policy but {why}")
+            format!("{hostname} is pinned to Canopy, which cannot be asked about it: {why}")
         } else {
-            format!("Canopy is the responsible strategy for {hostname} but {why}")
+            format!(
+                "Canopy is the responsible strategy for {hostname} and cannot be asked about it: \
+                 {why}"
+            )
         });
     }
     if !c.strategies.contains(&Strategy::Canopy) {
@@ -604,31 +665,50 @@ fn trouble(hostname: &str, c: &ChainDecision) -> Option<String> {
         return None;
     };
     if c.serving.is_none()
-        && let Some(reason) = &c.last_error
+        && let Some(reason) = last_failure_of(responsible, snap, c, hostname)
     {
         return Some(format!(
-            "Canopy could not provide a certificate for {hostname}: {reason}"
+            "no certificate could be obtained for {hostname} over {responsible}: {reason}"
         ));
     }
-    // The whole chain has been through and Canopy was not what produced the
-    // replacement.
+    // The whole chain has been through and nothing before its last strategy
+    // produced the replacement.
     // A hostname with nothing to replace that skipped Canopy because the host
     // is not enrolled has not been through Canopy at all, and is not in trouble.
     if !running.identity.is_none()
         && c.strategies.len() > 1
-        && running.step + 1 == c.strategies.len()
+        && c.strategies.last() == Some(&responsible)
     {
         let reason = c
             .last_error
             .clone()
             .unwrap_or_else(|| "no certificate arrived in time".to_owned());
         return Some(format!(
-            "Canopy did not provide a certificate for {hostname} before it fell through to {}: \
-             {reason}",
-            running.responsible.as_str()
+            "Canopy did not provide a certificate for {hostname} before it fell through to \
+             {responsible}: {reason}"
         ));
     }
     None
+}
+
+/// Why the strategy responsible for a hostname last failed, where that is known
+/// and it has not succeeded since: nothing is, of an attempt the proxy makes.
+// spec: TCAN#faults
+fn last_failure_of<'a>(
+    responsible: Strategy,
+    snap: &'a Snapshot,
+    c: &'a ChainDecision,
+    hostname: &str,
+) -> Option<&'a str> {
+    match responsible {
+        Strategy::Canopy => c.last_error.as_deref(),
+        Strategy::Acme | Strategy::Tailscale => snap
+            .finished_attempts(hostname)
+            .find(|a| a.strategy == Some(responsible))
+            .filter(|a| a.outcome == AttemptOutcome::Failure)
+            .and_then(|a| a.error.as_deref()),
+        Strategy::Internal | Strategy::Http01 => None,
+    }
 }
 
 #[cfg(test)]
@@ -681,7 +761,7 @@ mod tests {
                 "shop.example.com",
                 &chain::Row {
                     identity: chain::Identity::NONE,
-                    step: 0,
+                    strategy: Strategy::Canopy,
                     since: 0,
                     open_order_since: None,
                     retry_not_before: None,
@@ -692,15 +772,79 @@ mod tests {
         });
     }
 
-    // spec: TCAN#canopy-only-policy
+    // spec: TCAN#faults
+    #[test]
+    fn a_strategys_recorded_failure_stands_until_it_finishes_another_attempt() {
+        const HOST: &str = "shop.example.com";
+        // Not enrolled, so Canopy is skipped and the hostname is ACME's.
+        let oi = TestOi::new();
+        shop(&oi, TYPED);
+        oi.state.db.call(|db| {
+            let config = r#"{"access_key_id":"AKIA","secret_access_key":"s","region":"r"}"#;
+            store::upsert_dns_provider(
+                db,
+                &crate::runtime::secrets::Cipher::for_tests(),
+                "p",
+                crate::runtime::tls::DnsProviderKind::Route53,
+                &config.to_owned().into(),
+            )
+            .unwrap();
+            let raw = store::get_dns_provider_raw(db, "p").unwrap().unwrap();
+            let zones = ["example.com".to_owned()];
+            store::set_dns_provider_zones(db, "p", &raw.config_ciphertext, &zones).unwrap();
+        });
+        let attempt = |strategy, outcome: Option<(AttemptOutcome, Option<&'static str>)>| {
+            oi.state.db.call(move |db| {
+                let id =
+                    store::insert_attempt(db, HOST, strategy, AttemptTrigger::OnDemand).unwrap();
+                if let Some((outcome, error)) = outcome {
+                    store::finalize_attempt(db, id, outcome, None, error).unwrap();
+                }
+            });
+        };
+        let faulted = || {
+            oi.block_on(async { sync_all_faults(&oi.state) });
+            active_faults(&oi)
+        };
+
+        attempt(
+            Strategy::Acme,
+            Some((AttemptOutcome::Failure, Some("the challenge timed out"))),
+        );
+        let filed = faulted();
+        assert_eq!(filed.len(), 1);
+        assert!(
+            filed[0].description.contains("the challenge timed out"),
+            "{}",
+            filed[0].description
+        );
+
+        attempt(
+            Strategy::Canopy,
+            Some((AttemptOutcome::Failure, Some("no"))),
+        );
+        let standing = faulted();
+        assert_eq!(standing.len(), 1, "another strategy's attempt ends nothing");
+        assert_eq!(standing[0].id, filed[0].id);
+
+        attempt(Strategy::Acme, None);
+        let standing = faulted();
+        assert_eq!(standing.len(), 1, "an attempt that runs has ended nothing");
+        assert_eq!(standing[0].id, filed[0].id);
+
+        attempt(Strategy::Acme, Some((AttemptOutcome::Success, None)));
+        assert!(faulted().is_empty());
+    }
+
+    // spec: TCAN#hostnames-pinned-to-canopy
     // spec: TCAN#faults
     #[test]
     fn a_canopy_only_hostname_nothing_can_ask_about_is_faulted_until_it_can_be() {
         let oi = TestOi::new();
         shop(&oi, UNTYPED);
         oi.call(
-            "/tls/policies/set-canopy",
-            json!({ "hostname": "shop.example.com" }),
+            "/tls/policies/set",
+            json!({ "hostname": "shop.example.com", "strategy": "canopy" }),
         )
         .unwrap();
 
@@ -714,7 +858,7 @@ mod tests {
         assert!(
             filed[0]
                 .description
-                .contains("no app declaring it has a Canopy type"),
+                .contains("no app with a Canopy type and no site ingress declares"),
             "{}",
             filed[0].description
         );
@@ -738,11 +882,11 @@ mod tests {
     // spec: TCAN#faults
     #[test]
     fn a_hostname_with_no_certificate_whose_request_keeps_failing_is_faulted() {
-        let oi = TestOi::new();
+        let oi = TestOi::enrolled_in_canopy();
         shop(&oi, TYPED);
         oi.call(
-            "/tls/policies/set-canopy",
-            json!({ "hostname": "shop.example.com" }),
+            "/tls/policies/set",
+            json!({ "hostname": "shop.example.com", "strategy": "canopy" }),
         )
         .unwrap();
         record_failure(&oi, "dns challenge timed out");
@@ -822,8 +966,8 @@ mod tests {
         let oi = TestOi::new();
         shop(&oi, UNTYPED);
         oi.call(
-            "/tls/policies/set-canopy",
-            json!({ "hostname": "shop.example.com" }),
+            "/tls/policies/set",
+            json!({ "hostname": "shop.example.com", "strategy": "canopy" }),
         )
         .unwrap();
         serve_fresh_certificate(&oi);
@@ -836,7 +980,7 @@ mod tests {
             "a Canopy-only chain has no fall-through point to wait for"
         );
         assert!(
-            filed[0].description.contains("Canopy-only policy"),
+            filed[0].description.contains("pinned to Canopy"),
             "{}",
             filed[0].description
         );
@@ -844,12 +988,73 @@ mod tests {
 
     // spec: TCAN#faults
     #[test]
-    fn a_rejected_signing_request_is_faulted_until_a_later_answer_replaces_it() {
+    fn a_hostname_pinned_to_canopy_on_a_host_not_enrolled_is_faulted() {
         let oi = TestOi::new();
         shop(&oi, TYPED);
         oi.call(
-            "/tls/policies/set-canopy",
-            json!({ "hostname": "shop.example.com" }),
+            "/tls/policies/set",
+            json!({ "hostname": "shop.example.com", "strategy": "canopy" }),
+        )
+        .unwrap();
+
+        oi.block_on(async { sync_all_faults(&oi.state) });
+        let filed = active_faults(&oi);
+        assert_eq!(filed.len(), 1);
+        assert!(
+            filed[0].description.contains("not enrolled in Canopy"),
+            "{}",
+            filed[0].description
+        );
+    }
+
+    // spec: TCAN#faults
+    // spec: TLS#managed-hostname
+    #[test]
+    fn a_site_ingresses_fault_is_held_against_the_site_ingress() {
+        let oi = TestOi::new();
+        oi.call(
+            "/ingresses/site/create",
+            json!({ "name": "portal", "hostname": "portal.example.com", "tls_provider": "canopy" }),
+        )
+        .unwrap();
+        let faults = || {
+            oi.block_on(async { sync_all_faults(&oi.state) });
+            active_faults(&oi)
+        };
+        assert!(
+            faults().is_empty(),
+            "nothing is attached, so no certificate is needed"
+        );
+
+        oi.call(
+            "/ingresses/site/attach/redirect",
+            json!({
+                "name": "portal",
+                "port": 443,
+                "protocol": "http",
+                "redirect_url": "https://example.org",
+            }),
+        )
+        .unwrap();
+        let filed = faults();
+        assert_eq!(filed.len(), 1, "{filed:?}");
+        assert_eq!(filed[0].app, seedling_protocol::names::AppName::system());
+        assert_eq!(filed[0].resource_type.as_deref(), Some("site_ingress"));
+        assert_eq!(filed[0].resource_name.as_deref(), Some("portal"));
+
+        oi.call("/ingresses/site/delete", json!({ "name": "portal" }))
+            .unwrap();
+        assert!(faults().is_empty());
+    }
+
+    // spec: TCAN#faults
+    #[test]
+    fn a_rejected_signing_request_is_faulted_until_a_later_answer_replaces_it() {
+        let oi = TestOi::enrolled_in_canopy();
+        shop(&oi, TYPED);
+        oi.call(
+            "/tls/policies/set",
+            json!({ "hostname": "shop.example.com", "strategy": "canopy" }),
         )
         .unwrap();
         serve_fresh_certificate(&oi);
@@ -858,7 +1063,7 @@ mod tests {
 
         let row = chain::Row {
             identity: chain::Identity::NONE,
-            step: 0,
+            strategy: Strategy::Canopy,
             since: 0,
             open_order_since: None,
             retry_not_before: None,
@@ -963,7 +1168,7 @@ mod tests {
         let filed = active_faults(&oi);
         assert_eq!(filed.len(), 1);
         assert!(
-            filed[0].description.contains("fell through to acme_http01"),
+            filed[0].description.contains("fell through to http01"),
             "{}",
             filed[0].description
         );
@@ -1012,8 +1217,7 @@ mod tests {
     }
 
     fn managed_in(oi: &TestOi) -> Vec<ManagedIngress> {
-        let registry = oi.state.registry.read();
-        state::managed_ingresses(&registry)
+        oi.state.managed_ingresses().unwrap()
     }
 
     fn engine<'a>(oi: &TestOi, recorder: &'a Recorder) -> Engine<&'a Recorder> {
@@ -1034,10 +1238,112 @@ mod tests {
         .await;
     }
 
+    // spec: CHAIN#cycles
+    // spec: TCAN#revocation
+    #[test]
+    fn asking_while_the_proxys_cache_is_unreadable_leaves_the_position_as_recorded() {
+        let oi = TestOi::new();
+        register(&oi, "shop", &script_for("tamanu", "shop.example.com", 443));
+        let now = jiff::Timestamp::now().as_second();
+        // What a revocation leaves behind: the replacement is outstanding and
+        // the proxy is responsible meanwhile.
+        let recorded = chain::Row {
+            identity: Identity {
+                cert_id: Some(7),
+                not_after: Some(now + 30 * 86_400),
+            },
+            strategy: Strategy::Http01,
+            since: now - 3600,
+            open_order_since: Some(now - 3600),
+            retry_not_before: None,
+        };
+        let row = recorded.clone();
+        oi.state.db.call(move |db| {
+            store::put_chain_row(db, "shop.example.com", &row, None).unwrap();
+        });
+
+        let recorder = Recorder::default();
+        let managed = managed_in(&oi);
+        oi.block_on(async {
+            let mut snap = snapshot(&oi.state, &managed).expect("the state can be read");
+            snap.env.proxy = crate::runtime::tls::env::proxy_holdings(&managed, None);
+            snap.env.canopy_not_enrolled = false;
+            ask_canopy(
+                &oi.state,
+                &engine(&oi, &recorder),
+                &managed,
+                &snap,
+                &BTreeSet::new(),
+                &mut Budget::new(),
+            )
+            .await;
+        });
+
+        assert_eq!(recorder.0.lock().len(), 1, "the open order is asked about");
+        let after = oi
+            .state
+            .db
+            .call(|db| store::get_chain_row(db, "shop.example.com").unwrap())
+            .unwrap();
+        assert_eq!(after.row, recorded);
+    }
+
+    // spec: CHAIN#cycles
+    #[test]
+    fn asking_ahead_of_a_cycle_leaves_one_that_has_begun_at_its_recorded_start() {
+        let oi = TestOi::new();
+        register(&oi, "shop", &script_for("tamanu", "shop.example.com", 443));
+        let now = jiff::Timestamp::now().as_second();
+        let until = now + 89 * 86_400;
+        let cert_id = canopy_cert(&oi, "shop.example.com", now - 86_400, until);
+        let managed = managed_in(&oi);
+        let snap = oi.block_on(async { snapshot(&oi.state, &managed).unwrap() });
+
+        // Idle while a certificate staged ahead of its validity waits.
+        let asked_at = |since| {
+            let mut snap = snap.clone();
+            snap.env.canopy_not_enrolled = false;
+            snap.chain_rows = vec![crate::runtime::tls::TlsChainRow {
+                hostname: "shop.example.com".to_owned(),
+                row: chain::Row {
+                    identity: Identity {
+                        cert_id: Some(cert_id),
+                        not_after: Some(until),
+                    },
+                    strategy: Strategy::Http01,
+                    since,
+                    open_order_since: Some(now),
+                    retry_not_before: None,
+                },
+                last_error: None,
+                csr_rejected: false,
+                updated_at: now,
+            }];
+            let st = state::compute_state(&snap, "shop.example.com");
+            let Decision::Chain(mut c) = st.decision else {
+                panic!("a chain is decided");
+            };
+            c.cycle = chain::Cycle::Idle {
+                next_cycle_at: now + 600,
+                open_order: true,
+            };
+            let ask = ask_for("shop.example.com", &c, false, now).unwrap();
+            (ask.strategy, ask.since)
+        };
+        assert_eq!(asked_at(now - 60), (Strategy::Http01, now - 60));
+        assert_eq!(
+            asked_at(now + 60),
+            (
+                Strategy::Canopy,
+                state::renewal_point_for(Some(now - 86_400), Some(until))
+            )
+        );
+    }
+
     // spec: TCAN#requests
     #[test]
     fn one_request_is_made_for_a_hostname_however_many_apps_declare_it() {
-        let oi = TestOi::new();
+        let oi = TestOi::enrolled_in_canopy();
         register(&oi, "shop", &script_for("tamanu", "shop.example.com", 443));
         register(
             &oi,
@@ -1045,8 +1351,8 @@ mod tests {
             &script_for("tamanu", "shop.example.com", 8443),
         );
         oi.call(
-            "/tls/policies/set-canopy",
-            json!({ "hostname": "shop.example.com" }),
+            "/tls/policies/set",
+            json!({ "hostname": "shop.example.com", "strategy": "canopy" }),
         )
         .unwrap();
 
@@ -1064,12 +1370,12 @@ mod tests {
     // spec: TCAN#requests
     #[test]
     fn apps_of_different_types_on_one_hostname_send_no_type() {
-        let oi = TestOi::new();
+        let oi = TestOi::enrolled_in_canopy();
         register(&oi, "shop", &script_for("tamanu", "shop.example.com", 443));
         register(&oi, "shop2", &script_for("other", "shop.example.com", 8443));
         oi.call(
-            "/tls/policies/set-canopy",
-            json!({ "hostname": "shop.example.com" }),
+            "/tls/policies/set",
+            json!({ "hostname": "shop.example.com", "strategy": "canopy" }),
         )
         .unwrap();
 
@@ -1086,12 +1392,12 @@ mod tests {
     // spec: TLS#policies
     #[test]
     fn a_wildcard_policy_asks_for_each_concrete_hostname_and_never_the_wildcard() {
-        let oi = TestOi::new();
+        let oi = TestOi::enrolled_in_canopy();
         register(&oi, "one", &script_for("tamanu", "a.example.com", 443));
         register(&oi, "two", &script_for("tamanu", "b.example.com", 443));
         oi.call(
-            "/tls/policies/set-canopy",
-            json!({ "hostname": "*.example.com" }),
+            "/tls/policies/set",
+            json!({ "hostname": "*.example.com", "strategy": "canopy" }),
         )
         .unwrap();
 
@@ -1127,7 +1433,7 @@ mod tests {
     // spec: CHAIN#return-to-the-first-strategy
     #[test]
     fn an_operator_retry_asks_canopy_again_for_a_hostname_a_refusal_moved_on() {
-        let oi = TestOi::new();
+        let oi = TestOi::enrolled_in_canopy();
         register(&oi, "shop", &script_for("tamanu", "shop.example.com", 443));
 
         // A manual certificate past its renewal point, and a recorded refusal
@@ -1166,7 +1472,7 @@ mod tests {
                         cert_id: Some(cert_id),
                         not_after: Some(not_after),
                     },
-                    step: 1,
+                    strategy: Strategy::Http01,
                     since: now - 86_400,
                     open_order_since: None,
                     retry_not_before: Some(now + 3_600),
@@ -1198,21 +1504,22 @@ mod tests {
         assert_eq!(queued, 0, "the retry was consumed");
         assert_eq!(row.row.identity.cert_id, Some(cert_id));
         assert_eq!(
-            row.row.step, 0,
+            row.row.strategy,
+            Strategy::Canopy,
             "the cycle restarted from the first strategy"
         );
         assert!(row.row.open_order_since.is_some());
     }
 
-    // spec: TCAN#canopy-only-policy
+    // spec: TCAN#hostnames-pinned-to-canopy
     // spec: TCAN#faults
     #[test]
     fn the_faults_follow_the_hostname_not_the_report() {
         let oi = TestOi::new();
         shop(&oi, UNTYPED);
         oi.call(
-            "/tls/policies/set-canopy",
-            json!({ "hostname": "shop.example.com" }),
+            "/tls/policies/set",
+            json!({ "hostname": "shop.example.com", "strategy": "canopy" }),
         )
         .unwrap();
         oi.block_on(async { sync_all_faults(&oi.state) });
@@ -1296,6 +1603,7 @@ mod tests {
             replace_condemned(
                 &oi.state,
                 &engine(&oi, &recorder),
+                &managed,
                 &snap,
                 &names,
                 &mut Budget::new(),
@@ -1317,7 +1625,8 @@ mod tests {
             "the revoked certificate is the one being replaced"
         );
         assert_eq!(
-            row.row.step, 1,
+            row.row.strategy,
+            Strategy::Http01,
             "and the hostname passes to the next strategy at once"
         );
         assert_eq!(recorder.0.lock().len(), 1, "a replacement was asked for");
@@ -1329,8 +1638,8 @@ mod tests {
         let oi = TestOi::new();
         register(&oi, "shop", &script_for("tamanu", "shop.example.com", 443));
         oi.call(
-            "/tls/policies/set-canopy",
-            json!({ "hostname": "shop.example.com" }),
+            "/tls/policies/set",
+            json!({ "hostname": "shop.example.com", "strategy": "canopy" }),
         )
         .unwrap();
         let now = jiff::Timestamp::now().as_second();
@@ -1344,6 +1653,7 @@ mod tests {
             replace_condemned(
                 &oi.state,
                 &engine(&oi, &recorder),
+                &managed,
                 &snap,
                 &names,
                 &mut Budget::new(),
@@ -1357,7 +1667,8 @@ mod tests {
             .call(|db| store::get_chain_row(db, "shop.example.com").unwrap())
             .expect("a revocation records what the hostname is replacing");
         assert_eq!(
-            row.row.step, 0,
+            row.row.strategy,
+            Strategy::Canopy,
             "a chain of Canopy alone has nowhere to pass to"
         );
         assert_eq!(
@@ -1395,11 +1706,11 @@ mod tests {
     // spec: TCAN#faults
     #[test]
     fn a_failure_before_the_question_is_put_is_recorded_and_faulted() {
-        let oi = TestOi::new();
+        let oi = TestOi::enrolled_in_canopy();
         shop(&oi, TYPED);
         oi.call(
-            "/tls/policies/set-canopy",
-            json!({ "hostname": "shop.example.com" }),
+            "/tls/policies/set",
+            json!({ "hostname": "shop.example.com", "strategy": "canopy" }),
         )
         .unwrap();
 
@@ -1513,7 +1824,15 @@ mod tests {
         oi.block_on(async {
             let snap = snapshot(&oi.state, &managed).expect("the state can be read");
             let engine = Engine::new(oi.state.db.clone(), Arc::clone(&oi.state.cipher), &Broken);
-            replace_condemned(&oi.state, &engine, &snap, &names, &mut Budget::new()).await;
+            replace_condemned(
+                &oi.state,
+                &engine,
+                &managed,
+                &snap,
+                &names,
+                &mut Budget::new(),
+            )
+            .await;
         });
 
         let row = oi
@@ -1522,7 +1841,8 @@ mod tests {
             .call(|db| store::get_chain_row(db, "shop.example.com").unwrap())
             .expect("the hostname records where it stands");
         assert_eq!(
-            row.row.step, 1,
+            row.row.strategy,
+            Strategy::Http01,
             "the revocation passed it to the next strategy, and the failure does not put it back"
         );
         assert!(
@@ -1581,7 +1901,15 @@ mod tests {
         oi.block_on(async {
             let snap = snapshot(&oi.state, &managed).expect("the state can be read");
             let engine = Engine::new(oi.state.db.clone(), Arc::clone(&oi.state.cipher), &relay);
-            replace_condemned(&oi.state, &engine, &snap, &names, &mut Budget::new()).await;
+            replace_condemned(
+                &oi.state,
+                &engine,
+                &managed,
+                &snap,
+                &names,
+                &mut Budget::new(),
+            )
+            .await;
         });
 
         let (row, state) = oi.state.db.call(move |db| {
@@ -1597,7 +1925,7 @@ mod tests {
     // spec: TCAN#requests
     #[test]
     fn each_tick_carries_on_from_where_the_last_one_stopped() {
-        let oi = TestOi::new();
+        let oi = TestOi::enrolled_in_canopy();
         for i in 0..(MOST_ASKED_PER_TICK + 3) {
             register(
                 &oi,
@@ -1606,8 +1934,8 @@ mod tests {
             );
         }
         oi.call(
-            "/tls/policies/set-canopy",
-            json!({ "hostname": "*.example.com" }),
+            "/tls/policies/set",
+            json!({ "hostname": "*.example.com", "strategy": "canopy" }),
         )
         .unwrap();
         let managed = managed_in(&oi);
@@ -1639,7 +1967,7 @@ mod tests {
     // spec: TCAN#requests
     #[test]
     fn one_tick_asks_about_no_more_hostnames_than_it_can_wait_for() {
-        let oi = TestOi::new();
+        let oi = TestOi::enrolled_in_canopy();
         for i in 0..(MOST_ASKED_PER_TICK + 3) {
             register(
                 &oi,
@@ -1648,8 +1976,8 @@ mod tests {
             );
         }
         oi.call(
-            "/tls/policies/set-canopy",
-            json!({ "hostname": "*.example.com" }),
+            "/tls/policies/set",
+            json!({ "hostname": "*.example.com", "strategy": "canopy" }),
         )
         .unwrap();
 
@@ -1682,7 +2010,8 @@ mod tests {
             let snap = snapshot(&oi.state, &managed).expect("the state can be read");
             let engine = engine(&oi, &recorder);
             let mut budget = Budget::new();
-            let replaced = replace_condemned(&oi.state, &engine, &snap, &names, &mut budget).await;
+            let replaced =
+                replace_condemned(&oi.state, &engine, &managed, &snap, &names, &mut budget).await;
             assert!(replaced.contains("shop.example.com"));
             ask_canopy(&oi.state, &engine, &managed, &snap, &replaced, &mut budget).await;
         });
@@ -1698,7 +2027,8 @@ mod tests {
             .call(|db| store::get_chain_row(db, "shop.example.com").unwrap())
             .expect("the revocation recorded where the hostname stands");
         assert_eq!(
-            row.row.step, 1,
+            row.row.strategy,
+            Strategy::Http01,
             "and it is still passed to the next strategy"
         );
         assert!(
@@ -1763,7 +2093,8 @@ mod tests {
             let snap = snapshot(&oi.state, &managed).expect("the state can be read");
             let engine = engine(&oi, &recorder);
             let mut budget = Budget::new();
-            let replaced = replace_condemned(&oi.state, &engine, &snap, &names, &mut budget).await;
+            let replaced =
+                replace_condemned(&oi.state, &engine, &managed, &snap, &names, &mut budget).await;
             ask_canopy(&oi.state, &engine, &managed, &snap, &replaced, &mut budget).await;
             replaced
         });
@@ -1831,8 +2162,8 @@ mod tests {
 
         // Any one of the three is enough to look.
         oi.call(
-            "/tls/policies/set-canopy",
-            json!({ "hostname": "shop.example.com" }),
+            "/tls/policies/set",
+            json!({ "hostname": "shop.example.com", "strategy": "canopy" }),
         )
         .unwrap();
         assert!(canopy_is_in_play(&oi.state));

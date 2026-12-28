@@ -3,11 +3,11 @@
 //!
 //! Three callers consume this module:
 //!
-//! - The issuance coordinator ([`super::issuance::Coordinator`]) — to
-//!   decide whether to run an ACME flow this tick.
-//! - The renewal scheduler ([`super::renewal`]) — to enumerate hostnames
-//!   whose certs are due for renewal.
-//! - The operator interface — to surface per-hostname state on the
+//! - The issuance coordinator ([`super::issuance::Coordinator`]), which acts on
+//!   the decision for the strategies the runtime carries out itself and answers
+//!   the proxy for the ones it does not.
+//! - The Canopy report tick, which asks Canopy where the decision says to.
+//! - The operator interface, which surfaces per-hostname state on the
 //!   certificates page.
 //!
 //! Sharing the computation means the spec promise that "what the operator
@@ -21,15 +21,17 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use parking_lot::Mutex;
-use seedling_protocol::names::AppName;
+use seedling_protocol::names::{AppName, SiteIngressName};
 
 use super::{
-    AttemptOutcome, TlsCertAttempt, TlsCertForceRetry, TlsCertOrigin, TlsCertRetryBlock,
-    TlsCertState, TlsCertificate, TlsChainRow, TlsPolicy, TlsPolicyRow, TlsSettings,
-    chain::{self, Strategy},
+    AttemptOutcome, DnsProviderSummary, TlsCertAttempt, TlsCertForceRetry, TlsCertOrigin,
+    TlsCertRetryBlock, TlsCertState, TlsCertificate, TlsChainRow, TlsPolicyRow, TlsSettings,
+    chain::{self, Admission, NameKind, Strategy},
+    names::is_caddy_internal,
     parse::LeafFacts,
     pattern_matches, pattern_specificity,
     san_index::SanIndex,
+    site::{self, SiteTls},
     store,
 };
 use crate::defs::resource::Resource;
@@ -65,52 +67,104 @@ const STAGED_COVER_LEAD_SECS: i64 = AUTO_RETRY_DEBOUNCE_SECS;
 pub const RENEW_AT_FRACTION_NUM: i64 = 1;
 pub const RENEW_AT_FRACTION_DEN: i64 = 3;
 
-/// One TLS-terminating ingress the runtime is currently managing: the
-/// app it belongs to, the ingress resource's name, and the hostname
-/// that ingress claims. Produced by [`managed_ingresses`] from the
-/// app registry; the issuance coordinator (via the reconciler), the
-/// expiring-cert sweep, and the OI rollup all walk the same list so
-/// they cannot disagree about which hostnames the runtime is acting
-/// on.
+/// What declares a managed hostname.
+// spec: TLS#managed-hostname
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Declarer {
+    Ingress { app: AppName, name: String },
+    SiteIngress(SiteIngressName),
+}
+
+/// One TLS-terminating ingress the runtime is currently managing, an app's or a
+/// site ingress, and the hostname it claims. Produced by [`managed_ingresses`],
+/// which every caller goes through, so they cannot disagree about which
+/// hostnames the runtime is acting on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManagedIngress {
-    pub app: AppName,
-    pub ingress_name: String,
+    pub declarer: Declarer,
     pub hostname: String,
 }
 
-/// Walk the app registry and return every TLS-terminating ingress the
-/// runtime is currently managing. Skips apps in `NotInstalled` phase
-/// (mirroring the reconciler's [`snapshot_all_apps`] filter): those
-/// apps have no live ingresses, no certs being driven for them, and
-/// surfacing them anywhere — coordinator, renewal, OI rollup, expiry
-/// sweep — would misrepresent the runtime's actual scope.
+impl ManagedIngress {
+    pub fn app(&self) -> Option<&AppName> {
+        match &self.declarer {
+            Declarer::Ingress { app, .. } => Some(app),
+            Declarer::SiteIngress(_) => None,
+        }
+    }
+
+    pub fn site_ingress(&self) -> Option<&SiteIngressName> {
+        match &self.declarer {
+            Declarer::Ingress { .. } => None,
+            Declarer::SiteIngress(name) => Some(name),
+        }
+    }
+
+    /// What a fault about the ingress's certificate is filed against: the app
+    /// it belongs to, or the system where it belongs to none, and the kind and
+    /// name of the resource.
+    // spec: FLT#certificate-faults
+    pub fn fault_resource(&self) -> (AppName, &'static str, &str) {
+        match &self.declarer {
+            Declarer::Ingress { app, name } => (app.clone(), "ingress", name),
+            Declarer::SiteIngress(name) => (AppName::system(), "site_ingress", name.as_str()),
+        }
+    }
+}
+
+/// Every ingress whose hostname the runtime manages the certificate of: the
+/// TLS-terminating ingresses of the apps in `registry`, and those of `sites`
+/// that declare their hostname.
 ///
-/// All three call sites consume the *same* function so the set of
-/// in-scope hostnames is structurally identical, not coincidentally
-/// matched.
-// spec: TLS#hostname-state
-pub fn managed_ingresses(registry: &AppRegistry) -> Vec<ManagedIngress> {
+/// The proxy serves an ingress a running operation has placed as the operation
+/// declares it, whatever the app has been updated to since, so it is managed as
+/// that too.
+///
+/// Skips apps in `NotInstalled` phase (mirroring the reconciler's
+/// [`snapshot_all_apps`] filter): those apps have no live ingresses, no certs
+/// being driven for them, and surfacing them anywhere would misrepresent the
+/// runtime's actual scope.
+// spec: TLS#managed-hostname
+pub fn managed_ingresses(registry: &AppRegistry, sites: &[SiteTls]) -> Vec<ManagedIngress> {
     let mut out = Vec::new();
     for entry in registry.iter() {
-        if *entry.phase.lock() == AppPhase::NotInstalled {
+        let phase = entry.phase.lock().clone();
+        if phase == AppPhase::NotInstalled {
             continue;
         }
-        let def = entry.app.def.load();
+        let def = {
+            let progress = entry.active_progress.read();
+            let current = entry.app.def.load_full();
+            // spec: OPS#changes-to-an-app
+            match progress.as_ref().filter(|_| phase == AppPhase::Installed) {
+                Some(progress) => progress.declarations(&current),
+                None => current,
+            }
+        };
         for resource in def.resources.values() {
             if let Resource::Ingress(ing) = resource {
                 let ing_def = ing.def.lock();
-                // spec: TLS#managed-hostname
                 if ing_def.tls || ing_def.dtls {
                     out.push(ManagedIngress {
-                        app: entry.name.clone(),
-                        ingress_name: ing.name.as_str().to_owned(),
+                        declarer: Declarer::Ingress {
+                            app: entry.name.clone(),
+                            name: ing.name.as_str().to_owned(),
+                        },
                         hostname: ing_def.hostname.clone(),
                     });
                 }
             }
         }
     }
+    out.extend(
+        sites
+            .iter()
+            .filter(|site| site.declares())
+            .map(|site| ManagedIngress {
+                declarer: Declarer::SiteIngress(site.name.clone()),
+                hostname: site.hostname.clone(),
+            }),
+    );
     out
 }
 
@@ -132,6 +186,9 @@ pub struct ProxyCert {
     pub self_signed: bool,
 }
 
+/// The directory of the proxy's cache its internal CA's certificates are in.
+const INTERNAL_CA_DIRECTORY: &str = "local";
+
 /// The `proxy_issuer` of a certificate the proxy holds: `local` for its internal
 /// CA, otherwise the host of the URL of the ACME directory that issued it.
 ///
@@ -140,7 +197,7 @@ pub struct ProxyCert {
 /// label that holds a dot.
 // spec: TLSM#hostname-view
 pub fn proxy_issuer(cache_directory: &str) -> String {
-    if cache_directory == "local" {
+    if cache_directory == INTERNAL_CA_DIRECTORY {
         return cache_directory.to_owned();
     }
     let parts: Vec<&str> = cache_directory.split('-').collect();
@@ -171,7 +228,7 @@ pub struct ChainEnv {
     ///
     /// False is not a set of facts that happens to be empty: it is a caller
     /// that holds none, and a hostname's chain cannot be decided without them.
-    /// [`compute_state`] then reports [`Decision::Default`] for every hostname,
+    /// [`compute_state`] then reports [`Decision::Undecided`] for every hostname,
     /// so what a caller gets is no chain decision rather than one made up from
     /// what it did not know. Set by [`crate::runtime::tls::env::collect`], which
     /// is the one thing that gathers them.
@@ -184,15 +241,14 @@ pub struct ChainEnv {
     /// by no app with a Canopy type.
     pub canopy_types: BTreeMap<String, BTreeSet<String>>,
     /// What the proxy holds, by hostname. A hostname missing from the map was
-    /// not looked at, which is not the same as the proxy holding nothing for
-    /// it.
+    /// not looked at, which decides as [`ProxyHolding::Unreadable`] does and not
+    /// as the proxy holding nothing for it.
     pub proxy: BTreeMap<String, ProxyHolding>,
 }
 
 impl ChainEnv {
     /// For a caller that holds none of these facts: the expiring-certificate
-    /// sweep and the renewal scheduler, which read a snapshot only for what is
-    /// stored, and the issuance coordinator's own ACME flow.
+    /// sweep, which reads a snapshot only for what is stored.
     ///
     /// A snapshot built on it answers no chain decision at all, rather than one
     /// made up from the absence of the facts: see [`known`](Self::known).
@@ -231,6 +287,12 @@ pub struct Snapshot {
     pub retry_blocks: Vec<TlsCertRetryBlock>,
     pub force_retries: Vec<TlsCertForceRetry>,
     pub chain_rows: Vec<TlsChainRow>,
+    /// The site ingresses, which pin hostnames, declare them, and say which are
+    /// tailnet names.
+    pub sites: Vec<SiteTls>,
+    /// The DNS providers and the zones last read from each, which decide
+    /// whether DNS-01 can be used for a hostname.
+    pub dns_providers: Vec<DnsProviderSummary>,
     pub settings: TlsSettings,
     /// What the database cannot say about a hostname's chain: whether the host
     /// is enrolled in Canopy, which apps declare it, what the proxy holds for it. Supplied by
@@ -288,6 +350,8 @@ impl Snapshot {
             retry_blocks: store::list_retry_blocks(db)?,
             force_retries: store::list_force_retries(db)?,
             chain_rows: store::list_chain_rows(db)?,
+            sites: site::list(db)?,
+            dns_providers: store::list_dns_providers(db)?,
             settings: store::get_settings(db)?,
             env,
             now: Timestamp::now().as_second(),
@@ -331,6 +395,14 @@ impl Snapshot {
         facts
     }
 
+    /// The attempts for `hostname` that have ended, newest first. One still
+    /// running says nothing of whether those before it failed.
+    pub fn finished_attempts(&self, hostname: &str) -> impl Iterator<Item = &TlsCertAttempt> {
+        self.attempts
+            .iter()
+            .filter(move |a| a.hostname == hostname && a.outcome != AttemptOutcome::Pending)
+    }
+
     /// The certificate with id `id`, if the snapshot holds it.
     ///
     /// `certificates` is public, so the position is checked against the id
@@ -350,12 +422,9 @@ impl Snapshot {
 #[derive(Debug, Clone)]
 pub struct HostnameState<'a> {
     pub hostname: String,
-    /// Resolved policy (most-specific match) or `None` when no policy
-    /// pattern covers the hostname.
-    pub policy: Option<&'a TlsPolicyRow>,
-    /// For ACME-DNS: the most-recent active cert with this hostname. For
-    /// manual: the cert referenced by `policy.cert_id`. `None` when none
-    /// is bound or stored.
+    /// What pins the hostname to one strategy, if anything does.
+    pub pin: Option<Pin<'a>>,
+    /// The active certificate that covers the hostname, expired or not.
     pub active_cert: Option<&'a TlsCertificate>,
     pub last_attempt: Option<&'a TlsCertAttempt>,
     pub last_success: Option<&'a TlsCertAttempt>,
@@ -368,38 +437,53 @@ pub struct HostnameState<'a> {
     pub decision: Decision,
 }
 
-/// What the runtime should do (or refrain from doing) for this hostname.
-///
-/// One variant per branch of the decision tree. Callers map this onto
-/// their own surface — the coordinator runs ACME for [`Decision::IssueNow`],
-/// the OI maps it to a status chip, the renewal task picks hostnames where
-/// `decision` is `IssueNow` with `IssueReason::Renewal`.
+/// What the runtime makes of a hostname.
 #[derive(Debug, Clone)]
 pub enum Decision {
-    /// No operator-driven policy bound — the runtime takes no action.
-    /// A manual cert that auto-binds via SAN, or a proxy-managed cert,
-    /// may still appear in `active_cert`; the runtime won't drive
-    /// renewal of those unless a separate `acme_dns` policy applies.
-    Default,
-    /// Operator pause set. The runtime won't act until the block is
-    /// cleared (`/tls/retry-blocks/clear`) or a force-retry is queued.
-    Blocked { reason: Option<String> },
-    /// ACME-DNS policy is bound but no global contact email is set, so
-    /// account registration would fail. The runtime can't act.
-    NoContactEmail,
-    /// ACME-DNS, last attempt failed within [`AUTO_RETRY_DEBOUNCE_SECS`].
-    /// The coordinator skips background runs until `until`; an operator
-    /// force-retry or a `Manual` trigger bypasses this.
-    Debounced { until: i64 },
-    /// ACME-DNS, current cert is fine; renewal is scheduled for `next_at`.
-    /// The coordinator does nothing until `next_at`.
-    Scheduled { next_at: i64, source: NextSource },
-    /// ACME-DNS, the runtime should issue (or renew) now. The
-    /// coordinator runs an ACME flow in this state.
-    IssueNow { reason: IssueReason },
-    /// The hostname is on a strategy chain: no policy, or the Canopy-only
-    /// policy.
+    /// The facts a chain rests on were not gathered, so nothing is decided: see
+    /// [`ChainEnv::known`].
+    Undecided,
     Chain(Box<ChainDecision>),
+}
+
+/// What pins a hostname to one strategy.
+// spec: CHAIN#pinned-chains
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pin<'a> {
+    pub strategy: Strategy,
+    pub source: PinSource<'a>,
+    /// The one DNS provider DNS-01 may use for the hostname, where the policy
+    /// that matches it names one, whichever of the two makes the pin.
+    // spec: TLS#dns-providers
+    pub dns_provider: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinSource<'a> {
+    SiteIngress(&'a SiteIngressName),
+    Policy(&'a TlsPolicyRow),
+}
+
+/// Which DNS provider DNS-01 would use for a hostname.
+// spec: TLS#dns-providers
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DnsCover {
+    Provider(String),
+    /// Every provider that may be used was read, and none holds a zone covering
+    /// the hostname.
+    None,
+    /// None that was read covers it, and one has never been read.
+    Unread,
+}
+
+impl DnsCover {
+    fn admission(&self) -> Admission {
+        match self {
+            Self::Provider(_) => Admission::Admits,
+            Self::None => Admission::DoesNot,
+            Self::Unread => Admission::Undetermined,
+        }
+    }
 }
 
 /// Where a hostname on a strategy chain stands, and what the runtime does about
@@ -418,18 +502,40 @@ pub struct ChainDecision {
     /// When the proxy may start ordering a certificate of its own.
     pub proxy_from: chain::ProxyFrom,
     pub canopy: CanopyStanding,
+    pub dns: DnsCover,
     /// What is serving the hostname, if anything usable is.
     pub serving: Option<ServingSource>,
+    /// When the certificate serving the hostname is due for renewal, and what
+    /// says so.
+    pub renewal: Option<(i64, NextSource)>,
     /// What a cycle starting now would replace, for a hostname with none
     /// running: read through [`ChainDecision::replacing`].
     replacing_when_idle: chain::Identity,
     /// What the proxy's cache holds, when it was looked at.
     pub proxy: Option<ProxyHolding>,
-    /// Why the responsible strategy last failed to produce a certificate.
+    /// What is recorded of the hostname's position.
+    pub row: Option<chain::Row>,
+    /// Why Canopy last failed to produce a certificate.
     pub last_error: Option<String>,
     /// The last answer Canopy gave for the hostname rejected the runtime's
     /// signing request.
     pub csr_rejected: bool,
+}
+
+/// Which of its two issuers the proxy uses for a hostname.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyIssuer {
+    InternalCa,
+    Public,
+}
+
+impl ProxyIssuer {
+    fn strategy(self) -> Strategy {
+        match self {
+            Self::InternalCa => Strategy::Internal,
+            Self::Public => Strategy::Http01,
+        }
+    }
 }
 
 /// The least of a certificate's lifetime the proxy is left to renew in, so that
@@ -455,6 +561,32 @@ impl ChainDecision {
         }
     }
 
+    /// Which issuer the proxy is to be configured with for the hostname.
+    ///
+    /// The one that issued what it holds, until a cycle has reached the other:
+    /// the proxy looks only for a certificate of the issuer it is given, so
+    /// changing that replaces a certificate that may be nowhere near its renewal
+    /// point.
+    // spec: CHAIN#proxy-strategies
+    // spec: CHAIN#cycles
+    pub fn proxy_issuer(&self) -> ProxyIssuer {
+        if let chain::Cycle::Running(running) = &self.cycle {
+            match running.responsible {
+                Strategy::Internal => return ProxyIssuer::InternalCa,
+                Strategy::Http01 => return ProxyIssuer::Public,
+                Strategy::Tailscale | Strategy::Canopy | Strategy::Acme => {}
+            }
+        }
+        match &self.proxy {
+            Some(ProxyHolding::Holds(cert)) if cert.issuer_kind == INTERNAL_CA_DIRECTORY => {
+                ProxyIssuer::InternalCa
+            }
+            Some(ProxyHolding::Holds(_)) => ProxyIssuer::Public,
+            _ if self.strategies.contains(&Strategy::Internal) => ProxyIssuer::InternalCa,
+            _ => ProxyIssuer::Public,
+        }
+    }
+
     /// How much of the proxy-held certificate's lifetime may be left when the
     /// proxy renews it, for a hostname the proxy must be held back on.
     ///
@@ -469,6 +601,11 @@ impl ChainDecision {
         };
         let (not_before, not_after) = (cert.not_before?, cert.not_after?);
         let lifetime = not_after.checked_sub(not_before).filter(|l| *l > 0)? as f64;
+        // A renewal now would come from an issuer the chain no longer has, so it
+        // is left to the cycle that brings in the one it does.
+        if !self.strategies.contains(&self.proxy_issuer().strategy()) {
+            return Some(MIN_RENEWAL_RATIO);
+        }
         match self.proxy_from {
             chain::ProxyFrom::Always => None,
             chain::ProxyFrom::At(from) => {
@@ -488,22 +625,63 @@ impl ChainDecision {
     }
 }
 
-/// What the runtime does for a hostname on a chain this tick.
+/// What the runtime does for a hostname this tick.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChainAct {
     /// Nothing: no cycle is running, or the proxy carries out the strategy
     /// that is responsible.
     Wait,
-    /// Canopy is responsible but an operator retry block pauses the runtime.
+    /// The runtime carries out the responsible strategy, but an operator retry
+    /// block pauses it.
     Blocked { reason: Option<String> },
     /// Canopy is responsible: ask it on the next Canopy report tick.
     AskCanopy,
-    /// Canopy is responsible but was refused or its request rejected, and is
-    /// not asked again until `until`. An order already open is still asked
-    /// about on every tick.
+    /// DNS-01 or Tailscale is responsible: obtain a certificate now.
+    Issue,
+    /// The responsible strategy refused or failed, and is not asked again until
+    /// `until`. A Canopy order already open is still asked about on every tick.
     Debounced { until: i64 },
-    /// Canopy is responsible but cannot be asked about the hostname.
-    CannotAskCanopy,
+    /// Whether the responsible strategy admits the hostname is not known yet,
+    /// so it is not asked.
+    // spec: CHAIN#strategy-admission
+    Undetermined,
+    /// DNS-01 is responsible, and no contact email is set to register an
+    /// account with.
+    // spec: TLS#acme-accounts-and-settings
+    NoContactEmail,
+    /// The responsible strategy does not admit the hostname, or cannot be
+    /// reached, so it is not asked until something changes.
+    CannotAsk(Obstacle),
+}
+
+/// Why the responsible strategy cannot be asked about a hostname.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Obstacle {
+    /// Nothing that Canopy could take the hostname for declares it.
+    // spec: TCAN#applicability-and-availability
+    CanopyDoesNotApply,
+    /// There is no Canopy enrolment to ask under.
+    // spec: TCAN#hostnames-pinned-to-canopy
+    NotEnrolled,
+    /// No DNS provider the hostname may use holds a zone covering it.
+    // spec: TLS#dns-providers
+    NoZone,
+    /// The site ingress naming the tailnet hostname is stale.
+    // spec: TLS#tailscale-certificates
+    TailnetStale,
+}
+
+impl std::fmt::Display for Obstacle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::CanopyDoesNotApply => {
+                "no app with a Canopy type and no site ingress declares the hostname"
+            }
+            Self::NotEnrolled => "the host is not enrolled in Canopy",
+            Self::NoZone => "no DNS provider it may use holds a zone covering the hostname",
+            Self::TailnetStale => "Tailscale no longer reports the hostname",
+        })
+    }
 }
 
 /// Whether Canopy can be asked about a hostname at all.
@@ -511,17 +689,25 @@ pub enum ChainAct {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CanopyStanding {
     /// `app_type` is the application type to send: the one the typed apps
-    /// declaring the hostname share, and none when they do not agree.
+    /// declaring the hostname share, and none when they do not agree or only
+    /// site ingresses declare it.
     Applies { app_type: Option<String> },
-    /// No public CA can issue for the name.
-    NotPublicName,
-    /// No app declaring the hostname has a Canopy type.
-    NoTypedApp,
+    /// The name is not one a public authority can certify, or no app with a
+    /// Canopy type and no site ingress declares it.
+    DoesNotApply,
 }
 
 impl CanopyStanding {
     pub fn applies(&self) -> bool {
         matches!(self, Self::Applies { .. })
+    }
+
+    fn admission(&self) -> Admission {
+        if self.applies() {
+            Admission::Admits
+        } else {
+            Admission::DoesNot
+        }
     }
 }
 
@@ -530,20 +716,6 @@ impl CanopyStanding {
 pub enum ServingSource {
     Store { cert_id: i64, origin: TlsCertOrigin },
     Proxy,
-}
-
-#[derive(Debug, Clone)]
-pub enum IssueReason {
-    /// No active cert exists yet for this hostname.
-    First,
-    /// An operator-driven retry signal is queued. Bypasses debounce.
-    ForceRetry,
-    /// Existing cert is past its renewal trigger (ARI window or
-    /// fallback); time to renew.
-    Renewal {
-        scheduled_at: i64,
-        source: NextSource,
-    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -651,48 +823,38 @@ pub fn acquisition_in_progress(snap: &Snapshot, st: &HostnameState<'_>) -> Optio
     if running || order_open || st.force_retry_at.is_some() {
         return Some(true);
     }
-    match &st.decision {
-        Decision::Default => None,
-        Decision::IssueNow { .. } => Some(true),
-        Decision::Blocked { .. }
-        | Decision::NoContactEmail
-        | Decision::Debounced { .. }
-        | Decision::Scheduled { .. } => Some(false),
-        Decision::Chain(c) => match &c.cycle {
-            chain::Cycle::Idle { .. } => Some(false),
-            chain::Cycle::Running(r) if r.responsible == Strategy::Canopy => {
-                Some(c.act == ChainAct::AskCanopy)
+    let Decision::Chain(c) = &st.decision else {
+        return None;
+    };
+    match (&c.act, &c.cycle) {
+        (ChainAct::AskCanopy | ChainAct::Issue, _) => Some(true),
+        // The proxy carries this strategy out, and orders only while it holds
+        // nothing usable.
+        (_, chain::Cycle::Running(r)) if r.responsible.is_proxy() => match &c.proxy {
+            Some(ProxyHolding::Holds(cert)) => {
+                proxy_cert_in_window(cert, snap.now).map(|usable| !usable)
             }
-            // The proxy carries this strategy out, and orders only while it
-            // holds nothing usable.
-            chain::Cycle::Running(_) => match &c.proxy {
-                Some(ProxyHolding::Holds(cert)) => {
-                    proxy_cert_in_window(cert, snap.now).map(|usable| !usable)
-                }
-                Some(ProxyHolding::Nothing) => Some(true),
-                Some(ProxyHolding::Unreadable) | None => None,
-            },
+            Some(ProxyHolding::Nothing) => Some(true),
+            Some(ProxyHolding::Unreadable) | None => None,
         },
+        _ => Some(false),
     }
 }
 
 /// Whether the latest attempt to obtain a certificate failed and the runtime is
 /// waiting to try again, or cannot attempt one until a condition changes.
 fn attempts_failing(st: &HostnameState<'_>) -> bool {
-    match &st.decision {
-        Decision::NoContactEmail | Decision::Debounced { .. } => true,
-        Decision::Chain(c) => {
-            matches!(
-                c.act,
-                ChainAct::CannotAskCanopy | ChainAct::Debounced { .. }
-            ) || matches!(&c.cycle, chain::Cycle::Running(r)
-                    if r.responsible == Strategy::Canopy && c.last_error.is_some())
-        }
-        Decision::Default
-        | Decision::Blocked { .. }
-        | Decision::Scheduled { .. }
-        | Decision::IssueNow { .. } => false,
-    }
+    let Decision::Chain(c) = &st.decision else {
+        return false;
+    };
+    matches!(
+        c.act,
+        ChainAct::CannotAsk(_)
+            | ChainAct::Debounced { .. }
+            | ChainAct::NoContactEmail
+            | ChainAct::Undetermined
+    ) || matches!(&c.cycle, chain::Cycle::Running(r)
+            if r.responsible == Strategy::Canopy && c.last_error.is_some())
 }
 
 /// The hostname's certificate status: the first of `blocked`, `expired`,
@@ -738,8 +900,6 @@ pub fn certificate_status(snap: &Snapshot, st: &HostnameState<'_>) -> Option<Cer
 /// no side effects. Same inputs always yield the same `Decision`.
 // spec: TLS#hostname-state
 pub fn compute_state<'a>(snap: &'a Snapshot, hostname: &str) -> HostnameState<'a> {
-    let policy = resolve_policy(&snap.policies, hostname);
-
     // Coverage-only lookup, the same rule the serving path applies.
     let active_cert = find_active_for_hostname(snap, hostname, snap.now);
 
@@ -782,30 +942,27 @@ pub fn compute_state<'a>(snap: &'a Snapshot, hostname: &str) -> HostnameState<'a
         .find(|f| f.hostname == hostname)
         .map(|f| f.requested_at);
 
-    let chain_ctx = ChainContext::gather(
-        snap,
-        hostname,
-        active_cert,
-        staged_from,
-        retry_block,
-        force_retry_at.is_some(),
-    );
+    let name = name_kind(snap, hostname);
+    let pin = resolve_pin(snap, name, hostname);
 
-    let decision = decide(
-        snap.now,
-        policy.map(|p| &p.policy),
-        active_cert,
-        staged_from,
-        last_attempt,
-        retry_block,
-        force_retry_at.is_some(),
-        &snap.settings,
-        &chain_ctx,
-    );
+    let decision = if snap.env.known {
+        Decision::Chain(Box::new(decide(&ChainContext::gather(
+            snap,
+            hostname,
+            name,
+            pin,
+            active_cert,
+            staged_from,
+            retry_block,
+            force_retry_at.is_some(),
+        ))))
+    } else {
+        Decision::Undecided
+    };
 
     HostnameState {
         hostname: hostname.to_owned(),
-        policy,
+        pin,
         active_cert,
         last_attempt,
         last_success,
@@ -816,53 +973,104 @@ pub fn compute_state<'a>(snap: &'a Snapshot, hostname: &str) -> HostnameState<'a
     }
 }
 
-fn resolve_policy<'a>(policies: &'a [TlsPolicyRow], hostname: &str) -> Option<&'a TlsPolicyRow> {
-    let internal = is_caddy_internal(hostname);
-    let mut best: Option<(u32, &TlsPolicyRow)> = None;
-    for row in policies {
-        if pattern_matches(&row.hostname, hostname) {
-            // Wildcard policies do not auto-bind hostnames Caddy already
-            // manages with its internal CA — `.localhost`, `.local`,
-            // `.internal`, IP literals, single-label names. No public CA
-            // will issue for them and DNS-01 has nowhere to put the
-            // challenge record, so a wildcard catch would just churn
-            // failed orders. An explicit (non-wildcard) policy still
-            // wins, so an operator can deliberately override.
-            if internal && row.hostname.contains('*') {
-                continue;
-            }
-            let score = pattern_specificity(&row.hostname);
-            if best.as_ref().is_none_or(|(s, _)| score > *s) {
-                best = Some((score, row));
-            }
-        }
+/// What the hostname's name says of the strategies that can serve it.
+fn name_kind(snap: &Snapshot, hostname: &str) -> NameKind {
+    // spec: TLS#tailnet-name
+    if snap
+        .sites
+        .iter()
+        .any(|s| s.tailnet && s.hostname.eq_ignore_ascii_case(hostname))
+    {
+        NameKind::Tailnet
+    // spec: TLS#internal-name
+    } else if is_caddy_internal(hostname) {
+        NameKind::Internal
+    } else {
+        NameKind::Public
     }
-    best.map(|(_, row)| row)
 }
 
-/// Whether `hostname` is a name Caddy's automatic TLS handles with its
-/// internal CA rather than ACME. Mirrors Caddy's own
-/// `matchInternalHosts` heuristic for the cases we encounter:
-///
-/// - IP literals (v4 or v6).
-/// - Single-label hostnames (no `.`), e.g. `internal-api`.
-/// - `.localhost`, `.local`, `.internal` TLDs (and the bare TLDs
-///   themselves).
-///
-/// Used by [`resolve_policy`] to skip wildcard auto-bindings on these
-/// names; an explicit policy still applies.
-pub fn is_caddy_internal(hostname: &str) -> bool {
-    if hostname.parse::<std::net::IpAddr>().is_ok() {
-        return true;
+/// What pins the hostname: the mode of a site ingress declaring it, ahead of
+/// the policy that matches it.
+// spec: CHAIN#pinned-chains
+fn resolve_pin<'a>(snap: &'a Snapshot, name: NameKind, hostname: &str) -> Option<Pin<'a>> {
+    if name == NameKind::Tailnet {
+        return None;
     }
-    let lc = hostname.to_ascii_lowercase();
-    if !lc.contains('.') {
-        return true;
+    let policy = matching_policy(&snap.policies, name, hostname);
+    // spec: TLS#dns-providers
+    let dns_provider = |strategy| {
+        policy
+            .filter(|p| strategy == Strategy::Acme && p.strategy == Strategy::Acme)
+            .and_then(|p| p.dns_provider.as_deref())
+    };
+    let (strategy, source) = snap
+        .sites
+        .iter()
+        .filter(|s| s.hostname.eq_ignore_ascii_case(hostname))
+        .find_map(|s| Some((s.pins()?, PinSource::SiteIngress(&s.name))))
+        .or_else(|| policy.map(|p| (p.strategy, PinSource::Policy(p))))?;
+    Some(Pin {
+        strategy,
+        source,
+        dns_provider: dns_provider(strategy),
+    })
+}
+
+/// The most specific policy that matches the hostname. A wildcard matches
+/// neither an internal name nor a tailnet name.
+// spec: TLS#policies
+fn matching_policy<'a>(
+    policies: &'a [TlsPolicyRow],
+    name: NameKind,
+    hostname: &str,
+) -> Option<&'a TlsPolicyRow> {
+    policies
+        .iter()
+        .filter(|p| name == NameKind::Public || !p.hostname.contains('*'))
+        .filter(|p| pattern_matches(&p.hostname, hostname))
+        .max_by_key(|p| pattern_specificity(&p.hostname))
+}
+
+/// The DNS provider DNS-01 would use for the hostname: the one holding the
+/// longest zone that covers it, and the first by name of those holding the same
+/// zone. `only` is the one provider it may use, where a policy names one.
+// spec: TLS#dns-providers
+fn dns_cover(providers: &[DnsProviderSummary], only: Option<&str>, hostname: &str) -> DnsCover {
+    let hostname = hostname.to_ascii_lowercase();
+    let covers = |zone: &str| {
+        hostname
+            .strip_suffix(zone)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+    };
+    let mut best: Option<(usize, &str)> = None;
+    let mut unread = false;
+    // In ascending byte order of name, as they are listed, so the first of two
+    // holding the same zone is the one kept.
+    for provider in providers
+        .iter()
+        .filter(|p| only.is_none_or(|name| name == p.name))
+    {
+        let Some(zones) = &provider.zones else {
+            unread = true;
+            continue;
+        };
+        let longest = zones
+            .iter()
+            .filter(|zone| covers(zone))
+            .map(String::len)
+            .max();
+        if let Some(length) = longest
+            && best.is_none_or(|(held, _)| length > held)
+        {
+            best = Some((length, &provider.name));
+        }
     }
-    matches!(
-        lc.rsplit('.').next(),
-        Some("localhost" | "local" | "internal")
-    )
+    match best {
+        Some((_, name)) => DnsCover::Provider(name.to_owned()),
+        None if unread => DnsCover::Unread,
+        None => DnsCover::None,
+    }
 }
 
 /// Find the active certificate that answers for `hostname`.
@@ -967,66 +1175,26 @@ fn staged_start_for_hostname(snap: &Snapshot, hostname: &str, now: i64) -> Optio
         .map(|(from, _)| from)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one decision over the whole per-hostname snapshot; splitting it would \
-              reintroduce the dispatch-before-the-decision this subsystem forbids"
-)]
-fn decide(
-    now: i64,
-    policy: Option<&TlsPolicy>,
-    active_cert: Option<&TlsCertificate>,
-    staged_from: Option<i64>,
-    last_attempt: Option<&TlsCertAttempt>,
-    retry_block: Option<&TlsCertRetryBlock>,
-    force_retry: bool,
-    settings: &TlsSettings,
-    chain_ctx: &ChainContext,
-) -> Decision {
-    match policy {
-        // Without the facts a chain rests on there is no chain to decide: a
-        // caller that gathered none reads a snapshot for what is stored, and
-        // must not be handed a decision made from their absence. The decisions
-        // of a bound policy are unaffected, since they rest on the database
-        // alone.
-        None | Some(TlsPolicy::Canopy) if !chain_ctx.facts_known => Decision::Default,
-        // No operator policy bound: the default chain. A stored certificate
-        // that covers the hostname, or one the proxy holds, is left alone
-        // until its renewal point (see [`chain::resolve`]).
-        None => decide_chain(
-            chain_ctx,
-            chain::default_chain(chain_ctx.internal_name, chain_ctx.canopy.applies()),
-        ),
-        // spec: TCAN#canopy-only-policy
-        Some(TlsPolicy::Canopy) => decide_chain(chain_ctx, chain::CANOPY_ONLY.to_vec()),
-        Some(TlsPolicy::AcmeDns { .. }) => decide_acme_dns(
-            now,
-            active_cert,
-            staged_from,
-            last_attempt,
-            retry_block,
-            force_retry,
-            settings,
-        ),
-    }
-}
-
-/// Everything [`decide_chain`] needs about one hostname, gathered from the
-/// snapshot before the decision so the decision itself is a plain function of
-/// it.
-struct ChainContext {
-    /// Whether the facts a chain rests on were gathered; see [`ChainEnv::known`].
-    facts_known: bool,
-    now: i64,
-    internal_name: bool,
+/// Everything [`decide`] needs about one hostname, gathered from the snapshot
+/// before the decision so the decision itself is a plain function of it.
+struct ChainContext<'a> {
+    snap: &'a Snapshot,
+    hostname: &'a str,
+    name: NameKind,
+    pinned: Option<Strategy>,
     canopy: CanopyStanding,
-    canopy_not_enrolled: bool,
-    serving: Option<(chain::Serving, ServingSource)>,
+    dns: DnsCover,
+    /// The tailnet name's site ingress is one Tailscale no longer reports.
+    tailnet_stale: bool,
+    serving: Option<(chain::Serving, ServingSource, NextSource)>,
+    /// When the latest-expiring certificate the hostname has expired, where
+    /// none it has is usable.
+    expired_at: Option<i64>,
     row: Option<chain::Row>,
     last_error: Option<String>,
     csr_rejected: bool,
-    /// The proxy's cache holds something for this hostname that could not be
-    /// read. Not a certificate, and not an absence either.
+    /// What the proxy's cache holds for this hostname could not be read, or was
+    /// not looked at. Not a certificate, and not an absence either.
     proxy_unreadable: bool,
     proxy: Option<ProxyHolding>,
     staged_from: Option<i64>,
@@ -1034,88 +1202,104 @@ struct ChainContext {
     force: bool,
 }
 
-impl ChainContext {
+impl<'a> ChainContext<'a> {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "what was already found for the hostname's state, gathered once for the \
+                  decision and the state alike"
+    )]
     fn gather(
-        snap: &Snapshot,
-        hostname: &str,
+        snap: &'a Snapshot,
+        hostname: &'a str,
+        name: NameKind,
+        pin: Option<Pin<'_>>,
         active_cert: Option<&TlsCertificate>,
         staged_from: Option<i64>,
         retry_block: Option<&TlsCertRetryBlock>,
         force: bool,
     ) -> Self {
         let now = snap.now;
-        let internal_name = is_caddy_internal(hostname);
         let chain_row = snap.chain_rows.iter().find(|r| r.hostname == hostname);
-        let types = snap.env.canopy_types.get(hostname);
-        let canopy = if internal_name {
-            CanopyStanding::NotPublicName
-        } else {
-            match types {
-                Some(types) if !types.is_empty() => CanopyStanding::Applies {
-                    // Several types on one hostname cannot be told apart by
-                    // the request, so it carries none rather than guessing.
-                    app_type: (types.len() == 1)
-                        .then(|| types.iter().next().cloned())
-                        .flatten(),
-                },
-                _ => CanopyStanding::NoTypedApp,
-            }
+        let proxy = snap.env.proxy.get(hostname);
+        let proxy_cert = match proxy {
+            Some(ProxyHolding::Holds(c)) => Some(c),
+            Some(ProxyHolding::Nothing | ProxyHolding::Unreadable) | None => None,
         };
 
         // What Caddy serves for the hostname: the endpoint is consulted ahead
         // of its own cache, so a stored certificate wins over one it holds.
+        // spec: TLS#served-certificate
         let serving = active_cert
             .filter(|c| c.not_after.is_none_or(|na| na > now))
             .map(|c| {
+                let (renewal_point, source) = next_renewal_at(c);
                 (
                     chain::Serving {
                         identity: chain::Identity {
                             cert_id: Some(c.id),
                             not_after: c.not_after,
                         },
-                        renewal_point: next_renewal_at(c).0,
+                        renewal_point,
                     },
                     ServingSource::Store {
                         cert_id: c.id,
                         origin: c.origin,
                     },
+                    source,
                 )
             })
             .or_else(|| {
-                match snap.env.proxy.get(hostname) {
-                    Some(ProxyHolding::Holds(c)) => Some(c),
-                    Some(ProxyHolding::Nothing | ProxyHolding::Unreadable) | None => None,
-                }
-                .filter(|c| c.not_after.is_none_or(|na| na > now))
-                .map(|c| {
-                    (
-                        chain::Serving {
-                            identity: chain::Identity {
-                                cert_id: None,
-                                not_after: c.not_after,
+                proxy_cert
+                    .filter(|c| c.not_after.is_none_or(|na| na > now))
+                    .map(|c| {
+                        (
+                            chain::Serving {
+                                identity: chain::Identity {
+                                    cert_id: None,
+                                    not_after: c.not_after,
+                                },
+                                renewal_point: renewal_point_for(c.not_before, c.not_after),
                             },
-                            renewal_point: renewal_point_for(c.not_before, c.not_after),
-                        },
-                        ServingSource::Proxy,
-                    )
-                })
+                            ServingSource::Proxy,
+                            NextSource::Fallback,
+                        )
+                    })
             });
+        let expired_at = [
+            active_cert.and_then(|c| c.not_after),
+            proxy_cert.and_then(|c| c.not_after),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|na| *na <= now)
+        .max();
 
         Self {
-            facts_known: snap.env.known,
-            now,
-            internal_name,
-            canopy,
-            canopy_not_enrolled: snap.env.canopy_not_enrolled,
+            snap,
+            hostname,
+            name,
+            pinned: pin.map(|p| p.strategy),
+            canopy: canopy_standing(snap, name, hostname),
+            dns: match name {
+                NameKind::Public => dns_cover(
+                    &snap.dns_providers,
+                    pin.and_then(|p| p.dns_provider),
+                    hostname,
+                ),
+                NameKind::Tailnet | NameKind::Internal => DnsCover::None,
+            },
+            tailnet_stale: snap
+                .sites
+                .iter()
+                .filter(|s| s.tailnet && s.hostname.eq_ignore_ascii_case(hostname))
+                .all(|s| s.stale),
             serving,
+            expired_at,
             row: chain_row.map(|r| r.row.clone()),
             last_error: chain_row.and_then(|r| r.last_error.clone()),
             csr_rejected: chain_row.is_some_and(|r| r.csr_rejected),
-            proxy: snap.env.proxy.get(hostname).cloned(),
-            proxy_unreadable: matches!(
-                snap.env.proxy.get(hostname),
-                Some(ProxyHolding::Unreadable)
-            ),
+            proxy: proxy.cloned(),
+            proxy_unreadable: matches!(proxy, Some(ProxyHolding::Unreadable) | None),
             staged_from,
             retry_block: retry_block.map(|b| b.reason.clone()),
             force,
@@ -1123,17 +1307,58 @@ impl ChainContext {
     }
 }
 
+/// Whether Canopy can be asked about the hostname: an app with a Canopy type or
+/// a site ingress declares it.
+// spec: TCAN#applicability-and-availability
+fn canopy_standing(snap: &Snapshot, name: NameKind, hostname: &str) -> CanopyStanding {
+    if name != NameKind::Public {
+        return CanopyStanding::DoesNotApply;
+    }
+    let types = snap.env.canopy_types.get(hostname);
+    let by_site = snap
+        .sites
+        .iter()
+        .any(|s| s.declares() && s.hostname.eq_ignore_ascii_case(hostname));
+    match types {
+        Some(types) if !types.is_empty() => CanopyStanding::Applies {
+            // Several types on one hostname cannot be told apart by the
+            // request, so it carries none rather than guessing.
+            // spec: TCAN#requests
+            app_type: (types.len() == 1)
+                .then(|| types.iter().next().cloned())
+                .flatten(),
+        },
+        _ if by_site => CanopyStanding::Applies { app_type: None },
+        _ => CanopyStanding::DoesNotApply,
+    }
+}
+
 // spec: CHAIN#cycles
 // spec: CHAIN#fall-through
-fn decide_chain(ctx: &ChainContext, strategies: Vec<Strategy>) -> Decision {
-    let cycle = match (&ctx.serving, ctx.staged_from) {
+fn decide(ctx: &ChainContext<'_>) -> ChainDecision {
+    let now = ctx.snap.now;
+    let strategies = chain::chain_for(
+        ctx.name,
+        ctx.pinned,
+        ctx.canopy.admission(),
+        ctx.dns.admission(),
+    );
+    let serving = ctx.serving.map(|(s, _, _)| s);
+    // spec: CHAIN#fall-through
+    let open_order = strategies.contains(&Strategy::Canopy)
+        && ctx
+            .row
+            .as_ref()
+            .is_some_and(|row| row.open_order_since.is_some());
+    let mut cycle = match (serving, ctx.staged_from) {
         // A certificate about to start serving is not absent, and asking for
         // another now would only produce a duplicate.
         (None, Some(from)) if !ctx.force => chain::Cycle::Idle {
             next_cycle_at: from,
+            open_order,
         },
         // spec: CHAIN#cycles
-        // The proxy holds something for the hostname that could not be read.
+        // What the proxy holds for the hostname could not be read.
         // That is not an absence: starting a cycle on it would have Canopy
         // asked to replace a certificate the proxy may be serving perfectly
         // well, which is the early replacement a cycle exists to avoid. An
@@ -1141,52 +1366,38 @@ fn decide_chain(ctx: &ChainContext, strategies: Vec<Strategy>) -> Decision {
         // runtime cannot.
         (None, _) if ctx.proxy_unreadable && !ctx.force => chain::Cycle::Idle {
             next_cycle_at: i64::MAX,
+            open_order,
         },
         _ => chain::resolve(&chain::Inputs {
             chain: &strategies,
-            now: ctx.now,
-            serving: ctx.serving.map(|(s, _)| s),
+            now,
+            serving,
+            expired_at: ctx.expired_at,
             row: ctx.row.as_ref(),
-            canopy_not_enrolled: ctx.canopy_not_enrolled,
+            canopy_not_enrolled: ctx.snap.env.canopy_not_enrolled,
             force: ctx.force,
         }),
     };
-
-    let act = match &cycle {
-        chain::Cycle::Running(r) if r.responsible == Strategy::Canopy => {
-            if let Some(reason) = &ctx.retry_block {
-                ChainAct::Blocked {
-                    reason: reason.clone(),
-                }
-            } else if !ctx.canopy.applies() {
-                ChainAct::CannotAskCanopy
-            } else {
-                // spec: CHAIN#hostnames-with-no-certificate
-                // A refusal is asked again at the after-failure cadence, not on
-                // every tick. An open order is collected on every tick, and an
-                // operator retry asks at once.
-                match ctx
-                    .row
-                    .as_ref()
-                    .filter(|row| row.identity == r.identity)
-                    .and_then(|row| row.retry_not_before)
-                {
-                    Some(until) if until > ctx.now && !r.open_order && !ctx.force => {
-                        ChainAct::Debounced { until }
-                    }
-                    _ => ChainAct::AskCanopy,
-                }
-            }
-        }
-        _ => ChainAct::Wait,
-    };
+    // A renewal just issued, whose validity the local clock has not reached,
+    // leaves the certificate it replaces active and still due. Issuing against
+    // it again would produce a duplicate on every tick until it began.
+    // spec: TLS#issuance
+    if let (chain::Cycle::Running(r), Some(from)) = (&cycle, ctx.staged_from)
+        && matches!(r.responsible, Strategy::Acme | Strategy::Tailscale)
+        && !ctx.force
+    {
+        cycle = chain::Cycle::Idle {
+            next_cycle_at: from,
+            open_order,
+        };
+    }
 
     // spec: TCAN#collection
     // A refusal recorded for this cycle moved the hostname on, and it stays
     // with the later strategy until the next cycle: collecting a renewal Canopy
     // has refused would ask it again on every tick for nothing.
-    let refused = match (&ctx.row, ctx.serving) {
-        (Some(row), Some((serving, _))) => {
+    let refused = match (&ctx.row, serving) {
+        (Some(row), Some(serving)) => {
             row.identity == serving.identity && row.retry_not_before.is_some()
         }
         _ => false,
@@ -1198,9 +1409,11 @@ fn decide_chain(ctx: &ChainContext, strategies: Vec<Strategy>) -> Decision {
         .row
         .as_ref()
         .and_then(|row| row.retry_not_before)
-        .is_some_and(|until| until > ctx.now)
+        .is_some_and(|until| until > now)
         && !ctx.force;
-    let collect_canopy = ctx.canopy.applies()
+    let collect_canopy = strategies.contains(&Strategy::Canopy)
+        && ctx.canopy.applies()
+        && !ctx.snap.env.canopy_not_enrolled
         && !waiting
         && match &cycle {
             // An order Canopy has not answered for is outstanding whoever is
@@ -1222,11 +1435,12 @@ fn decide_chain(ctx: &ChainContext, strategies: Vec<Strategy>) -> Decision {
                                 ServingSource::Store {
                                     origin: TlsCertOrigin::Canopy,
                                     ..
-                                }
+                                },
+                                _
                             ))
                         ))
             }
-            chain::Cycle::Idle { .. } => false,
+            chain::Cycle::Idle { open_order, .. } => *open_order,
         };
 
     let proxy_from = match (&cycle, ctx.staged_from) {
@@ -1237,93 +1451,91 @@ fn decide_chain(ctx: &ChainContext, strategies: Vec<Strategy>) -> Decision {
         // must not serve that certificate early, so the proxy is all the
         // hostname has meanwhile.
         // spec: CHAIN#proxy-strategies
-        (chain::Cycle::Idle { .. }, Some(_)) if ctx.serving.is_none() => chain::ProxyFrom::Always,
-        _ => chain::proxy_from(&strategies, ctx.serving.map(|(s, _)| s), &cycle),
+        (chain::Cycle::Idle { .. }, Some(_))
+            if serving.is_none() && strategies.iter().any(|s| s.is_proxy()) =>
+        {
+            chain::ProxyFrom::Always
+        }
+        _ => chain::proxy_from(&strategies, serving, &cycle),
     };
 
-    Decision::Chain(Box::new(ChainDecision {
+    ChainDecision {
+        act: act(ctx, &cycle),
         strategies,
         cycle,
-        act,
         collect_canopy,
         proxy_from,
-        replacing_when_idle: ctx
-            .serving
-            .as_ref()
-            .map_or(chain::Identity::NONE, |(s, _)| s.identity),
+        replacing_when_idle: serving.map_or(chain::Identity::NONE, |s| s.identity),
         canopy: ctx.canopy.clone(),
-        serving: ctx.serving.map(|(_, source)| source),
+        dns: ctx.dns.clone(),
+        serving: ctx.serving.map(|(_, source, _)| source),
+        renewal: ctx.serving.map(|(s, _, source)| (s.renewal_point, source)),
         proxy: ctx.proxy.clone(),
+        row: ctx.row.clone(),
         last_error: ctx.last_error.clone(),
         csr_rejected: ctx.csr_rejected,
-    }))
+    }
 }
 
-fn decide_acme_dns(
-    now: i64,
-    active_cert: Option<&TlsCertificate>,
-    staged_from: Option<i64>,
-    last_attempt: Option<&TlsCertAttempt>,
-    retry_block: Option<&TlsCertRetryBlock>,
-    force_retry: bool,
-    settings: &TlsSettings,
-) -> Decision {
-    if let Some(b) = retry_block {
-        return Decision::Blocked {
-            reason: b.reason.clone(),
-        };
-    }
-    if settings.contact_email.is_empty() {
-        return Decision::NoContactEmail;
-    }
-    if force_retry {
-        return Decision::IssueNow {
-            reason: IssueReason::ForceRetry,
-        };
-    }
-    // Issuing against a certificate that is already stored and about to start
-    // serving produces a duplicate, so a staged start stands in for issuance
-    // wherever issuance would otherwise happen. It does not stand in for an
-    // incumbent's own renewal schedule: where nothing is due, that schedule is
-    // still the right answer.
-    let staged = |fallback: Decision| match staged_from {
-        Some(from) => Decision::Scheduled {
-            next_at: from,
-            source: NextSource::Fallback,
-        },
-        None => fallback,
+/// What the responsible strategy has the runtime do now.
+// spec: TLS#issuance
+fn act(ctx: &ChainContext<'_>, cycle: &chain::Cycle) -> ChainAct {
+    let running = match cycle {
+        chain::Cycle::Running(r) if !r.responsible.is_proxy() => r,
+        _ => return ChainAct::Wait,
     };
-
-    let next = active_cert.map(next_renewal_at);
-    match (active_cert, next) {
-        (None, _) => match debounce_until(now, last_attempt) {
-            Some(until) => Decision::Debounced { until },
-            None => staged(Decision::IssueNow {
-                reason: IssueReason::First,
-            }),
-        },
-        (Some(_), Some((next_at, source))) => {
-            if now >= next_at {
-                match debounce_until(now, last_attempt) {
-                    Some(until) => Decision::Debounced { until },
-                    None => staged(Decision::IssueNow {
-                        reason: IssueReason::Renewal {
-                            scheduled_at: next_at,
-                            source,
-                        },
-                    }),
+    // spec: TLS#retry-blocks-and-retries
+    if let Some(reason) = &ctx.retry_block {
+        return ChainAct::Blocked {
+            reason: reason.clone(),
+        };
+    }
+    match running.responsible {
+        Strategy::Canopy => {
+            if !ctx.canopy.applies() {
+                return ChainAct::CannotAsk(Obstacle::CanopyDoesNotApply);
+            }
+            if ctx.snap.env.canopy_not_enrolled {
+                return ChainAct::CannotAsk(Obstacle::NotEnrolled);
+            }
+            // spec: CHAIN#hostnames-with-no-certificate
+            // A refusal is asked again at the after-failure cadence, not on
+            // every tick. An open order is collected on every tick, and an
+            // operator retry asks at once.
+            match ctx
+                .row
+                .as_ref()
+                .filter(|row| row.identity == running.identity)
+                .and_then(|row| row.retry_not_before)
+            {
+                Some(until) if until > ctx.snap.now && !running.open_order && !ctx.force => {
+                    ChainAct::Debounced { until }
                 }
-            } else {
-                Decision::Scheduled { next_at, source }
+                _ => ChainAct::AskCanopy,
             }
         }
-        // An active cert with no parseable validity window is unusual but
-        // possible (manual upload without dates, or a corrupted row). Skip
-        // automatic action and surface as Scheduled-far-future.
-        (Some(_), None) => Decision::Scheduled {
-            next_at: i64::MAX,
-            source: NextSource::Fallback,
+        Strategy::Acme => match ctx.dns {
+            DnsCover::Unread => ChainAct::Undetermined,
+            DnsCover::None => ChainAct::CannotAsk(Obstacle::NoZone),
+            DnsCover::Provider(_) if ctx.snap.settings.contact_email.is_empty() => {
+                ChainAct::NoContactEmail
+            }
+            DnsCover::Provider(_) => issue(ctx, running),
         },
+        Strategy::Tailscale if ctx.tailnet_stale => ChainAct::CannotAsk(Obstacle::TailnetStale),
+        Strategy::Tailscale => issue(ctx, running),
+        Strategy::Internal | Strategy::Http01 => ChainAct::Wait,
+    }
+}
+
+fn issue(ctx: &ChainContext<'_>, running: &chain::Running) -> ChainAct {
+    if ctx.force {
+        return ChainAct::Issue;
+    }
+    let since = (!running.identity.is_none()).then_some(running.since);
+    match debounce_until(ctx.snap, ctx.hostname, running.responsible, since) {
+        Some(until) => ChainAct::Debounced { until },
+        None => ChainAct::Issue,
     }
 }
 
@@ -1357,24 +1569,41 @@ pub fn renewal_point_for(not_before: Option<i64>, not_after: Option<i64>) -> i64
     nb + lifetime * (RENEW_AT_FRACTION_DEN - RENEW_AT_FRACTION_NUM) / RENEW_AT_FRACTION_DEN
 }
 
-/// If the most recent attempt was a failure within the debounce window,
-/// returns the timestamp at which the debounce expires. Otherwise `None`.
-fn debounce_until(now: i64, last_attempt: Option<&TlsCertAttempt>) -> Option<i64> {
-    let last = last_attempt?;
+/// When a strategy that failed for the hostname may be tried again, if its
+/// latest attempt failed less than the after-failure interval ago.
+///
+/// Another strategy's failure holds nothing back, and neither does one from
+/// before `since`: an operator retry starts the cycle again without waiting out
+/// what failed before it.
+// spec: TLS#after-failure-interval
+fn debounce_until(
+    snap: &Snapshot,
+    hostname: &str,
+    strategy: Strategy,
+    since: Option<i64>,
+) -> Option<i64> {
+    let last = snap
+        .attempts
+        .iter()
+        .find(|a| a.hostname == hostname && a.strategy.is_none_or(|s| s == strategy))?;
     if last.outcome != AttemptOutcome::Failure {
         return None;
     }
     let finished = last.finished_at.unwrap_or(last.started_at);
+    if since.is_some_and(|since| last.started_at < since) {
+        return None;
+    }
     let until = finished + AUTO_RETRY_DEBOUNCE_SECS;
-    if until > now { Some(until) } else { None }
+    (until > snap.now).then_some(until)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::site_ingresses::TlsProvider;
     use crate::runtime::tls::{
-        AttemptOutcome, AttemptTrigger, KeyType, RetryBlockSource, TlsCertOrigin, TlsCertState,
-        TlsPolicy,
+        AttemptOutcome, AttemptTrigger, DnsProviderKind, KeyType, RetryBlockSource, TlsCertOrigin,
+        TlsCertState,
     };
 
     fn fake_cert(hostname: &str, id: i64, not_before: i64, not_after: i64) -> TlsCertificate {
@@ -1404,6 +1633,46 @@ mod tests {
         }
     }
 
+    fn provider(name: &str, zones: Option<&[&str]>) -> DnsProviderSummary {
+        DnsProviderSummary {
+            name: name.to_owned(),
+            kind: DnsProviderKind::Route53,
+            created_at: 0,
+            updated_at: 0,
+            zones: zones.map(|zones| zones.iter().map(|z| (*z).to_owned()).collect()),
+        }
+    }
+
+    fn site(name: &str, hostname: &str, mode: TlsProvider) -> SiteTls {
+        SiteTls {
+            name: SiteIngressName::new(name).unwrap(),
+            hostname: hostname.to_owned(),
+            mode,
+            stale: false,
+            tailnet: mode == TlsProvider::Tailscale,
+            attached: true,
+            http: true,
+        }
+    }
+
+    /// The hostnames the tests decide for.
+    const HOSTNAMES: [&str; 5] = [
+        "host.example.com",
+        "shop.example.com",
+        "app.example.com",
+        "servedir.localhost",
+        "host.tail1234.ts.net",
+    ];
+
+    fn proxy_holding_nothing(hostnames: &[&str]) -> BTreeMap<String, ProxyHolding> {
+        hostnames
+            .iter()
+            .map(|hostname| ((*hostname).to_owned(), ProxyHolding::Nothing))
+            .collect()
+    }
+
+    /// Each DNS provider a policy names holds `example.com`, and there is no
+    /// other.
     fn snap(
         policies: Vec<TlsPolicyRow>,
         certs: Vec<TlsCertificate>,
@@ -1415,6 +1684,10 @@ mod tests {
     ) -> Snapshot {
         let index = SanIndex::parsed(&certs);
         let positions = positions(&certs);
+        let dns_providers = policies
+            .iter()
+            .filter_map(|p| Some(provider(p.dns_provider.as_deref()?, Some(&["example.com"]))))
+            .collect();
         Snapshot {
             policies,
             certificates: certs,
@@ -1422,6 +1695,8 @@ mod tests {
             retry_blocks: blocks,
             force_retries,
             chain_rows: vec![],
+            sites: vec![],
+            dns_providers,
             settings: TlsSettings {
                 contact_email: contact_email.to_owned(),
                 cert_profile: None,
@@ -1429,6 +1704,7 @@ mod tests {
             },
             env: ChainEnv {
                 known: true,
+                proxy: proxy_holding_nothing(&HOSTNAMES),
                 ..ChainEnv::none()
             },
             now,
@@ -1447,10 +1723,16 @@ mod tests {
 
     fn policy_acme(hostname: &str, provider: &str) -> TlsPolicyRow {
         TlsPolicyRow {
+            dns_provider: Some(provider.to_owned()),
+            ..policy(hostname, Strategy::Acme)
+        }
+    }
+
+    fn policy(hostname: &str, strategy: Strategy) -> TlsPolicyRow {
+        TlsPolicyRow {
             hostname: hostname.to_owned(),
-            policy: TlsPolicy::AcmeDns {
-                dns_provider: provider.to_owned(),
-            },
+            strategy,
+            dns_provider: None,
             updated_at: 0,
         }
     }
@@ -1459,6 +1741,7 @@ mod tests {
         TlsCertAttempt {
             id: 1,
             hostname: hostname.to_owned(),
+            strategy: Some(Strategy::Acme),
             triggered_by: AttemptTrigger::OnDemand,
             started_at: finished_at - 1,
             finished_at: Some(finished_at),
@@ -1570,7 +1853,7 @@ mod tests {
         let s = snap(vec![], vec![cert], vec![], vec![], vec![], "ops@x", 50);
         let st = compute_state(&s, "host.example.com");
         let c = chain_of(&st);
-        assert!(matches!(c.cycle, chain::Cycle::Idle { next_cycle_at } if next_cycle_at == 66));
+        assert!(matches!(c.cycle, chain::Cycle::Idle { next_cycle_at, .. } if next_cycle_at == 66));
         assert_eq!(st.active_cert.map(|c| c.id), Some(7));
     }
 
@@ -1582,7 +1865,7 @@ mod tests {
                 hostname.to_owned(),
                 types.iter().map(|t| (*t).to_owned()).collect(),
             )]),
-            proxy: BTreeMap::new(),
+            proxy: proxy_holding_nothing(&[hostname]),
         }
     }
 
@@ -1645,7 +1928,7 @@ mod tests {
         let c = chain_of(&st);
         assert_eq!(c.serving, Some(ServingSource::Proxy));
         assert!(
-            matches!(c.cycle, chain::Cycle::Idle { next_cycle_at } if next_cycle_at == 200),
+            matches!(c.cycle, chain::Cycle::Idle { next_cycle_at, .. } if next_cycle_at == 200),
             "enrolling does not start a cycle for a working certificate"
         );
         assert_eq!(c.act, ChainAct::Wait);
@@ -1702,14 +1985,12 @@ mod tests {
             ChainAct::AskCanopy
         );
 
-        // And one that was never looked at, because the proxy's cache could not
-        // be located at all, still gets a first certificate: the alternative is
-        // that nothing is ever issued while it cannot be found.
+        // One that was not looked at is not a hostname the proxy holds nothing
+        // for either.
         s.env.proxy.remove("host.example.com");
-        assert_eq!(
-            chain_of(&compute_state(&s, "host.example.com")).act,
-            ChainAct::AskCanopy
-        );
+        let st = compute_state(&s, "host.example.com");
+        assert!(matches!(chain_of(&st).cycle, chain::Cycle::Idle { .. }));
+        assert_eq!(chain_of(&st).act, ChainAct::Wait);
     }
 
     // spec: TLS#retry-blocks-and-retries
@@ -1737,15 +2018,11 @@ mod tests {
         );
     }
 
-    // spec: TCAN#canopy-only-policy
+    // spec: CHAIN#pinned-chains
     #[test]
-    fn a_canopy_only_policy_never_leaves_canopy() {
+    fn a_hostname_pinned_to_canopy_never_leaves_it() {
         let mut s = snap(
-            vec![TlsPolicyRow {
-                hostname: "host.example.com".to_owned(),
-                policy: TlsPolicy::Canopy,
-                updated_at: 0,
-            }],
+            vec![policy("host.example.com", Strategy::Canopy)],
             vec![],
             vec![],
             vec![],
@@ -1757,18 +2034,18 @@ mod tests {
         let st = compute_state(&s, "host.example.com");
         let c = chain_of(&st);
         assert_eq!(c.strategies, vec![Strategy::Canopy]);
-        assert_eq!(c.act, ChainAct::AskCanopy);
+        assert_eq!(c.act, ChainAct::CannotAsk(Obstacle::NotEnrolled));
+        assert_eq!(certificate_status(&s, &st), Some(CertStatus::Error));
+        s.env.proxy.remove("host.example.com");
+        let st = compute_state(&s, "host.example.com");
+        assert_eq!(certificate_status(&s, &st), None, "the proxy was not read");
     }
 
-    // spec: TCAN#canopy-only-policy
+    // spec: CHAIN#pinned-chains
     #[test]
-    fn a_canopy_only_hostname_with_no_typed_app_cannot_be_asked() {
+    fn a_hostname_pinned_to_canopy_that_nothing_puts_to_it_cannot_be_asked() {
         let s = snap(
-            vec![TlsPolicyRow {
-                hostname: "host.example.com".to_owned(),
-                policy: TlsPolicy::Canopy,
-                updated_at: 0,
-            }],
+            vec![policy("host.example.com", Strategy::Canopy)],
             vec![],
             vec![],
             vec![],
@@ -1778,8 +2055,8 @@ mod tests {
         );
         let st = compute_state(&s, "host.example.com");
         let c = chain_of(&st);
-        assert_eq!(c.act, ChainAct::CannotAskCanopy);
-        assert_eq!(c.canopy, CanopyStanding::NoTypedApp);
+        assert_eq!(c.act, ChainAct::CannotAsk(Obstacle::CanopyDoesNotApply));
+        assert_eq!(c.canopy, CanopyStanding::DoesNotApply);
     }
 
     // spec: TLS#retry-blocks-and-retries
@@ -1814,7 +2091,7 @@ mod tests {
             hostname: "host.example.com".to_owned(),
             row: chain::Row {
                 identity: chain::Identity::NONE,
-                step: 0,
+                strategy: Strategy::Canopy,
                 since: 0,
                 open_order_since,
                 retry_not_before: Some(2000),
@@ -1931,12 +2208,7 @@ mod tests {
             1000,
         );
         let st = compute_state(&s, "host.example.com");
-        assert!(matches!(
-            st.decision,
-            Decision::IssueNow {
-                reason: IssueReason::First
-            }
-        ));
+        assert_eq!(chain_of(&st).act, ChainAct::Issue);
     }
 
     #[test]
@@ -1951,7 +2223,7 @@ mod tests {
             1000,
         );
         let st = compute_state(&s, "host.example.com");
-        assert!(matches!(st.decision, Decision::NoContactEmail));
+        assert_eq!(chain_of(&st).act, ChainAct::NoContactEmail);
     }
 
     #[test]
@@ -1974,10 +2246,12 @@ mod tests {
             1000,
         );
         let st = compute_state(&s, "host.example.com");
-        match st.decision {
-            Decision::Blocked { reason } => assert_eq!(reason.as_deref(), Some("paused")),
-            d => panic!("unexpected: {d:?}"),
-        }
+        assert_eq!(
+            chain_of(&st).act,
+            ChainAct::Blocked {
+                reason: Some("paused".to_owned())
+            }
+        );
     }
 
     #[test]
@@ -2001,12 +2275,7 @@ mod tests {
             now,
         );
         let st = compute_state(&s, "host.example.com");
-        assert!(matches!(
-            st.decision,
-            Decision::IssueNow {
-                reason: IssueReason::ForceRetry
-            }
-        ));
+        assert_eq!(chain_of(&st).act, ChainAct::Issue);
     }
 
     /// A freshly issued certificate whose `notBefore` has not arrived on this
@@ -2038,10 +2307,13 @@ mod tests {
             st.active_cert.is_none(),
             "a staged cert is not serving, so it is not the active cert",
         );
-        match st.decision {
-            Decision::Scheduled { next_at, .. } => assert_eq!(next_at, now + 3_600),
-            d => panic!("expected the staged start, got: {d:?}"),
-        }
+        let c = chain_of(&st);
+        assert_eq!(c.act, ChainAct::Wait);
+        assert!(
+            matches!(c.cycle, chain::Cycle::Idle { next_cycle_at, .. } if next_cycle_at == now + 3_600),
+            "nothing to do until the staged start: {:?}",
+            c.cycle
+        );
     }
 
     /// A certificate staged weeks out is not cover: the hostname has no TLS in
@@ -2062,10 +2334,11 @@ mod tests {
             "ops@x",
             now,
         );
-        match compute_state(&s, "host.example.com").decision {
-            Decision::IssueNow { .. } => {}
-            d => panic!("expected issuance for an uncovered hostname, got: {d:?}"),
-        }
+        assert_eq!(
+            chain_of(&compute_state(&s, "host.example.com")).act,
+            ChainAct::Issue,
+            "the hostname is uncovered"
+        );
     }
 
     /// The renewal path reaches the same re-issuance loop: a renewal whose
@@ -2099,10 +2372,13 @@ mod tests {
             st.active_cert.is_some(),
             "the incumbent is still what serves the hostname",
         );
-        match st.decision {
-            Decision::Scheduled { next_at, .. } => assert_eq!(next_at, now + 600),
-            d => panic!("expected the staged start, got: {d:?}"),
-        }
+        let c = chain_of(&st);
+        assert_eq!(c.act, ChainAct::Wait);
+        assert!(
+            matches!(c.cycle, chain::Cycle::Idle { next_cycle_at, .. } if next_cycle_at == now + 600),
+            "nothing to do until the staged start: {:?}",
+            c.cycle
+        );
     }
 
     #[test]
@@ -2123,12 +2399,12 @@ mod tests {
             now,
         );
         let st = compute_state(&s, "host.example.com");
-        match st.decision {
-            Decision::Debounced { until } => {
-                assert_eq!(until, last_failed_at + AUTO_RETRY_DEBOUNCE_SECS);
+        assert_eq!(
+            chain_of(&st).act,
+            ChainAct::Debounced {
+                until: last_failed_at + AUTO_RETRY_DEBOUNCE_SECS
             }
-            d => panic!("unexpected: {d:?}"),
-        }
+        );
     }
 
     #[test]
@@ -2146,13 +2422,9 @@ mod tests {
             now,
         );
         let st = compute_state(&s, "host.example.com");
-        match st.decision {
-            Decision::Scheduled { next_at, source } => {
-                assert_eq!(source, NextSource::Fallback);
-                assert!(next_at > now);
-            }
-            d => panic!("unexpected: {d:?}"),
-        }
+        let c = chain_of(&st);
+        assert_eq!(c.act, ChainAct::Wait);
+        assert!(matches!(c.renewal, Some((at, NextSource::Fallback)) if at > now));
     }
 
     #[test]
@@ -2170,14 +2442,9 @@ mod tests {
             now,
         );
         let st = compute_state(&s, "host.example.com");
-        match st.decision {
-            Decision::IssueNow {
-                reason: IssueReason::Renewal { source, .. },
-            } => {
-                assert_eq!(source, NextSource::Fallback);
-            }
-            d => panic!("unexpected: {d:?}"),
-        }
+        let c = chain_of(&st);
+        assert_eq!(c.act, ChainAct::Issue);
+        assert!(matches!(c.renewal, Some((at, NextSource::Fallback)) if at <= now));
     }
 
     #[test]
@@ -2207,17 +2474,16 @@ mod tests {
             let c = chain_of(&st);
             assert_eq!(
                 c.strategies,
-                vec![Strategy::InternalCa],
+                vec![Strategy::Internal],
                 "{host} is the proxy's internal CA alone"
             );
-            assert!(st.policy.is_none(), "{host} policy should be unresolved");
+            assert!(st.pin.is_none(), "{host} policy should be unresolved");
         }
     }
 
+    // spec: TLS#policies
     #[test]
-    fn explicit_policy_overrides_caddy_internal_skip() {
-        // Pinning an exact hostname forces ACME-DNS even for a name
-        // Caddy would otherwise handle internally.
+    fn nothing_moves_an_internal_name_off_the_internal_ca() {
         let s = snap(
             vec![policy_acme("servedir.localhost", "p")],
             vec![],
@@ -2228,12 +2494,7 @@ mod tests {
             1000,
         );
         let st = compute_state(&s, "servedir.localhost");
-        assert!(matches!(
-            st.decision,
-            Decision::IssueNow {
-                reason: IssueReason::First
-            }
-        ));
+        assert_eq!(chain_of(&st).strategies, vec![Strategy::Internal]);
     }
 
     #[test]
@@ -2250,12 +2511,7 @@ mod tests {
             1000,
         );
         let st = compute_state(&s, "app.example.com");
-        assert!(matches!(
-            st.decision,
-            Decision::IssueNow {
-                reason: IssueReason::First
-            }
-        ));
+        assert_eq!(chain_of(&st).act, ChainAct::Issue);
     }
 
     #[test]
@@ -2274,20 +2530,16 @@ mod tests {
             now,
         );
         let st = compute_state(&s, "host.example.com");
-        match st.decision {
-            Decision::Scheduled { next_at, source } => {
-                assert_eq!(source, NextSource::Ari);
-                assert_eq!(next_at, now + 86400);
-            }
-            d => panic!("unexpected: {d:?}"),
-        }
+        let c = chain_of(&st);
+        assert_eq!(c.act, ChainAct::Wait);
+        assert_eq!(c.renewal, Some((now + 86400, NextSource::Ari)));
     }
 
     fn held_by_proxy(not_before: i64, not_after: i64) -> ProxyHolding {
         ProxyHolding::Holds(ProxyCert {
             not_before: Some(not_before),
             not_after: Some(not_after),
-            issuer_kind: "local".to_owned(),
+            issuer_kind: "acme-v02.api.letsencrypt.org-directory".to_owned(),
             issuer: None,
             self_signed: false,
         })
@@ -2325,6 +2577,44 @@ mod tests {
 
     // spec: CHAIN#proxy-strategies
     #[test]
+    fn a_staged_certificate_lets_no_proxy_order_for_a_chain_without_a_proxy_strategy() {
+        use super::super::serve::{FallThrough, endpoint_gate};
+
+        let now = 1_000_000;
+        let public = "host.example.com";
+        let tailnet = "host.tail1234.ts.net";
+        let cases = [
+            (
+                public,
+                vec![policy(public, Strategy::Canopy)],
+                Strategy::Canopy,
+            ),
+            (public, vec![policy_acme(public, "p")], Strategy::Acme),
+            (tailnet, vec![], Strategy::Tailscale),
+        ];
+        for (host, policies, only) in cases {
+            let mut staged = fake_cert(host, 1, 0, now + 90 * 86_400);
+            staged.not_before = Some(now + 3_600);
+            let mut s = snap(policies, vec![staged], vec![], vec![], vec![], "ops@x", now);
+            s.env = canopy_env(host, &["tamanu"], false);
+            s.sites = vec![site("tailscale", tailnet, TlsProvider::Tailscale)];
+            s.env.proxy.insert(host.to_owned(), ProxyHolding::Nothing);
+
+            let st = compute_state(&s, host);
+            let c = chain_of(&st);
+            assert_eq!(c.strategies, [only]);
+            assert!(matches!(c.cycle, chain::Cycle::Idle { .. }));
+            assert_eq!(c.proxy_from, chain::ProxyFrom::Never, "{only}");
+            assert_eq!(
+                endpoint_gate(c),
+                FallThrough::Withhold,
+                "the proxy would order over HTTP-01 for a chain of {only}"
+            );
+        }
+    }
+
+    // spec: CHAIN#proxy-strategies
+    #[test]
     fn the_proxy_is_held_to_the_point_canopy_falls_through() {
         let mut s = snap(vec![], vec![], vec![], vec![], vec![], "ops@x", 100);
         s.env = canopy_env("host.example.com", &["tamanu"], false);
@@ -2349,15 +2639,11 @@ mod tests {
         assert_eq!(chain_of(&st).proxy_renewal_ratio(), None);
     }
 
-    // spec: TCAN#canopy-only-policy
+    // spec: CHAIN#pinned-chains
     #[test]
-    fn a_canopy_only_hostname_holds_the_proxy_to_the_last_moment() {
+    fn a_hostname_pinned_to_canopy_holds_the_proxy_to_the_last_moment() {
         let mut s = snap(
-            vec![TlsPolicyRow {
-                hostname: "host.example.com".to_owned(),
-                policy: TlsPolicy::Canopy,
-                updated_at: 0,
-            }],
+            vec![policy("host.example.com", Strategy::Canopy)],
             vec![],
             vec![],
             vec![],
@@ -2395,7 +2681,7 @@ mod tests {
                     cert_id: Some(7),
                     not_after: Some(300),
                 },
-                step: 1,
+                strategy: Strategy::Http01,
                 since: 240,
                 open_order_since: None,
                 retry_not_before: Some(3840),
@@ -2426,7 +2712,7 @@ mod tests {
                     cert_id: Some(7),
                     not_after: Some(300),
                 },
-                step: 1,
+                strategy: Strategy::Http01,
                 since: 240,
                 open_order_since: Some(240),
                 retry_not_before: None,
@@ -2490,29 +2776,207 @@ mod tests {
         let mut s = snap(vec![], vec![], vec![], vec![], vec![], "ops@x", 1000);
         s.env = ChainEnv::none();
 
-        // A hostname that would be on the default chain, and one bound to the
-        // Canopy-only policy: neither is decided from facts nobody gathered.
+        // A hostname that would be on the default chain, and one pinned to
+        // Canopy: neither is decided from facts nobody gathered.
         assert!(matches!(
             compute_state(&s, "host.example.com").decision,
-            Decision::Default
+            Decision::Undecided
         ));
-        s.policies = vec![TlsPolicyRow {
-            hostname: "host.example.com".to_owned(),
-            policy: TlsPolicy::Canopy,
-            updated_at: 0,
-        }];
+        s.policies = vec![policy("host.example.com", Strategy::Canopy)];
         assert!(matches!(
             compute_state(&s, "host.example.com").decision,
-            Decision::Default
+            Decision::Undecided
         ));
+    }
 
-        // A bound ACME-DNS policy rests on the database alone, so the callers
-        // that read a snapshot only for what is stored still get its decisions.
-        s.policies = vec![policy_acme("*", "p")];
-        assert!(matches!(
-            compute_state(&s, "host.example.com").decision,
-            Decision::IssueNow { .. }
-        ));
+    // spec: CHAIN#default-chain
+    // spec: CHAIN#strategy-admission
+    #[test]
+    fn a_strategy_is_in_the_chain_where_it_admits_the_hostname() {
+        let host = "shop.example.com";
+        let mut s = snap(vec![], vec![], vec![], vec![], vec![], "ops@x", 1000);
+        s.dns_providers = vec![provider("p", Some(&["example.com"]))];
+        assert_eq!(
+            chain_of(&compute_state(&s, host)).strategies,
+            [Strategy::Acme, Strategy::Http01]
+        );
+        s.sites = vec![site("front", host, TlsProvider::Auto)];
+        let st = compute_state(&s, host);
+        assert_eq!(
+            chain_of(&st).strategies,
+            [Strategy::Canopy, Strategy::Acme, Strategy::Http01]
+        );
+        assert_eq!(
+            chain_of(&st).canopy,
+            CanopyStanding::Applies { app_type: None },
+            "a site ingress has no type to send"
+        );
+        s.dns_providers = vec![provider("p", Some(&["example.net"]))];
+        assert_eq!(
+            chain_of(&compute_state(&s, host)).strategies,
+            [Strategy::Canopy, Strategy::Http01]
+        );
+    }
+
+    // spec: CHAIN#strategy-admission
+    #[test]
+    fn a_provider_never_read_is_waited_for_rather_than_passed_over() {
+        let mut s = snap(vec![], vec![], vec![], vec![], vec![], "ops@x", 1000);
+        s.dns_providers = vec![provider("p", None)];
+        let st = compute_state(&s, "shop.example.com");
+        let c = chain_of(&st);
+        assert_eq!(c.strategies, [Strategy::Acme, Strategy::Http01]);
+        assert_eq!(c.act, ChainAct::Undetermined);
+        assert_eq!(
+            c.proxy_from,
+            chain::ProxyFrom::Unknown,
+            "the proxy does not order meanwhile"
+        );
+    }
+
+    // spec: TLS#dns-providers
+    #[test]
+    fn the_longest_zone_covering_the_hostname_decides_the_provider() {
+        let zones: [(&str, Option<&[&str]>); 4] = [
+            ("a", Some(&["example.com"])),
+            ("b", Some(&["shop.example.com", "ample.com"])),
+            ("c", Some(&["shop.example.com"])),
+            ("d", None),
+        ];
+        let all: Vec<_> = zones.iter().map(|(n, z)| provider(n, *z)).collect();
+        let cover = |only, host| dns_cover(&all, only, host);
+        let held_by = |name: &str| DnsCover::Provider(name.to_owned());
+        assert_eq!(cover(None, "www.SHOP.example.com"), held_by("b"));
+        assert_eq!(cover(None, "shop.example.com"), held_by("b"));
+        assert_eq!(cover(None, "myshop.example.com"), held_by("a"));
+        assert_eq!(cover(Some("c"), "a.shop.example.com"), held_by("c"));
+        assert_eq!(
+            cover(Some("c"), "www.example.com"),
+            DnsCover::None,
+            "the one named was read and holds no covering zone"
+        );
+        assert_eq!(
+            cover(None, "notexample.com"),
+            DnsCover::Unread,
+            "one that was never read may hold it"
+        );
+    }
+
+    // spec: CHAIN#pinned-chains
+    // spec: TLS#conflicting-pins
+    #[test]
+    fn a_site_ingresses_mode_pins_ahead_of_a_wildcard_policy() {
+        let host = "shop.example.com";
+        let mut s = snap(
+            vec![policy("*", Strategy::Http01)],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            "ops@x",
+            1000,
+        );
+        s.sites = vec![site("front", host, TlsProvider::Internal)];
+        let st = compute_state(&s, host);
+        assert_eq!(chain_of(&st).strategies, [Strategy::Internal]);
+        let pin = st.pin.unwrap();
+        assert!(matches!(pin.source, PinSource::SiteIngress(name) if name.as_str() == "front"));
+
+        s.sites[0].mode = TlsProvider::Auto;
+        let st = compute_state(&s, host);
+        assert_eq!(chain_of(&st).strategies, [Strategy::Http01]);
+        assert!(matches!(st.pin.unwrap().source, PinSource::Policy(p) if p.hostname == "*"));
+
+        // One that declares nothing pins nothing.
+        s.sites[0].mode = TlsProvider::Internal;
+        s.sites[0].http = false;
+        assert_eq!(
+            chain_of(&compute_state(&s, host)).strategies,
+            [Strategy::Http01]
+        );
+    }
+
+    // spec: TLS#dns-providers
+    #[test]
+    fn the_provider_a_policy_names_holds_for_a_site_ingresses_pin_too() {
+        let host = "shop.example.com";
+        let mut s = snap(
+            vec![policy_acme("*.example.com", "z")],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            "ops@x",
+            1000,
+        );
+        s.dns_providers
+            .insert(0, provider("a", Some(&["example.com"])));
+        s.sites = vec![site("front", host, TlsProvider::Acme)];
+        let st = compute_state(&s, host);
+        assert_eq!(st.pin.unwrap().dns_provider, Some("z"));
+        assert_eq!(chain_of(&st).dns, DnsCover::Provider("z".to_owned()));
+    }
+
+    // spec: TLS#tailnet-name
+    // spec: TLS#tailscale-certificates
+    #[test]
+    fn a_tailnet_name_is_tailscales_whatever_pins_it() {
+        let host = "host.tail1234.ts.net";
+        let mut s = snap(
+            vec![policy(host, Strategy::Http01)],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            "ops@x",
+            1000,
+        );
+        s.sites = vec![site("tailscale", host, TlsProvider::Tailscale)];
+        let st = compute_state(&s, host);
+        assert!(st.pin.is_none());
+        assert_eq!(chain_of(&st).strategies, [Strategy::Tailscale]);
+        assert_eq!(chain_of(&st).act, ChainAct::Issue);
+
+        s.sites[0].stale = true;
+        assert_eq!(
+            chain_of(&compute_state(&s, host)).act,
+            ChainAct::CannotAsk(Obstacle::TailnetStale)
+        );
+    }
+
+    // spec: CHAIN#proxy-strategies
+    #[test]
+    fn a_hostname_moved_to_the_internal_ca_keeps_its_public_certificate_until_due() {
+        let host = "shop.example.com";
+        let mut s = snap(
+            vec![policy(host, Strategy::Internal)],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            "ops@x",
+            100,
+        );
+        let ProxyHolding::Holds(held) = held_by_proxy(0, 600) else {
+            unreachable!()
+        };
+        s.env.proxy.insert(
+            host.to_owned(),
+            ProxyHolding::Holds(ProxyCert {
+                issuer_kind: "acme-v02.api.letsencrypt.org-directory".to_owned(),
+                ..held
+            }),
+        );
+        let st = compute_state(&s, host);
+        assert_eq!(chain_of(&st).proxy_issuer(), ProxyIssuer::Public);
+        assert_eq!(
+            chain_of(&st).proxy_renewal_ratio(),
+            Some(MIN_RENEWAL_RATIO),
+            "the proxy must not renew it from the public CA"
+        );
+        s.now = 400;
+        let st = compute_state(&s, host);
+        assert_eq!(chain_of(&st).proxy_issuer(), ProxyIssuer::InternalCa);
     }
 
     fn store_cert(db: &Db, sans: &[&str]) -> i64 {
@@ -2642,7 +3106,9 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let forgotten = store_cert(&db, &["example.com"]);
         let issued = store_cert(&db, &["example.com"]);
-        let attempt = store::insert_attempt(&db, "example.com", AttemptTrigger::Manual).unwrap();
+        let attempt =
+            store::insert_attempt(&db, "example.com", Strategy::Acme, AttemptTrigger::Manual)
+                .unwrap();
         store::finalize_attempt(&db, attempt, AttemptOutcome::Success, Some(issued), None).unwrap();
         let current = store_cert(&db, &["example.com"]);
         db.conn

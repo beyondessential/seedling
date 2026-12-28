@@ -52,7 +52,7 @@ If a named non-tmpfs volume exists but its storage is not of the backend of the 
 
 For an Ingress instance, the runtime MUST observe whether the proxy is reachable.
 
-For each hostname of a TLS-terminating ingress, the runtime MUST observe the hostname's [certificate status](tls/certificates.md#certificate-status), and whether a usable certificate is [served](tls/certificates.md#served-certificate) for it.
+For each [managed hostname](tls/certificates.md#managed-hostname), whether an app's ingress or a site ingress declares it, the runtime MUST observe the hostname's [certificate status](tls/certificates.md#certificate-status), and whether a usable certificate is [served](tls/certificates.md#served-certificate) for it.
 
 Whether a usable certificate is served determines whether an [`rt.warm_certs`](../language/rt.md#certificate-warming) barrier is satisfied.
 

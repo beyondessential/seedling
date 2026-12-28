@@ -11,8 +11,10 @@ use secrecy::{ExposeSecret, SecretString};
 use super::{
     AcmeAccount, AttemptOutcome, AttemptTrigger, DnsProviderEntry, DnsProviderKind,
     DnsProviderSummary, KeyType, RetryBlockSource, TlsCertAttempt, TlsCertForceRetry,
-    TlsCertOrigin, TlsCertRetryBlock, TlsCertState, TlsCertificate, TlsChainRow, TlsPolicy,
-    TlsPolicyRow, TlsSettings, chain, pattern_matches, pattern_specificity, san_index,
+    TlsCertOrigin, TlsCertRetryBlock, TlsCertState, TlsCertificate, TlsChainRow, TlsPolicyRow,
+    TlsSettings,
+    chain::{self, Strategy},
+    san_index,
 };
 use crate::runtime::{db::Db, secrets::Cipher};
 
@@ -27,21 +29,51 @@ fn now_secs() -> i64 {
 // spec: TLS#dns-providers
 pub fn list_dns_providers(db: &Db) -> rusqlite::Result<Vec<DnsProviderSummary>> {
     let mut stmt = db.conn.prepare(
-        "SELECT name, kind, created_at, updated_at FROM tls_dns_providers ORDER BY name",
+        "SELECT name, kind, created_at, updated_at, zones FROM tls_dns_providers ORDER BY name",
     )?;
     let rows = stmt
         .query_map([], |row| {
             let kind_str: String = row.get(1)?;
+            let zones: Option<String> = row.get(4)?;
             Ok(DnsProviderSummary {
                 name: row.get(0)?,
                 kind: DnsProviderKind::parse(&kind_str)
                     .ok_or_else(|| rusqlite::Error::InvalidQuery)?,
                 created_at: row.get(2)?,
                 updated_at: row.get(3)?,
+                zones: zones
+                    .map(|json| serde_json::from_str(&json))
+                    .transpose()
+                    .map_err(|e| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            4,
+                            rusqlite::types::Type::Text,
+                            Box::new(e),
+                        )
+                    })?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(rows)
+}
+
+/// Keep the zones read from a provider, unless its credentials are no longer
+/// the ones they were read under. Returns whether they were kept.
+// spec: TLS#dns-providers
+pub fn set_dns_provider_zones(
+    db: &Db,
+    name: &str,
+    read_with: &[u8],
+    zones: &[String],
+) -> rusqlite::Result<bool> {
+    let json = serde_json::to_string(zones)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    let n = db.conn.execute(
+        "UPDATE tls_dns_providers SET zones = ?3, zones_read_at = ?4
+         WHERE name = ?1 AND config_ciphertext = ?2",
+        params![name, read_with, json, now_secs()],
+    )?;
+    Ok(n > 0)
 }
 
 /// Like [`get_dns_provider`] but returns the encrypted blob without
@@ -109,67 +141,40 @@ pub fn get_dns_provider(
     Ok(row)
 }
 
-/// Outcome of [`upsert_dns_provider`]. Lets the caller surface to operators
-/// when a default `*` policy was auto-created so the first ACME-DNS setup
-/// is a single step rather than two.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct UpsertProviderOutcome {
-    pub auto_policy_created: bool,
-}
-
+/// Create a provider, or replace the one of the same name.
+///
+/// The zones read from it stay known only where its kind and credentials are
+/// the ones they were read under.
 // spec: TLS#dns-providers
-// spec: TLS#policies
 pub fn upsert_dns_provider(
     db: &Db,
     cipher: &Cipher,
     name: &str,
     kind: DnsProviderKind,
     config: &SecretString,
-) -> rusqlite::Result<UpsertProviderOutcome> {
+) -> rusqlite::Result<()> {
     let ct = cipher
         .encrypt(config)
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-    let now = now_secs();
-
-    // Wrap insert + auto-policy in a transaction so a partial state
-    // (provider inserted, policy missed) cannot persist.
-    let tx = db.conn.unchecked_transaction()?;
-
-    // Snapshot whether any providers existed before this upsert. If not,
-    // and no policy currently covers `*`, we'll add a catch-all policy
-    // pointing at this provider so all hostnames flow through ACME-DNS by
-    // default. Operators can clear or replace it any time.
-    let providers_before: i64 =
-        tx.query_row("SELECT COUNT(*) FROM tls_dns_providers", [], |r| r.get(0))?;
-    let star_policy_exists: i64 = tx.query_row(
-        "SELECT COUNT(*) FROM tls_policies WHERE hostname = '*'",
-        [],
-        |r| r.get(0),
-    )?;
-
-    tx.execute(
-        "INSERT INTO tls_dns_providers (name, kind, config_ciphertext, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?4)
-         ON CONFLICT(name) DO UPDATE SET
-             kind = excluded.kind,
-             config_ciphertext = excluded.config_ciphertext,
-             updated_at = excluded.updated_at",
-        params![name, kind.as_str(), ct, now],
-    )?;
-
-    let mut auto_policy_created = false;
-    if providers_before == 0 && star_policy_exists == 0 {
-        // spec: TLS#policies
-        tx.execute(
-            "INSERT INTO tls_policies (hostname, strategy, dns_provider, cert_id, updated_at)
-             VALUES ('*', 'acme_dns', ?1, NULL, ?2)",
-            params![name, now],
+    db.atomically(|db| {
+        let same = get_dns_provider_raw(db, name)?.is_some_and(|held| {
+            held.kind == kind
+                && cipher
+                    .decrypt(&held.config_ciphertext)
+                    .is_ok_and(|held| held.expose_secret() == config.expose_secret())
+        });
+        db.conn.execute(
+            "INSERT INTO tls_dns_providers (name, kind, config_ciphertext, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?4)
+             ON CONFLICT(name) DO UPDATE SET
+                 kind = excluded.kind,
+                 config_ciphertext = excluded.config_ciphertext,
+                 updated_at = excluded.updated_at,
+                 zones = CASE WHEN ?5 THEN zones END,
+                 zones_read_at = CASE WHEN ?5 THEN zones_read_at END",
+            params![name, kind.as_str(), ct, now_secs(), same],
         )?;
-        auto_policy_created = true;
-    }
-    tx.commit()?;
-    Ok(UpsertProviderOutcome {
-        auto_policy_created,
+        Ok(())
     })
 }
 
@@ -186,124 +191,79 @@ pub fn delete_dns_provider(db: &Db, name: &str) -> rusqlite::Result<bool> {
 // Policies
 // ---------------------------------------------------------------------------
 
-// spec: TLS#acme-dns-01-issuance
-// spec: TLS#certificate-selection
+// spec: TLS#policies
 pub fn list_policies(db: &Db) -> rusqlite::Result<Vec<TlsPolicyRow>> {
     let mut stmt = db.conn.prepare(
-        "SELECT hostname, strategy, dns_provider, cert_id, updated_at
-         FROM tls_policies ORDER BY hostname",
+        "SELECT hostname, strategy, dns_provider, updated_at FROM tls_policies ORDER BY hostname",
     )?;
-    let rows = stmt
-        .query_map([], |row| {
-            let hostname: String = row.get(0)?;
-            let strategy: String = row.get(1)?;
-            let dns_provider: Option<String> = row.get(2)?;
-            let _cert_id: Option<i64> = row.get(3)?;
-            let updated_at: i64 = row.get(4)?;
-            // Manual policy rows from older shipped versions of the
-            // schema (where strategy = 'manual' + cert_id) are now
-            // ignored: manual certs auto-bind by SAN coverage at
-            // resolution time. Returning Ok(None) drops them; the
-            // outer collect filters None out.
-            let policy = match strategy.as_str() {
-                "acme_dns" => TlsPolicy::AcmeDns {
-                    dns_provider: dns_provider.ok_or_else(|| rusqlite::Error::InvalidQuery)?,
-                },
-                // spec: TCAN#canopy-only-policy
-                "canopy" => TlsPolicy::Canopy,
-                "manual" => return Ok(None),
-                _ => return Err(rusqlite::Error::InvalidQuery),
-            };
-            Ok(Some(TlsPolicyRow {
-                hostname,
-                policy,
-                updated_at,
-            }))
-        })?
-        .filter_map(|r| r.transpose())
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(rows)
+    stmt.query_map([], |row| {
+        Ok(TlsPolicyRow {
+            hostname: row.get(0)?,
+            strategy: strategy_column(row, 1)?,
+            dns_provider: row.get(2)?,
+            updated_at: row.get(3)?,
+        })
+    })?
+    .collect()
 }
 
-pub fn get_policy(db: &Db, hostname: &str) -> rusqlite::Result<Option<TlsPolicyRow>> {
+/// The policy for exactly `pattern`, ignoring ASCII case.
+pub fn get_policy(db: &Db, pattern: &str) -> rusqlite::Result<Option<TlsPolicyRow>> {
+    let pattern = pattern.to_ascii_lowercase();
     let policies = list_policies(db)?;
-    Ok(policies.into_iter().find(|p| p.hostname == hostname))
+    Ok(policies.into_iter().find(|p| p.hostname == pattern))
 }
 
-// spec: TLS#acme-dns-01-issuance
-// spec: TLS#policies
-pub fn set_policy_acme_dns(db: &Db, hostname: &str, dns_provider: &str) -> rusqlite::Result<()> {
-    let now = now_secs();
-    db.atomically(|db| {
-        db.conn.execute(
-            "INSERT INTO tls_policies (hostname, strategy, dns_provider, cert_id, updated_at)
-             VALUES (?1, 'acme_dns', ?2, NULL, ?3)
-             ON CONFLICT(hostname) DO UPDATE SET
-                 strategy = excluded.strategy,
-                 dns_provider = excluded.dns_provider,
-                 cert_id = NULL,
-                 updated_at = excluded.updated_at",
-            params![hostname, dns_provider, now],
-        )?;
-        forget_chains_under(db, hostname)?;
-        Ok(())
-    })
-}
-
-// spec: TCAN#canopy-only-policy
-// spec: TLS#policies
-pub fn set_policy_canopy(db: &Db, hostname: &str) -> rusqlite::Result<()> {
-    let now = now_secs();
-    db.atomically(|db| {
-        db.conn.execute(
-            "INSERT INTO tls_policies (hostname, strategy, dns_provider, cert_id, updated_at)
-             VALUES (?1, 'canopy', NULL, NULL, ?2)
-             ON CONFLICT(hostname) DO UPDATE SET
-                 strategy = excluded.strategy,
-                 dns_provider = NULL,
-                 cert_id = NULL,
-                 updated_at = excluded.updated_at",
-            params![hostname, now],
-        )?;
-        forget_chains_under(db, hostname)?;
-        Ok(())
-    })
-}
-
-/// Forget where every hostname the pattern covers had got to in its chain.
+/// Pin the hostnames `pattern` matches to `strategy`, replacing any policy for
+/// the same pattern.
 ///
-/// A chain belongs to the strategies a policy names, so a policy written or
-/// cleared ends the cycles that were running under the one before it. What is
-/// recorded would otherwise outlive the chain it was recorded for: an order
-/// pinned open that nothing will ever answer, which holds off the
-/// acquisition deadline for ever, and a refusal that would resurface the next
-/// time the hostname was on a chain.
+/// Cycles under way are left to the next decision: what is recorded names a
+/// strategy, and one the new chain does not hold hands over to one it does.
 // spec: TLS#policies
-fn forget_chains_under(db: &Db, pattern: &str) -> rusqlite::Result<()> {
-    let hostnames: Vec<String> = {
-        let mut stmt = db.conn.prepare("SELECT hostname FROM tls_chain_state")?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
-            .into_iter()
-            .filter(|hostname| pattern_matches(pattern, hostname))
-            .collect()
-    };
-    for hostname in hostnames {
-        clear_chain_row(db, &hostname)?;
-    }
+pub fn set_policy(
+    db: &Db,
+    pattern: &str,
+    strategy: Strategy,
+    dns_provider: Option<&str>,
+) -> rusqlite::Result<()> {
+    db.conn.execute(
+        "INSERT INTO tls_policies (hostname, strategy, dns_provider, updated_at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(hostname) DO UPDATE SET
+             strategy = excluded.strategy,
+             dns_provider = excluded.dns_provider,
+             updated_at = excluded.updated_at",
+        params![
+            pattern.to_ascii_lowercase(),
+            strategy.as_str(),
+            dns_provider,
+            now_secs()
+        ],
+    )?;
     Ok(())
 }
 
 // spec: TLS#policies
-pub fn clear_policy(db: &Db, hostname: &str) -> rusqlite::Result<bool> {
-    db.atomically(|db| {
-        let n = db
-            .conn
-            .execute("DELETE FROM tls_policies WHERE hostname = ?1", [hostname])?;
-        if n > 0 {
-            forget_chains_under(db, hostname)?;
-        }
-        Ok(n > 0)
+pub fn clear_policy(db: &Db, pattern: &str) -> rusqlite::Result<bool> {
+    let n = db.conn.execute(
+        "DELETE FROM tls_policies WHERE hostname = ?1",
+        [pattern.to_ascii_lowercase()],
+    )?;
+    Ok(n > 0)
+}
+
+/// A column holding a [`Strategy`]'s identifier.
+fn strategy_column(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Strategy> {
+    parse_strategy(index, &row.get::<_, String>(index)?)
+}
+
+fn parse_strategy(index: usize, identifier: &str) -> rusqlite::Result<Strategy> {
+    Strategy::parse(identifier).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Text,
+            format!("unknown strategy {identifier:?}").into(),
+        )
     })
 }
 
@@ -1057,25 +1017,6 @@ pub fn ari_polls(db: &Db, now: i64) -> rusqlite::Result<Vec<AriPoll>> {
     .collect()
 }
 
-/// Find the most-specific [`TlsPolicy`] that matches `hostname`. Patterns
-/// are evaluated under the rules defined in [`super::pattern_matches`]:
-/// exact > `*.suffix` (longest suffix wins) > `*`. Returns `None` when no
-/// policy matches, signalling the runtime default ACME-HTTP-01.
-// spec: TLS#policies
-pub fn resolve_policy(db: &Db, hostname: &str) -> rusqlite::Result<Option<TlsPolicyRow>> {
-    let policies = list_policies(db)?;
-    let mut best: Option<(u32, TlsPolicyRow)> = None;
-    for row in policies {
-        if pattern_matches(&row.hostname, hostname) {
-            let score = pattern_specificity(&row.hostname);
-            if best.as_ref().is_none_or(|(s, _)| score > *s) {
-                best = Some((score, row));
-            }
-        }
-    }
-    Ok(best.map(|(_, row)| row))
-}
-
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
@@ -1267,13 +1208,14 @@ fn row_to_acme_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<AcmeAccount>
 pub fn insert_attempt(
     db: &Db,
     hostname: &str,
+    strategy: Strategy,
     triggered_by: AttemptTrigger,
 ) -> rusqlite::Result<i64> {
     let now = now_secs();
     db.conn.execute(
-        "INSERT INTO tls_cert_attempts (hostname, triggered_by, started_at, outcome)
-         VALUES (?1, ?2, ?3, 'pending')",
-        params![hostname, triggered_by.as_str(), now],
+        "INSERT INTO tls_cert_attempts (hostname, strategy, triggered_by, started_at, outcome)
+         VALUES (?1, ?2, ?3, ?4, 'pending')",
+        params![hostname, strategy.as_str(), triggered_by.as_str(), now],
     )?;
     Ok(db.conn.last_insert_rowid())
 }
@@ -1303,9 +1245,8 @@ pub fn finalize_attempt(
 /// other than one recording an open Canopy order, which the order's own answer
 /// closes. Returns how many were closed.
 ///
-/// For a hostname with an order open, the newest pending attempt is that
-/// order's; any earlier one belonged to an issuance that cannot still be
-/// running.
+/// For a hostname with an order open, the newest pending attempt at Canopy is
+/// that order's; any other belonged to an issuance that cannot still be running.
 // spec: TLS#attempt-log
 pub fn close_interrupted_attempts(db: &Db) -> rusqlite::Result<usize> {
     let now = now_secs();
@@ -1320,18 +1261,25 @@ pub fn close_interrupted_attempts(db: &Db) -> rusqlite::Result<usize> {
                             WHERE open_order_since IS NOT NULL)
                AND id = (SELECT MAX(later.id) FROM tls_cert_attempts later
                          WHERE later.hostname = tls_cert_attempts.hostname
+                           AND (later.strategy IS NULL OR later.strategy = 'canopy')
                            AND later.outcome = 'pending')
            )",
         [now],
     )
 }
 
-/// The newest attempt for `hostname` that has not finished.
-pub fn latest_pending_attempt(db: &Db, hostname: &str) -> rusqlite::Result<Option<i64>> {
+/// The attempt recording the Canopy order open for `hostname`, if the log has one.
+///
+/// Another strategy can be making an attempt of its own meanwhile, which the
+/// order's answer must not close. An attempt that names no strategy was made
+/// before that was recorded.
+// spec: TCAN#attempt-log-entries
+pub fn open_order_attempt(db: &Db, hostname: &str) -> rusqlite::Result<Option<i64>> {
     db.conn
         .query_row(
             "SELECT id FROM tls_cert_attempts
              WHERE hostname = ?1 AND outcome = 'pending'
+               AND (strategy IS NULL OR strategy = 'canopy')
              ORDER BY id DESC LIMIT 1",
             [hostname],
             |r| r.get(0),
@@ -1348,7 +1296,8 @@ pub fn list_attempts(
 ) -> rusqlite::Result<Vec<TlsCertAttempt>> {
     let (sql, params) = if let Some(host) = hostname {
         (
-            "SELECT id, hostname, triggered_by, started_at, finished_at, outcome, cert_id, error
+            "SELECT id, hostname, triggered_by, started_at, finished_at, outcome, cert_id, error,
+                    strategy
              FROM tls_cert_attempts
              WHERE hostname = ?1
              ORDER BY id DESC LIMIT ?2"
@@ -1360,7 +1309,8 @@ pub fn list_attempts(
         )
     } else {
         (
-            "SELECT id, hostname, triggered_by, started_at, finished_at, outcome, cert_id, error
+            "SELECT id, hostname, triggered_by, started_at, finished_at, outcome, cert_id, error,
+                    strategy
              FROM tls_cert_attempts
              ORDER BY id DESC LIMIT ?1"
                 .to_owned(),
@@ -1381,6 +1331,10 @@ pub fn list_attempts(
                 outcome: AttemptOutcome::parse(&outc).ok_or(rusqlite::Error::InvalidQuery)?,
                 cert_id: row.get(6)?,
                 error: row.get(7)?,
+                strategy: row
+                    .get::<_, Option<String>>(8)?
+                    .map(|identifier| parse_strategy(8, &identifier))
+                    .transpose()?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -1496,12 +1450,11 @@ pub fn list_force_retries(db: &Db) -> rusqlite::Result<Vec<TlsCertForceRetry>> {
 // Strategy chain position
 // ---------------------------------------------------------------------------
 
-const CHAIN_COLUMNS: &str = "hostname, replacing_cert_id, replacing_not_after, step, step_since, \
+const CHAIN_COLUMNS: &str = "hostname, replacing_cert_id, replacing_not_after, strategy, strategy_since, \
      open_order_since, last_error, updated_at, retry_not_before, csr_rejected";
 
 /// Reads the columns of [`CHAIN_COLUMNS`], positionally and in that order.
 fn row_to_chain(row: &rusqlite::Row<'_>) -> rusqlite::Result<TlsChainRow> {
-    let step: i64 = row.get(3)?;
     Ok(TlsChainRow {
         hostname: row.get(0)?,
         row: chain::Row {
@@ -1509,9 +1462,7 @@ fn row_to_chain(row: &rusqlite::Row<'_>) -> rusqlite::Result<TlsChainRow> {
                 cert_id: row.get(1)?,
                 not_after: row.get(2)?,
             },
-            // A negative step cannot have been written by this code; reading it
-            // as the first strategy would hide that.
-            step: usize::try_from(step).map_err(|_| rusqlite::Error::InvalidQuery)?,
+            strategy: strategy_column(row, 3)?,
             since: row.get(4)?,
             open_order_since: row.get(5)?,
             retry_not_before: row.get(8)?,
@@ -1554,14 +1505,14 @@ pub fn put_chain_row(
 ) -> rusqlite::Result<()> {
     db.conn.execute(
         "INSERT INTO tls_chain_state
-            (hostname, replacing_cert_id, replacing_not_after, step, step_since,
+            (hostname, replacing_cert_id, replacing_not_after, strategy, strategy_since,
              open_order_since, last_error, updated_at, retry_not_before, csr_rejected)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0)
          ON CONFLICT(hostname) DO UPDATE SET
              replacing_cert_id = excluded.replacing_cert_id,
              replacing_not_after = excluded.replacing_not_after,
-             step = excluded.step,
-             step_since = excluded.step_since,
+             strategy = excluded.strategy,
+             strategy_since = excluded.strategy_since,
              open_order_since = excluded.open_order_since,
              last_error = excluded.last_error,
              updated_at = excluded.updated_at,
@@ -1571,7 +1522,7 @@ pub fn put_chain_row(
             hostname,
             row.identity.cert_id,
             row.identity.not_after,
-            i64::try_from(row.step).map_err(|e| unreadable(e.to_string()))?,
+            row.strategy.as_str(),
             row.since,
             row.open_order_since,
             last_error,
@@ -1594,27 +1545,95 @@ pub fn set_csr_rejected(db: &Db, hostname: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Forget a hostname's chain position, because a cycle has finished or the
-/// hostname has left its chain.
+/// Record where a cycle that has a certificate to replace has got to.
 ///
-/// An order the row carried is closed in the same transaction. Whether an
-/// attempt is open is asked of the log and not of the row, so one left pending
-/// here would never be closed by anything, and the next order for the hostname
-/// would have its outcome booked against it.
+/// What the Canopy engine recorded for the same certificate stands: a refusal,
+/// a failed order, an open one. A row for another certificate is replaced, and
+/// an order open under it goes on being one, since Canopy is asked about the
+/// hostname and not about the certificate.
+// spec: CHAIN#cycles
+pub fn record_position(
+    db: &Db,
+    hostname: &str,
+    identity: chain::Identity,
+    strategy: Strategy,
+    since: i64,
+) -> rusqlite::Result<()> {
+    db.conn.execute(
+        "INSERT INTO tls_chain_state
+            (hostname, replacing_cert_id, replacing_not_after, strategy, strategy_since,
+             updated_at, csr_rejected)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)
+         ON CONFLICT(hostname) DO UPDATE SET
+             last_error = CASE WHEN replacing_cert_id IS excluded.replacing_cert_id
+                                AND replacing_not_after IS excluded.replacing_not_after
+                               THEN last_error END,
+             retry_not_before = CASE WHEN replacing_cert_id IS excluded.replacing_cert_id
+                                      AND replacing_not_after IS excluded.replacing_not_after
+                                     THEN retry_not_before END,
+             csr_rejected = CASE WHEN replacing_cert_id IS excluded.replacing_cert_id
+                                  AND replacing_not_after IS excluded.replacing_not_after
+                                 THEN csr_rejected ELSE 0 END,
+             replacing_cert_id = excluded.replacing_cert_id,
+             replacing_not_after = excluded.replacing_not_after,
+             strategy = excluded.strategy,
+             strategy_since = excluded.strategy_since,
+             updated_at = excluded.updated_at",
+        params![
+            hostname,
+            identity.cert_id,
+            identity.not_after,
+            strategy.as_str(),
+            since,
+            now_secs(),
+        ],
+    )?;
+    Ok(())
+}
+
+/// The error a Canopy order's attempt closes with when Canopy leaves the
+/// hostname's chain before answering it.
+// spec: TCAN#attempt-log-entries
+pub const LEFT_THE_CHAIN: &str = "Canopy left the hostname's chain before the order was answered";
+
+/// Discard a hostname's open Canopy order, keeping the rest of its position,
+/// and close the order's attempt in the same transaction. Returns whether an
+/// order was open.
+// spec: CHAIN#fall-through
+pub fn discard_canopy_order(db: &Db, hostname: &str) -> rusqlite::Result<bool> {
+    db.atomically(|db| {
+        let n = db.conn.execute(
+            "UPDATE tls_chain_state SET open_order_since = NULL, updated_at = ?2
+             WHERE hostname = ?1 AND open_order_since IS NOT NULL",
+            params![hostname, now_secs()],
+        )?;
+        if n > 0 {
+            close_order_attempt(db, hostname)?;
+        }
+        Ok(n > 0)
+    })
+}
+
+/// Close the attempt recording a hostname's Canopy order, if one is open.
+///
+/// Whether one is open is asked of the log and not of the position, so one left
+/// pending here would never be closed by anything, and the next order for the
+/// hostname would have its outcome booked against it.
+fn close_order_attempt(db: &Db, hostname: &str) -> rusqlite::Result<()> {
+    if let Some(id) = open_order_attempt(db, hostname)? {
+        finalize_attempt(db, id, AttemptOutcome::Failure, None, Some(LEFT_THE_CHAIN))?;
+    }
+    Ok(())
+}
+
+/// Forget a hostname's chain position, because the cycle it recorded is over.
+///
+/// An order the row carried is closed in the same transaction.
 // spec: TCAN#attempt-log-entries
 pub fn clear_chain_row(db: &Db, hostname: &str) -> rusqlite::Result<bool> {
     db.atomically(|db| {
-        if let Some(existing) = get_chain_row(db, hostname)?
-            && existing.row.open_order_since.is_some()
-            && let Some(id) = latest_pending_attempt(db, hostname)?
-        {
-            finalize_attempt(
-                db,
-                id,
-                AttemptOutcome::Failure,
-                None,
-                Some("the hostname left its chain before the order was answered"),
-            )?;
+        if get_chain_row(db, hostname)?.is_some_and(|r| r.row.open_order_since.is_some()) {
+            close_order_attempt(db, hostname)?;
         }
         let n = db.conn.execute(
             "DELETE FROM tls_chain_state WHERE hostname = ?1",
@@ -1646,6 +1665,7 @@ pub fn discard_canopy_orders(db: &Db) -> rusqlite::Result<()> {
         .prepare(
             "SELECT MAX(id) FROM tls_cert_attempts
              WHERE outcome = 'pending'
+               AND (strategy IS NULL OR strategy = 'canopy')
                AND hostname IN (
                    SELECT hostname FROM tls_chain_state WHERE open_order_since IS NOT NULL
                )
@@ -1673,17 +1693,18 @@ pub fn discard_canopy_orders(db: &Db) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Consume an operator retry for a hostname on a chain and start its cycle in
-/// the same transaction, so a restart between the two cannot lose the retry.
+/// Consume an operator retry for a hostname and start its cycle in the same
+/// transaction, so a restart between the two cannot lose the retry.
 ///
 /// Returns whether a retry was queued. `replacing` is what the cycle replaces,
-/// as [`chain::resolve`] will see it.
+/// as [`chain::resolve`] will see it, and `first` the strategy it starts with.
 // spec: TLS#retry-blocks-and-retries
 // spec: CHAIN#return-to-the-first-strategy
 pub fn start_cycle_for_force_retry(
     db: &Db,
     hostname: &str,
     replacing: chain::Identity,
+    first: Strategy,
     now: i64,
 ) -> rusqlite::Result<bool> {
     db.atomically(|db| {
@@ -1694,7 +1715,7 @@ pub fn start_cycle_for_force_retry(
                 hostname,
                 &chain::Row {
                     identity: replacing,
-                    step: 0,
+                    strategy: first,
                     since: now,
                     open_order_since: None,
                     retry_not_before: None,
@@ -1746,12 +1767,13 @@ pub fn list_active_canopy_certificates(db: &Db) -> rusqlite::Result<Vec<(i64, St
         .collect()
 }
 
-/// Whether any hostname is bound to the Canopy-only policy.
-pub fn any_canopy_policy(db: &Db) -> rusqlite::Result<bool> {
+/// Whether any policy or site ingress pins a hostname to Canopy.
+pub fn any_canopy_pin(db: &Db) -> rusqlite::Result<bool> {
     db.conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM tls_policies WHERE strategy = 'canopy')",
+        "SELECT EXISTS(SELECT 1 FROM tls_policies WHERE strategy = 'canopy')
+             OR EXISTS(SELECT 1 FROM site_ingresses WHERE tls_provider = 'canopy')",
         [],
-        |row| row.get::<_, i64>(0).map(|n| n != 0),
+        |row| row.get(0),
     )
 }
 
@@ -1991,9 +2013,6 @@ mod tests {
             &provider_config(),
         )
         .unwrap();
-        // Upsert auto-creates a `*` policy referencing this provider; clear
-        // it so the deletion isn't refused by the FK.
-        clear_policy(&db, "*").unwrap();
         assert!(delete_dns_provider(&db, "p").unwrap());
         assert!(!delete_dns_provider(&db, "p").unwrap());
     }
@@ -2009,7 +2028,7 @@ mod tests {
             &provider_config(),
         )
         .unwrap();
-        set_policy_acme_dns(&db, "foo.example.com", "p").unwrap();
+        set_policy(&db, "foo.example.com", Strategy::Acme, Some("p")).unwrap();
 
         let err = db
             .conn
@@ -2737,18 +2756,13 @@ mod tests {
             &provider_config(),
         )
         .unwrap();
-        // Drop the auto-created `*` policy so this test only counts the
-        // explicit ones added below.
-        clear_policy(&db, "*").unwrap();
-        set_policy_acme_dns(&db, "foo.example.com", "p").unwrap();
-        set_policy_acme_dns(&db, "bar.example.com", "p").unwrap();
+        set_policy(&db, "foo.example.com", Strategy::Acme, Some("p")).unwrap();
+        set_policy(&db, "bar.example.com", Strategy::Acme, Some("p")).unwrap();
 
         let rows = list_policies(&db).unwrap();
         assert_eq!(rows.len(), 2);
-        match &rows[0].policy {
-            TlsPolicy::AcmeDns { dns_provider } => assert_eq!(dns_provider, "p"),
-            other => panic!("expected AcmeDns policy, got {other:?}"),
-        }
+        assert_eq!(rows[0].strategy, Strategy::Acme);
+        assert_eq!(rows[0].dns_provider.as_deref(), Some("p"));
     }
 
     #[test]
@@ -2762,14 +2776,11 @@ mod tests {
             &provider_config(),
         )
         .unwrap();
-        clear_policy(&db, "*").unwrap();
-        set_policy_acme_dns(&db, "foo.example.com", "p").unwrap();
+        set_policy(&db, "foo.example.com", Strategy::Acme, Some("p")).unwrap();
 
         let row = get_policy(&db, "foo.example.com").unwrap().unwrap();
-        match row.policy {
-            TlsPolicy::AcmeDns { dns_provider } => assert_eq!(dns_provider, "p"),
-            other => panic!("expected AcmeDns policy, got {other:?}"),
-        }
+        assert_eq!(row.strategy, Strategy::Acme);
+        assert_eq!(row.dns_provider.as_deref(), Some("p"));
 
         assert!(clear_policy(&db, "foo.example.com").unwrap());
         assert!(get_policy(&db, "foo.example.com").unwrap().is_none());
@@ -2839,154 +2850,174 @@ mod tests {
         assert_eq!(after.id, id, "row id is preserved across email updates");
     }
 
-    // spec: TLS#policies
+    // spec: TLS#dns-providers
     #[test]
-    fn first_provider_upsert_auto_creates_star_policy() {
+    fn adding_a_provider_sets_no_policy() {
         let (db, cipher) = fresh_db();
-        let outcome = upsert_dns_provider(
-            &db,
-            &cipher,
-            "primary",
-            DnsProviderKind::Route53,
-            &provider_config(),
-        )
-        .unwrap();
-        assert!(outcome.auto_policy_created);
-        let policies = list_policies(&db).unwrap();
-        assert_eq!(policies.len(), 1);
-        assert_eq!(policies[0].hostname, "*");
-        match &policies[0].policy {
-            TlsPolicy::AcmeDns { dns_provider } => assert_eq!(dns_provider, "primary"),
-            other => panic!("expected AcmeDns policy, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn second_provider_upsert_does_not_overwrite_existing_star() {
-        let (db, cipher) = fresh_db();
-        upsert_dns_provider(
-            &db,
-            &cipher,
-            "primary",
-            DnsProviderKind::Route53,
-            &provider_config(),
-        )
-        .unwrap();
-        let outcome = upsert_dns_provider(
-            &db,
-            &cipher,
-            "secondary",
-            DnsProviderKind::Route53,
-            &provider_config(),
-        )
-        .unwrap();
-        assert!(!outcome.auto_policy_created);
-        // The catch-all still points at the first provider; operators can
-        // re-bind it explicitly via /tls/policies/set-acme-dns.
-        let policies = list_policies(&db).unwrap();
-        let star = policies.iter().find(|p| p.hostname == "*").unwrap();
-        match &star.policy {
-            TlsPolicy::AcmeDns { dns_provider } => assert_eq!(dns_provider, "primary"),
-            other => panic!("expected AcmeDns policy, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn upsert_does_not_auto_create_star_when_policy_already_exists() {
-        let (db, _cipher) = fresh_db();
-        // Operator manually pinned a `*` policy before any provider was
-        // configured (e.g. to a manual cert) — but that's impossible
-        // because manual requires a cert_id; instead simulate having an
-        // exact-match policy and confirm we still don't add `*`.
-        // For this case we use a manual policy on an exact hostname so the
-        // "providers existed before" branch can be exercised separately.
-        // Catch-all by direct INSERT (bypassing the API) is approximated
-        // here by inserting another provider first.
-        let cipher = Cipher::for_tests();
-        upsert_dns_provider(
-            &db,
-            &cipher,
-            "first",
-            DnsProviderKind::Route53,
-            &provider_config(),
-        )
-        .unwrap();
-        // Now pretend the operator cleared the auto-created `*` and
-        // installed a different manual catch-all; verify a third provider
-        // upsert leaves it alone.
-        clear_policy(&db, "*").unwrap();
-        db.conn
-            .execute(
-                "INSERT INTO tls_policies (hostname, strategy, dns_provider, cert_id, updated_at)
-                 VALUES ('*', 'acme_dns', 'first', NULL, ?1)",
-                params![now_secs()],
-            )
-            .unwrap();
-        let outcome = upsert_dns_provider(
-            &db,
-            &cipher,
-            "second",
-            DnsProviderKind::Route53,
-            &provider_config(),
-        )
-        .unwrap();
-        assert!(!outcome.auto_policy_created);
+        add_provider(&db, &cipher, &provider_config());
+        assert!(list_policies(&db).unwrap().is_empty());
     }
 
     // spec: TLS#policies
     #[test]
-    fn resolve_policy_prefers_exact_over_wildcard() {
+    fn setting_a_policy_again_replaces_its_strategy_and_provider() {
         let (db, cipher) = fresh_db();
-        upsert_dns_provider(
-            &db,
-            &cipher,
-            "p",
-            DnsProviderKind::Route53,
-            &provider_config(),
-        )
-        .unwrap();
-        // The auto-created `*` is in place; add an exact + a `*.example.com`.
-        set_policy_acme_dns(&db, "foo.example.com", "p").unwrap();
-        set_policy_acme_dns(&db, "*.example.com", "p").unwrap();
+        add_provider(&db, &cipher, &provider_config());
+        set_policy(&db, "*.Example.com", Strategy::Acme, Some("p")).unwrap();
+        set_policy(&db, "*.example.com", Strategy::Canopy, None).unwrap();
 
-        // Exact match wins.
-        let row = resolve_policy(&db, "foo.example.com").unwrap().unwrap();
-        assert_eq!(row.hostname, "foo.example.com");
-
-        // No exact: dotted wildcard wins.
-        let row = resolve_policy(&db, "baz.example.com").unwrap().unwrap();
-        assert_eq!(row.hostname, "*.example.com");
-
-        // Outside the dotted wildcard's suffix: catch-all wins.
-        let row = resolve_policy(&db, "outside.org").unwrap().unwrap();
-        assert_eq!(row.hostname, "*");
+        let rows = list_policies(&db).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].hostname, "*.example.com");
+        assert_eq!(rows[0].strategy, Strategy::Canopy);
+        assert_eq!(rows[0].dns_provider, None);
     }
 
+    fn add_provider(db: &Db, cipher: &Cipher, config: &SecretString) {
+        upsert_dns_provider(db, cipher, "p", DnsProviderKind::Route53, config).unwrap();
+    }
+
+    fn zones_of(db: &Db) -> Option<Vec<String>> {
+        list_dns_providers(db).unwrap().remove(0).zones
+    }
+
+    // spec: TLS#dns-providers
     #[test]
-    fn resolve_policy_returns_none_when_nothing_matches() {
-        let (db, _cipher) = fresh_db();
-        // No providers, no policies — every hostname uses the runtime default.
-        assert!(
-            resolve_policy(&db, "anything.example.com")
-                .unwrap()
-                .is_none()
+    fn the_zones_read_from_a_provider_last_as_long_as_its_credentials() {
+        let (db, cipher) = fresh_db();
+        add_provider(&db, &cipher, &provider_config());
+        assert_eq!(zones_of(&db), None, "nothing has been read yet");
+
+        let read_with = get_dns_provider_raw(&db, "p").unwrap().unwrap();
+        let zones = vec!["example.com".to_owned()];
+        assert!(set_dns_provider_zones(&db, "p", &read_with.config_ciphertext, &zones).unwrap());
+        add_provider(&db, &cipher, &provider_config());
+        assert_eq!(
+            zones_of(&db),
+            Some(zones.clone()),
+            "the same credentials saved again read the same zones"
         );
+
+        let other = SecretString::new(
+            r#"{"access_key_id":"AKIA2","secret_access_key":"s","region":"r"}"#.into(),
+        );
+        add_provider(&db, &cipher, &other);
+        assert_eq!(zones_of(&db), None);
+        assert!(
+            !set_dns_provider_zones(&db, "p", &read_with.config_ciphertext, &zones).unwrap(),
+            "a read begun under the old credentials says nothing about the new ones"
+        );
+        assert_eq!(zones_of(&db), None);
+    }
+
+    // spec: TCAN#attempt-log-entries
+    #[test]
+    fn an_order_is_not_taken_for_another_strategys_attempt() {
+        let (db, _) = fresh_db();
+        let order = insert_attempt(
+            &db,
+            "shop.example.com",
+            Strategy::Canopy,
+            AttemptTrigger::Renewal,
+        )
+        .unwrap();
+        insert_attempt(
+            &db,
+            "shop.example.com",
+            Strategy::Acme,
+            AttemptTrigger::Renewal,
+        )
+        .unwrap();
+        assert_eq!(
+            open_order_attempt(&db, "shop.example.com").unwrap(),
+            Some(order)
+        );
+    }
+
+    // spec: CHAIN#cycles
+    #[test]
+    fn recording_a_position_keeps_what_canopy_said_about_the_same_certificate() {
+        let (db, _) = fresh_db();
+        let replacing = |cert_id| chain::Identity {
+            cert_id: Some(cert_id),
+            not_after: Some(100),
+        };
+        let first = insert_test_cert(&db, "shop.example.com");
+        put_chain_row(
+            &db,
+            "shop.example.com",
+            &chain::Row {
+                identity: replacing(first),
+                strategy: Strategy::Canopy,
+                since: 1,
+                open_order_since: Some(2),
+                retry_not_before: Some(50),
+            },
+            Some("not yours"),
+        )
+        .unwrap();
+
+        record_position(
+            &db,
+            "shop.example.com",
+            replacing(first),
+            Strategy::Acme,
+            10,
+        )
+        .unwrap();
+        let kept = get_chain_row(&db, "shop.example.com").unwrap().unwrap();
+        assert_eq!(kept.row.strategy, Strategy::Acme);
+        assert_eq!(kept.row.since, 10);
+        assert_eq!(kept.row.open_order_since, Some(2));
+        assert_eq!(kept.row.retry_not_before, Some(50));
+        assert_eq!(kept.last_error.as_deref(), Some("not yours"));
+
+        let second = insert_test_cert(&db, "other.example.com");
+        record_position(
+            &db,
+            "shop.example.com",
+            replacing(second),
+            Strategy::Acme,
+            20,
+        )
+        .unwrap();
+        let replaced = get_chain_row(&db, "shop.example.com").unwrap().unwrap();
+        assert_eq!(replaced.row.open_order_since, Some(2));
+        assert_eq!(replaced.row.retry_not_before, None);
+        assert_eq!(replaced.last_error, None);
     }
 
     // spec: TLS#attempt-log
     #[test]
     fn a_restart_closes_every_pending_attempt_but_an_open_canopy_order() {
         let (db, _) = fresh_db();
-        let stale = insert_attempt(&db, "stale.example.com", AttemptTrigger::OnDemand).unwrap();
-        let earlier =
-            insert_attempt(&db, "ordering.example.com", AttemptTrigger::OnDemand).unwrap();
-        let order = insert_attempt(&db, "ordering.example.com", AttemptTrigger::Renewal).unwrap();
+        let stale = insert_attempt(
+            &db,
+            "stale.example.com",
+            Strategy::Canopy,
+            AttemptTrigger::OnDemand,
+        )
+        .unwrap();
+        let earlier = insert_attempt(
+            &db,
+            "ordering.example.com",
+            Strategy::Canopy,
+            AttemptTrigger::OnDemand,
+        )
+        .unwrap();
+        let order = insert_attempt(
+            &db,
+            "ordering.example.com",
+            Strategy::Canopy,
+            AttemptTrigger::Renewal,
+        )
+        .unwrap();
         put_chain_row(
             &db,
             "ordering.example.com",
             &chain::Row {
                 identity: chain::Identity::NONE,
-                step: 0,
+                strategy: Strategy::Canopy,
                 since: 1,
                 open_order_since: Some(1),
                 retry_not_before: None,
@@ -3014,7 +3045,13 @@ mod tests {
     #[test]
     fn attempt_lifecycle_round_trips() {
         let (db, _) = fresh_db();
-        let id = insert_attempt(&db, "host.example.com", AttemptTrigger::OnDemand).unwrap();
+        let id = insert_attempt(
+            &db,
+            "host.example.com",
+            Strategy::Canopy,
+            AttemptTrigger::OnDemand,
+        )
+        .unwrap();
         let rows = list_attempts(&db, Some("host.example.com"), 10).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].outcome, AttemptOutcome::Pending);
@@ -3039,7 +3076,13 @@ mod tests {
         let (db, _) = fresh_db();
         let mut ids = Vec::new();
         for _ in 0..5 {
-            let id = insert_attempt(&db, "h.example.com", AttemptTrigger::Manual).unwrap();
+            let id = insert_attempt(
+                &db,
+                "h.example.com",
+                Strategy::Canopy,
+                AttemptTrigger::Manual,
+            )
+            .unwrap();
             finalize_attempt(&db, id, AttemptOutcome::Success, None, None).unwrap();
             ids.push(id);
         }
@@ -3106,13 +3149,19 @@ mod tests {
     #[test]
     fn a_hostname_that_leaves_its_chain_does_not_strand_its_open_order() {
         let (db, _) = fresh_db();
-        let attempt = insert_attempt(&db, "shop.example.com", AttemptTrigger::Renewal).unwrap();
+        let attempt = insert_attempt(
+            &db,
+            "shop.example.com",
+            Strategy::Canopy,
+            AttemptTrigger::Renewal,
+        )
+        .unwrap();
         put_chain_row(
             &db,
             "shop.example.com",
             &chain::Row {
                 identity: chain::Identity::NONE,
-                step: 0,
+                strategy: Strategy::Canopy,
                 since: 1,
                 open_order_since: Some(1),
                 retry_not_before: None,
@@ -3124,7 +3173,7 @@ mod tests {
         clear_chain_row(&db, "shop.example.com").unwrap();
 
         assert_eq!(
-            latest_pending_attempt(&db, "shop.example.com").unwrap(),
+            open_order_attempt(&db, "shop.example.com").unwrap(),
             None,
             "an attempt nothing will ever close would take the next order's outcome"
         );
@@ -3138,7 +3187,13 @@ mod tests {
     fn deleting_the_certificate_a_cycle_replaces_closes_its_order_too() {
         let (db, _) = fresh_db();
         let id = insert_test_cert(&db, "shop.example.com");
-        insert_attempt(&db, "shop.example.com", AttemptTrigger::Renewal).unwrap();
+        insert_attempt(
+            &db,
+            "shop.example.com",
+            Strategy::Canopy,
+            AttemptTrigger::Renewal,
+        )
+        .unwrap();
         put_chain_row(
             &db,
             "shop.example.com",
@@ -3147,7 +3202,7 @@ mod tests {
                     cert_id: Some(id),
                     not_after: Some(10),
                 },
-                step: 0,
+                strategy: Strategy::Canopy,
                 since: 1,
                 open_order_since: Some(1),
                 retry_not_before: None,
@@ -3159,10 +3214,7 @@ mod tests {
         delete_certificate(&db, id).unwrap();
 
         assert!(get_chain_row(&db, "shop.example.com").unwrap().is_none());
-        assert_eq!(
-            latest_pending_attempt(&db, "shop.example.com").unwrap(),
-            None
-        );
+        assert_eq!(open_order_attempt(&db, "shop.example.com").unwrap(), None);
     }
 
     /// Both run on a timer and name no hostname, so the one index on

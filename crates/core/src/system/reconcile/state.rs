@@ -1,11 +1,15 @@
-use std::collections::HashSet;
-
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    time::Duration,
+};
 
 use seedling_protocol::names::AppName;
 use tracing::{error, warn};
 
-use super::{AppSnapshot, Reconciler, faults::AcquisitionError};
+use super::{
+    AppSnapshot, Reconciler,
+    faults::{AcquisitionError, CertIngress},
+};
 use crate::{
     defs::resource::ResourceKind,
     runtime::{
@@ -20,7 +24,10 @@ use crate::{
         },
         identity::{InstanceId, ResourceInstance},
         lifecycle::LifecycleState,
-        tls::env::{RuntimeHoldings, latest_acquisition_errors, runtime_holdings},
+        tls::{
+            env::{RuntimeHoldings, latest_acquisition_errors, runtime_holdings},
+            state::ManagedIngress,
+        },
     },
 };
 
@@ -33,7 +40,6 @@ const CERT_ACQUISITION_DEADLINE: Duration = Duration::from_secs(180);
 
 /// What the observation of one ingress's certificates found.
 struct IngressCerts {
-    instance: ResourceInstance,
     /// A certificate was observed for every hostname.
     all_observed: bool,
     /// Hostnames with no certificate observed past the deadline, with no
@@ -249,9 +255,32 @@ impl Reconciler {
     // spec: OBS#ingresses
     // spec: FLT#certificate-faults
     // spec: TCAN#serving-and-observation
-    pub(super) async fn observe_warm_certs(&mut self, apps: &[AppSnapshot]) {
-        let targets = super::phases::warm_cert_targets(apps, &*self.registry);
-        if targets.is_empty() {
+    /// `managed` is every ingress whose certificate the runtime manages, or
+    /// `None` when the site ingresses could not be read, in which case nothing is
+    /// concluded about any of theirs.
+    pub(super) async fn observe_certificates(
+        &mut self,
+        apps: &[AppSnapshot],
+        managed: Option<&[ManagedIngress]>,
+    ) {
+        let mut targets: Vec<(CertIngress, String)> =
+            super::phases::warm_cert_targets(apps, &*self.registry)
+                .into_iter()
+                .map(|(instance, hostname)| (CertIngress::App(instance), hostname))
+                .collect();
+        if let Some(managed) = managed {
+            let sites = managed
+                .iter()
+                .filter_map(|m| Some((m.site_ingress()?.clone(), m.hostname.clone())));
+            self.clear_cert_acquisition_faults_of_others(
+                sites
+                    .clone()
+                    .map(|(name, _)| name.as_str().to_owned())
+                    .collect(),
+            );
+            targets.extend(sites.map(|(name, hostname)| (CertIngress::Site(name), hostname)));
+        }
+        if managed.is_some() && targets.is_empty() {
             self.warm_cert_first_seen.clear();
             return;
         }
@@ -285,24 +314,16 @@ impl Reconciler {
                 .entry(hostname.clone())
                 .or_insert(now);
         }
-        self.warm_cert_first_seen
-            .retain(|h, _| active_hostnames.contains(h));
+        // A site ingress that could not be read has not stopped needing a
+        // certificate.
+        if managed.is_some() {
+            self.warm_cert_first_seen
+                .retain(|h, _| active_hostnames.contains(h));
+        }
 
-        let (proxy_valid, proxy_not_valid, _undetermined) = match &path {
+        let proxy = match &path {
             Some(path) => {
-                let seen =
-                    crate::system::caddy::observe_certs(path, &targets, jiff::Timestamp::now());
-                let valid: std::collections::BTreeSet<String> = seen
-                    .observations
-                    .iter()
-                    .filter_map(|(_, _, payload)| {
-                        payload
-                            .get("hostname")
-                            .and_then(|v| v.as_str())
-                            .map(String::from)
-                    })
-                    .collect();
-                (valid, seen.not_valid, seen.undetermined)
+                crate::system::caddy::observe_certs(path, &active_hostnames, jiff::Timestamp::now())
             }
             None => Default::default(),
         };
@@ -325,14 +346,24 @@ impl Reconciler {
         // not be read leaves the hostname out, since unknown is not unserved.
         let mut observations: Vec<(ResourceInstance, &'static str, serde_json::Value)> = Vec::new();
         let mut usable: BTreeMap<&str, bool> = BTreeMap::new();
-        for (instance, hostname) in &targets {
-            let payload = serde_json::json!({ "hostname": hostname });
-            if served.contains(hostname) || proxy_valid.contains(hostname) {
+        for (ingress, hostname) in &targets {
+            let kind = if served.contains(hostname) || proxy.valid.contains(hostname) {
                 usable.insert(hostname, true);
-                observations.push((instance.clone(), "cert_valid", payload));
-            } else if runtime_known && proxy_not_valid.contains(hostname) {
+                "cert_valid"
+            } else if runtime_known && proxy.not_valid.contains(hostname) {
                 usable.insert(hostname, false);
-                observations.push((instance.clone(), "cert_not_valid", payload));
+                "cert_not_valid"
+            } else {
+                continue;
+            };
+            // The history is of instances, which a site ingress has none of.
+            // spec: OBS#recording
+            if let CertIngress::App(instance) = ingress {
+                observations.push((
+                    instance.clone(),
+                    kind,
+                    serde_json::json!({ "hostname": hostname }),
+                ));
             }
         }
 
@@ -343,7 +374,10 @@ impl Reconciler {
             .as_ref()
             .and_then(|coordinator| coordinator.hostname_facts());
         if let Some(facts) = &facts {
-            for (instance, hostname) in &targets {
+            for (ingress, hostname) in &targets {
+                let CertIngress::App(instance) = ingress else {
+                    continue;
+                };
                 if let Some(status) = facts.get(hostname).and_then(|f| f.status) {
                     observations.push((
                         instance.clone(),
@@ -355,15 +389,12 @@ impl Reconciler {
         }
         // An ingress fails when any of its hostnames does, and recovers only
         // once a certificate is observed for every one of them.
-        let mut ingresses: BTreeMap<String, IngressCerts> = BTreeMap::new();
-        for (instance, hostname) in &targets {
-            let entry = ingresses
-                .entry(instance.id.to_hex())
-                .or_insert_with(|| IngressCerts {
-                    instance: instance.clone(),
-                    all_observed: true,
-                    failing: Vec::new(),
-                });
+        let mut ingresses: HashMap<&CertIngress, IngressCerts> = HashMap::new();
+        for (ingress, hostname) in &targets {
+            let entry = ingresses.entry(ingress).or_insert_with(|| IngressCerts {
+                all_observed: true,
+                failing: Vec::new(),
+            });
             match usable.get(hostname.as_str()) {
                 Some(true) => {
                     self.warm_cert_first_seen.remove(hostname);
@@ -410,11 +441,11 @@ impl Reconciler {
             warn!(error = %e, "warm_certs: cannot read the latest acquisition errors");
         }
 
-        for ingress in ingresses.values() {
-            if ingress.all_observed {
-                self.clear_resource_fault(&ingress.instance, "cert_acquisition_failed");
-            } else if !ingress.failing.is_empty() {
-                let failing: Vec<(String, AcquisitionError)> = ingress
+        for (ingress, certs) in ingresses {
+            if certs.all_observed {
+                self.clear_cert_acquisition_fault(ingress);
+            } else if !certs.failing.is_empty() {
+                let failing: Vec<(String, AcquisitionError)> = certs
                     .failing
                     .iter()
                     .map(|hostname| {
@@ -428,7 +459,7 @@ impl Reconciler {
                         (hostname.clone(), error)
                     })
                     .collect();
-                self.file_cert_acquisition_fault(&ingress.instance, &failing);
+                self.file_cert_acquisition_fault(ingress, &failing);
             }
         }
 

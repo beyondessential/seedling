@@ -41,9 +41,10 @@ fn the_description_names_each_failing_hostname_and_its_latest_error() {
 fn the_fault_is_filed_once_and_its_description_follows_the_failing_hostnames() {
     let db = Db::open_in_memory().expect("open");
     let inst = ingress();
+    let holder = CertIngress::App(inst.clone());
 
-    apply_cert_acquisition_fault(&db, &inst, "first");
-    apply_cert_acquisition_fault(&db, &inst, "second");
+    apply_cert_acquisition_fault(&db, &holder, "first");
+    apply_cert_acquisition_fault(&db, &holder, "second");
 
     let faults = active(&db);
     assert_eq!(faults.len(), 1);

@@ -31,7 +31,7 @@ It MUST let the operator install an app, invoke its lifecycle actions, and run i
 The console MUST let the operator list, add and remove the hostnames on the container registry allowlist.
 
 The console MUST let the operator list manual and discovered site ingresses, each kind apart from the other.
-It MUST let the operator create, update and delete manual site ingresses.
+It MUST let the operator create, update and delete manual site ingresses, choosing each one's [TLS provisioning mode](../runtime/site-resources.md#tls-provisioning-modes).
 It MUST let the operator attach and detach forward and redirect targets on manual and discovered site ingresses.
 It MUST offer to delete each discovered site ingress that is [stale](../runtime/site-resources.md#sources).
 It MUST show the status of each ingress discovery provider.
@@ -68,6 +68,7 @@ Every view of the console other than [signing in](#signing-in) MUST show a sideb
 | Logs | Faults | `/faults` |
 | Network | Services | `/services` |
 | Network | Ingresses | `/ingresses` |
+| Network | DNS names | `/dns-names` |
 | Network | TLS certificates | `/certificates` |
 | Storage | Volumes | `/volumes` |
 | Storage | Backups | `/backups` |
@@ -328,8 +329,8 @@ It MUST show the crash-loop rate threshold and window, and let the operator chan
 
 ## Certificates
 
-The TLS certificates page MUST let the operator list per-hostname certificate policies, clear one, and add one binding a hostname or wildcard either to ACME DNS-01 through a configured DNS provider or to the Canopy-only policy.
-For each hostname, it MUST show the strategy responsible for it and when that strategy falls through to the next, as [hostname listing](../interface/tls.md#hostname-view) reports, with Canopy certificates among the others.
+The TLS certificates page MUST let the operator list per-hostname certificate policies, clear one, and add one binding a hostname or wildcard to any [strategy a policy can name](../runtime/tls/certificates.md#policies), with a DNS provider for ACME DNS-01 where the operator chooses one.
+For each hostname, it MUST show the apps and site ingresses declaring it, what pins it to a strategy where anything does, the strategy responsible for it and when that strategy falls through to the next, as [hostname listing](../interface/tls.md#hostname-view) reports, with Canopy certificates among the others.
 
 The page MUST group stored certificates by label and show each one's state, origin, issuer, expiry and serial.
 It MUST flag a self-signed certificate, and one that expires within fourteen days.
@@ -342,11 +343,23 @@ Where the certificate already has a pending renewal, the console MUST lead to th
 
 The TLS settings page MUST let the operator view and edit the ACME contact email and the certificate profile used for issuance.
 
-The DNS providers page MUST let the operator list DNS providers without their credentials, add a Route 53 provider, and delete a provider.
-When adding a provider also creates a [`*` policy](../runtime/tls/certificates.md#policies), the page MUST say so, and lead to the TLS certificates page.
+The DNS providers page MUST let the operator list DNS providers without their credentials, with the zones the runtime read from each, add a Route 53 provider, and delete a provider.
 
 > [!NOTE]
 > The TLS secrets the Operator Interface withholds, and the console therefore never receives, are set by [TLSM](../interface/tls.md#conventions).
+
+## DNS names
+
+The DNS names page MUST show the Canopy [DNS status](../interface/canopy.md#dns-status): whether DNS publishing is on, the DNS addresses with each mismatched one marked, and each hostname with its state, its apps and site ingresses, the addresses Canopy accepted for it, and the reason of its latest request where it has one.
+It MUST show the DNS status whether or not the host is enrolled, MUST say that nothing is registered while the host is not enrolled, with a link to the [Canopy page](#canopy), and MUST say that DNS requests are held while the runtime [cannot read the registration](../runtime/canopy.md#unreadable-registration).
+
+The console MUST let the operator edit the DNS addresses and save them, in the `write` safety mode while DNS publishing is off, and while it is on in the `dangerous` mode, after asking the operator to confirm, saying that the host's [accepted names](../runtime/canopy-dns.md#accepted-name) will move to the new addresses.
+Beside the addresses it MUST offer the [suggested](../interface/canopy.md#dns-address-suggestions) public addresses and local addresses, each as a control that fills the addresses being edited with that suggestion, which the operator then saves or discards.
+The console MUST offer one control for DNS publishing, labelled with the change it makes, which turns publishing on, in the `write` mode, or off, in the `dangerous` mode after asking the operator to confirm.
+The confirmation MUST say that the host's [accepted names](../runtime/canopy-dns.md#accepted-name) will be withdrawn from Canopy, which will stop publishing them, and that they will no longer resolve in public DNS unless something other than Canopy publishes them.
+It MUST name the first five accepted names in hostname order, and how many others there are, or say that no name is accepted when there is none.
+For a hostname waiting after a refusal, the console MUST offer a control, in the `write` mode, that [retries](../interface/canopy.md#retrying-a-dns-name) it.
+The console MUST keep the DNS status current from `CanopyDnsChanged` events, and SHOULD refresh the hostnames' states periodically while the view is open.
 
 ## Canopy
 
@@ -365,19 +378,6 @@ The console MUST show an export's passphrase only until the operator leaves the 
 
 > [!NOTE]
 > An export changes nothing on the host, but it hands out the key material Canopy authenticates the host by, so it is guarded as a destructive control is.
-
-### Canopy DNS names
-
-The Canopy page MUST show the [DNS status](../interface/canopy.md#dns-status): whether DNS publishing is on, the DNS addresses with each mismatched one marked, and each hostname with its state, its apps, the addresses Canopy accepted for it, and the reason of its latest request where it has one.
-It MUST show the DNS status whether or not the host is enrolled, MUST say that nothing is registered while the host is not enrolled, and MUST say that DNS requests are held while the runtime [cannot read the registration](../runtime/canopy.md#unreadable-registration).
-
-The console MUST let the operator edit the DNS addresses and save them, in the `write` safety mode while DNS publishing is off, and while it is on in the `dangerous` mode, after asking the operator to confirm, saying that the host's [accepted names](../runtime/canopy-dns.md#accepted-name) will move to the new addresses.
-Beside the addresses it MUST offer the [suggested](../interface/canopy.md#dns-address-suggestions) public addresses and local addresses, each as a control that fills the addresses being edited with that suggestion, which the operator then saves or discards.
-The console MUST offer one control for DNS publishing, labelled with the change it makes, which turns publishing on, in the `write` mode, or off, in the `dangerous` mode after asking the operator to confirm.
-The confirmation MUST say that the host's [accepted names](../runtime/canopy-dns.md#accepted-name) will be withdrawn from Canopy, which will stop publishing them, and that they will no longer resolve in public DNS unless something other than Canopy publishes them.
-It MUST name the first five accepted names in hostname order, and how many others there are, or say that no name is accepted when there is none.
-For a hostname waiting after a refusal, the console MUST offer a control, in the `write` mode, that [retries](../interface/canopy.md#retrying-a-dns-name) it.
-The console MUST keep the DNS status current from `CanopyDnsChanged` events, and SHOULD refresh the hostnames' states periodically while the view is open.
 
 ## Backups
 

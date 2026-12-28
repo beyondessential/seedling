@@ -14,7 +14,7 @@ use route53::types::{
 };
 use serde::Deserialize;
 
-use super::{ApiSnafu, DnsError, DnsFuture, DnsProvider, NoZoneSnafu};
+use super::{ApiSnafu, DnsError, DnsFuture, DnsProvider, NoZoneSnafu, ZonesFuture};
 
 /// Format an AWS SDK error with the detail Route 53 actually surfaces:
 /// the SDK-level kind (timeout, dispatch, construction, response, or
@@ -112,18 +112,12 @@ impl Route53Provider {
         route53::Client::new(&cfg)
     }
 
-    /// Locate the hosted zone whose name is the longest dotted-suffix of
-    /// `name`. The zone's name is returned with its trailing dot intact so
-    /// callers can match it against record FQDNs.
-    async fn find_zone(&self, client: &route53::Client, name: &str) -> Result<Zone, DnsError> {
-        // Walk label-by-label from longest to shortest until a hosted zone
-        // matches. Using `list_hosted_zones_by_name` once with `dns_name`
-        // returns at most one page starting at that name; if the matching
-        // zone has a name shorter than the start, it won't be in this
-        // response. So we just enumerate all zones (paginated) up front.
-        let stripped = name.strip_suffix('.').unwrap_or(name);
-        let labels: Vec<&str> = stripped.split('.').collect();
-
+    /// Every public hosted zone of the account.
+    ///
+    /// A private one answers only inside the networks it is attached to, so a
+    /// challenge published in it is one no certificate authority sees.
+    // spec: TLS#dns-providers
+    async fn public_zones(&self, client: &route53::Client) -> Result<Vec<Zone>, DnsError> {
         let mut zones: Vec<Zone> = Vec::new();
         let mut paginator = client.list_hosted_zones().into_paginator().send();
         while let Some(page) = paginator.next().await {
@@ -133,13 +127,30 @@ impl Route53Provider {
                 }
                 .build()
             })?;
-            for hz in page.hosted_zones {
-                zones.push(Zone {
-                    id: hz.id,
-                    name: hz.name,
-                });
-            }
+            zones.extend(
+                page.hosted_zones
+                    .into_iter()
+                    .filter(|hz| !hz.config().is_some_and(|c| c.private_zone()))
+                    .map(|hz| Zone {
+                        id: hz.id,
+                        name: hz.name,
+                    }),
+            );
         }
+        Ok(zones)
+    }
+
+    /// Locate the public hosted zone whose name is the longest dotted-suffix of
+    /// `name`. The zone's name is returned with its trailing dot intact so
+    /// callers can match it against record FQDNs.
+    async fn find_zone(&self, client: &route53::Client, name: &str) -> Result<Zone, DnsError> {
+        // Using `list_hosted_zones_by_name` once with `dns_name` returns at
+        // most one page starting at that name; if the matching zone has a name
+        // shorter than the start, it won't be in this response. So all zones
+        // are enumerated up front.
+        let stripped = name.strip_suffix('.').unwrap_or(name);
+        let labels: Vec<&str> = stripped.split('.').collect();
+        let zones = self.public_zones(client).await?;
 
         // Try suffixes longest-first.
         for start in 0..labels.len() {
@@ -232,6 +243,18 @@ struct Zone {
 }
 
 impl DnsProvider for Route53Provider {
+    fn zones(&self) -> ZonesFuture<'_> {
+        Box::pin(async move {
+            let client = self.build_client().await;
+            Ok(self
+                .public_zones(&client)
+                .await?
+                .into_iter()
+                .map(|zone| zone.name)
+                .collect())
+        })
+    }
+
     fn set_txt<'a>(&'a self, name: &'a str, value: &'a str) -> DnsFuture<'a> {
         Box::pin(async move { self.change(ChangeAction::Upsert, name, value).await })
     }

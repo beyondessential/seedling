@@ -56,6 +56,7 @@ Its result is `{ providers }`, an array with one object per provider, ordered by
 | `kind` | string | the provider's kind |
 | `created_at` | integer | when the provider was created |
 | `updated_at` | integer | when the provider was last written |
+| `zones` | array of strings or null | the zones the runtime last [read](../runtime/tls/certificates.md#dns-providers) from the provider, ordered by name, `null` when it has read none under the provider's current credentials |
 
 `/tls/dns-providers/upsert` creates a provider, or replaces the provider of the same name.
 
@@ -76,7 +77,8 @@ The only kind is `route53`, for Amazon Route 53, whose `config` has these member
 The runtime MUST refuse an upsert whose `kind` is not a defined kind, whose `config` does not have the shape its kind defines, or whose `name` is empty or only whitespace, with `requirements_invalid`.
 The runtime MUST store `config` encrypted at rest under the [secret key](../runtime/secrets.md#secret-key).
 
-The result is `{ ok, auto_policy_created }`, where `ok` is `true` and `auto_policy_created` says whether the upsert created the [catch-all policy](../runtime/tls/certificates.md#policies).
+The runtime MUST store the provider whether or not it can read the provider's zones, and MUST return without waiting to read them.
+The result is `{ "ok": true }`.
 
 `/tls/dns-providers/delete` takes `name` and removes that provider.
 The result is `{ "ok": true }`.
@@ -85,8 +87,8 @@ If a policy references the provider, the runtime MUST refuse the request with `r
 
 ## Policies
 
-A policy binds a [hostname pattern](../runtime/tls/certificates.md#hostname-pattern) to a strategy for obtaining certificates.
-A hostname that no policy matches follows the [default chain](../runtime/tls/chains.md#default-chain).
+A policy pins the hostnames a [hostname pattern](../runtime/tls/certificates.md#hostname-pattern) matches to one [strategy](../runtime/tls/chains.md#strategy-identifiers) for obtaining certificates.
+A hostname that nothing pins follows the [default chain](../runtime/tls/chains.md#default-chain).
 A policy takes effect as [the policy rules](../runtime/tls/certificates.md#policies) specify.
 
 `/tls/policies/list` takes no parameters.
@@ -95,26 +97,31 @@ Its result is `{ policies }`, an array with one object per policy, ordered by pa
 | member | type | meaning |
 | --- | --- | --- |
 | `hostname` | string | the policy's hostname pattern |
-| `strategy` | string | `acme_dns` or `canopy` |
-| `dns_provider` | string | the bound DNS provider, present only when `strategy` is `acme_dns` |
+| `strategy` | string | `canopy`, `acme`, `http01` or `internal` |
+| `dns_provider` | string | the DNS provider the policy names, present only when it names one |
 | `updated_at` | integer | when the policy was last written |
 
-`/tls/policies/set-acme-dns` takes `hostname`, a hostname pattern, and `dns_provider`, a provider name.
-It binds the pattern to ACME issuance over DNS-01 against that provider, as [ACME DNS-01 issuance](../runtime/tls/certificates.md#acme-dns-01-issuance) specifies, replacing any policy for the same pattern.
-If `hostname` is not a hostname pattern, or no provider is named `dns_provider`, the runtime MUST refuse the request with `requirements_invalid`.
-If `hostname` is an exact hostname, the runtime MUST hand it to issuance as the request completes.
-The result is `{ ok, auto_issue_kicked }`, where `ok` is `true` and `auto_issue_kicked` says whether the hostname was handed to issuance.
+`/tls/policies/set` binds a pattern to a strategy, replacing any policy for the same pattern.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `hostname` | string | yes | the hostname pattern |
+| `strategy` | string | yes | `canopy`, `acme`, `http01` or `internal` |
+| `dns_provider` | string | no | the [DNS provider](../runtime/tls/certificates.md#dns-providers) to use, for `acme` only |
+
+The runtime MUST refuse the request with `requirements_invalid` if `hostname` is not a hostname pattern, if `strategy` is not one of those listed, if `dns_provider` is given for a strategy other than `acme`, or if no provider is named `dns_provider`.
+It MUST refuse a policy that the [policy rules](../runtime/tls/certificates.md#policies) refuse with `requirements_invalid`, naming any other pin the policy [conflicts](../runtime/tls/certificates.md#conflicting-pins) with.
+Setting a policy MUST NOT by itself replace a usable certificate a matching hostname already holds.
+The strategy the policy names takes over at that certificate's renewal point or at an operator [retry](#operator-driven-issuance).
 
 > [!NOTE]
-> Handing a hostname to issuance does not bypass the conditions under which the runtime declines to issue, such as a missing contact email or a retry block.
-> A wildcard pattern names no hostname to issue for; an operator issues for each hostname it matches with [ACME-DNS issuance](#operator-driven-issuance), or lets the runtime issue as ingresses declaring matching hostnames appear.
+> A certificate the runtime stores is served ahead of any the ingress proxy holds, as [served certificate](../runtime/tls/certificates.md#served-certificate) defines.
+> Under `http01` or `internal`, a stored certificate therefore goes on being served until it expires or an operator deletes it.
 
-`/tls/policies/set-canopy` takes `hostname`, a hostname pattern.
-It binds the pattern to the [Canopy-only policy](../runtime/tls/canopy.md#canopy-only-policy), replacing any policy for the same pattern.
-If `hostname` is not a hostname pattern, the runtime MUST refuse the request with `requirements_invalid`.
-Setting the policy MUST NOT by itself replace a usable certificate a matching hostname already holds.
-That certificate serves until its renewal point or an operator [retry](#operator-driven-issuance).
 The result is `{ "ok": true }`.
+
+> [!NOTE]
+> A policy may be set before anything declares the hostnames it matches, and applies to them as they are declared.
 
 `/tls/policies/clear` takes `hostname`, a hostname pattern, and removes the policy for that pattern.
 The result is `{ "ok": true }`.
@@ -282,21 +289,21 @@ The runtime MUST check the state and delete the row in one atomic step, so that 
 ## Operator-driven issuance
 
 `/tls/certificates/issue-acme-dns` takes `hostname` and runs ACME issuance over DNS-01 for it, returning when the issuance finishes.
-The hostname's policy MUST be an `acme_dns` policy, matched as [policy matching](../runtime/tls/certificates.md#policies) specifies.
+The hostname's [strategy chain](../runtime/tls/chains.md#strategy-chain) MUST hold `acme`, or, for a hostname nothing declares, `acme` MUST [admit](../runtime/tls/chains.md#strategy-admission) it.
 The issuance MUST use the contact email and certificate profile of the [settings](#settings).
 It MUST proceed even when the hostname's certificate is not due for renewal, or the runtime is waiting out the [after-failure interval](../runtime/tls/certificates.md#after-failure-interval).
 It MUST be logged as an [issuance attempt](#issuance-attempts) triggered by `manual`.
 The issued certificate MUST retire the certificates it replaces in full.
 
 The result is `{ cert_id, not_after }`, the new certificate's id and `notAfter`.
-The runtime MUST refuse the request with `requirements_invalid`, with a message naming the cause, when the hostname has no `acme_dns` policy, when it takes a [Tailscale certificate](../runtime/tls/certificates.md#tailscale-certificates), when a [retry block](#retry-blocks) is set for it, or when no contact email is configured.
+The runtime MUST refuse the request with `requirements_invalid`, with a message naming the cause, when `acme` is not a strategy for the hostname, when whether it is one is undetermined, when a [retry block](#retry-blocks) is set for it, or when no contact email is configured.
 If an issuance for the hostname is running, whether reconciliation or an operator started it, the runtime MUST refuse the request with `operation_in_progress`, as [issuance](../runtime/tls/certificates.md#issuance) requires.
 The runtime MUST answer with `internal` when the issuance fails.
 A message for a failed issuance MUST name the stage that failed.
 
 `/tls/certificates/retry` takes `hostname` and queues a fresh attempt to obtain its certificate.
 The runtime MUST clear any retry block for the hostname, record a persistent retry request as [retries](../runtime/tls/certificates.md#retry-blocks-and-retries) specifies, and hand the hostname to issuance.
-For a hostname on a strategy chain, the retry MUST start a new cycle of the chain from its first strategy, as [return to the first strategy](../runtime/tls/chains.md#return-to-the-first-strategy) specifies.
+The retry MUST start a new cycle of the chain from its first strategy, as [return to the first strategy](../runtime/tls/chains.md#return-to-the-first-strategy) specifies.
 The runtime MUST return before the issuance runs.
 The result is `{ "ok": true }`.
 A retry request recorded before the runtime stops MUST be acted on after it restarts.
@@ -313,9 +320,10 @@ When `app` is given, the array MUST hold only the hostnames that app declares, a
 | --- | --- | --- |
 | `hostname` | string | the hostname |
 | `apps` | array of strings | the apps declaring the hostname, ordered by name |
-| `policy` | object | the policy resolved for the hostname |
+| `site_ingresses` | array of strings | the site ingresses declaring the hostname, ordered by name |
+| `pin` | object or null | what [pins](../runtime/tls/chains.md#pinned-chains) the hostname to one strategy, `null` when nothing does |
 | `status` | string or null | the hostname's [certificate status](../runtime/tls/certificates.md#certificate-status): `blocked`, `expired`, `error`, `pending`, `active` or `none` |
-| `chain` | object or null | the hostname's position in its strategy chain |
+| `chain` | object or null | the hostname's position in its strategy chain, `null` when it cannot be determined |
 | `active_cert` | object or null | the certificate serving the hostname |
 | `last_issuance` | object or null | how the serving certificate was obtained |
 | `last_error` | string or null | the error of the hostname's latest attempt, when that attempt failed |
@@ -324,24 +332,24 @@ When `app` is given, the array MUST hold only the hostnames that app declares, a
 | `next_issuance_at` | integer or null | when the runtime next expects to issue |
 | `next_issuance_source` | string or null | how `next_issuance_at` was derived |
 
-`policy` MUST be `{ "strategy": "default" }` when no policy matches the hostname.
-Otherwise it MUST carry these members.
+`pin` MUST be `null` for a [tailnet name](../runtime/tls/certificates.md#tailnet-name).
+It MUST carry these members where it is not `null`.
 
 | member | type | meaning |
 | --- | --- | --- |
-| `strategy` | string | `acme_dns` or `canopy` |
-| `dns_provider` | string | the bound DNS provider, present only for `acme_dns` |
-| `pattern` | string | the matching policy's hostname pattern |
-| `is_wildcard_match` | boolean | whether `pattern` differs from `hostname` |
+| `strategy` | string | the [strategy](../runtime/tls/chains.md#strategy-identifiers) the hostname is pinned to |
+| `source` | string | `policy` or `site_ingress` |
+| `pattern` | string | the policy's hostname pattern, present only when `source` is `policy` |
+| `dns_provider` | string | the one [DNS provider](../runtime/tls/certificates.md#dns-providers) the hostname may use, whatever `source` is, present only when `strategy` is `acme` and the policy that matches the hostname names one |
 
 `status` MUST be `null` where the runtime reports the certificate status as undetermined.
 
-`chain` MUST be `null` for a hostname on no [strategy chain](../runtime/tls/chains.md#strategy-chain).
-Otherwise it MUST carry these members.
+`chain` MUST carry these members where it is not `null`.
 
 | member | type | meaning |
 | --- | --- | --- |
-| `responsible` | string | `canopy`, `acme_http01` or `internal_ca` |
+| `strategies` | array of strings | the strategies in the chain, in order |
+| `responsible` | string | the identifier of the [responsible strategy](../runtime/tls/chains.md#responsible-strategy) |
 | `fall_through_at` | integer or null | when the responsible strategy passes to the next, if it will |
 | `next_cycle_at` | integer or null | when the next cycle starts, as [chain cycles](../runtime/tls/chains.md#cycles) defines |
 

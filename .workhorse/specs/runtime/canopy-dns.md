@@ -4,7 +4,7 @@ id: CDNS
 
 # Canopy DNS names
 
-Applies to how the [runtime](../overview.md#runtime) publishes the hostnames of its [apps](../overview.md#app)' ingresses through [Canopy](../overview.md#canopy), at addresses an operator sets for the [host](../overview.md#host), and withdraws them.
+Applies to how the [runtime](../overview.md#runtime) publishes the hostnames of its [apps](../overview.md#app)' ingresses and of its [site ingresses](../overview.md#site-ingress) through [Canopy](../overview.md#canopy), at addresses an operator sets for the [host](../overview.md#host), and withdraws them.
 
 ## Borrowed terms
 
@@ -25,11 +25,14 @@ The operator's setting, on or off, for whether the runtime publishes its candida
 
 ### Candidate
 
-A hostname, other than an [internal name](tls/certificates.md#internal-name), declared by an [ingress](../language/ingress.md) of an app [relying on Canopy](canopy-reporting.md#relying-on-canopy) whose [install phase](../overview.md#install-phase) is not `NotInstalled`, whatever the ingress's termination.
+A hostname, other than an [internal name](tls/certificates.md#internal-name) or a [tailnet name](tls/certificates.md#tailnet-name), that either of these makes a candidate:
+
+- an [ingress](../language/ingress.md) declaring it, whatever the ingress's termination, of an app [relying on Canopy](canopy-reporting.md#relying-on-canopy) whose [install phase](../overview.md#install-phase) is not `NotInstalled`;
+- a [site ingress](site-resources.md#site-ingresses) with that hostname and at least one [attachment](site-resources.md#attachments), whatever its attachments' protocols and targets and whatever its [TLS provisioning mode](site-resources.md#tls-provisioning-modes).
 
 ### Accepted name
 
-A hostname for which Canopy has accepted a name registration naming addresses that no [withdrawal](#withdrawing) or [refusal](#answers) has since ended, recorded with the addresses, the application type it was sent under, if any, and the time of the latest such registration Canopy accepted.
+A hostname for which Canopy has accepted a name registration naming addresses that no [withdrawal](#withdrawing) or [refusal](#answers) has since ended, recorded with the addresses and the time of the latest such registration Canopy accepted, and with the application type of the latest that carried one, if any did.
 
 ## Settings
 
@@ -67,29 +70,32 @@ The runtime MUST register a candidate when it is not an accepted name, when its 
 > Registering a name again at the addresses Canopy already holds changes nothing in Canopy, and its answer is how the host learns whether the name has since been published.
 > The daily registration restores a name Canopy has lost.
 
-The runtime MUST make at most one request per hostname at a time, however many apps declare it.
+The runtime MUST make at most one request per hostname at a time, however many apps and site ingresses declare it.
 
 ## Withdrawing
 
 While the host is enrolled, the runtime MUST withdraw each accepted name that is not a candidate, and, while DNS publishing is off, every accepted name.
-A withdrawal is a name registration naming no addresses, carrying the application type the accepted name was sent under, if it was sent under one.
+A withdrawal is a name registration naming no addresses, carrying the application type recorded for the accepted name, if one is.
 When Canopy accepts a withdrawal, the hostname MUST stop being an accepted name.
 
 A hostname that becomes a candidate again while DNS publishing is on, before its withdrawal is accepted, MUST be registered as any candidate is, and MUST NOT be withdrawn.
 
-When the application type a registration of a candidate would carry differs from the one its accepted name was sent under, the runtime MUST withdraw the hostname under the accepted name's type, and MUST register it under the new type only once that withdrawal is accepted.
+When a registration of a candidate would carry an application type, and a different one is recorded for its accepted name, the runtime MUST withdraw the hostname under the accepted name's type, and MUST register it under the new type only once that withdrawal is accepted.
+When the registration would carry none, or none is recorded for the accepted name, the runtime MUST NOT withdraw the hostname on that account, and its next registration carries the type, or none, that [requests](#requests) gives it.
 
 > [!NOTE]
 > Canopy refuses a name registered under one application to another, so the host releases the name from the application that holds it before claiming it for the next.
+> A registration without a type goes to whichever application holds the name, so a hostname that passes between an app's ingress and a site ingress stays published throughout.
+> Such a registration leaves the name with the application that held it, so the type recorded earlier still says which application that is.
 
-While the runtime cannot tell whether a hostname is a candidate, because the definition or install phase of an app that may declare it cannot be read, it MUST neither register nor withdraw the hostname.
+While the runtime cannot tell whether a hostname is a candidate, because the definition or install phase of an app that may declare it, or the site ingresses, cannot be read, it MUST neither register nor withdraw the hostname.
 While it cannot read the DNS settings or its [records](#records), it MUST make no name registration, and MUST log the failure.
 
 > [!NOTE]
-> The candidates are worked out afresh from every app, so an app that cannot be read would otherwise look like one that declares nothing, and its names would be withdrawn.
+> The candidates are worked out afresh from every app and site ingress, so one that cannot be read would otherwise look like one that declares nothing, and its names would be withdrawn.
 
 > [!NOTE]
-> A hostname stops being a candidate when the last app declaring it is uninstalled, drops the ingress, or drops its Canopy application type.
+> A hostname stops being a candidate once no app or site ingress makes it one: the apps declaring it are uninstalled, drop the ingress or drop their Canopy application type, and the site ingresses with it are deleted or lose their last attachment.
 > Turning DNS publishing off is how an operator unpublishes the host's names without an administrator in Canopy.
 > Canopy ends an application's hold on a name once it withdraws the name's records, so a withdrawn name is free for another application to publish, and publishing it again needs the application to still hold its DNS records grant.
 
@@ -104,6 +110,12 @@ A name registration is a `POST` to `/names/register` over the runtime's [Canopy 
 | `application_type` | string | no | the Canopy application type |
 
 A registration publishing a candidate MUST carry `application_type` when the apps that make the hostname a candidate share exactly one type, and MUST omit it otherwise.
+A site ingress that makes the hostname a candidate MUST NOT count towards the type, whatever its attachments forward to.
+
+> [!NOTE]
+> A site ingress can forward to apps of several types or to none, and a type taken from its targets would change as attachments come and go.
+> Canopy works out which application a registration without a type is for, and puts one it cannot place before an administrator, who assigns the name once.
+> On a host that reports no applications there is none to assign it to, so Canopy goes on refusing the name.
 
 ### Schedule
 
@@ -128,7 +140,7 @@ A failure to make [contact](canopy.md#contact) with Canopy MUST be classified as
 
 The runtime MUST act on each answer:
 
-- accepted, for a candidate: record the hostname as an accepted name, with the addresses and application type sent, and record `published`;
+- accepted, for a candidate: record the hostname as an accepted name, with the addresses sent and the application type sent, or the type already recorded for it where none was sent, and record `published`;
 - accepted, for a withdrawal: the hostname stops being an accepted name;
 - refusal: record the refusal and its reason, and register the hostname again no sooner than an hour later, or withdraw it again no sooner than an hour later after a refused withdrawal;
 - unavailable: record the reason, and ask again on the next report tick.
@@ -152,7 +164,7 @@ A withdrawal refused for any cause other than `auth-insufficient-permissions` or
 A refusal MUST NOT file a fault.
 
 > [!NOTE]
-> A host whose apps declare names an operator never meant to publish through Canopy, such as names outside the domains Canopy manages, would otherwise hold a fault for as long as the apps run.
+> A host whose apps and site ingresses declare names an operator never meant to publish through Canopy, such as names outside the domains Canopy manages, would otherwise hold a fault for as long as the apps run.
 > Canopy files its own `dns-records` check against the application while it fails to publish a name it accepted.
 
 Before recording a reason Canopy gave, the runtime MUST replace each control character in it with a space, and MUST keep at most its first 500 characters.

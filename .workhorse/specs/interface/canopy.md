@@ -99,7 +99,8 @@ A `names` entry carries:
 | member | type | meaning |
 | --- | --- | --- |
 | `hostname` | string | the hostname |
-| `apps` | array of string | the apps that make it a [candidate](../runtime/canopy-dns.md#candidate), ordered by name, empty when it is not one |
+| `apps` | array of string | the apps that make it a [candidate](../runtime/canopy-dns.md#candidate), ordered by name, empty when none does |
+| `site_ingresses` | array of string | the site ingresses that make it a candidate, ordered by name, empty when none does |
 | `state` | string | the hostname's state, from the table below |
 | `held` | boolean | whether the hostname is an [accepted name](../runtime/canopy-dns.md#accepted-name) or [counts as one](../runtime/canopy-dns.md#records) |
 | `accepted` | object or null | the accepted name's record: `addresses`, `application_type` (string or null), `at`, and `published` as Canopy last answered; `null` when the hostname is not an accepted name |
@@ -114,7 +115,7 @@ The result MUST give each hostname as its `state` the first of these that applie
 | `withdrawing` | the hostname is to be [withdrawn](../runtime/canopy-dns.md#withdrawing) and its withdrawal has not been accepted |
 | `refused` | Canopy refused the latest registration of the hostname |
 | `unavailable` | the latest registration of the hostname could not be answered |
-| `pending` | the hostname is not an accepted name, or the addresses it would be registered with differ, as a set, from those it was accepted at, or the application type differs |
+| `pending` | the hostname is not an accepted name, or the addresses it would be registered with differ, as a set, from those it was accepted at |
 | `publishing` | Canopy last answered that it has not yet published the hostname's addresses |
 | `published` | Canopy last answered that it has published the hostname's addresses |
 

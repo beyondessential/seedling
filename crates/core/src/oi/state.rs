@@ -107,14 +107,13 @@ impl crate::runtime::tls::env::Environment for OiEnvironment {
         crate::runtime::tls::state::ChainEnv,
     )> {
         let state = self.0.upgrade()?;
-        let managed = {
-            let registry = state.registry.read();
-            crate::runtime::tls::state::managed_ingresses(&registry)
-        };
-        match state.chain_env(&managed) {
-            Ok(env) => Some((managed, env)),
+        let gathered = state
+            .managed_ingresses()
+            .and_then(|managed| state.chain_env(&managed).map(|env| (managed, env)));
+        match gathered {
+            Ok(gathered) => Some(gathered),
             Err(e) => {
-                tracing::warn!(error = %e, "cannot read the facts a TLS chain depends on");
+                tracing::error!(error = %e, "cannot read the facts a TLS chain depends on");
                 None
             }
         }
@@ -153,6 +152,19 @@ impl OiState {
             self.canopy.standing(),
             crate::runtime::canopy::link::Standing::NotEnrolled
         )
+    }
+
+    /// Every ingress and site ingress declaring a managed hostname.
+    // spec: TLS#managed-hostname
+    // spec: SITE#unreadable-site-ingresses
+    pub fn managed_ingresses(
+        &self,
+    ) -> rusqlite::Result<Vec<crate::runtime::tls::state::ManagedIngress>> {
+        let sites = self.db.call(crate::runtime::tls::site::list)?;
+        Ok(crate::runtime::tls::state::managed_ingresses(
+            &self.registry.read(),
+            &sites,
+        ))
     }
 
     /// Resolve (and cache) the host filesystem path of the Caddy data volume.
@@ -215,8 +227,8 @@ impl OiState {
         }
     }
 
-    /// The facts a hostname's strategy chain depends on, for the TLS-terminating
-    /// ingresses `managed`.
+    /// The facts a hostname's strategy chain depends on, for the ingresses
+    /// `managed`.
     pub fn chain_env(
         &self,
         managed: &[crate::runtime::tls::state::ManagedIngress],

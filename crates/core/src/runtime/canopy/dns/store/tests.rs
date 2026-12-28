@@ -134,6 +134,27 @@ fn a_sent_registration_counts_as_held_until_answered() {
     assert!(record.failing.is_none());
 }
 
+// spec: CDNS#accepted-name
+#[test]
+fn a_registration_without_a_type_keeps_the_type_the_name_is_held_under() {
+    let db = db();
+    let answer = |app_type: Option<&str>| Answered::Registered {
+        addresses: ips(&["203.0.113.7"]),
+        app_type: app_type.map(str::to_owned),
+        published: true,
+    };
+    let held_type = || {
+        load_names(&db).unwrap()[HOST]
+            .held_type()
+            .map(str::to_owned)
+    };
+    record_answer(&db, HOST, &answer(Some("tamanu")), 100).unwrap();
+    record_sending(&db, HOST, &ips(&["203.0.113.7"]), None).unwrap();
+    assert_eq!(held_type().as_deref(), Some("tamanu"));
+    record_answer(&db, HOST, &answer(None), 200).unwrap();
+    assert_eq!(held_type().as_deref(), Some("tamanu"));
+}
+
 #[test]
 fn a_refusal_sets_a_wait_of_its_kind_and_may_end_the_accepted_name() {
     let db = db();

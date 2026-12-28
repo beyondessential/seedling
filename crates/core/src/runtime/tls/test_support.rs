@@ -1,5 +1,52 @@
 //! Shared fixtures for the TLS test modules.
 
+use std::sync::Arc;
+
+use futures_util::future::{BoxFuture, ready};
+use seedling_protocol::names::SiteIngressName;
+
+use super::{
+    DnsProviderEntry,
+    acme::{IssueParams, Issued},
+    issuance::Authorities,
+};
+use crate::runtime::{
+    db::{Db, DbHandle},
+    secrets::Cipher,
+    site_ingress_attachments::{self, AttachmentProtocol, AttachmentTarget, SiteIngressAttachment},
+    site_ingresses::{self, DiscoveryProvider, SiteIngressDef, SiteIngressSource, TlsProvider},
+};
+
+/// Reaches nothing outside the host: every issuance and every read of a DNS
+/// provider's zones fails.
+pub(crate) struct NoAuthorities;
+
+const UNREACHABLE: &str = "nothing outside the host is reached in a test";
+
+impl Authorities for NoAuthorities {
+    fn acme<'a>(
+        &'a self,
+        _: &'a DbHandle,
+        _: &'a Cipher,
+        _: IssueParams<'a>,
+    ) -> BoxFuture<'a, Result<Issued, String>> {
+        Box::pin(ready(Err(UNREACHABLE.to_owned())))
+    }
+
+    fn tailscale<'a>(
+        &'a self,
+        _: &'a DbHandle,
+        _: &'a Arc<Cipher>,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<Issued, String>> {
+        Box::pin(ready(Err(UNREACHABLE.to_owned())))
+    }
+
+    fn zones<'a>(&'a self, _: &'a DnsProviderEntry) -> BoxFuture<'a, Result<Vec<String>, String>> {
+        Box::pin(ready(Err(UNREACHABLE.to_owned())))
+    }
+}
+
 /// A self-signed certificate carrying exactly `sans`, PEM-encoded.
 ///
 /// Resolution and supersession both decide what a row serves by parsing its
@@ -59,4 +106,62 @@ pub fn ca_signed_pem(sans: &[&str]) -> String {
     leaf.signed_by(&leaf_key, &issuer)
         .expect("ca signs leaf")
         .pem()
+}
+
+/// Store a site ingress an operator made, with nothing attached to it.
+pub fn site_ingress(db: &Db, name: &str, hostname: &str, mode: TlsProvider) -> SiteIngressName {
+    store_site_ingress(db, name, hostname, mode, SiteIngressSource::Manual)
+}
+
+/// Store a site ingress the Tailscale discovery provider maintains.
+pub fn tailnet_ingress(db: &Db, name: &str, hostname: &str) -> SiteIngressName {
+    let source = SiteIngressSource::Discovered {
+        provider: DiscoveryProvider::Tailscale,
+        key: name.to_owned(),
+    };
+    store_site_ingress(db, name, hostname, TlsProvider::Tailscale, source)
+}
+
+fn store_site_ingress(
+    db: &Db,
+    name: &str,
+    hostname: &str,
+    tls_provider: TlsProvider,
+    source: SiteIngressSource,
+) -> SiteIngressName {
+    let name = SiteIngressName::new(name).expect("a valid name");
+    site_ingresses::create(
+        db,
+        &SiteIngressDef {
+            name: name.clone(),
+            hostname: hostname.to_owned(),
+            description: None,
+            source,
+            tls_provider,
+            stale: false,
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+        },
+    )
+    .expect("the site ingress is stored");
+    name
+}
+
+/// Attach a redirect to a site ingress, which is all an ingress needs to be
+/// serving something.
+pub fn attach_redirect(db: &Db, name: &SiteIngressName, protocol: AttachmentProtocol) {
+    site_ingress_attachments::attach(
+        db,
+        &SiteIngressAttachment {
+            site_ingress: name.clone(),
+            port: 443,
+            protocol,
+            target: AttachmentTarget::Redirect {
+                url: "https://example.org".to_owned(),
+                code: 308,
+                preserve_path: true,
+            },
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+        },
+    )
+    .expect("the attachment is stored");
 }

@@ -9,15 +9,15 @@ const now = Math.floor(Date.now() / 1000);
 const acmeRow: TlsHostnameView = {
   hostname: "shop.example.com",
   apps: ["shop"],
-  policy: {
-    strategy: "acme_dns",
-    dns_provider: "r53-main",
+  site_ingresses: [],
+  pin: {
+    strategy: "acme",
+    source: "policy",
     pattern: "*.example.com",
-    is_wildcard_match: true,
+    dns_provider: "r53-main",
   },
   status: "active",
-  // Bound to a policy naming one strategy, so on no chain.
-  chain: null,
+  chain: { strategies: ["acme"], responsible: "acme", fall_through_at: null, next_cycle_at: null },
   active_cert: {
     id: 3,
     origin: "acme_dns",
@@ -39,9 +39,15 @@ const acmeRow: TlsHostnameView = {
 const defaultRow: TlsHostnameView = {
   hostname: "blog.example.com",
   apps: ["blog"],
-  policy: { strategy: "default" },
+  site_ingresses: [],
+  pin: null,
   status: "none",
-  chain: { responsible: "acme_http01", fall_through_at: null, next_cycle_at: now + 3 * 86400 },
+  chain: {
+    strategies: ["http01"],
+    responsible: "http01",
+    fall_through_at: null,
+    next_cycle_at: now + 3 * 86400,
+  },
   active_cert: {
     id: null,
     origin: "proxy",
@@ -64,14 +70,10 @@ const defaultRow: TlsHostnameView = {
 const queuedRow: TlsHostnameView = {
   hostname: "api.example.com",
   apps: ["api"],
-  policy: {
-    strategy: "acme_dns",
-    dns_provider: "r53-main",
-    pattern: "api.example.com",
-    is_wildcard_match: false,
-  },
+  site_ingresses: [],
+  pin: { strategy: "acme", source: "policy", pattern: "api.example.com" },
   status: "pending",
-  chain: null,
+  chain: { strategies: ["acme"], responsible: "acme", fall_through_at: null, next_cycle_at: null },
   active_cert: null,
   last_issuance: null,
   last_error: null,
@@ -84,9 +86,11 @@ const queuedRow: TlsHostnameView = {
 const canopyRow: TlsHostnameView = {
   hostname: "portal.example.com",
   apps: ["portal"],
-  policy: { strategy: "default" },
+  site_ingresses: [],
+  pin: null,
   status: "active",
   chain: {
+    strategies: ["canopy", "acme", "http01"],
     responsible: "canopy",
     fall_through_at: now + 5 * 86400,
     next_cycle_at: null,
@@ -112,9 +116,15 @@ const canopyRow: TlsHostnameView = {
 const canopyOnlyRow: TlsHostnameView = {
   hostname: "later.example.com",
   apps: ["later"],
-  policy: { strategy: "canopy", pattern: "*.example.com", is_wildcard_match: true },
+  site_ingresses: [],
+  pin: { strategy: "canopy", source: "policy", pattern: "*.example.com" },
   status: "pending",
-  chain: { responsible: "canopy", fall_through_at: null, next_cycle_at: null },
+  chain: {
+    strategies: ["canopy"],
+    responsible: "canopy",
+    fall_through_at: null,
+    next_cycle_at: null,
+  },
   active_cert: null,
   last_issuance: null,
   last_error: null,
@@ -145,7 +155,7 @@ describe("TlsHostnamesTable", () => {
   });
 
   // spec: UI#certificates
-  it("renders hostname rows with status, policy, and issuance details", async () => {
+  it("renders hostname rows with status, pin, and issuance details", async () => {
     renderWithSession(<TlsHostnamesTable />, {
       fixtures: { "/tls/hostnames/list": allRows },
     });
@@ -154,15 +164,18 @@ describe("TlsHostnamesTable", () => {
     const appChip = screen.getByRole("link", { name: "shop" });
     expect(appChip.getAttribute("href")).toBe("/apps/shop");
 
-    // ACME-DNS row: wildcard-policy summary, last issuance, ARI schedule.
+    // ACME DNS-01 row: strategy, pin, last issuance, ARI schedule.
     const shopRow = screen.getByText("shop.example.com").closest("tr") as HTMLElement;
-    expect(within(shopRow).getByText("ACME-DNS via r53-main (*.example.com)")).toBeTruthy();
-    expect(within(shopRow).getByText("ACME-DNS via r53-main")).toBeTruthy();
+    expect(within(shopRow).getByText("ACME DNS-01")).toBeTruthy();
+    expect(within(shopRow).getByText(/^Pinned by policy/).textContent).toBe(
+      "Pinned by policy *.example.com",
+    );
+    expect(within(shopRow).getByText("ACME DNS-01 via r53-main")).toBeTruthy();
     expect(within(shopRow).getByText("ARI")).toBeTruthy();
 
-    // Default (Caddy-managed) row: proxy status, Caddy issuer, no schedule.
+    // Caddy-managed row: proxy status, Caddy issuer, no schedule.
     expect(screen.getByText("none")).toBeTruthy();
-    expect(screen.getByText("default — Caddy internal CA")).toBeTruthy();
+    expect(screen.getByText("Caddy internal CA")).toBeTruthy();
     expect(screen.getByText("controlled by Caddy")).toBeTruthy();
     expect(screen.getByText("self-signed")).toBeTruthy();
 
@@ -178,15 +191,45 @@ describe("TlsHostnamesTable", () => {
     await screen.findByText("portal.example.com");
 
     const portal = screen.getByText("portal.example.com").closest("tr") as HTMLElement;
-    expect(within(portal).getByText("Canopy, falls through in 5d")).toBeTruthy();
+    expect(within(portal).getByText("Canopy, then ACME DNS-01 in 5d")).toBeTruthy();
     expect(within(portal).getByText("Canopy")).toBeTruthy();
 
     const later = screen.getByText("later.example.com").closest("tr") as HTMLElement;
-    expect(within(later).getByText("Canopy only (*.example.com)")).toBeTruthy();
+    expect(within(later).getByText("*.example.com")).toBeTruthy();
     expect(within(later).getByText("Canopy")).toBeTruthy();
 
     const blog = screen.getByText("blog.example.com").closest("tr") as HTMLElement;
-    expect(within(blog).getByText("HTTP-01")).toBeTruthy();
+    expect(within(blog).getByText("ACME HTTP-01")).toBeTruthy();
+  });
+
+  // spec: UI#certificates
+  it("shows the site ingresses declaring a hostname, and the one pinning it", async () => {
+    const pinned: TlsHostnameView = {
+      ...acmeRow,
+      hostname: "shop.example.net",
+      site_ingresses: ["shop-alias"],
+      pin: { strategy: "acme", source: "site_ingress" },
+    };
+    // Which of the two pins it is not in the view.
+    const shared: TlsHostnameView = {
+      ...pinned,
+      hostname: "shared.example.net",
+      apps: [],
+      site_ingresses: ["one", "two"],
+    };
+    renderWithSession(<TlsHostnamesTable />, {
+      fixtures: { "/tls/hostnames/list": { hostnames: [pinned, shared] } },
+    });
+    const row = (await screen.findByText("shop.example.net")).closest("tr") as HTMLElement;
+    expect(within(row).getByRole("link", { name: "shop" })).toBeTruthy();
+    expect(
+      within(row).getByRole("link", { name: "site: shop-alias" }).getAttribute("href"),
+    ).toBe("/ingresses");
+    expect(within(row).getByText(/^Pinned by site ingress/).textContent).toBe(
+      "Pinned by site ingress shop-alias",
+    );
+    const both = screen.getByText("shared.example.net").closest("tr") as HTMLElement;
+    expect(within(both).getByText("Pinned by site ingress")).toBeTruthy();
   });
 
   it("names a Tailscale issuance as Tailscale", async () => {
@@ -203,13 +246,18 @@ describe("TlsHostnamesTable", () => {
     });
     const row = (await screen.findByText("node.tail1234.ts.net")).closest("tr") as HTMLElement;
     expect(within(row).getByText("Tailscale")).toBeTruthy();
-    expect(within(row).queryByText(/ACME-DNS/)).toBeNull();
+    expect(within(row).queryByText(/ACME DNS-01/)).toBeNull();
   });
 
   // spec: UI#certificates
-  it("offers a retry wherever Canopy is the one being asked", async () => {
+  it("offers a retry wherever the chain holds a strategy the runtime carries out", async () => {
+    const passedOn: TlsHostnameView = {
+      ...canopyRow,
+      hostname: "passed-on.example.com",
+      chain: { ...canopyRow.chain!, responsible: "http01", fall_through_at: null },
+    };
     const { request } = renderWithSession(<TlsHostnamesTable />, {
-      fixtures: { "/tls/hostnames/list": { hostnames: [canopyRow, canopyOnlyRow, defaultRow] } },
+      fixtures: { "/tls/hostnames/list": { hostnames: [canopyRow, canopyOnlyRow, passedOn, defaultRow] } },
       safetyMode: "write",
     });
     await screen.findByText("portal.example.com");
@@ -221,6 +269,7 @@ describe("TlsHostnamesTable", () => {
       });
     });
     expect(renewButton("portal.example.com")).toBeTruthy();
+    expect(renewButton("passed-on.example.com")).toBeTruthy();
   });
 
   it("shows an error alert when the query fails", async () => {
@@ -235,14 +284,14 @@ describe("TlsHostnamesTable", () => {
     expect(await screen.findByText(/hostname rollup failed/)).toBeTruthy();
   });
 
-  it("passes the app filter to the query and hides the Apps column", async () => {
+  it("passes the app filter to the query and hides the Declared by column", async () => {
     const { request } = renderWithSession(
-      <TlsHostnamesTable app="shop" hideAppsColumn />,
+      <TlsHostnamesTable app="shop" hideDeclaredBy />,
       { fixtures: { "/tls/hostnames/list": { hostnames: [acmeRow] } } },
     );
     expect(await screen.findByText("shop.example.com")).toBeTruthy();
     expect(request).toHaveBeenCalledWith("/tls/hostnames/list", { app: "shop" });
-    expect(screen.queryByText("Apps")).toBeNull();
+    expect(screen.queryByText("Declared by")).toBeNull();
   });
 
   it("disables the renew button in read mode", async () => {
@@ -253,14 +302,23 @@ describe("TlsHostnamesTable", () => {
     expect(renewButton("shop.example.com").disabled).toBe(true);
   });
 
-  it("issues a retry for an ACME-DNS hostname in write mode", async () => {
+  it("names each renew button by its hostname", async () => {
+    renderWithSession(<TlsHostnamesTable />, {
+      fixtures: { "/tls/hostnames/list": { hostnames: [acmeRow, canopyRow] } },
+    });
+    await screen.findByText("shop.example.com");
+    expect(screen.getByRole("button", { name: "Renew now shop.example.com" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Renew now portal.example.com" })).toBeTruthy();
+  });
+
+  it("issues a retry for an ACME DNS-01 hostname in write mode", async () => {
     const { request } = renderWithSession(<TlsHostnamesTable />, {
       fixtures: { "/tls/hostnames/list": allRows },
       safetyMode: "write",
     });
     await screen.findByText("shop.example.com");
 
-    // The default-strategy row exposes no renew action at all.
+    // The proxy-only row exposes no renew action at all.
     const defaultRowEl = screen.getByText("blog.example.com").closest("tr");
     expect(within(defaultRowEl as HTMLElement).queryByRole("button")).toBeNull();
 

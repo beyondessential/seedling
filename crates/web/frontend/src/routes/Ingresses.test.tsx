@@ -5,6 +5,7 @@ import type {
   AppService,
   SiteIngress,
   SiteIngressDiscoveryStatus,
+  SiteIngressTlsProvider,
 } from "../lib/types";
 import Ingresses from "./Ingresses";
 
@@ -12,7 +13,7 @@ const manualIngress: SiteIngress = {
   name: "old-site",
   hostname: "old.example.com",
   source: "manual",
-  tls_provider: "acme",
+  tls_provider: "auto",
   stale: false,
   created_at: "2026-07-01T00:00:00Z",
   attachments: [
@@ -139,7 +140,32 @@ describe("Ingresses", () => {
     expect(screen.getByText("shop/web")).toBeTruthy();
     expect(screen.getByText("↦ https://new.example.com (308)")).toBeTruthy();
     expect(screen.getByText("(no attachments)")).toBeTruthy();
+  });
 
+  it("names each ingress's TLS mode", async () => {
+    const modes: [SiteIngressTlsProvider, string][] = [
+      ["auto", "Auto"],
+      ["tailscale", "Tailscale"],
+      ["canopy", "Canopy"],
+      ["acme", "ACME DNS-01"],
+      ["http01", "ACME HTTP-01"],
+      ["internal", "Internal CA"],
+      ["none", "No TLS"],
+    ];
+    renderWithSession(<Ingresses />, {
+      fixtures: {
+        ...populated,
+        "/ingresses/site/list": modes.map(([mode]) => ({
+          ...manualIngress,
+          name: `site-${mode}`,
+          tls_provider: mode,
+        })),
+      },
+    });
+    await screen.findByText("site-auto");
+    for (const [mode, label] of modes) {
+      expect(within(rowOf(`site-${mode}`)).getByText(label)).toBeTruthy();
+    }
   });
 
   // spec: UI#operator-capabilities
@@ -275,8 +301,65 @@ describe("Ingresses", () => {
     expect(call?.[1]).toEqual({
       name: "legacy",
       hostname: "legacy.example.com",
-      tls_provider: "acme",
+      tls_provider: "auto",
     });
+  });
+
+  // spec: UI#operator-capabilities
+  it("offers a new ingress every TLS mode a manual one can have", async () => {
+    const { request } = renderWithSession(<Ingresses />, {
+      fixtures: empty,
+      safetyMode: "write",
+    });
+    await screen.findAllByText("(none)");
+    fireEvent.click(screen.getByRole("button", { name: "New ingress" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText("The first that applies of Canopy, ACME DNS-01 and ACME HTTP-01"),
+    ).toBeTruthy();
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "lan" } });
+    fireEvent.change(within(dialog).getByLabelText("Hostname"), {
+      target: { value: "lan.internal" },
+    });
+    fireEvent.mouseDown(within(dialog).getByRole("combobox", { name: "TLS" }));
+    expect((await screen.findAllByRole("option")).map((o) => o.textContent)).toEqual([
+      "Auto",
+      "Canopy",
+      "ACME DNS-01",
+      "ACME HTTP-01",
+      "Internal CA",
+      "No TLS",
+    ]);
+    fireEvent.click(screen.getByRole("option", { name: "Internal CA" }));
+    expect(within(dialog).getByText("Clients must trust this host's CA")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith("/ingresses/site/create", {
+        name: "lan",
+        hostname: "lan.internal",
+        tls_provider: "internal",
+      }),
+    );
+  });
+
+  // spec: UI#operator-capabilities
+  it("changes a manual ingress's TLS mode alone", async () => {
+    const { request } = renderWithSession(<Ingresses />, {
+      fixtures: populated,
+      safetyMode: "write",
+    });
+    await screen.findByText("old-site");
+    fireEvent.click(buttonByTooltip(rowOf("old-site"), "Edit description and TLS"));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.mouseDown(within(dialog).getByRole("combobox", { name: "TLS" }));
+    fireEvent.click(await screen.findByRole("option", { name: "ACME HTTP-01" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith("/ingresses/site/update", {
+        name: "old-site",
+        tls_provider: "http01",
+      }),
+    );
   });
 
   it("attaches a forward to an app service", async () => {

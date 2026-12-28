@@ -407,6 +407,7 @@ mod tests {
             warm_cert_hostnames: BTreeSet::from(["warm.example.com".to_owned()]),
             cert_endpoint_url: Some("http://[fd5e::3]:8080/get_certificate".to_owned()),
             renewal_ratios: BTreeMap::from([("slow.example.com".to_owned(), 0.5)]),
+            internal_ca: Default::default(),
         }
     }
 
@@ -607,7 +608,11 @@ mod tests {
 
         assert!(
             matches!(
-                super::super::cert_observation::read_cert_state(dir.path(), host),
+                super::super::cert_observation::read_cert_state(
+                    dir.path(),
+                    host,
+                    jiff::Timestamp::now().as_second(),
+                ),
                 super::super::cert_observation::CertRead::Present(_)
             ),
             "a certificate under {CERT_CACHE_DIR}/ must be observable; if this \

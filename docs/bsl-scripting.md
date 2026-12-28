@@ -1034,7 +1034,7 @@ Behaviour:
 app.canopy_type("seedling-demo");
 ```
 
-Seedling then reports the app to Canopy as an application of that type, keyed by the app's name, with its status as health and its faults as detail. A type is lowercase letters and digits in hyphen-separated segments, beginning with a letter; anything else throws. It is declared at the top level only, never inside an action. An app that does not call it is not reported as an application. A type is also what lets Seedling ask Canopy for the certificates of the app's ingress hostnames (see [Deploying](deploying.md#certificates-from-canopy)). Reporting and certificates need the host to be enrolled in Canopy; until it is, the app carries a `canopy_not_enrolled` fault (see [Deploying](deploying.md#enrolling-with-canopy)).
+Seedling then reports the app to Canopy as an application of that type, keyed by the app's name, with its status as health and its faults as detail. A type is lowercase letters and digits in hyphen-separated segments, beginning with a letter; anything else throws. It is declared at the top level only, never inside an action. An app that does not call it is not reported as an application. A type is also what lets Seedling ask Canopy for the certificates of the app's ingress hostnames (see [Deploying](deploying.md#certificates)). Reporting and certificates need the host to be enrolled in Canopy; until it is, the app carries a `canopy_not_enrolled` fault (see [Deploying](deploying.md#enrolling-with-canopy)).
 
 ### Parts of an app with a type of their own: `canopy_type` on resources
 

@@ -10,6 +10,7 @@ import Backups from "./routes/Backups";
 import Canopy from "./routes/Canopy";
 import Certificates from "./routes/Certificates";
 import CreateApp from "./routes/CreateApp";
+import DnsNames from "./routes/DnsNames";
 import DnsProviders from "./routes/DnsProviders";
 import EditTemplate from "./routes/EditTemplate";
 import Events from "./routes/Events";
@@ -56,6 +57,7 @@ export const routes: RouteObject[] = [
       { path: "volumes", element: <Volumes /> },
       { path: "services", element: <Services /> },
       { path: "ingresses", element: <Ingresses /> },
+      { path: "dns-names", element: <DnsNames /> },
       { path: "certificates", element: <Certificates /> },
       { path: "dns-providers", element: <DnsProviders /> },
       { path: "tls-settings", element: <TlsSettings /> },

@@ -179,6 +179,13 @@ impl OperationProgress {
             .or_else(|| self.dynamic_defs.get(instance).cloned())
     }
 
+    /// `current`, the app's current definition, with each declared resource
+    /// the operation has placed as its own definition declares it.
+    // spec: OPS#changes-to-an-app
+    pub fn declarations(&self, current: &Arc<AppDef>) -> Arc<AppDef> {
+        compute_during_operation(self).declarations(current)
+    }
+
     /// Mark a resource as explicitly started (desired state: `Ready`).
     pub fn started(&mut self, resource: ResourceInstance) {
         self.resources.insert(resource, LifecycleState::Ready);

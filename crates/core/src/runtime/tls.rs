@@ -6,8 +6,8 @@
 //! - [`TlsCertificate`] — a single (hostname, attempt) row covering manual
 //!   uploads, CSR-derived certs, and certs issued by the daemon's own ACME
 //!   client. Private key material is always stored encrypted.
-//! - [`TlsPolicy`] — per-hostname strategy override binding a hostname to
-//!   either a DNS provider (acme-dns) or a stored cert (manual).
+//! - [`TlsPolicyRow`] — an operator's pin of the hostnames a pattern matches to
+//!   one strategy.
 //!
 //! ACME account state lives in [`AcmeAccount`] keyed by directory URL +
 //! contact email, so that the renewal task can drive issuance without
@@ -21,11 +21,13 @@ pub mod env;
 pub mod expiring;
 pub mod issuance;
 pub mod keypair;
+pub mod names;
 pub mod parse;
 pub mod renewal;
 pub mod resolve;
 pub mod san_index;
 pub mod serve;
+pub mod site;
 pub mod state;
 pub mod store;
 pub mod tailscale_issuer;
@@ -56,6 +58,10 @@ pub struct DnsProviderSummary {
     pub kind: DnsProviderKind,
     pub created_at: i64,
     pub updated_at: i64,
+    /// The zones last read under the provider's current credentials, in lower
+    /// case and in order, or `None` when none have been.
+    // spec: TLSM#dns-providers
+    pub zones: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,32 +256,21 @@ impl KeyType {
     }
 }
 
-/// Per-hostname operator policy. Hostnames absent from `tls_policies` use
-/// the default chain: Canopy, then ACME HTTP-01 via Caddy. Manual certs do not
-/// require a per-hostname policy: they auto-bind by SAN coverage at
-/// resolution time (see [`store::find_active_for_hostname`]).
-// spec: TLS#acme-dns-01-issuance
-#[derive(Debug, Clone)]
-pub enum TlsPolicy {
-    AcmeDns {
-        dns_provider: String,
-    },
-    /// Canopy is the chain's only strategy: the hostname never passes to
-    /// HTTP-01 or the proxy's internal CA.
-    // spec: TCAN#canopy-only-policy
-    Canopy,
-}
-
-#[derive(Debug, Clone)]
+/// An operator's pin of every hostname `hostname`, a pattern in lower case,
+/// matches to one strategy.
+// spec: TLS#policies
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TlsPolicyRow {
     pub hostname: String,
-    pub policy: TlsPolicy,
+    pub strategy: chain::Strategy,
+    /// The one provider DNS-01 may use; `None` for whichever holds the zone.
+    /// Only ever present where `strategy` is `acme`.
+    pub dns_provider: Option<String>,
     pub updated_at: i64,
 }
 
 /// A hostname's recorded position in its strategy chain; see
-/// [`chain::Row`] for what the position means and why it is only sometimes
-/// recorded.
+/// [`chain::Row`] for what the position means.
 // spec: CHAIN#fall-through
 #[derive(Debug, Clone)]
 pub struct TlsChainRow {
@@ -323,11 +318,11 @@ pub struct TlsSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AttemptTrigger {
-    /// Caddy hit `get_certificate` and we ran issuance synchronously.
+    /// The hostname had no certificate.
     OnDemand,
-    /// An operator called `/tls/certificates/issue-acme-dns`.
+    /// An operator asked for it, by direct issuance or by a retry.
     Manual,
-    /// The autonomous renewal task ran issuance.
+    /// The hostname had a certificate to replace.
     Renewal,
 }
 
@@ -384,6 +379,9 @@ impl AttemptOutcome {
 pub struct TlsCertAttempt {
     pub id: i64,
     pub hostname: String,
+    /// The strategy that made the attempt, `None` where the attempt was logged
+    /// before that was recorded.
+    pub strategy: Option<chain::Strategy>,
     pub triggered_by: AttemptTrigger,
     pub started_at: i64,
     pub finished_at: Option<i64>,
@@ -459,7 +457,7 @@ pub struct TlsCertForceRetry {
 ///   `foo.example.com` alongside.
 /// - anything else — exact match (case-insensitive).
 ///
-/// More-specific patterns are tried first by [`store::resolve_policy`].
+/// [`state`] picks the most specific of the patterns that match.
 pub fn pattern_matches(pattern: &str, hostname: &str) -> bool {
     if pattern == "*" {
         return true;

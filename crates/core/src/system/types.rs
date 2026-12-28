@@ -676,6 +676,24 @@ pub struct ProxyConfig {
     // spec: CHAIN#proxy-strategies
     #[serde(default)]
     pub renewal_ratios: std::collections::BTreeMap<String, f64>,
+    /// The hostnames whose certificates the proxy issues from its internal CA,
+    /// beside those no public CA can issue for.
+    // spec: CHAIN#proxy-strategies
+    #[serde(default)]
+    pub internal_ca: std::collections::BTreeSet<String>,
+}
+
+impl ProxyConfig {
+    /// The hostnames the proxy obtains a certificate for: those it serves TLS
+    /// for through a virtual host, and those it is only to have one for.
+    pub fn certificate_subjects(&self) -> std::collections::BTreeSet<&str> {
+        self.virtual_hosts
+            .iter()
+            .filter(|vh| vh.tls_acme)
+            .map(|vh| vh.hostname.as_str())
+            .chain(self.warm_cert_hostnames.iter().map(String::as_str))
+            .collect()
+    }
 }
 
 /// An HTTP service, as the rest of the proxy's configuration and the

@@ -22,7 +22,8 @@ use crate::system::caddy::CertRead;
 /// the daemon's state themselves: the certificate endpoint, and the issuance
 /// coordinator that serves it.
 pub trait Environment: Send + Sync {
-    /// Every TLS-terminating ingress, and the facts a chain depends on for them.
+    /// Every ingress declaring a managed hostname, and the facts a chain depends
+    /// on for them.
     ///
     /// For all of them at once, never for one: what is gathered is shared by
     /// every decision made against it, and one narrowed to a single hostname
@@ -50,7 +51,8 @@ pub fn proxy_holding(caddy_data: Option<&Path>, hostname: &str) -> ProxyHolding 
     let Some(path) = caddy_data else {
         return ProxyHolding::Unreadable;
     };
-    match crate::system::caddy::read_caddy_cert_state(path, hostname) {
+    let now = jiff::Timestamp::now().as_second();
+    match crate::system::caddy::read_caddy_cert_state(path, hostname, now) {
         CertRead::Present(view) => ProxyHolding::Holds(ProxyCert {
             not_before: view.not_before,
             not_after: view.not_after,
@@ -69,21 +71,18 @@ pub fn proxy_holding(caddy_data: Option<&Path>, hostname: &str) -> ProxyHolding 
 /// thread serialises every database call in the daemon, and a directory walk and
 /// a certificate parse per hostname on it would be paid by every unrelated
 /// query. `caddy_data` is where the cache lives, and `None` when it could not be
-/// located, which leaves every hostname out of the map: not looked at, which is
-/// not the same as the proxy holding nothing.
+/// located, which leaves every hostname [`ProxyHolding::Unreadable`]: that is
+/// not the proxy holding nothing.
+// spec: CHAIN#cycles
 pub fn proxy_holdings(
     managed: &[ManagedIngress],
     caddy_data: Option<&Path>,
 ) -> BTreeMap<String, ProxyHolding> {
-    let mut proxy = BTreeMap::new();
-    let Some(path) = caddy_data else {
-        return proxy;
-    };
     let hostnames: BTreeSet<&str> = managed.iter().map(|m| m.hostname.as_str()).collect();
-    for hostname in hostnames {
-        proxy.insert(hostname.to_owned(), proxy_holding(Some(path), hostname));
-    }
-    proxy
+    hostnames
+        .into_iter()
+        .map(|hostname| (hostname.to_owned(), proxy_holding(caddy_data, hostname)))
+        .collect()
 }
 
 /// Build the [`ChainEnv`] for `managed` ingresses.
@@ -105,7 +104,9 @@ pub fn collect(
     let mut canopy_types: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for ingress in managed {
         let entry = canopy_types.entry(ingress.hostname.clone()).or_default();
-        if let Some(canopy_type) = types_by_app.get(ingress.app.as_str()) {
+        // spec: TCAN#requests
+        // A site ingress has no type of its own, and counts towards none.
+        if let Some(canopy_type) = ingress.app().and_then(|app| types_by_app.get(app.as_str())) {
             entry.insert(canopy_type.clone());
         }
     }
@@ -267,9 +268,11 @@ mod tests {
     use super::*;
     use crate::runtime::tls::{
         KeyType, TlsCertOrigin, TlsCertState, chain,
+        state::Declarer,
         store::{self, CertMetadata, NewCertificate},
         test_support,
     };
+    use seedling_protocol::names::AppName;
 
     fn insert(db: &Db, hostname: &str, state: TlsCertState, not_after: i64) {
         store::insert_certificate(
@@ -294,6 +297,28 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    // spec: CHAIN#cycles
+    #[test]
+    fn a_proxy_cache_that_cannot_be_located_is_unreadable_for_every_hostname() {
+        let managed: Vec<ManagedIngress> = ["a.example.com", "b.example.com"]
+            .into_iter()
+            .map(|hostname| ManagedIngress {
+                declarer: Declarer::Ingress {
+                    app: AppName::new_unchecked("shop"),
+                    name: "web".to_owned(),
+                },
+                hostname: hostname.to_owned(),
+            })
+            .collect();
+        assert_eq!(
+            proxy_holdings(&managed, None),
+            BTreeMap::from([
+                ("a.example.com".to_owned(), ProxyHolding::Unreadable),
+                ("b.example.com".to_owned(), ProxyHolding::Unreadable),
+            ])
+        );
     }
 
     // spec: TCAN#serving-and-observation
@@ -332,7 +357,7 @@ mod tests {
             "ordering.example.com",
             &chain::Row {
                 identity: chain::Identity::NONE,
-                step: 0,
+                strategy: chain::Strategy::Canopy,
                 since: 1,
                 open_order_since: Some(1),
                 retry_not_before: None,
@@ -345,7 +370,7 @@ mod tests {
             "refused.example.com",
             &chain::Row {
                 identity: chain::Identity::NONE,
-                step: 0,
+                strategy: chain::Strategy::Canopy,
                 since: 1,
                 open_order_since: None,
                 retry_not_before: Some(5),
@@ -370,8 +395,13 @@ mod tests {
         use crate::runtime::tls::{AttemptOutcome, AttemptTrigger};
 
         let db = Db::open_in_memory().unwrap();
-        let attempt =
-            store::insert_attempt(&db, "failed.example.com", AttemptTrigger::Manual).unwrap();
+        let attempt = store::insert_attempt(
+            &db,
+            "failed.example.com",
+            chain::Strategy::Acme,
+            AttemptTrigger::Manual,
+        )
+        .unwrap();
         store::finalize_attempt(
             &db,
             attempt,
@@ -385,7 +415,7 @@ mod tests {
             "refused.example.com",
             &chain::Row {
                 identity: chain::Identity::NONE,
-                step: 0,
+                strategy: chain::Strategy::Canopy,
                 since: 1,
                 open_order_since: None,
                 retry_not_before: Some(5),

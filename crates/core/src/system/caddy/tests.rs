@@ -67,6 +67,7 @@ fn http_only_vhost_goes_in_http_server() {
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
+        internal_ca: Default::default(),
     };
     let json = build_caddy_config(&config);
     let servers = &json["apps"]["http"]["servers"];
@@ -94,6 +95,7 @@ fn https_vhost_goes_in_https_server_redirect_in_http() {
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
+        internal_ca: Default::default(),
     };
     let json = build_caddy_config(&config);
     let servers = &json["apps"]["http"]["servers"];
@@ -145,6 +147,7 @@ fn tls_acme_subjects_appear_in_automation() {
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
+        internal_ca: Default::default(),
     };
     let json = build_caddy_config(&config);
     let subjects = &json["apps"]["tls"]["automation"]["policies"][0]["subjects"];
@@ -201,6 +204,7 @@ fn warm_cert_skipped_when_already_routed() {
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
+        internal_ca: Default::default(),
     };
     // Asking to warm a hostname that's already routed should be a no-op
     // (the hostname is already covered by lazy acquisition via the server block).
@@ -252,6 +256,7 @@ fn dial_strips_http_scheme() {
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
+        internal_ca: Default::default(),
     };
     let json = build_caddy_config(&config);
     let handle = json["apps"]["http"]["servers"]["seedling_https_443"]["routes"][0]["handle"]
@@ -293,6 +298,7 @@ fn https_server_includes_quic_listener() {
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
+        internal_ca: Default::default(),
     };
     let json = build_caddy_config(&config);
     let listen = &json["apps"]["http"]["servers"]["seedling_https_443"]["listen"];
@@ -326,6 +332,7 @@ fn cert_endpoint_url_is_emitted_inside_automation_policy() {
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: Some("http://[fd5e::ff:1]:8443/get".to_string()),
         renewal_ratios: Default::default(),
+        internal_ca: Default::default(),
     };
     let json = build_caddy_config(&config);
     // Per Caddy's schema, get_certificate is a per-policy field, not
@@ -375,6 +382,7 @@ fn internal_hostnames_pin_caddy_internal_issuer() {
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
+        internal_ca: Default::default(),
     };
     let json = build_caddy_config(&config);
     let policies = json["apps"]["tls"]["automation"]["policies"]
@@ -415,6 +423,7 @@ fn only_internal_hostnames_emit_just_internal_policy() {
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
+        internal_ca: Default::default(),
     };
     let json = build_caddy_config(&config);
     let policies = json["apps"]["tls"]["automation"]["policies"]
@@ -465,6 +474,7 @@ fn vhost_with_multiple_prefixes_emits_per_prefix_routes_longest_first() {
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
+        internal_ca: Default::default(),
     };
     let json = build_caddy_config(&config);
     let routes = own_routes(&json["apps"]["http"]["servers"]["seedling_https_443"]);
@@ -493,6 +503,7 @@ fn cert_endpoint_url_without_subjects_emits_no_tls_app() {
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: Some("http://[fd5e::ff:1]:8443/get".to_string()),
         renewal_ratios: Default::default(),
+        internal_ca: Default::default(),
     };
     let json = build_caddy_config(&config);
     assert!(json["apps"]["tls"].is_null());
@@ -787,6 +798,7 @@ fn l4_routes_emit_layer4_servers_per_port_and_proto() {
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
+        internal_ca: Default::default(),
     };
     let json = build_caddy_config(&config);
 
@@ -859,6 +871,7 @@ fn redirect_handler_emits_static_response_with_and_without_path_preservation() {
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
+        internal_ca: Default::default(),
     };
     let json = build_caddy_config(&config);
     let routes = json["apps"]["http"]["servers"]["seedling_https_443"]["routes"]
@@ -910,6 +923,7 @@ fn http_to_https_redirect_targets_nonstandard_https_port() {
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
+        internal_ca: Default::default(),
     };
     let json = build_caddy_config(&config);
     let redirect = &json["apps"]["http"]["servers"]["seedling_http_8080"]["routes"][0]["handle"][0];
@@ -1024,6 +1038,7 @@ fn plaintext_only_config_requests_no_certificate() {
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
+        internal_ca: Default::default(),
     };
     let json = build_caddy_config(&config);
 
@@ -1049,6 +1064,7 @@ fn plaintext_vhost_gets_no_redirect_route() {
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
+        internal_ca: Default::default(),
     };
     let json = build_caddy_config(&config);
     let routes = own_routes(&json["apps"]["http"]["servers"]["seedling_http_80"]);
@@ -2301,6 +2317,7 @@ fn an_ingress_redirect_answers_ahead_of_a_redirect_route_on_the_plaintext_vhost(
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
+        internal_ca: Default::default(),
     };
     let json = build_caddy_config(&config);
 
@@ -2373,6 +2390,7 @@ fn a_hostname_held_back_from_renewing_gets_a_policy_of_its_own() {
             ("also-held.example.com".to_owned(), 0.1666),
             ("later.example.com".to_owned(), 0.05),
         ]),
+        internal_ca: Default::default(),
     };
     let json = build_caddy_config(&config);
     let policies = json["apps"]["tls"]["automation"]["policies"]
@@ -2413,6 +2431,48 @@ fn a_hostname_held_back_from_renewing_gets_a_policy_of_its_own() {
 
 // spec: CHAIN#proxy-strategies
 #[test]
+fn a_public_name_moved_to_the_internal_ca_is_ordered_from_it() {
+    let config = ProxyConfig {
+        listeners: vec![ProxyListener {
+            port: 443,
+            proto: ProxyListenerProto::Https,
+        }],
+        virtual_hosts: vec![
+            https_vhost("public.example.com", "[fd5e::1]:3000"),
+            https_vhost("private.example.com", "[fd5e::1]:3001"),
+        ],
+        l4_routes: vec![],
+        dtls_routes: vec![],
+        service_listeners: vec![],
+        warm_cert_hostnames: Default::default(),
+        cert_endpoint_url: Some("http://[fd5e::ff:1]:8443/get".to_string()),
+        renewal_ratios: Default::default(),
+        internal_ca: ["private.example.com".to_owned()].into(),
+    };
+    let json = build_caddy_config(&config);
+    let policies = json["apps"]["tls"]["automation"]["policies"]
+        .as_array()
+        .expect("policies array");
+    let of = |hostname: &str| {
+        policies
+            .iter()
+            .find(|p| p["subjects"] == serde_json::json!([hostname]))
+            .expect("a policy of its own")
+    };
+    assert_eq!(
+        of("private.example.com")["issuers"],
+        serde_json::json!([{ "module": "internal" }])
+    );
+    assert_eq!(
+        of("private.example.com")["get_certificate"][0]["url"],
+        "http://[fd5e::ff:1]:8443/get",
+        "a stored certificate still comes first"
+    );
+    assert!(of("public.example.com")["issuers"].is_null());
+}
+
+// spec: CHAIN#proxy-strategies
+#[test]
 fn a_ratio_for_a_hostname_the_proxy_does_not_serve_is_ignored() {
     let config = ProxyConfig {
         listeners: vec![ProxyListener {
@@ -2426,6 +2486,7 @@ fn a_ratio_for_a_hostname_the_proxy_does_not_serve_is_ignored() {
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: std::collections::BTreeMap::from([("gone.example.com".to_owned(), 0.1)]),
+        internal_ca: Default::default(),
     };
     let json = build_caddy_config(&config);
     let policies = json["apps"]["tls"]["automation"]["policies"]
@@ -2647,6 +2708,7 @@ fn a_proxied_route_with_no_upstreams_answers_503() {
         warm_cert_hostnames: Default::default(),
         cert_endpoint_url: None,
         renewal_ratios: Default::default(),
+        internal_ca: Default::default(),
     };
     let json = build_caddy_config(&config);
     let routes = json["apps"]["http"]["servers"]["seedling_http_80"]["routes"]

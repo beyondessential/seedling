@@ -374,7 +374,7 @@ Without it, the CLI MUST send no request that changes anything, and MUST report 
 
 ### Canopy DNS names
 
-`canopy dns status` MUST show the [DNS status](canopy.md#dns-status), with each mismatched address marked, and each hostname with its state, its apps, and the reason of its latest request where it has one.
+`canopy dns status` MUST show the [DNS status](canopy.md#dns-status), with each mismatched address marked, and each hostname with its state, its apps and site ingresses, and the reason of its latest request where it has one.
 
 `canopy dns addresses <address>...` MUST set the [DNS addresses](canopy.md#changing-dns-settings) to the addresses given, in order.
 Given `--public` or `--local` in place of addresses, it MUST set them to the [suggested](canopy.md#dns-address-suggestions) public or local addresses, and MUST refuse to run when given addresses as well, when given both, or when the suggestion is empty.

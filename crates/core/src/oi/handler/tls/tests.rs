@@ -4,7 +4,10 @@ use rcgen::{
 };
 use serde_json::json;
 
-use crate::oi::test_support::TestOi;
+use crate::{
+    oi::test_support::TestOi,
+    runtime::tls::{chain, store},
+};
 
 fn self_signed(host: &str) -> (String, String) {
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("keypair");
@@ -14,27 +17,20 @@ fn self_signed(host: &str) -> (String, String) {
     (cert.pem(), key.serialize_pem())
 }
 
-/// Upsert a route53 provider and clear the catch-all `*` policy the first
-/// provider automatically creates, so tests start from a clean policy set.
 fn upsert_route53(oi: &TestOi, name: &str) {
-    let outcome = oi
-        .call(
-            "/tls/dns-providers/upsert",
-            json!({
-                "name": name,
-                "kind": "route53",
-                "config": {
-                    "access_key_id": "AKIA-TEST",
-                    "secret_access_key": "secret",
-                    "region": "us-east-1",
-                },
-            }),
-        )
-        .expect("provider upsert succeeds");
-    if outcome["auto_policy_created"] == json!(true) {
-        oi.call("/tls/policies/clear", json!({ "hostname": "*" }))
-            .expect("auto policy clear succeeds");
-    }
+    oi.call(
+        "/tls/dns-providers/upsert",
+        json!({
+            "name": name,
+            "kind": "route53",
+            "config": {
+                "access_key_id": "AKIA-TEST",
+                "secret_access_key": "secret",
+                "region": "us-east-1",
+            },
+        }),
+    )
+    .expect("provider upsert succeeds");
 }
 
 // spec: TLSM#settings
@@ -114,29 +110,20 @@ fn dns_provider_upsert_list_delete_roundtrip() {
         json!([])
     );
 
-    // spec: TLS#policies
-    // The first provider auto-creates a catch-all `*` policy pointing at it.
-    let outcome = oi
-        .call(
-            "/tls/dns-providers/upsert",
-            json!({ "name": "aws-prod", "kind": "route53", "config": { "access_key_id": "AKIA-TEST", "secret_access_key": "secret", "region": "us-east-1" } }),
-        )
-        .unwrap();
-    assert_eq!(outcome["auto_policy_created"], true);
-    let policies = oi.call("/tls/policies/list", json!({})).unwrap();
-    assert_eq!(policies["policies"][0]["hostname"], "*");
-    assert_eq!(policies["policies"][0]["dns_provider"], "aws-prod");
-    oi.call("/tls/policies/clear", json!({ "hostname": "*" }))
-        .unwrap();
-
-    // A second upsert of the same name does not create another policy.
-    let outcome = oi
-        .call(
-            "/tls/dns-providers/upsert",
-            json!({ "name": "aws-prod", "kind": "route53", "config": { "access_key_id": "AKIA-TEST", "secret_access_key": "secret", "region": "eu-west-1" } }),
-        )
-        .unwrap();
-    assert_eq!(outcome["auto_policy_created"], false);
+    for region in ["us-east-1", "eu-west-1"] {
+        let outcome = oi
+            .call(
+                "/tls/dns-providers/upsert",
+                json!({ "name": "aws-prod", "kind": "route53", "config": { "access_key_id": "AKIA-TEST", "secret_access_key": "secret", "region": region } }),
+            )
+            .unwrap();
+        assert_eq!(outcome, json!({ "ok": true }));
+        assert_eq!(
+            oi.call("/tls/policies/list", json!({})).unwrap()["policies"],
+            json!([]),
+            "adding a provider pins nothing"
+        );
+    }
 
     let listed = oi.call("/tls/dns-providers/list", json!({})).unwrap();
     let providers = listed["providers"].as_array().unwrap();
@@ -200,21 +187,17 @@ fn policy_set_list_clear_roundtrip() {
 
     let set = oi
         .call(
-            "/tls/policies/set-acme-dns",
-            json!({ "hostname": "*.example.com", "dns_provider": "aws-prod" }),
+            "/tls/policies/set",
+            json!({ "hostname": "*.example.com", "strategy": "acme", "dns_provider": "aws-prod" }),
         )
         .unwrap();
     assert_eq!(set["ok"], true);
-    assert_eq!(
-        set["auto_issue_kicked"], false,
-        "wildcard patterns have no concrete hostname to issue against"
-    );
 
     let listed = oi.call("/tls/policies/list", json!({})).unwrap();
     let policies = listed["policies"].as_array().unwrap();
     assert_eq!(policies.len(), 1);
     assert_eq!(policies[0]["hostname"], "*.example.com");
-    assert_eq!(policies[0]["strategy"], "acme_dns");
+    assert_eq!(policies[0]["strategy"], "acme");
     assert_eq!(policies[0]["dns_provider"], "aws-prod");
 
     // The provider is now referenced; deleting it is refused.
@@ -1182,8 +1165,8 @@ fn set_acme_dns_names_an_unknown_provider() {
     let oi = TestOi::new();
     let (code, msg) = oi
         .call(
-            "/tls/policies/set-acme-dns",
-            json!({ "hostname": "a.example.com", "dns_provider": "aws-prd" }),
+            "/tls/policies/set",
+            json!({ "hostname": "a.example.com", "strategy": "acme", "dns_provider": "aws-prd" }),
         )
         .unwrap_err();
     assert_eq!(code, "requirements_invalid");
@@ -1204,8 +1187,8 @@ fn set_acme_dns_refuses_a_pattern_that_can_never_match() {
     for bad in ["", "*.", "not a hostname", "-bad.example.com", "12345"] {
         let (code, _) = oi
             .call(
-                "/tls/policies/set-acme-dns",
-                json!({ "hostname": bad, "dns_provider": "aws-prod" }),
+                "/tls/policies/set",
+                json!({ "hostname": bad, "strategy": "acme", "dns_provider": "aws-prod" }),
             )
             .unwrap_err();
         assert_eq!(code, "requirements_invalid", "should refuse {bad:?}");
@@ -1219,8 +1202,8 @@ fn set_acme_dns_accepts_the_shapes_the_spec_defines() {
     upsert_route53(&oi, "aws-prod");
     for good in ["*", "*.example.com", "host.example.com"] {
         oi.call(
-            "/tls/policies/set-acme-dns",
-            json!({ "hostname": good, "dns_provider": "aws-prod" }),
+            "/tls/policies/set",
+            json!({ "hostname": good, "strategy": "acme", "dns_provider": "aws-prod" }),
         )
         .unwrap_or_else(|e| panic!("should accept {good:?}: {e:?}"));
     }
@@ -1266,8 +1249,8 @@ fn canopy_policy_set_list_clear_roundtrip() {
     let oi = TestOi::new();
     let set = oi
         .call(
-            "/tls/policies/set-canopy",
-            json!({ "hostname": "*.example.com" }),
+            "/tls/policies/set",
+            json!({ "hostname": "*.example.com", "strategy": "canopy" }),
         )
         .unwrap();
     assert_eq!(set["ok"], true);
@@ -1281,8 +1264,8 @@ fn canopy_policy_set_list_clear_roundtrip() {
 
     // Setting it again replaces rather than duplicates.
     oi.call(
-        "/tls/policies/set-canopy",
-        json!({ "hostname": "*.example.com" }),
+        "/tls/policies/set",
+        json!({ "hostname": "*.example.com", "strategy": "canopy" }),
     )
     .unwrap();
     assert_eq!(
@@ -1309,7 +1292,10 @@ fn canopy_policy_refuses_a_pattern_that_can_never_match() {
     let oi = TestOi::new();
     for bad in ["", "*.", "not a hostname"] {
         let (code, _) = oi
-            .call("/tls/policies/set-canopy", json!({ "hostname": bad }))
+            .call(
+                "/tls/policies/set",
+                json!({ "hostname": bad, "strategy": "canopy" }),
+            )
             .unwrap_err();
         assert_eq!(code, "requirements_invalid", "should refuse {bad:?}");
     }
@@ -1321,13 +1307,13 @@ fn canopy_policy_replaces_an_acme_dns_policy_for_the_same_pattern() {
     let oi = TestOi::new();
     upsert_route53(&oi, "aws-prod");
     oi.call(
-        "/tls/policies/set-acme-dns",
-        json!({ "hostname": "shop.example.com", "dns_provider": "aws-prod" }),
+        "/tls/policies/set",
+        json!({ "hostname": "shop.example.com", "strategy": "acme", "dns_provider": "aws-prod" }),
     )
     .unwrap();
     oi.call(
-        "/tls/policies/set-canopy",
-        json!({ "hostname": "shop.example.com" }),
+        "/tls/policies/set",
+        json!({ "hostname": "shop.example.com", "strategy": "canopy" }),
     )
     .unwrap();
     let policies = oi.call("/tls/policies/list", json!({})).unwrap()["policies"].clone();
@@ -1349,8 +1335,9 @@ fn an_app_with_no_canopy_type_follows_the_proxy_alone() {
     let oi = TestOi::new();
     tls_app(&oi, UNTYPED_TLS_APP);
     let host = shop_hostname(&oi);
-    assert_eq!(host["policy"]["strategy"], "default");
-    assert_eq!(host["chain"]["responsible"], "acme_http01");
+    assert!(host["pin"].is_null());
+    assert_eq!(host["chain"]["strategies"], json!(["http01"]));
+    assert_eq!(host["chain"]["responsible"], "http01");
     assert!(host["chain"]["fall_through_at"].is_null());
 }
 
@@ -1361,22 +1348,23 @@ fn a_typed_app_on_a_host_not_enrolled_goes_straight_to_the_proxy() {
     let oi = TestOi::new();
     tls_app(&oi, TLS_APP);
     let host = shop_hostname(&oi);
-    assert_eq!(host["policy"]["strategy"], "default");
+    assert!(host["pin"].is_null());
+    assert_eq!(host["chain"]["strategies"], json!(["canopy", "http01"]));
     assert_eq!(
-        host["chain"]["responsible"], "acme_http01",
+        host["chain"]["responsible"], "http01",
         "with no enrolment to ask under, a hostname with no certificate does not wait for Canopy"
     );
 }
 
 // spec: TLSM#hostname-view
-// spec: TCAN#canopy-only-policy
+// spec: TCAN#hostnames-pinned-to-canopy
 #[test]
 fn a_hostname_nothing_can_ask_canopy_about_does_not_read_as_in_progress() {
     let oi = TestOi::new();
     tls_app(&oi, UNTYPED_TLS_APP);
     oi.call(
-        "/tls/policies/set-canopy",
-        json!({ "hostname": "shop.example.com" }),
+        "/tls/policies/set",
+        json!({ "hostname": "shop.example.com", "strategy": "canopy" }),
     )
     .unwrap();
     let host = shop_hostname(&oi);
@@ -1394,11 +1382,11 @@ fn a_hostname_nothing_can_ask_canopy_about_does_not_read_as_in_progress() {
 // spec: CHAIN#hostnames-with-no-certificate
 #[test]
 fn a_hostname_waiting_out_a_refusal_says_when_it_is_asked_again() {
-    let oi = TestOi::new();
+    let oi = TestOi::enrolled_in_canopy();
     tls_app(&oi, TLS_APP);
     oi.call(
-        "/tls/policies/set-canopy",
-        json!({ "hostname": "shop.example.com" }),
+        "/tls/policies/set",
+        json!({ "hostname": "shop.example.com", "strategy": "canopy" }),
     )
     .unwrap();
     let until = jiff::Timestamp::now().as_second() + 3_600;
@@ -1408,7 +1396,7 @@ fn a_hostname_waiting_out_a_refusal_says_when_it_is_asked_again() {
             "shop.example.com",
             &crate::runtime::tls::chain::Row {
                 identity: crate::runtime::tls::chain::Identity::NONE,
-                step: 0,
+                strategy: crate::runtime::tls::chain::Strategy::Canopy,
                 since: 0,
                 open_order_since: None,
                 retry_not_before: Some(until),
@@ -1424,32 +1412,56 @@ fn a_hostname_waiting_out_a_refusal_says_when_it_is_asked_again() {
 }
 
 // spec: TLSM#hostname-view
-// spec: TCAN#canopy-only-policy
+// spec: TCAN#hostnames-pinned-to-canopy
 #[test]
-fn a_canopy_only_hostname_is_waiting_on_canopy_even_while_not_enrolled() {
-    let oi = TestOi::new();
+fn a_hostname_pinned_to_canopy_is_waiting_on_it_once_the_host_is_enrolled() {
+    let oi = TestOi::enrolled_in_canopy();
     tls_app(&oi, TLS_APP);
     oi.call(
-        "/tls/policies/set-canopy",
-        json!({ "hostname": "shop.example.com" }),
+        "/tls/policies/set",
+        json!({ "hostname": "shop.example.com", "strategy": "canopy" }),
     )
     .unwrap();
     let host = shop_hostname(&oi);
-    assert_eq!(host["policy"]["strategy"], "canopy");
+    assert_eq!(
+        host["pin"],
+        json!({ "strategy": "canopy", "source": "policy", "pattern": "shop.example.com" })
+    );
     assert_eq!(host["chain"]["responsible"], "canopy");
     assert_eq!(host["status"], "pending");
     assert_eq!(host["next_issuance_source"], "immediate");
+}
+
+// spec: TLSM#hostname-view
+// spec: TCAN#hostnames-pinned-to-canopy
+// spec: TLS#certificate-status
+#[test]
+fn a_hostname_pinned_to_canopy_stays_with_it_while_the_host_is_not_enrolled() {
+    let oi = TestOi::new();
+    tls_app(&oi, TLS_APP);
+    oi.call(
+        "/tls/policies/set",
+        json!({ "hostname": "shop.example.com", "strategy": "canopy" }),
+    )
+    .unwrap();
+    let host = shop_hostname(&oi);
+    assert_eq!(host["chain"]["responsible"], "canopy");
+    assert_eq!(
+        host["status"], "error",
+        "nothing can be asked until the host is enrolled"
+    );
+    assert!(host["next_issuance_source"].is_null());
 }
 
 // spec: TLSM#certificates
 // spec: CHAIN#cycles
 #[test]
 fn a_certificate_an_operator_uploads_is_acted_on_at_once() {
-    let oi = TestOi::new();
+    let oi = TestOi::enrolled_in_canopy();
     tls_app(&oi, TLS_APP);
     oi.call(
-        "/tls/policies/set-canopy",
-        json!({ "hostname": "shop.example.com" }),
+        "/tls/policies/set",
+        json!({ "hostname": "shop.example.com", "strategy": "canopy" }),
     )
     .unwrap();
 
@@ -1485,6 +1497,53 @@ fn a_certificate_an_operator_uploads_is_acted_on_at_once() {
     );
 }
 
+// spec: TLS#dns-providers
+// spec: TLS#retry-blocks-and-retries
+#[test]
+fn a_retry_waiting_on_a_zone_has_the_zones_read_once() {
+    let oi = TestOi::new();
+    tls_app(&oi, UNTYPED_TLS_APP);
+    let asked = || oi.state.tls_coordinator.zones_asked_for_since();
+    let retry = |hostname: &str| {
+        oi.call("/tls/certificates/retry", json!({ "hostname": hostname }))
+            .unwrap();
+    };
+    upsert_route53(&oi, "p");
+    assert!(asked(), "a changed provider is read at once");
+
+    retry("shop.example.com");
+    assert!(asked());
+    for _ in 0..2 {
+        oi.block_on(async {
+            oi.state.tls_coordinator.forget_chain_state();
+            oi.state.tls_coordinator.drive();
+        });
+        assert!(
+            !shop_hostname(&oi)["force_retry_at"].is_null(),
+            "the retry waits for the cover to be known"
+        );
+        assert!(
+            !asked(),
+            "a read that fails is repeated when due, not on every tick"
+        );
+    }
+    retry("shop.example.com");
+    assert!(asked(), "another retry asks again");
+
+    retry("elsewhere.example.com");
+    assert!(
+        !asked(),
+        "nothing waits on a zone for a hostname not managed"
+    );
+    oi.call(
+        "/tls/policies/set",
+        json!({ "hostname": "shop.example.com", "strategy": "http01" }),
+    )
+    .unwrap();
+    retry("shop.example.com");
+    assert!(!asked(), "its chain does not rest on a zone");
+}
+
 // spec: TLSM#operator-driven-issuance
 // spec: TLS#retry-blocks-and-retries
 #[test]
@@ -1506,13 +1565,11 @@ fn a_retry_for_a_hostname_canopy_is_not_part_of_does_not_linger() {
 // spec: TLS#retry-blocks-and-retries
 #[test]
 fn a_retry_for_a_hostname_canopy_can_be_asked_about_waits_for_the_report_tick() {
-    let oi = TestOi::new();
+    let oi = TestOi::enrolled_in_canopy();
     tls_app(&oi, TLS_APP);
-    // A Canopy-only hostname is Canopy's to ask about whether or not the host
-    // is enrolled, so the report tick is what consumes the retry.
     oi.call(
-        "/tls/policies/set-canopy",
-        json!({ "hostname": "shop.example.com" }),
+        "/tls/policies/set",
+        json!({ "hostname": "shop.example.com", "strategy": "canopy" }),
     )
     .unwrap();
     oi.call(
@@ -1638,8 +1695,12 @@ fn the_last_issuance_is_kinded_by_the_certificate_it_produced() {
                     renews: None,
                 },
             )?;
-            let attempt =
-                store::insert_attempt(db, "node.tail1234.ts.net", AttemptTrigger::OnDemand)?;
+            let attempt = store::insert_attempt(
+                db,
+                "node.tail1234.ts.net",
+                crate::runtime::tls::chain::Strategy::Tailscale,
+                AttemptTrigger::OnDemand,
+            )?;
             store::finalize_attempt(db, attempt, AttemptOutcome::Success, Some(id), None)?;
             Ok(id)
         })
@@ -1652,13 +1713,7 @@ fn the_last_issuance_is_kinded_by_the_certificate_it_produced() {
             .call(|db| state::Snapshot::load(db, state::ChainEnv::none()))
             .unwrap();
         let st = state::compute_state(&snapshot, "node.tail1234.ts.net");
-        super::project_hostname_state(
-            "node.tail1234.ts.net",
-            &std::collections::BTreeSet::new(),
-            &snapshot,
-            &st,
-            None,
-        )
+        super::project_hostname_state(&Default::default(), &snapshot, &st, None)
     };
 
     let host = view(&oi);
@@ -1675,9 +1730,9 @@ fn the_last_issuance_is_kinded_by_the_certificate_it_produced() {
     assert!(view(&oi)["last_issuance"].is_null());
 }
 
-// spec: TLS#issuance
+// spec: TLSM#operator-driven-issuance
 #[test]
-fn a_hostname_on_a_chain_is_not_driven_through_an_acme_dns_flow() {
+fn issue_acme_dns_names_the_chain_of_a_hostname_acme_is_no_strategy_for() {
     let oi = TestOi::new();
     tls_app(&oi, UNTYPED_TLS_APP);
     let (code, msg) = oi
@@ -1687,7 +1742,7 @@ fn a_hostname_on_a_chain_is_not_driven_through_an_acme_dns_flow() {
         )
         .unwrap_err();
     assert_eq!(code, "requirements_invalid");
-    assert!(msg.contains("has no policy"), "{msg}");
+    assert!(msg.contains("its chain is http01"), "{msg}");
 }
 
 // spec: TLSM#hostname-view
@@ -1723,8 +1778,10 @@ fn the_hostname_view_shows_what_the_proxy_holds() {
         .unwrap();
     let st = crate::runtime::tls::state::compute_state(&snapshot, "shop.example.com");
     let view = super::project_hostname_state(
-        "shop.example.com",
-        &std::collections::BTreeSet::from(["shop".to_owned()]),
+        &super::Declared {
+            apps: std::collections::BTreeSet::from(["shop".to_owned()]),
+            ..Default::default()
+        },
         &snapshot,
         &st,
         match snapshot.env.proxy.get("shop.example.com") {
@@ -1743,7 +1800,7 @@ fn the_hostname_view_shows_what_the_proxy_holds() {
     assert_eq!(view["active_cert"]["self_signed"], true);
     assert_eq!(view["status"], "active");
     assert_eq!(
-        view["chain"]["responsible"], "acme_http01",
+        view["chain"]["responsible"], "http01",
         "a public name's chain is HTTP-01, whatever the proxy happens to have served it with"
     );
     assert_eq!(view["last_issuance"]["kind"], "proxy");
@@ -1754,63 +1811,192 @@ fn the_hostname_view_shows_what_the_proxy_holds() {
 }
 
 // spec: TLSM#policies
-// spec: TLS#policies
+// spec: CHAIN#fall-through
 #[test]
-fn a_policy_change_ends_the_cycles_that_ran_under_the_one_before_it() {
-    let oi = TestOi::new();
+fn a_policy_that_takes_canopy_out_of_the_chain_ends_its_order_and_no_other() {
+    let oi = TestOi::enrolled_in_canopy();
     tls_app(&oi, TLS_APP);
-    let row = |open_order_since| crate::runtime::tls::chain::Row {
-        identity: crate::runtime::tls::chain::Identity::NONE,
-        step: 0,
-        since: 1,
-        open_order_since,
-        retry_not_before: Some(9_999_999_999),
-    };
-    let seed = move |db: &crate::runtime::db::Db| {
-        crate::runtime::tls::store::put_chain_row(
-            db,
-            "shop.example.com",
-            &row(Some(1)),
-            Some("refused"),
-        )
-        .unwrap();
-        crate::runtime::tls::store::put_chain_row(
-            db,
-            "other.example.org",
-            &row(None),
-            Some("refused"),
-        )
-        .unwrap();
-    };
-    let recorded = |oi: &TestOi| {
+    let ordering = || {
         oi.state.db.call(|db| {
-            crate::runtime::tls::store::list_chain_rows(db)
+            store::list_chain_rows(db)
                 .unwrap()
                 .into_iter()
-                .map(|r| r.hostname)
-                .collect::<Vec<_>>()
+                .any(|r| r.hostname == "shop.example.com" && r.row.open_order_since.is_some())
         })
     };
+    oi.state.db.call(|db| {
+        store::put_chain_row(
+            db,
+            "shop.example.com",
+            &chain::Row {
+                identity: chain::Identity::NONE,
+                strategy: chain::Strategy::Canopy,
+                since: 1,
+                open_order_since: Some(1),
+                retry_not_before: None,
+            },
+            None,
+        )
+        .unwrap();
+    });
+    let set = |strategy: &str| {
+        oi.call(
+            "/tls/policies/set",
+            json!({ "hostname": "*.example.com", "strategy": strategy }),
+        )
+        .unwrap();
+        oi.block_on(async { oi.state.tls_coordinator.drive() });
+    };
 
-    oi.state.db.call(seed);
+    set("canopy");
+    assert!(ordering(), "Canopy is still the one asked");
+    set("http01");
+    assert!(!ordering());
+}
+
+// spec: TLSM#policies
+// spec: TLS#policies
+#[test]
+fn a_policy_names_a_strategy_a_policy_may_pin_to() {
+    let oi = TestOi::new();
+    upsert_route53(&oi, "aws-prod");
+    let set = |params: serde_json::Value| oi.call("/tls/policies/set", params);
+    for strategy in ["internal", "canopy", "acme", "http01"] {
+        set(json!({ "hostname": "*.example.com", "strategy": strategy })).unwrap();
+    }
+    for strategy in ["tailscale", "acme_dns", "auto", ""] {
+        let (code, _) =
+            set(json!({ "hostname": "*.example.com", "strategy": strategy })).unwrap_err();
+        assert_eq!(code, "requirements_invalid", "{strategy:?}");
+    }
+    let (code, msg) = set(json!({
+        "hostname": "*.example.com",
+        "strategy": "canopy",
+        "dns_provider": "aws-prod",
+    }))
+    .unwrap_err();
+    assert_eq!(code, "requirements_invalid");
+    assert!(msg.contains("acme strategy only"), "{msg}");
+}
+
+// spec: TLS#conflicting-pins
+// spec: TLSM#policies
+#[test]
+fn a_policy_that_contradicts_a_site_ingress_is_refused_by_name() {
+    let oi = TestOi::new();
     oi.call(
-        "/tls/policies/set-canopy",
-        json!({ "hostname": "*.example.com" }),
+        "/ingresses/site/create",
+        json!({ "name": "portal", "hostname": "portal.example.com", "tls_provider": "internal" }),
     )
     .unwrap();
+    let set = |hostname: &str, strategy: &str| {
+        oi.call(
+            "/tls/policies/set",
+            json!({ "hostname": hostname, "strategy": strategy }),
+        )
+    };
+    let (code, msg) = set("Portal.example.com", "canopy").unwrap_err();
+    assert_eq!(code, "requirements_invalid");
+    assert!(msg.contains("portal") && msg.contains("internal"), "{msg}");
+    set("portal.example.com", "internal").expect("the two agree");
+    set("*.example.com", "canopy").expect("a wildcard gives way to the site ingress");
+
+    let (_, msg) = set("db.internal", "http01").unwrap_err();
+    assert!(msg.contains("internal name"), "{msg}");
+}
+
+// spec: TLSM#hostname-view
+// spec: CHAIN#pinned-chains
+#[test]
+fn the_hostname_view_shows_the_site_ingress_that_declares_and_pins_a_hostname() {
+    let oi = TestOi::new();
+    let portal = || {
+        oi.call("/tls/hostnames/list", json!({})).unwrap()["hostnames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["hostname"] == "portal.example.com")
+            .cloned()
+    };
+    oi.call(
+        "/ingresses/site/create",
+        json!({ "name": "portal", "hostname": "portal.example.com", "tls_provider": "internal" }),
+    )
+    .unwrap();
+    assert!(portal().is_none(), "nothing is attached to it yet");
+    oi.call(
+        "/ingresses/site/attach/redirect",
+        json!({
+            "name": "portal",
+            "port": 443,
+            "protocol": "http",
+            "redirect_url": "https://example.org",
+        }),
+    )
+    .unwrap();
+
+    let host = portal().expect("the site ingress declares it");
+    assert_eq!(host["apps"], json!([]));
+    assert_eq!(host["site_ingresses"], json!(["portal"]));
     assert_eq!(
-        recorded(&oi),
-        vec!["other.example.org".to_owned()],
-        "the hostnames the pattern covers start afresh under the new policy"
+        host["pin"],
+        json!({ "strategy": "internal", "source": "site_ingress" })
     );
+    assert_eq!(host["chain"]["strategies"], json!(["internal"]));
+}
 
-    oi.state.db.call(seed);
+// spec: TLSM#hostname-view
+#[test]
+fn an_apps_hostname_view_names_every_site_ingress_declaring_its_hostnames() {
+    let oi = TestOi::new();
+    tls_app(&oi, UNTYPED_TLS_APP);
     oi.call(
-        "/tls/policies/clear",
-        json!({ "hostname": "*.example.com" }),
+        "/apps/create",
+        json!({ "app": "other", "script": UNTYPED_TLS_APP.replace("443", "8443") }),
     )
     .unwrap();
-    assert_eq!(recorded(&oi), vec!["other.example.org".to_owned()]);
+    oi.install("other");
+    for (name, hostname) in [
+        ("front", "shop.example.com"),
+        ("back", "shop.example.com"),
+        ("portal", "portal.example.com"),
+    ] {
+        oi.call(
+            "/ingresses/site/create",
+            json!({ "name": name, "hostname": hostname }),
+        )
+        .unwrap();
+        oi.call(
+            "/ingresses/site/attach/redirect",
+            json!({
+                "name": name,
+                "port": 9443,
+                "protocol": "http",
+                "redirect_url": "https://example.org",
+            }),
+        )
+        .unwrap();
+    }
+
+    let declared = |params| -> Vec<serde_json::Value> {
+        oi.call("/tls/hostnames/list", params).unwrap()["hostnames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| json!([h["hostname"], h["apps"], h["site_ingresses"]]))
+            .collect()
+    };
+    assert_eq!(
+        declared(json!({ "app": "shop" })),
+        [json!(["shop.example.com", ["shop"], ["back", "front"]])]
+    );
+    assert_eq!(
+        declared(json!({})),
+        [
+            json!(["portal.example.com", [], ["portal"]]),
+            json!(["shop.example.com", ["other", "shop"], ["back", "front"]]),
+        ]
+    );
 }
 
 // spec: TLSM#hostname-view
@@ -1822,10 +2008,7 @@ fn the_rollup_does_not_walk_the_proxys_cache_itself() {
 
     // What the coordinator read is what the view shows, so a page that polls
     // does not read and parse the proxy's certificates on every request.
-    let managed = {
-        let registry = oi.state.registry.read();
-        crate::runtime::tls::state::managed_ingresses(&registry)
-    };
+    let managed = oi.state.managed_ingresses().unwrap();
     let (from_coordinator, env) = oi.block_on(async {
         (
             oi.state
@@ -1916,6 +2099,7 @@ fn the_certificate_status_is_the_first_meaning_that_holds() {
             crate::runtime::tls::store::insert_attempt(
                 db,
                 "shop.example.com",
+                crate::runtime::tls::chain::Strategy::Canopy,
                 crate::runtime::tls::AttemptTrigger::OnDemand,
             )
         })
@@ -2045,7 +2229,7 @@ fn issue_acme_dns_is_refused_for_a_hostname_that_takes_a_tailscale_certificate()
         )
         .unwrap_err();
     assert_eq!(code, "requirements_invalid");
-    assert!(msg.contains("Tailscale"), "{msg}");
+    assert!(msg.contains("its chain is tailscale"), "{msg}");
 }
 
 // spec: TLSM#hostname-view

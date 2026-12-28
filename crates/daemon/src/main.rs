@@ -781,24 +781,8 @@ async fn main() {
     };
 
     // spec: TLS#renewal
-    // Spawn the ACME-DNS renewal task. Each tick (default hourly) it
-    // asks the issuance coordinator to ensure every hostname whose
-    // unified state says "issue now" — same decision function the
-    // reconciler and the OI use.
-    {
-        let db_for_renewal = db.clone();
-        let coord_for_renewal = Arc::clone(&tls_coordinator);
-        let _renewal_handle = seedling_core::runtime::tls::renewal::spawn(
-            db_for_renewal,
-            coord_for_renewal,
-            seedling_core::runtime::tls::renewal::DEFAULT_TICK,
-        );
-        // spec: TLS#renewal
-        let _ari_handle = seedling_core::runtime::tls::renewal::spawn_ari_refresh(
-            db.clone(),
-            Arc::clone(&cipher),
-        );
-    }
+    let _ari_handle =
+        seedling_core::runtime::tls::renewal::spawn_ari_refresh(db.clone(), Arc::clone(&cipher));
 
     // spec: TLS#serving
     // Keep the certificate SAN index in line with the certificates it indexes:
@@ -989,6 +973,8 @@ async fn main() {
     tls_coordinator.set_environment(Arc::new(seedling_core::oi::state::OiEnvironment::new(
         &oi_state,
     )));
+    // spec: TLS#dns-providers
+    let _zones_handle = tls_coordinator.spawn_zone_reader(Arc::clone(&oi_state.tick_notify));
 
     // spec: AUD#entries
     let _audit_handle = audit::spawn_audit_task(

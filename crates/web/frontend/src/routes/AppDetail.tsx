@@ -3419,7 +3419,7 @@ export default function AppDetail() {
                   <>
                     <Divider sx={{ my: 3 }} />
                     <Section title="TLS certificates">
-                      <TlsHostnamesTable app={name!} hideAppsColumn hideTitle />
+                      <TlsHostnamesTable app={name!} hideDeclaredBy hideTitle />
                     </Section>
                   </>
                 )}

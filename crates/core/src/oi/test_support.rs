@@ -171,6 +171,25 @@ impl TestOi {
         )
     }
 
+    /// A harness enrolled in a Canopy that answers every request with an empty
+    /// status.
+    pub fn enrolled_in_canopy() -> Self {
+        use crate::runtime::canopy::link::testing::{
+            EMPTY_STATUS, FakeCanopy, FakeEnroller, registration,
+        };
+
+        let oi = Self::with_canopy(
+            FakeCanopy::answering(|_| Ok((200, EMPTY_STATUS.as_bytes().to_vec()))),
+            FakeEnroller::answering([]),
+        );
+        oi.block_on(
+            oi.state.canopy.import_registration_for_tests(registration(
+                "6f8a2b1c-0000-4000-8000-000000000000",
+            )),
+        );
+        oi
+    }
+
     /// A harness whose host checks and facts come from `source` rather than
     /// the stub system's.
     pub fn with_host_source(source: Arc<dyn crate::system::host_report::HostSource>) -> Self {
@@ -343,7 +362,11 @@ impl TestOi {
             dns_servers: Vec::new(),
             cipher: Arc::clone(&engine.cipher),
             secret_key: crate::runtime::secrets::key_file::KeyForm::Sealed,
-            tls_coordinator: Coordinator::new(db, cipher),
+            tls_coordinator: Coordinator::with_authorities(
+                db,
+                cipher,
+                Arc::new(crate::runtime::tls::test_support::NoAuthorities),
+            ),
             caddy_data_path: tokio::sync::OnceCell::new(),
             tailscale_provider,
             site_resolver: None,

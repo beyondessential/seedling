@@ -12,7 +12,7 @@ use seedling_protocol::canopy::{
 
 use super::{
     addresses::{canonical, same_set},
-    candidates::{Candidate, Candidates},
+    candidates::Candidates,
     decide::{self, Intent},
     store::{NameRecord, Outcome, Settings},
 };
@@ -72,7 +72,6 @@ fn timestamp(seconds: i64) -> Timestamp {
 // spec: CNPM#dns-status
 fn state_of(
     enrolment: Enrolment,
-    candidate: Option<&Candidate>,
     intent: &Intent,
     record: &NameRecord,
     settings: &Settings,
@@ -93,8 +92,7 @@ fn state_of(
     let Some(accepted) = &record.accepted else {
         return DnsNameState::Pending;
     };
-    let type_differs = candidate.is_some_and(|c| c.app_type() != accepted.app_type.as_deref());
-    if !same_set(&accepted.addresses, &settings.addresses) || type_differs {
+    if !same_set(&accepted.addresses, &settings.addresses) {
         return DnsNameState::Pending;
     }
     if accepted.published {
@@ -104,7 +102,8 @@ fn state_of(
     }
 }
 
-/// The DNS status from what is recorded and what the apps declare.
+/// The DNS status from what is recorded and what the apps and site ingresses
+/// declare.
 // spec: CNPM#dns-status
 pub fn build(
     enrolment: Enrolment,
@@ -131,7 +130,13 @@ pub fn build(
                 apps: candidate
                     .map(|c| c.apps.keys().map(|a| a.as_str().to_owned()).collect())
                     .unwrap_or_default(),
-                state: state_of(enrolment, candidate, &intent, record, settings),
+                site_ingresses: candidate
+                    .map(|c| {
+                        let names = c.site_ingresses.iter();
+                        names.map(|n| n.as_str().to_owned()).collect()
+                    })
+                    .unwrap_or_default(),
+                state: state_of(enrolment, &intent, record, settings),
                 held: record.held(),
                 accepted: record.accepted.as_ref().map(|a| DnsAccepted {
                     addresses: a.addresses.iter().map(ToString::to_string).collect(),
@@ -175,7 +180,10 @@ mod tests {
     use seedling_protocol::names::AppName;
 
     use super::*;
-    use crate::runtime::canopy::dns::store::{Accepted, Attempt, Sending, Wait};
+    use crate::runtime::canopy::dns::{
+        candidates::Candidate,
+        store::{Accepted, Attempt, Sending, Wait},
+    };
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
@@ -192,6 +200,7 @@ mod tests {
     fn candidate(app_type: &str) -> Candidate {
         Candidate {
             apps: [(AppName::new_unchecked("shop"), app_type.to_owned())].into(),
+            ..Candidate::default()
         }
     }
 
@@ -213,7 +222,7 @@ mod tests {
         r: &NameRecord,
         s: &Settings,
     ) -> DnsNameState {
-        state_of(enrolment, c, &decide::intent(c, true, r, s), r, s)
+        state_of(enrolment, &decide::intent(c, true, r, s), r, s)
     }
 
     #[test]

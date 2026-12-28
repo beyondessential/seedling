@@ -25,11 +25,19 @@ pub mod route53;
 /// dyn-compatible.
 type DnsFuture<'a> = Pin<Box<dyn Future<Output = Result<(), DnsError>> + Send + 'a>>;
 
+/// Boxed future of the names of a provider's zones.
+type ZonesFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<String>, DnsError>> + Send + 'a>>;
+
 /// A DNS provider that can publish and retract TXT records for ACME-DNS
 /// challenges. Implementations must be idempotent: `set_txt` over an
 /// existing identical value must succeed, and `clear_txt` against a
 /// non-existent record must succeed.
 pub trait DnsProvider: Send + Sync {
+    /// The names of the public zones the provider holds, as the provider
+    /// spells them.
+    // spec: TLS#dns-providers
+    fn zones(&self) -> ZonesFuture<'_>;
+
     /// Publish a TXT record at `_acme-challenge.<name>` with the given
     /// value. Returns once the provider's API has accepted the change;
     /// caller is responsible for waiting on propagation.
@@ -79,6 +87,24 @@ pub fn build_provider(entry: &DnsProviderEntry) -> Result<Box<dyn DnsProvider>, 
     }
 }
 
+/// The names of the zones `entry` holds, in lower case, without their trailing
+/// dots, in order and each once.
+// spec: TLS#dns-providers
+pub async fn read_zones(entry: &DnsProviderEntry) -> Result<Vec<String>, DnsError> {
+    Ok(zone_names(build_provider(entry)?.zones().await?))
+}
+
+fn zone_names(zones: Vec<String>) -> Vec<String> {
+    let mut names: Vec<String> = zones
+        .into_iter()
+        .map(|zone| zone.trim_end_matches('.').to_ascii_lowercase())
+        .filter(|zone| !zone.is_empty())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// Returns the FQDN of the TXT record to publish for an ACME DNS-01
 /// challenge against `name`.
 ///
@@ -100,6 +126,16 @@ pub fn challenge_record_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // spec: TLS#dns-providers
+    #[test]
+    fn zones_are_named_as_hostnames_are_compared() {
+        let zones = ["Example.com.", "a.example.com", "example.com.", "."].map(str::to_owned);
+        assert_eq!(
+            zone_names(zones.into()),
+            ["a.example.com".to_owned(), "example.com".to_owned()]
+        );
+    }
 
     // spec: TLS#acme-dns-01-issuance
     // RFC 8555 validates a wildcard at the base domain's challenge record.

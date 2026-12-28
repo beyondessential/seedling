@@ -172,6 +172,8 @@ pub struct DnsName {
     pub hostname: String,
     /// The apps that make the hostname a candidate, by name.
     pub apps: Vec<String>,
+    /// The site ingresses that make the hostname a candidate, by name.
+    pub site_ingresses: Vec<String>,
     pub state: DnsNameState,
     /// Whether the hostname is an accepted name or counts as one: a
     /// registration naming addresses went unanswered.

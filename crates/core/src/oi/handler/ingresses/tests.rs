@@ -26,7 +26,7 @@ fn site_ingress_create_show_list_delete_roundtrip() {
     let ing = show(&oi, "legacy-portal");
     assert_eq!(ing["hostname"], "portal.example.com");
     assert_eq!(ing["source"], "manual");
-    assert_eq!(ing["tls_provider"], "acme");
+    assert_eq!(ing["tls_provider"], "auto");
     assert_eq!(ing["stale"], false);
     assert_eq!(ing["description"], "old intranet");
     assert_eq!(ing["attachments"], json!([]));
@@ -445,7 +445,7 @@ fn an_update_that_changes_nothing_emits_no_event() {
 
     oi.call(
         "/ingresses/site/update",
-        json!({ "name": "front", "tls_provider": "acme" }),
+        json!({ "name": "front", "tls_provider": "auto" }),
     )
     .unwrap();
     oi.call(
@@ -620,4 +620,46 @@ fn discovery_health_is_null_before_the_first_poll() {
 
     oi.call("/ingresses/site/discovery/refresh", json!({}))
         .unwrap();
+}
+
+// spec: SITE#tls-provisioning-modes
+// spec: TLS#conflicting-pins
+#[test]
+fn a_mode_that_contradicts_an_exact_policy_is_refused_and_changes_nothing() {
+    let oi = TestOi::new();
+    oi.call(
+        "/tls/policies/set",
+        json!({ "hostname": "front.example.com", "strategy": "canopy" }),
+    )
+    .unwrap();
+    let (code, msg) = oi
+        .call(
+            "/ingresses/site/create",
+            json!({ "name": "front", "hostname": "front.example.com", "tls_provider": "internal" }),
+        )
+        .unwrap_err();
+    assert_eq!(code, "requirements_invalid");
+    assert!(msg.contains("policy") && msg.contains("canopy"), "{msg}");
+    assert_eq!(
+        oi.call("/ingresses/site/list", json!({})).unwrap(),
+        json!([])
+    );
+
+    create(&oi, "front");
+    let (code, _) = oi
+        .call(
+            "/ingresses/site/update",
+            json!({ "name": "front", "description": "new", "tls_provider": "http01" }),
+        )
+        .unwrap_err();
+    assert_eq!(code, "requirements_invalid");
+    let front = show(&oi, "front");
+    assert_eq!(front["tls_provider"], "auto");
+    assert!(front["description"].is_null());
+
+    oi.call(
+        "/ingresses/site/update",
+        json!({ "name": "front", "tls_provider": "canopy" }),
+    )
+    .expect("the two agree");
 }

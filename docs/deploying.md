@@ -650,59 +650,132 @@ A `backup_view_left` fault on the host means a snapshot or read-only mount of an
 
 To restore, connect `kopia` to the group's repository with the group's passphrase and restore the snapshot whose path ends in `apps/<app>/<type>`. It holds a folder for each of the app's volumes under `volumes/`, and one for each external volume under `external/`, by the names the definition gives them.
 
-### Certificates from Canopy
+### Certificates
 
-A hostname declared by a TLS-terminating ingress gets its certificate from the
-first of these that is available, unless an operator policy says otherwise:
+A hostname served over TLS, by an app's ingress or by a site ingress with an
+`http` attachment, gets its certificate from the first of these strategies that
+can be used for it:
 
-1. **Canopy**, for a hostname that a public CA can issue for and that is declared
-   by at least one app with a [Canopy type](bsl-scripting.md#reporting-to-canopy-appcanopy_type).
-   Seedling generates and keeps the key, sends Canopy a signing request, and
-   asks again on each report until the certificate comes back.
-2. **ACME HTTP-01**, which the proxy carries out itself.
+| strategy | where the certificate comes from | used for |
+| --- | --- | --- |
+| `tailscale` | the host's Tailscale | names discovered from Tailscale, which use nothing else |
+| `internal` | the proxy's own CA, which clients must be made to trust | internal names (IP literals, single labels, `.local`, `.localhost`, `.internal`), which use nothing else, and names pinned to it |
+| `canopy` | Canopy | names declared by a site ingress, or by at least one app with a [Canopy type](bsl-scripting.md#reporting-to-canopy-appcanopy_type) |
+| `acme` | a public CA over DNS-01, run by Seedling | names covered by a zone one of your DNS providers holds |
+| `http01` | a public CA over HTTP-01, run by the proxy | every other public name, last |
 
-A hostname with no certificate yet goes to Canopy first while the host is
-enrolled and straight to the proxy while it is not. A hostname that already has
-a usable certificate is left alone until the certificate reaches its renewal
-point (a third of its life from the end, or the start of the CA's suggested
-window), so enrolling, giving an app a type or binding a policy never replaces a
-working certificate early.
+So a public name usually has `canopy`, `acme` and `http01`, or as many of those
+as can be used for it, in that order. A certificate you upload, or get signed
+from a CSR, serves every hostname it covers and comes before all of them.
 
-From its renewal point a hostname moves down the chain in steps. Each strategy
-gets half of the time left before the certificate expires, so on a typical
-two-strategy chain Canopy has from two thirds of the way through the
-certificate's life to five sixths, and HTTP-01 takes over from there. Canopy is
-tried again at the next renewal point. A refusal by Canopy of the kind an
-operator has to resolve in Canopy (the server lacks the TLS grant, the name is
-outside the group's domains, no zone covers it) moves a hostname that already has
-a certificate on at once. A hostname with none stays with Canopy and is asked
-again hourly, because the operator is expected to authorise the request in
-Canopy, and falling back would turn that into a race over who set the name up
-first.
+`seedling-ctl tls hostnames` and the web interface's Certificates page show each
+hostname's strategies, which one is responsible, and when it hands over.
 
-Seedling does not look at what Canopy says a server may do before asking. The
-request is how an operator comes to know the hostname wants a certificate.
+#### When each strategy is used
 
-To make Canopy the only source, so that a hostname never goes to HTTP-01 or the
-proxy's own CA, bind it to the Canopy-only policy. It suits a hostname Seedling
-does not yet receive traffic for, where a challenge could not succeed. The
-policy takes the same hostname shapes as the other policies, including
-wildcards, which result in one request per matching hostname:
+A hostname with no certificate goes to the first strategy that can be used for
+it and stays there until it delivers. It does not fall back, because the first
+one is often waiting on somebody: an administrator who has yet to authorise the
+name in Canopy, or an operator who has yet to correct a DNS provider's
+credentials. Pin the hostname to another strategy if you would rather not wait.
+While the host is not enrolled in Canopy, `canopy` is skipped.
+
+A hostname that already has a usable certificate is left alone until the
+certificate reaches its renewal point (a third of its life from the end, or the
+start of the CA's suggested window). Enrolling, giving an app a type, adding a
+DNS provider or pinning a hostname never replaces a working certificate early.
+To have a change take effect now, retry the hostname:
 
 ```bash
-seedling-ctl tls policies set-canopy app.example.com
-seedling-ctl tls policies clear app.example.com
-seedling-ctl tls hostnames          # shows the responsible strategy and when it falls through
-seedling-ctl tls certs retry app.example.com   # start a new cycle now
+seedling-ctl tls certs retry app.example.com
 ```
 
-A Canopy-only hostname that no app with a Canopy type declares cannot be asked
-about, and is faulted with `canopy_certificate_failed` even while a certificate
-serves it. So is a hostname whose last answer from Canopy rejected the signing
-request, and any hostname whose request keeps failing while it has no usable
-certificate. A Canopy-only hostname keeps waiting for Canopy while the host is
-not enrolled. If Canopy revokes a certificate or condemns its key, Seedling stops serving it, makes a new key and
-asks again, and the hostname passes to the next strategy meanwhile.
+From its renewal point a hostname moves down its strategies in steps. Each gets
+half of the time left before the certificate expires, and the last gets all of
+it. With `canopy` and `http01`, Canopy has from two thirds of the way through
+the certificate's life to five sixths, and HTTP-01 takes over from there. The
+first strategy is tried again at the next renewal point. A refusal by Canopy of
+the kind an operator has to resolve in Canopy (the server lacks the TLS grant,
+the name is outside the group's domains, no zone covers it) moves the hostname on
+at once. Nothing else counts as a refusal. If the certificate expires meanwhile,
+the hostname stays with the strategy it had reached.
+
+#### Pinning a hostname
+
+A pinned hostname uses one strategy and never another, even while that one fails
+or cannot be used. Pin an exact hostname or a pattern with a policy:
+
+```bash
+seedling-ctl tls policies set app.example.com canopy
+seedling-ctl tls policies set '*.example.com' acme --provider route53-main
+seedling-ctl tls policies clear app.example.com
+```
+
+A site ingress pins its own hostname with its TLS mode, which is one of `canopy`,
+`acme`, `http01` and `internal`. The default mode, `auto`, pins nothing, and
+`none` serves plaintext:
+
+```bash
+seedling-ctl ingresses site create portal --hostname portal.example.com --tls internal
+```
+
+A site ingress's mode wins over a policy on a pattern. A policy on the exact
+hostname and a site ingress's mode, or the modes of two site ingresses, cannot
+disagree: the second is refused with a message naming the first.
+
+#### DNS-01 and DNS providers
+
+DNS-01 needs a contact email, and a DNS provider holding a zone that covers the
+hostname:
+
+```bash
+seedling-ctl tls config set-contact ops@example.com
+seedling-ctl tls dns-providers set route53-main --config @route53.json
+seedling-ctl tls dns-providers list      # shows the zones each holds
+```
+
+Adding a provider is enough for DNS-01 to be used for the names its public zones
+cover. No policy is needed, and none is created. The provider with the longest
+covering zone is used unless a policy names one.
+
+Seedling reads each provider's zones when it is added or changed, when the daemon
+starts, before each issuance and every hour. For Route 53 the credentials
+therefore need `route53:ListHostedZones` as well as
+`route53:ListHostedZonesByName` and the permissions to change records. While the zones cannot be read the
+provider is faulted with `dns_provider_unreadable`, and the zones last read go on
+being used. A new hostname waits while the only provider that might cover it has
+never been read.
+
+`cert_issue_failed` is held for a hostname whose DNS-01 or Tailscale issuance
+failed, for one pinned to `acme` that no provider covers, and for one that needs
+DNS-01 issuance while no contact email is set.
+
+#### Certificates from Canopy
+
+Seedling generates and keeps the key, sends Canopy a signing request, and asks
+again on each report until the certificate comes back. It does not look at what
+Canopy says a server may do before asking. The request is how an operator comes
+to know the hostname wants a certificate, and one that is refused is asked again
+hourly.
+
+Pinning a hostname to `canopy` suits one Seedling does not yet receive traffic
+for, where an HTTP-01 challenge could not succeed. The hostname keeps waiting for
+Canopy while the host is not enrolled.
+
+`canopy_certificate_failed` is held against the ingress or site ingress in these
+cases, unless a certificate serves the hostname and another strategy is still to
+come:
+
+- the hostname is pinned to `canopy`, and either nothing puts it to Canopy (no
+  app with a Canopy type and no site ingress declares it) or the host is not
+  enrolled;
+- the last answer from Canopy rejected the signing request;
+- nothing serves the hostname, and the responsible strategy keeps failing;
+- every strategy has been through without replacing the certificate.
+
+If Canopy revokes a certificate or condemns its key, Seedling stops serving it,
+makes a new key and asks again, and the hostname passes to the next strategy
+meanwhile.
 
 A certificate from Canopy is stored and served by Seedling like any other it
 manages, so it appears in the hostname view and satisfies `rt.warm_certs`. It
@@ -713,8 +786,8 @@ connection carries only what the runtime itself needs.
 
 ### DNS names from Canopy
 
-Seedling can have Canopy publish the hostnames its apps declare, at addresses
-you set for the host. This is separate from certificates: it only makes the
+Seedling can have Canopy publish the hostnames its apps and site ingresses
+declare, at addresses you set for the host. This is separate from certificates: it only makes the
 names resolve.
 
 ```bash
@@ -724,13 +797,22 @@ seedling-ctl canopy dns enable
 seedling-ctl canopy dns status
 ```
 
-The names published are the hostnames of every ingress, whatever its
-termination, declared by an app with a
-[Canopy type](bsl-scripting.md#reporting-to-canopy-appcanopy_type) that is not
-uninstalled, other than internal names (IP literals, single labels, `.local`,
-`.localhost`, `.internal`). Each is registered with Canopy at all of the
-addresses, IPv4 and IPv6 alike, under the app's type when the apps declaring it
-share one. Publishing is off until you turn it on, and it cannot be on with no
+The web interface has the same on its DNS names page, under Network.
+
+The names published are the hostnames of:
+
+- every ingress, whatever its termination, declared by an app with a
+  [Canopy type](bsl-scripting.md#reporting-to-canopy-appcanopy_type) that is not
+  uninstalled;
+- every site ingress with an attachment, whatever the attachment is and whatever
+  its TLS mode.
+
+Internal names (IP literals, single labels, `.local`, `.localhost`, `.internal`)
+and names discovered from Tailscale are left out. Each name is registered with
+Canopy at all of the addresses, IPv4 and IPv6 alike, under the app's type when the
+apps declaring it share one. A site ingress has no type, so a name only it
+declares is registered without one, and an administrator in Canopy may have to
+assign it the first time. Publishing is off until you turn it on, and it cannot be on with no
 addresses. The addresses are not checked against the host: a host behind NAT or
 a port forward is reached at addresses it does not hold. `status` marks an
 address as mismatched when the host has found a different public address in its
@@ -741,7 +823,7 @@ Requests go out on the report tick, after the certificate requests and sharing
 their limit of eight requests and twenty seconds a tick, and only on a tick
 whose Seedling report got through. A name is registered again when the addresses
 change, daily, and hourly while Canopy says it has not yet published it. A
-hostname no app declares any more is withdrawn, and turning publishing off
+hostname nothing declares any more is withdrawn, and turning publishing off
 withdraws every name:
 
 ```bash
@@ -749,8 +831,8 @@ seedling-ctl canopy dns disable --yes   # without --yes, lists the names it woul
 ```
 
 Changing the addresses while publishing is on moves every published name, so it
-needs `--yes` too, and `dangerous` mode on the web page. While Seedling cannot
-read an app's definition, nothing is withdrawn.
+needs `--yes` too, and the `dangerous` mode on the web page. While Seedling cannot
+read an app's definition or the site ingresses, nothing is withdrawn.
 
 When Canopy refuses a name (it is denied to this server, not declared, outside
 the group's domains, or management is paused), Seedling waits an hour before
@@ -763,7 +845,7 @@ seedling-ctl canopy dns retry app.example.com
 ```
 
 `canopy_dns_failed` is filed, against each app declaring the hostname or
-against `_system` while none does, when
+against `_system` while no app does, when
 Canopy has answered the requests about a hostname with errors other than
 refusals for a day. It clears once Canopy accepts or refuses a request about
 it, or when nothing is left to ask. A network that cannot reach Canopy is

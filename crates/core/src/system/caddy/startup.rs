@@ -671,7 +671,7 @@ pub(crate) struct EnsuredCaddy {
 // spec: PRX#proxy-upgrades
 enum Replay {
     /// It took the configuration the record holds, which may hold none.
-    Took(Option<ProxyConfig>),
+    Took(Option<Box<ProxyConfig>>),
     /// It was given nothing, the record being unreadable or what it holds
     /// refused, so what the proxy serves is not what the record holds.
     Nothing,
@@ -680,7 +680,7 @@ enum Replay {
 impl Replay {
     fn config(&self) -> Option<&ProxyConfig> {
         match self {
-            Self::Took(config) => config.as_ref(),
+            Self::Took(config) => config.as_deref(),
             Self::Nothing => None,
         }
     }
@@ -727,7 +727,7 @@ impl Replay {
 // spec: PRX#proxy-upgrades
 fn config_to_replay(data_dir: &Path) -> Replay {
     match read_cached_proxy_config(data_dir) {
-        Ok(cached) => Replay::Took(cached),
+        Ok(cached) => Replay::Took(cached.map(Box::new)),
         Err(e) => {
             tracing::warn!(
                 error = %e,
