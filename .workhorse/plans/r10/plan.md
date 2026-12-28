@@ -92,7 +92,7 @@ What #C11 found in `noq` 1.7.0 that the mesh has to allow for:
 
 - `RecvStream::read_to_end` fails with `ClosedStream` when an earlier read already reached the end of the stream, as happens when a short message arrives whole. #C11 works around it in Seedling's core crate and #F11 separately in grove. It is fixed upstream (pull request 948) but not released, and the workspace `Cargo.toml` carries a note to drop the workarounds on a later version.
 - Grove takes `noq` with default features off and without `platform-verifier`, since the mesh has no certificate authorities.
-- Two open upstream issues are panics that multipath can reach: 904, closing the first path before the handshake is confirmed, and 807, losing the last path with ACK frequency turned on. Grove keeps multipath off, so these matter from the relaying card, which has to check that both are fixed before it turns multipath on.
+- Two open upstream issues are panics that multipath can reach: 904, closing the first path before the handshake is confirmed, and 807, losing the last path with ACK frequency turned on. Grove keeps multipath off, so 904 holds up only the [second part of relaying](relaying-second-part.md), which turns it on. #G12 found that 807 can't happen while ACK frequency is off, as it is in grove.
 
 What #G12 found measuring BBR3 on a simulated network, which the mesh works around in grove's `transport/congestion.rs`:
 
@@ -182,7 +182,7 @@ With a relay open as a backup path, the direct link was cut during a transfer an
 | `noq` closes it, with a path idle timeout of 3 s | 3.5 s |
 | Never dropped during the outage (idle timeout of 30 s) | No recovery until the direct link returned |
 
-The connection survived, and moved back to the direct path with no noticeable pause. What that asks of the relaying card:
+The connection survived, and moved back to the direct path with no noticeable pause. What that asks of the [second part of relaying](relaying-second-part.md):
 
 - Probe paths and close dead ones. `noq` keeps preferring a path marked available after it goes dead, and marking it as a backup isn't enough, because data already sent on it isn't resent until the path is closed.
 - Apply the same choice at each end. `noq` doesn't copy a path's status to the other end, and in an early run without this the relay path was dropped as well and the connection failed.
