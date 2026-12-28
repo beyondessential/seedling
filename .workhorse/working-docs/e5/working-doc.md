@@ -39,8 +39,9 @@ What each side has today, as read from Seedling main, Canopy main and bestool ma
 
 ### Certificates
 
-- Canopy certificates are requested over Seedling's own connection, as [TCAN](../../specs/runtime/tls/canopy.md) specifies, and card X8 folds them into one chain of certificate strategies that app and site ingresses share, in order: tailnet, internal CA, Canopy, DNS-01, HTTP-01. Each strategy admits the hostnames its own rule allows.
-- A policy, or a site ingress's TLS mode, pins a hostname to one strategy. Every strategy can be pinned, HTTP-01 and the internal CA included, and the Canopy-only and DNS-01 policies are pins like the others.
+- Canopy certificates are requested over Seedling's own connection, as [TCAN](../../specs/runtime/tls/canopy.md) specifies, within one chain of certificate strategies that app and site ingresses share, in order: tailnet, internal CA, Canopy, DNS-01, HTTP-01 ([TLSC](../../specs/runtime/tls/chains.md)). Each strategy admits the hostnames its own rule allows, and a hostname's chain is the strategies that admit it.
+- Canopy applies to a hostname an app with a Canopy type declares, and to one a site ingress declares. A site ingress never counts towards the application type a certificate request carries, since it may forward to apps of several types or to none; Canopy resolves the application itself, or an administrator assigns the name.
+- A policy, or a site ingress's TLS mode, pins a hostname to one strategy. Every strategy can be pinned, HTTP-01 and the internal CA included, and the Canopy-only and DNS-01 policies are pins like the others. A site ingress's mode wins over a wildcard policy, and an exact policy that disagrees with a mode an operator chose is refused.
 - Adding a DNS provider creates no policy of its own. DNS-01 joins the chain after Canopy for names in the provider's zones, so on an enrolled host a new name of a site ingress, or of an app with a Canopy type, waits for Canopy even where DNS-01 could issue.
 - A hostname with no certificate does not fall back from the strategy that admitted it to a later one, as J5 settled for Canopy.
 
@@ -104,7 +105,7 @@ Seedling keeps its own metrics in place of Munin, graphs them in the console, an
 
 - The operator sets the host's public address or addresses once. Registration is off until the operator turns it on.
 - With registration on, every ingress hostname that Canopy allows the app to publish (`may_manage_dns`) is registered with those addresses.
-- With registration on, the hostname of every site ingress with an attachment is put to Canopy as well, other than internal and tailnet names. A request made only for a site ingress carries no application type: Canopy resolves the application, or an administrator assigns the name.
+- With registration on, the hostname of every site ingress with an attachment is put to Canopy as well, whatever its attachments and TLS mode, other than internal and tailnet names. A site ingress does not count towards the application type the registration carries, as for a certificate request, so a name only a site ingress makes a candidate is registered without one.
 - A published name is withdrawn for a change of application type only when both the old and the new registration carry one.
 - A "detect public IP" helper suggests an address for the operator to confirm. It never sets one on its own.
 
