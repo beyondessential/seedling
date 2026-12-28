@@ -27,8 +27,8 @@ Applies to the bytes that [mesh nodes](overview.md#node) exchange: how keys and 
 | Zstandard frame, window size | a unit of Zstandard compressed data, and how far back in it a decoder has to remember, as defined in [RFC 8878](https://www.rfc-editor.org/rfc/rfc8878) |
 | ICMPv6 message, echo request, echo reply | the messages of those names, as defined in [RFC 4443](https://www.rfc-editor.org/rfc/rfc4443) |
 | protocol number | the number by which IP names the protocol a packet carries, as registered with [IANA](https://www.iana.org/assignments/protocol-numbers/protocol-numbers.xhtml) |
-| multipath | the QUIC extension by which one connection uses several paths at once, as defined in [draft-ietf-quic-multipath](https://datatracker.ietf.org/doc/draft-ietf-quic-multipath/), with the transport parameter `0x3e` |
-| path status, abandoning a path | how one end of a multipath connection tells the other whether it would have a path used or kept as a backup, and that a path is over, as the same draft defines |
+| multipath | the QUIC extension by which one connection uses several paths at once, as defined in [RFC 10069](https://www.rfc-editor.org/rfc/rfc10069), with the transport parameter `0x3e` |
+| path status, abandoning a path | how one end of a multipath connection tells the other whether it would have a path used or kept as a backup, and that a path is over, as the same RFC defines |
 | QUIC bit | the second-highest bit of a QUIC packet's first byte, as named in [RFC 9287](https://www.rfc-editor.org/rfc/rfc9287) |
 
 ## Terminology
