@@ -80,6 +80,14 @@ Two nodes with different numbers can't read each other's certificates, so they c
 
 #C11 found the swap small, and moved the web interface's WebTransport endpoint to `noq` as well, through `web-transport-noq` in place of `wtransport`. `quinn` is no longer compiled at all. It stays in `Cargo.lock` only for a feature of `reqwest` that Seedling doesn't turn on.
 
+`kuic`, the QUIC library that the `moq` project made for itself out of `quinn` in place of its `noq` fork, was read on 29 December 2026 and doesn't fit as it stands:
+
+- **It can't hide the mesh.** Grove protects first packets with keys made from the stealth secret, which it gives `noq` through its crypto traits. Those of `kuic` are private to the crate, and it always derives the keys as RFC 9001 does.
+- **It has no async layer to build on.** The one it has is inside `moq-tokio`, public only for tests and free to change in any release.
+- **It is very new,** first published on 6 December 2026, and only `moq`'s own crates that are published use it.
+
+It has multipath, address reports and a BBR3 without either of the faults below. It uses the same multipath and address report codes as `noq`, so changing later need not change what goes over the wire. Look again if it opens its crypto traits, or if `noq` leaves 904 and 936 standing.
+
 What #C11 found in `noq` 1.7.0 that the mesh has to allow for:
 
 - `RecvStream::read_to_end` fails with `ClosedStream` when an earlier read already reached the end of the stream, as happens when a short message arrives whole. #C11 works around it in Seedling's core crate and #F11 separately in grove. It is fixed upstream (pull request 948) but not released, and the workspace `Cargo.toml` carries a note to drop the workarounds on a later version.
