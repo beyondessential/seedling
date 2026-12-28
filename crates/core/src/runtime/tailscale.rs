@@ -663,6 +663,40 @@ mod tests {
         assert!(filed.is_ok(), "an unreachable socket never faulted");
     }
 
+    // spec: LINUX#tailnet-interface
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_poll_keeps_the_hosts_addresses_and_a_failed_one_leaves_them() {
+        let db = DbHandle::open_in_memory().expect("open");
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("tailscaled.sock");
+        let status = r#"{
+            "BackendState": "Running",
+            "TailscaleIPs": ["100.64.0.9", "fd7a:115c:a1e0::9"]
+        }"#;
+        let api = console::tests::local_api::serve(&socket, status, "{}");
+        let provider = TailscaleProvider::new(
+            db.clone(),
+            TailscaleConfig {
+                socket_path: socket.clone(),
+                ..TailscaleConfig::default()
+            },
+            seedling_protocol::events::new_event_channel(),
+        );
+        let kept = || {
+            let last = db.call(addresses::last).unwrap();
+            last.iter().map(ToString::to_string).collect::<Vec<_>>()
+        };
+
+        provider.poll_once().await.unwrap();
+        assert_eq!(kept(), ["100.64.0.9", "fd7a:115c:a1e0::9"]);
+
+        api.abort();
+        std::fs::remove_file(&socket).unwrap();
+        provider.poll_once().await.unwrap_err();
+        assert_eq!(kept(), ["100.64.0.9", "fd7a:115c:a1e0::9"]);
+    }
+
     #[test]
     fn parses_status_payload() {
         let body = serde_json::json!({
