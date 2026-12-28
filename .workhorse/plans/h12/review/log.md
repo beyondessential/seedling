@@ -97,3 +97,32 @@ Nothing skipped. Fixers: grove and the join's refusal (Opus), the mesh process a
 
 Workhorse had ended the run by the time this round was reported, most likely with the client's
 restart, so rounds 2 and 3 are in this log and not on the card. The cap of 3 still holds.
+
+All nine are fixed, and the checkpoint is green.
+
+## Round 3
+
+The same five lenses and models, given both rounds' fixes and what was settled.
+
+**Clean:** nothing critical from any lens, which is what Medium asks for, and the cap. Eleven
+suggestions and four nits remained, and twelve of the fifteen are fixed all the same.
+
+**Fixed:** the five minutes a given name has put in the spec; a test that the Tailscale poll
+stores the addresses; `EINVAL` counted as no route; the search hurried only for an address whose
+own interface is no longer excluded; excluded connections told without the whole listing; a
+ticket's places counted as given where they were given for its issuer; one record of what a given
+name led to, written only while it is given; the mesh process's own copy of the networks taken
+out; a limit on route lookups at once; one spec sentence; `control::Excluded` renamed; the same 32
+addresses tried as are remembered.
+
+**Left (2):** an excluded connection of the primary identity goes before a clear one of another,
+since the identity spec has the primary used; a given name is looked up again each time
+connections are judged, which costs a query or two.
+
+**Sent to R10 (1):** nothing limits how many addresses a node may announce as its own. That was so
+before this card, and the limit belongs in the wire formats.
+
+**Checkpoint green** on the last commit. No reviewer has read round 3's own fixes, the cap being
+reached. The orchestrator, who wrote none of them but the change to `network_changed`, read them
+through. `a_departure_cut_off_is_seen_through` takes 35 or 67 seconds from run to run, and does so
+on the base as well.
