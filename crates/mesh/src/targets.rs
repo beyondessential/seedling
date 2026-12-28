@@ -110,7 +110,8 @@ fn within(address: SocketAddr) -> io::Result<SocketAddrV6> {
 pub enum Packets {
     /// A container's.
     Link(Flow),
-    Outside(UdpSocket),
+    /// A socket, and where what comes to it is read into.
+    Outside(UdpSocket, Vec<u8>),
 }
 
 impl Packets {
@@ -126,7 +127,9 @@ impl Packets {
             let opened = match (outside, within(address)) {
                 (false, Ok(address)) => Ok(Self::Link(link.talk(client, address))),
                 (false, Err(error)) => Err(error),
-                (true, _) => connected(address).await.map(Self::Outside),
+                (true, _) => connected(address)
+                    .await
+                    .map(|socket| Self::Outside(socket, vec![0; MAX_PACKET])),
             };
             match opened {
                 Ok(opened) => return Ok(opened),
@@ -137,14 +140,13 @@ impl Packets {
     }
 
     async fn receive(&mut self) -> Bytes {
-        let socket = match self {
+        let (socket, packet) = match self {
             Self::Link(flow) => return flow.receive().await,
-            Self::Outside(socket) => socket,
+            Self::Outside(socket, buffer) => (socket, buffer),
         };
         loop {
             if socket.readable().await.is_ok() {
-                let mut packet = vec![0; MAX_PACKET];
-                match socket.try_recv(&mut packet) {
+                match socket.try_recv(packet) {
                     Ok(len) => return Bytes::copy_from_slice(&packet[..len]),
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
                     // Nothing may listen there for the moment.
@@ -158,7 +160,7 @@ impl Packets {
     fn send(&self, packet: &[u8]) {
         match self {
             Self::Link(flow) => flow.send(packet),
-            Self::Outside(socket) => {
+            Self::Outside(socket, _) => {
                 if let Err(error) = socket.try_send(packet) {
                     debug!("a packet did not go to a service's target: {error}");
                 }
