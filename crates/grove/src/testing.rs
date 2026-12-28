@@ -59,11 +59,20 @@ pub(crate) enum Fate {
     Delay(Duration),
 }
 
+/// A datagram that has reached a machine.
+#[derive(Debug)]
+struct Received {
+    datagram: Datagram,
+    interface: Option<u32>,
+    /// Which of the machine's further addresses it came to.
+    at: Option<IpAddr>,
+}
+
 type Rule = Box<dyn FnMut(&Datagram) -> Fate + Send>;
 
 #[derive(Debug, Default)]
 struct Inbox {
-    datagrams: VecDeque<(Datagram, Option<u32>)>,
+    datagrams: VecDeque<Received>,
     reader: Option<Waker>,
 }
 
@@ -75,6 +84,8 @@ struct State {
     /// The local network that each address is on, apart from those on none.
     networks: HashMap<SocketAddr, u32>,
     translations: Vec<Translation>,
+    /// The first address of the machine that each further one belongs to.
+    aliases: HashMap<SocketAddr, SocketAddr>,
 }
 
 /// What a site's router does with one address behind it.
@@ -98,6 +109,7 @@ impl Network {
             rule: Box::new(|_| Fate::Deliver),
             networks: HashMap::new(),
             translations: Vec::new(),
+            aliases: HashMap::new(),
         })))
     }
 
@@ -115,6 +127,11 @@ impl Network {
             called: HashSet::new(),
             forwards,
         });
+    }
+
+    /// Have the machine at `address` answer at `also` too, from there.
+    pub(crate) fn also_at(&self, address: SocketAddr, also: SocketAddr) {
+        self.0.lock().unwrap().aliases.insert(also, address);
     }
 
     pub(crate) fn socket(&self, address: SocketAddr) -> Box<dyn AsyncUdpSocket> {
@@ -176,9 +193,14 @@ impl Network {
         let state = &mut *self.0.lock().unwrap();
         for (to, datagram) in state.route(datagram) {
             let interface = state.networks.get(&to).copied();
+            let at = (state.aliases.contains_key(&datagram.to)).then(|| datagram.to.ip());
             if let Some(inbox) = state.inboxes.get(&to) {
                 let mut inbox = inbox.lock().unwrap();
-                inbox.datagrams.push_back((datagram, interface));
+                inbox.datagrams.push_back(Received {
+                    datagram,
+                    interface,
+                    at,
+                });
                 if let Some(reader) = inbox.reader.take() {
                     reader.wake();
                 }
@@ -218,7 +240,7 @@ impl State {
         let to = match self.translations.iter().find(|other| other.outside == to) {
             Some(other) if other.forwards || other.called.contains(&datagram.from) => other.inside,
             Some(_) => return Vec::new(),
-            None => to,
+            None => self.aliases.get(&to).copied().unwrap_or(to),
         };
         vec![(to, datagram)]
     }
@@ -258,14 +280,20 @@ impl AsyncUdpSocket for Socket {
         let mut inbox = self.inbox.lock().unwrap();
         let mut received = 0;
         for (buffer, meta) in buffers.iter_mut().zip(meta) {
-            let Some((datagram, interface)) = inbox.datagrams.pop_front() else {
+            let Some(next) = inbox.datagrams.pop_front() else {
                 break;
             };
+            let Received {
+                datagram,
+                interface,
+                at,
+            } = next;
             let len = datagram.bytes.len();
             buffer[..len].copy_from_slice(&datagram.bytes);
             *meta = RecvMeta::default();
             meta.addr = datagram.from;
             meta.interface_index = interface;
+            meta.dst_ip = at;
             meta.len = len;
             meta.stride = len;
             received += 1;
@@ -293,7 +321,10 @@ impl UdpSender for Socket {
         _: &mut Context<'_>,
     ) -> Poll<io::Result<()>> {
         self.network.send(Datagram {
-            from: self.address,
+            from: SocketAddr::new(
+                transmit.src_ip.unwrap_or(self.address.ip()),
+                self.address.port(),
+            ),
             to: transmit.destination,
             bytes: transmit.contents.to_vec(),
         });

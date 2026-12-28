@@ -1,6 +1,7 @@
 //! Keeping a connection open with every other host of the mesh.
 
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap},
     net::{IpAddr, SocketAddr},
     sync::{Arc, atomic::Ordering},
@@ -12,9 +13,12 @@ use rand::RngExt;
 use tokio::{task::JoinSet, time::Instant};
 use tracing::{debug, error};
 
-use super::{Changing, ConnectError, Event, Inner, Node, beacons::shortened, connection::End};
+use super::{
+    Changing, ConnectError, Event, Inner, Node, beacons::shortened, connection::End, dial::Lead,
+    excluding::Way,
+};
 use crate::{
-    address::{LocalAddress, MESH_PORT, Place, can_be_announced, canonical},
+    address::{Excluded, LocalAddress, MESH_PORT, Place, can_be_announced, canonical},
     book::ConnectionNumber,
     id::NodeId,
     node::Connection,
@@ -92,6 +96,12 @@ impl Seek {
         !self.trying && self.at <= Instant::now()
     }
 
+    /// Begin again as though it had only now gone out of reach.
+    fn hurry(&mut self) {
+        self.wait = FIRST_WAIT;
+        self.at = Instant::now();
+    }
+
     fn put_off(&mut self, most: Duration) {
         self.trying = false;
         self.at = Instant::now() + shortened(self.wait);
@@ -119,22 +129,42 @@ impl Node {
     pub fn network_changed(&self, networks: Vec<LocalAddress>) {
         self.inner.networks.send_replace(networks);
         self.inner.transport.network_changed();
+        // spec: MPRC#excluded-interfaces
+        self.inner.rerouted.send_replace(());
     }
 
     /// Try these places as well for each node, in place of any given before.
     // spec: MCON#finding-peers
     pub fn try_also(&self, places: BTreeMap<NodeId, Vec<Place>>) {
-        self.inner.changing.lock().unwrap().given = places;
+        {
+            let changing = &mut *self.inner.changing.lock().unwrap();
+            if changing.given == places {
+                return;
+            }
+            let changed = places
+                .iter()
+                .filter(|(node, now)| changing.given.get(node) != Some(now));
+            changing.given_anew.extend(changed.map(|(node, _)| *node));
+            let names: BTreeSet<_> = Place::split(places.values().flatten().cloned())
+                .1
+                .into_iter()
+                .collect();
+            changing.led_to.retain(|name, _| names.contains(name));
+            changing.given = places;
+        }
+        // spec: MPRC#excluded-interfaces
+        self.inner.rerouted.send_replace(());
         self.inner.stir();
     }
 
     /// The addresses that a host announces as its own, isn't known by any name
     /// for, and has not answered at since this node began to try them. A host
-    /// that is connected, or dormant, has none.
+    /// that is connected, or dormant, has none, but for one whose connections
+    /// are all excluded.
     // spec: MCON#blocked-port
     pub fn unanswered(&self) -> Vec<Unanswered> {
         let changing = self.inner.changing.lock().unwrap();
-        let connected = changing.connected();
+        let connected = changing.connected_as_wanted();
         let silences = self.inner.silences.lock().unwrap();
         let book = &changing.book;
         book.other_hosts()
@@ -167,23 +197,27 @@ impl Changing {
 
     /// Everywhere a node could be.
     // spec: MCON#finding-peers
-    pub(super) fn places_of(&self, node: NodeId) -> Vec<Place> {
+    pub(super) fn places_of(&self, node: NodeId) -> Vec<Lead> {
         let reached = self.book.contact(node).into_iter();
         let reached = reached.flat_map(|contact| &contact.addresses);
         let said = self.book.announced(node).into_iter();
         let announced = said.clone().flat_map(|said| &said.addresses);
         let learned = said.clone().flat_map(|said| &said.learned);
         let names = said.flat_map(|said| &said.names).cloned();
-        let mut places: Vec<_> = reached
+        let found = reached
             .map(|reached| reached.address)
             .chain(announced.chain(learned).copied())
             .map(Place::Address)
             .chain(names.map(Place::Name))
-            .chain(self.given.get(&node).into_iter().flatten().cloned())
-            .collect();
+            .map(Lead::found);
+        let given = self.given.get(&node).into_iter().flatten().cloned();
+        let given = given.map(|place| Lead { place, given: true });
+        // One that was also given is tried as such.
         let mut seen = BTreeSet::new();
-        places.retain(|place| seen.insert(place.clone()));
-        places
+        given
+            .chain(found)
+            .filter(|lead| seen.insert(lead.place.clone()))
+            .collect()
     }
 
     /// The connections that others with the same nodes make needless, and when
@@ -202,8 +236,12 @@ impl Changing {
         let mut needless = Vec::new();
         let mut again = None;
         for mut open in open.into_values().filter(|open| open.len() > 1) {
-            open.sort_by_key(|connection| std::cmp::Reverse(connection.opened()));
-            let settled = open[0].opened() + BOTH_FOR;
+            let newest = open.iter().map(|connection| connection.opened()).max();
+            let settled = newest.expect("there are several") + BOTH_FOR;
+            // spec: MPRC#excluded-interfaces
+            open.sort_by_key(|connection| {
+                (self.is_excluded(connection), Reverse(connection.opened()))
+            });
             if settled <= Instant::now() {
                 // One that carries an app's connection is in use, and is looked
                 // at again once it carries none.
@@ -258,10 +296,7 @@ impl Inner {
                     // straight after.
                     Ok(()) => {
                         let seeks = search.hosts.values_mut().chain(&mut search.anybody);
-                        for seek in seeks {
-                            seek.wait = FIRST_WAIT;
-                            seek.at = Instant::now();
-                        }
+                        seeks.for_each(Seek::hurry);
                     }
                     Err(_) => return,
                 },
@@ -288,14 +323,21 @@ impl Inner {
         let connected = changing.connected();
         let hosts: Vec<_> = changing.book.other_hosts().collect();
         let reaches_none = !hosts.iter().any(|node| connected.contains(node));
+        // spec: MPRC#excluded-interfaces
+        let settled = changing.connected_as_wanted();
         let sought: BTreeSet<_> = hosts
             .into_iter()
-            .filter(|node| !connected.contains(node))
+            .filter(|node| !settled.contains(node))
             .filter(|node| !changing.book.contact(*node).is_some_and(|last| last.idle))
             .collect();
         search
             .hosts
             .retain(|node, seek| seek.trying || sought.contains(node));
+        for node in std::mem::take(&mut changing.given_anew) {
+            if let Some(seek) = search.hosts.get_mut(&node) {
+                seek.hurry();
+            }
+        }
         for node in &sought {
             if !search.hosts.contains_key(node) {
                 let delay = changing.delay_for(*node);
@@ -330,8 +372,14 @@ impl Inner {
             if anybody.is_due() {
                 anybody.trying = true;
                 let known = changing.book.known_hosts();
-                let places: BTreeSet<_> = known.flat_map(|node| changing.places_of(node)).collect();
-                let places: Vec<_> = places.into_iter().collect();
+                let mut places = BTreeMap::new();
+                for Lead { place, given } in known.flat_map(|node| changing.places_of(node)) {
+                    *places.entry(place).or_default() |= given;
+                }
+                let places: Vec<_> = places
+                    .into_iter()
+                    .map(|(place, given)| Lead { place, given })
+                    .collect();
                 let inner = self.clone();
                 tries.spawn(async move { (Target::Anybody, inner.connect(None, &places).await) });
             }
@@ -407,7 +455,8 @@ impl Inner {
             if !change(&mut changing.seen_at) {
                 return;
             }
-            changing.learn().and_then(|changed| match changed {
+            let excluded = self.excluded.lock().unwrap().clone();
+            changing.learn(&excluded).and_then(|changed| match changed {
                 true => self.announce(&mut changing).map(|()| true),
                 false => Ok(false),
             })
@@ -421,19 +470,24 @@ impl Inner {
 }
 
 impl Changing {
-    fn learn(&mut self) -> Result<bool, super::NodeError> {
+    fn learn(&mut self, excluded: &Excluded) -> Result<bool, super::NodeError> {
         let own: BTreeSet<_> = self
             .announces
             .addresses
             .iter()
             .map(|address| address.ip())
             .collect();
-        // spec: MWIR#announcements
-        let seen: BTreeSet<_> = self
+        // spec: MWIR#address-reports
+        // spec: MCON#learned-addresses
+        let clear = self
             .seen_at
-            .values()
-            .filter(|ip| can_be_announced(**ip) && !own.contains(ip))
-            .map(|ip| SocketAddr::new(*ip, MESH_PORT))
+            .iter()
+            .filter(|(number, _)| self.ways.get(number) == Some(&Way::Clear));
+        // spec: MWIR#announcements
+        let seen: BTreeSet<_> = clear
+            .filter(|(_, ip)| can_be_announced(**ip) && !own.contains(ip))
+            .map(|(_, ip)| SocketAddr::new(*ip, MESH_PORT))
+            .filter(|address| !excluded.holds(*address))
             .collect();
         let seen: Vec<_> = seen.into_iter().collect();
         Ok(self.book.see_at(&seen)?)

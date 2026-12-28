@@ -98,6 +98,24 @@ Clinic (n.mesh.internal)  host signer  idle, last connected 2026-12-25T10:00:00Z
 }
 
 // spec: CLI#mesh
+// spec: MSHM#listing-nodes
+#[test]
+fn a_node_kept_off_a_network_comes_with_the_command_that_allows_it() {
+    let shown = |route, change| written(|out| show::nodes(&[entry(route, change)], out));
+    let command = "seedling-ctl mesh addresses n clinic.example <address>";
+    let left_out = shown("none", json!({"addresses_left_out": true}));
+    assert!(left_out.contains(command), "{left_out}");
+    assert!(!left_out.contains("connected over a network"), "{left_out}");
+
+    let excluded = shown("direct", json!({"route_excluded": true}));
+    assert!(excluded.contains("connected over a network that the mesh does not use"));
+    assert!(!excluded.contains(command), "{excluded}");
+
+    let neither = shown("direct", json!({}));
+    assert!(!neither.contains("does not use"), "{neither}");
+}
+
+// spec: CLI#mesh
 #[test]
 fn a_removal_awaiting_an_operator_comes_with_the_command_that_confirms_it() {
     let removal = |state| Removal {

@@ -69,11 +69,12 @@ impl Node {
 
             let (given, mut names) = Place::split(offer.places);
             let announces = &changing.announces;
-            let learned = changing.book.learned().iter().map(|held| held.address);
+            let excluded = self.inner.excluded.lock().unwrap().clone();
             let addresses = given
                 .into_iter()
-                .chain(announces.addresses.iter().copied())
-                .chain(learned);
+                .filter(|address| !excluded.holds(*address))
+                .chain(changing.announceable_own(&excluded))
+                .chain(changing.announceable_learned(&excluded));
             for name in &announces.names {
                 if !names.contains(name) {
                     names.push(name.clone());

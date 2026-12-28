@@ -5,6 +5,9 @@
 //! database. The site ingress's hostname is the host's tailnet DNS name;
 //! its `discovered_key` is the stable Tailscale node id, so renames update
 //! the row in place and attachments survive them.
+//!
+//! What it says of the host's addresses is kept too, for the mesh to leave the
+//! tailnet out by.
 //
 // spec: SITE#tailscale-discovery
 
@@ -25,6 +28,7 @@ use crate::runtime::{
     site_ingresses::{self, DiscoveryProvider, SiteIngressDef, SiteIngressSource, TlsProvider},
 };
 
+pub mod addresses;
 mod console;
 
 pub use console::TailscaleConsole;
@@ -266,6 +270,7 @@ impl TailscaleProvider {
     pub async fn poll_once(&self) -> Result<Option<DiscoveredIdentity>, TailscaleError> {
         let payload: StatusPayload =
             get_json(&self.config.socket_path, "/localapi/v0/status").await?;
+        addresses::keep(&self.db, &payload);
         Ok(parse_identity(&payload))
     }
 
@@ -460,6 +465,17 @@ struct StatusPayload {
     self_: Option<SelfStatus>,
     #[serde(rename = "BackendState")]
     backend_state: Option<String>,
+    /// Nothing where the status doesn't say, and nothing within that where the
+    /// host has none.
+    #[serde(rename = "TailscaleIPs", default, deserialize_with = "given")]
+    addresses: Option<Option<Vec<String>>>,
+}
+
+/// Tell a member that is null from one that isn't there.
+fn given<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    from: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(from).map(Some)
 }
 
 #[derive(Debug, Deserialize)]

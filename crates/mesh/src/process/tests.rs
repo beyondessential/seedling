@@ -58,9 +58,13 @@ impl Host {
     }
 
     fn on(directory: TempDir) -> Self {
+        Self::holding(directory, Held::default())
+    }
+
+    /// A process on a host whose interfaces hold these.
+    fn holding(directory: TempDir, held: Held) -> Self {
         // Free a moment ago, and taken by nothing else that runs here.
         let port = UdpSocket::bind("[::]:0").unwrap().local_addr().unwrap();
-        let held = Held::default();
         let (_, held) = watch::channel(Some(held));
         let (device, other) = wire();
         let (link, clients) = over(device);
@@ -424,7 +428,9 @@ async fn a_ticket_nobody_answers_says_what_was_tried() {
             json!({"addresses": ["192.0.2.7", "clinic.example"]}),
         )
         .await;
-    let refused = refusals::of_join(JoinError::NoAnswer, &issued.ticket.0.parse().unwrap());
+    let ticket = issued.ticket.0.parse().unwrap();
+    let no_answer = |left_out| refusals::of_join(JoinError::NoAnswer { left_out }, &ticket);
+    let refused = no_answer(vec![]);
     assert_eq!(refused.code, ErrorCode::MeshUnreachable);
     for said in [
         "192.0.2.7:6374",
@@ -435,6 +441,40 @@ async fn a_ticket_nobody_answers_says_what_was_tried() {
         assert!(refused.message.contains(said), "{}", refused.message);
     }
     assert!(!refused.message.contains(&issued.ticket.0));
+    assert!(!refused.message.contains("another route"));
+
+    let message = no_answer(vec!["192.0.2.7:6374".parse().unwrap()]).message;
+    assert!(
+        message.contains("nothing answered at clinic.example:6374."),
+        "{message}"
+    );
+    for said in ["did not try 192.0.2.7:6374", "another route", "expired"] {
+        assert!(message.contains(said), "{message}");
+    }
+}
+
+// spec: MSHM#shared-forms
+// spec: MSHM#issuing-an-invite
+#[tokio::test]
+async fn an_address_the_mesh_does_not_use_is_refused_for_what_it_is() {
+    let mut held = Held::default();
+    let tailnet = "100.64.0.1".parse().unwrap();
+    held.networks.excluded.addresses.insert(tailnet);
+    let host = Host::holding(TempDir::new().unwrap(), held);
+    host.tell(json!({"sealed": false, "begun": false})).await;
+    for (addresses, said) in [
+        (
+            json!(["100.64.0.1"]),
+            "100.64.0.1 is on a network interface",
+        ),
+        (json!([]), "announce a DNS name"),
+    ] {
+        let issue = json!({"addresses": addresses});
+        let issued = host.try_to::<Value>("/mesh/invites/issue", issue).await;
+        let refused = issued.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::RequirementsInvalid);
+        assert!(refused.message.contains(said), "{}", refused.message);
+    }
 }
 
 #[tokio::test]

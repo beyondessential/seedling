@@ -1,6 +1,6 @@
 //! Joining another host by a ticket, and answering a host that presents one.
 
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, net::SocketAddr, sync::Arc, time::Duration};
 
 use snafu::{OptionExt, Snafu, ensure};
 use tokio::time::timeout;
@@ -10,7 +10,7 @@ use self::wire::{Answer, Grant, Request, Side, read_map};
 use super::{
     ChangeError, Changing, Inner, Node, NodeError,
     connection::{End, Failure, Shaken},
-    dial::{ATTEMPTS, RECOVERING},
+    dial::{ATTEMPTS, Lead, RECOVERING, Raced},
     streams::{self, Passed},
 };
 use crate::{
@@ -69,7 +69,10 @@ pub enum JoinError {
     #[snafu(display("the ticket is one that this node issued"))]
     Own,
     #[snafu(display("nothing answered at any address in the ticket"))]
-    NoAnswer,
+    NoAnswer {
+        /// Those not tried, for leading over an excluded interface.
+        left_out: Vec<SocketAddr>,
+    },
     #[snafu(display("the connection was lost before both nodes were done"))]
     CutOff,
     #[snafu(display("the other node refused"))]
@@ -466,7 +469,7 @@ impl Inner {
 
         let addresses = ticket.addresses.iter().copied().map(Place::Address);
         let names = ticket.names.iter().cloned().map(Place::Name);
-        let places: Vec<_> = addresses.chain(names).collect();
+        let leads: Vec<_> = addresses.chain(names).map(Lead::found).collect();
         let secrets = [ticket.secret.clone()];
         for attempt in 0..ATTEMPTS {
             tokio::time::sleep(RECOVERING * attempt).await;
@@ -479,7 +482,14 @@ impl Inner {
                     Ok(Candidate(shaken))
                 }
             };
-            let candidate = self.race(&secrets, Some(node), &places, open).await?;
+            let Raced { outcome, left_out } = self.race(&secrets, Some(node), &leads, open).await;
+            let candidate = match outcome {
+                Err(Failure::NoAnswer) => {
+                    let left_out = left_out.into_iter().collect::<Vec<_>>();
+                    return NoAnswerSnafu { left_out }.fail();
+                }
+                outcome => outcome?,
+            };
             match self.check_counter(&candidate.0).await {
                 Ok(()) => {}
                 Err(Failure::CounterBehind { .. }) => continue,
@@ -937,7 +947,9 @@ async fn write_grant(grant: &Grant, send: &mut Passed) -> Option<()> {
 impl From<Failure> for JoinError {
     fn from(failure: Failure) -> Self {
         match failure {
-            Failure::NoAnswer => Self::NoAnswer,
+            Failure::NoAnswer => Self::NoAnswer {
+                left_out: Vec::new(),
+            },
             Failure::Lost { .. } | Failure::CounterBehind { .. } => Self::CutOff,
             Failure::State { source } => source.into(),
             Failure::Certificate { .. }

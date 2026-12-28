@@ -153,6 +153,14 @@ pub struct Node {
     pub admitted_by: NodeSummary,
     pub admitted_by_revoked: bool,
     pub addresses: Vec<String>,
+    /// Whether the host is connected to it over an interface that the mesh does
+    /// not use by itself, without an operator having asked for that.
+    #[serde(default)]
+    pub route_excluded: bool,
+    /// Whether it is a host out of direct reach, with addresses that the host
+    /// leaves out for leading over such an interface.
+    #[serde(default)]
+    pub addresses_left_out: bool,
 }
 
 /// A member that has to be there, `null` or not.
@@ -463,11 +471,21 @@ mod tests {
             admitted_by: summary(),
             admitted_by_revoked: false,
             addresses: vec![],
+            route_excluded: false,
+            addresses_left_out: false,
         };
-        let wire = serde_json::to_value(&node).unwrap();
+        let mut wire = serde_json::to_value(&node).unwrap();
         assert_eq!(wire["node_type"], "host_member");
         assert_eq!(wire["route"], "none");
         assert_eq!(wire["admitted_by"]["mesh_name"], summary().mesh_name);
+        // spec: MPRC#versions
+        // A mesh process of an earlier version says nothing of these.
+        for later in ["route_excluded", "addresses_left_out"] {
+            assert_eq!(
+                wire.as_object_mut().unwrap().remove(later),
+                Some(json!(false))
+            );
+        }
         assert_eq!(serde_json::from_value::<Node>(wire).unwrap(), node);
     }
 

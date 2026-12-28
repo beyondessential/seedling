@@ -639,6 +639,8 @@ impl Inner {
             error!("could not remember where a node was reached: {error}");
         }
         self.silences.lock().unwrap().break_at(address);
+        // spec: MPRC#excluded-interfaces
+        self.rerouted.send_replace(());
         self.use_up(peer);
         self.judged();
         self.announce_if_old();
@@ -651,6 +653,7 @@ impl Inner {
             let changing = &mut *self.changing.lock().unwrap();
             changing.connections.remove(&connection.number());
             changing.seen_at.remove(&connection.number());
+            changing.ways.remove(&connection.number());
             if connection.is_trusted() && !changing.connected().contains(&peer) {
                 changing.ended.insert(peer, end);
                 // spec: MCON#open-connections

@@ -73,7 +73,7 @@ impl Running {
     }
 }
 
-async fn minutes(minutes: u64) {
+pub(super) async fn minutes(minutes: u64) {
     tokio::time::sleep(Duration::from_secs(60 * minutes)).await;
 }
 

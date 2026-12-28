@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    net::SocketAddr,
     time::SystemTime,
 };
 
@@ -49,6 +50,13 @@ pub struct Peer {
     /// Whether a signer that this node has revoked admitted it.
     // spec: MTRU#revoking-a-signer
     pub admitted_by_revoked: bool,
+    /// Where an excluded connection with it runs to.
+    // spec: MPRC#excluded-connection
+    pub excluded_at: Option<SocketAddr>,
+    /// Whether this node has no connection with it, and leaves out some of its
+    /// addresses for leading over an excluded interface.
+    // spec: MCON#finding-peers
+    pub left_out: bool,
 }
 
 /// How the removal of a node stands with this one.
@@ -111,6 +119,11 @@ impl Node {
         let changing = self.inner.changing.lock().unwrap();
         let book = &changing.book;
         let connected = changing.connected();
+        let mut excluded_at: BTreeMap<_, _> = changing
+            .live()
+            .filter(|connection| changing.is_excluded(connection))
+            .map(|connection| (connection.peer(), connection.remote_address()))
+            .collect();
         book.others()
             .map(|(node, node_type)| {
                 let contact = book.contact(node);
@@ -139,6 +152,10 @@ impl Node {
                         .admitted_by(node)
                         .expect("a node is trusted by an admission"),
                     admitted_by_revoked: book.statements().admitters(node).any(is_revoked),
+                    excluded_at: excluded_at.remove(&node),
+                    left_out: node_type.host
+                        && !connected.contains(&node)
+                        && changing.left_out.contains_key(&node),
                 }
             })
             .collect()
@@ -196,7 +213,10 @@ impl Node {
     /// Every address that others see this node at.
     pub fn learned(&self) -> Vec<LearnedAddress> {
         let changing = self.inner.changing.lock().unwrap();
-        changing.book.learned().to_vec()
+        let excluded = self.inner.excluded.lock().unwrap();
+        let mut learned = changing.book.learned().to_vec();
+        learned.retain(|held| !excluded.holds(held.address));
+        learned
     }
 }
 

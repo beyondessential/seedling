@@ -351,7 +351,8 @@ fn silence(connection: &Connection, error: &io::Error) -> Silent {
 
 impl Inner {
     /// The newest connection with a node, as soon as there is one, or nothing
-    /// where the node isn't trusted.
+    /// where the node isn't trusted. One over an excluded interface is taken only
+    /// where there is no other.
     async fn connection_to(
         self: &Arc<Self>,
         node: NodeId,
@@ -367,8 +368,15 @@ impl Inner {
                 let open = changing.live().filter(|connection| {
                     connection.peer() == node && !lost.contains(&connection.number())
                 });
-                let newest = open
-                    .max_by_key(|connection| (connection.local() == primary, connection.opened()));
+                let newest = open.max_by_key(|connection| {
+                    // spec: MPRC#excluded-interfaces
+                    let is_wanted = !changing.is_excluded(connection);
+                    (
+                        connection.local() == primary,
+                        is_wanted,
+                        connection.opened(),
+                    )
+                });
                 if let Some(newest) = newest {
                     return Some(newest.clone());
                 }

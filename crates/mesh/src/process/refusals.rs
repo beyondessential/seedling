@@ -1,5 +1,7 @@
 //! How what the node refuses is put to an operator.
 
+use std::net::SocketAddr;
+
 use grove::{
     node::{ChangeError, InviteError, JoinError, Node, NodeError, Refusal},
     ticket::Ticket,
@@ -50,7 +52,12 @@ pub(super) fn of_invite(error: InviteError) -> OiError {
         InviteError::NotAllowed => {
             refused("this server is a host member, which cannot let others in")
         }
-        InviteError::Lasts | InviteError::NowhereToGo => OiError::invalid(error.to_string()),
+        InviteError::Lasts => OiError::invalid(error.to_string()),
+        // spec: MSHM#issuing-an-invite
+        InviteError::NowhereToGo => OiError::invalid(
+            "this server has no address or name that the mesh uses, so give one for the ticket, \
+             or have this server announce a DNS name",
+        ),
         InviteError::State { source } => OiError::internal(source),
     }
 }
@@ -115,8 +122,10 @@ pub(super) fn of_change(on: &Node, error: ChangeError) -> OiError {
 pub(super) fn of_join(error: JoinError, ticket: &Ticket) -> OiError {
     match error {
         JoinError::Own => OiError::invalid("this server issued that ticket itself"),
-        JoinError::NoAnswer => unreachable(ticket, "nothing answered at"),
-        JoinError::CutOff => unreachable(ticket, "the exchange was cut off with the server at"),
+        JoinError::NoAnswer { left_out } => unreachable(ticket, "nothing answered at", &left_out),
+        JoinError::CutOff => {
+            unreachable(ticket, "the exchange was cut off with the server at", &[])
+        }
         JoinError::RefusedByPeer { refusal } => {
             refused(format!("the other server refused: {}", why(refusal, "it")))
         }
@@ -137,17 +146,29 @@ pub(super) fn of_join(error: JoinError, ticket: &Ticket) -> OiError {
 }
 
 // spec: MSHM#joining
-fn unreachable(ticket: &Ticket, what: &str) -> OiError {
-    let addresses = ticket.addresses.iter().map(ToString::to_string);
+fn unreachable(ticket: &Ticket, what: &str, left_out: &[SocketAddr]) -> OiError {
+    let addresses = ticket.addresses.iter();
+    let addresses = addresses.filter(|address| !left_out.contains(address));
     let names = ticket.names.iter().map(ToString::to_string);
-    let tried: Vec<_> = addresses.chain(names).collect();
-    let port = grove::address::MESH_PORT;
-    let message = format!(
-        "{what} {}. Any firewall on the way has to allow UDP port {port}. \
+    let tried: Vec<_> = addresses.map(ToString::to_string).chain(names).collect();
+    let mut said = Vec::new();
+    if !tried.is_empty() {
+        said.push(format!("{what} {}.", tried.join(", ")));
+    }
+    if !left_out.is_empty() {
+        let left_out: Vec<_> = left_out.iter().map(ToString::to_string).collect();
+        said.push(format!(
+            "This server did not try {}, which it reaches by a network interface that the mesh \
+             does not use. The two servers need another route to join.",
+            left_out.join(", ")
+        ));
+    }
+    said.push(format!(
+        "Any firewall on the way has to allow UDP port {}. \
          A ticket that has expired, or that was used or cancelled, gets no answer either.",
-        tried.join(", ")
-    );
-    OiError::new(ErrorCode::MeshUnreachable, message)
+        grove::address::MESH_PORT
+    ));
+    OiError::new(ErrorCode::MeshUnreachable, said.join(" "))
 }
 
 fn why(refusal: Refusal, whoever: &str) -> String {

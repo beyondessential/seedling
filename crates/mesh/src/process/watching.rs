@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use grove::node::RemovalState;
 use seedling_core::runtime::mesh::control::{
-    Blocked, Conditions, Standing, WATCH_FOR, WatchParams, Watched,
+    Blocked, Conditions, Excluded, Standing, WATCH_FOR, WatchParams, Watched,
 };
 use sha2::{Digest, Sha256};
 use tokio::time::{Instant, sleep_until};
@@ -118,6 +118,17 @@ impl Process {
             .map(|(peer, address)| Blocked {
                 node: forms::summary(node, *peer),
                 address: address.to_string(),
+            })
+            .collect();
+        // spec: MPRC#excluded-connection
+        conditions.excluded = node
+            .peers()
+            .into_iter()
+            .filter_map(|peer| {
+                Some(Excluded {
+                    node: forms::summary(node, peer.node),
+                    address: peer.excluded_at?.to_string(),
+                })
             })
             .collect();
         conditions

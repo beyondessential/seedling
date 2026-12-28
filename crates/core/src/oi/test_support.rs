@@ -320,7 +320,7 @@ impl TestOi {
                 db: db.clone(),
                 events: event_tx.clone(),
                 sealed: true,
-                own_networks: Vec::new(),
+                container_networks: Vec::new(),
                 targets: crate::runtime::mesh::targets::Targets {
                     apps: Arc::clone(&engine.registry),
                     instances: Arc::new(crate::runtime::registry::DbInstanceRegistry::new(

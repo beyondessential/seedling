@@ -10,7 +10,7 @@ use std::{
 };
 
 use grove::{
-    address::{LocalAddress, NamedPort, Place},
+    address::{Excluded, LocalAddress, NamedPort, Place},
     id::NodeId,
     key::IdentityKey,
     node::{Announces, Config, Event, Events, Node, SystemResolver},
@@ -29,7 +29,7 @@ use crate::{
     files::{Directory, Fault, Kept},
     forms,
     link::{Arrived, Link},
-    networks::Held,
+    networks::{Held, HostRoutes},
     port::Port,
     store::{LinkTo, Unlocked},
     targets::Turns,
@@ -87,7 +87,7 @@ pub struct Process {
     told: Mutex<Option<Told>>,
     /// Nothing until they have been read.
     held: watch::Receiver<Option<Held>>,
-    own_networks: watch::Sender<Vec<IpNet>>,
+    excluded_networks: watch::Sender<Vec<IpNet>>,
     /// The peers whose hosts answer at an address where their mesh ports don't.
     blocked: Mutex<BTreeMap<NodeId, SocketAddr>>,
     /// Goes off when anything the runtime is told of may have changed.
@@ -121,13 +121,13 @@ impl Drop for Listening<'_> {
 
 impl Process {
     /// Take up the node in a directory. `held` follows the host's addresses,
-    /// leaving out interfaces on the networks that this hands to
-    /// `own_networks`. Containers' traffic comes and goes by `link`.
+    /// excluding interfaces on the networks that this hands to
+    /// `excluded_networks`. Containers' traffic comes and goes by `link`.
     pub fn new(
         directory: Directory,
         port: Port,
         held: watch::Receiver<Option<Held>>,
-        own_networks: watch::Sender<Vec<IpNet>>,
+        excluded_networks: watch::Sender<Vec<IpNet>>,
         link: Link,
         log: ConnectionLog,
     ) -> Arc<Self> {
@@ -138,7 +138,7 @@ impl Process {
             state: watch::Sender::new(State::Waiting),
             told: Mutex::default(),
             held,
-            own_networks,
+            excluded_networks,
             blocked: Mutex::default(),
             stirred: watch::Sender::new(()),
             changing: RwLock::new(()),
@@ -261,9 +261,12 @@ impl Process {
         };
         // What it first announces would otherwise be that it is nowhere.
         let mut held = self.held.clone();
-        let own = told.own_networks.clone();
+        let excluded = told.excluded_networks.clone();
         self.hold(told);
-        let read = held.wait_for(|held| held.as_ref().is_some_and(|held| held.besides == own));
+        let read = held.wait_for(|held| {
+            let held = held.as_ref();
+            held.is_some_and(|held| held.besides == excluded)
+        });
         if !matches!(tokio::time::timeout(TO_READ, read).await, Ok(Ok(_))) {
             warn!("the host's addresses are not known yet");
         }
@@ -272,9 +275,10 @@ impl Process {
     }
 
     fn hold(&self, told: Told) {
-        self.own_networks.send_if_modified(|own| {
-            let changed = *own != told.own_networks;
-            own.clone_from(&told.own_networks);
+        // spec: MPRC#excluded-interfaces
+        self.excluded_networks.send_if_modified(|excluded| {
+            let changed = *excluded != told.excluded_networks;
+            excluded.clone_from(&told.excluded_networks);
             changed
         });
         *self.told.lock().unwrap() = Some(told);
@@ -293,6 +297,8 @@ impl Process {
             state: store.clone(),
             resolver: Arc::new(SystemResolver),
             networks: self.networks(),
+            excluded: self.excluded(),
+            routes: Arc::new(HostRoutes),
             finds_hosts: true,
         };
         let (node, events) = Node::start(self.port.socket(), config).map_err(Fault::of_state)?;
@@ -511,7 +517,7 @@ impl Process {
 
     fn networks(&self) -> Vec<LocalAddress> {
         let held = self.held.borrow();
-        let addresses = held.iter().flat_map(|held| &held.addresses);
+        let addresses = held.iter().flat_map(|held| &held.networks.addresses);
         addresses
             .map(|held| LocalAddress {
                 interface: held.interface,
@@ -521,14 +527,37 @@ impl Process {
             .collect()
     }
 
+    // spec: MPRC#excluded-interfaces
+    fn excluded(&self) -> Excluded {
+        let held = self.held.borrow();
+        let excluded = held.as_ref().map(|held| held.networks.excluded.clone());
+        let excluded = excluded.unwrap_or_default();
+        Excluded {
+            interfaces: excluded.interfaces,
+            addresses: excluded.addresses,
+        }
+    }
+
     // spec: MPRC#network-changes
     async fn follow_networks(&self) {
         let mut held = self.held.clone();
+        let mut before = self.networks();
         while held.changed().await.is_ok() {
+            let networks = self.networks();
+            // Containers' interfaces come and go all the time, and the peers are
+            // no nearer for it.
+            let is_moved = before != networks;
+            before.clone_from(&networks);
             let State::Running(live) = self.state() else {
                 continue;
             };
-            live.node.network_changed(self.networks());
+            // spec: MPRC#excluded-interfaces
+            if let Err(error) = live.node.exclude(self.excluded()) {
+                error!("could not announce this host's addresses anew: {error}");
+            }
+            if is_moved {
+                live.node.network_changed(networks);
+            }
             if let Err(error) = live.node.announce(self.announces()) {
                 error!("could not announce this host's addresses: {error}");
             }

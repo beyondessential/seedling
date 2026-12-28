@@ -1,14 +1,21 @@
 //! The local networks a host is on, for the mesh process: every address the
-//! host's interfaces hold, but for those on interfaces the runtime made for
-//! containers.
+//! host's interfaces hold, but for those on the interfaces that the runtime
+//! excludes from the mesh. And which interface the host sends to an address by.
 
-use std::{collections::BTreeSet, net::IpAddr, pin::Pin};
+use std::{
+    collections::BTreeSet,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    pin::Pin,
+};
 
 use futures_util::{Stream, StreamExt, TryStreamExt};
 use ipnet::IpNet;
 use rtnetlink::{
-    MulticastGroup,
-    packet_route::address::{AddressAttribute, AddressFlags, AddressMessage},
+    MulticastGroup, RouteMessageBuilder,
+    packet_route::{
+        address::{AddressAttribute, AddressFlags, AddressMessage},
+        route::{RouteAttribute, RouteHeader, RouteMessage},
+    },
 };
 use seedling_core::system::{mesh_link::MESH_LINK, translator::TRANSLATOR_LINK};
 use tokio::task::JoinHandle;
@@ -21,6 +28,23 @@ pub struct HeldAddress {
     pub interface: u32,
     pub ip: IpAddr,
     pub prefix: u8,
+}
+
+/// The interfaces that the mesh does not use by itself.
+// spec: MPRC#excluded-interfaces
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Excluded {
+    pub interfaces: BTreeSet<u32>,
+    /// Every address they hold, for however long.
+    pub addresses: BTreeSet<IpAddr>,
+}
+
+/// What a host's interfaces hold.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Networks {
+    /// The addresses it can be reached at.
+    pub addresses: Vec<HeldAddress>,
+    pub excluded: Excluded,
 }
 
 /// An address as the kernel lists it, with whether it is one to be reached at:
@@ -57,45 +81,55 @@ impl Listed {
     }
 }
 
-/// The addresses left once those on the runtime's own interfaces are taken
-/// out: an interface with an address in a network the runtime made, and any
-/// that is a port of one.
-// spec: MPRC#direction
-fn select(links: &[Link], listed: &[Listed], own: &[IpNet]) -> Vec<HeldAddress> {
-    let in_own = |ip: &IpAddr| own.iter().any(|network| network.contains(ip));
-    let mut left_out: BTreeSet<u32> = listed
+/// Tell the excluded interfaces from the rest: each with an address in one of
+/// `networks`, any that is a port of one, and those the runtime gives a name of
+/// its own.
+// spec: MPRC#excluded-interfaces
+fn select(links: &[Link], listed: &[Listed], networks: &[IpNet]) -> Networks {
+    let is_told = |ip: &IpAddr| networks.iter().any(|network| network.contains(ip));
+    let mut interfaces: BTreeSet<u32> = listed
         .iter()
-        .filter(|listed| in_own(&listed.held.ip))
+        .filter(|listed| is_told(&listed.held.ip))
         .map(|listed| listed.held.interface)
         .collect();
     for link in links {
-        if link.loopback || [TRANSLATOR_LINK, MESH_LINK].contains(&link.name.as_str()) {
-            left_out.insert(link.index);
+        if [TRANSLATOR_LINK, MESH_LINK].contains(&link.name.as_str()) {
+            interfaces.insert(link.index);
         }
     }
-    let ports = links
+    let ports: Vec<_> = links
         .iter()
-        .filter(|link| link.controller.is_some_and(|of| left_out.contains(&of)))
-        .map(|link| link.index);
-    let ports: Vec<_> = ports.collect();
-    left_out.extend(ports);
+        .filter(|link| link.controller.is_some_and(|of| interfaces.contains(&of)))
+        .map(|link| link.index)
+        .collect();
+    interfaces.extend(ports);
 
-    listed
+    // Nothing is reached by loopback, but nothing is kept off it either.
+    let loopbacks: BTreeSet<_> = links
         .iter()
-        .filter(|listed| listed.lasting && !left_out.contains(&listed.held.interface))
-        .map(|listed| listed.held)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
+        .filter(|link| link.loopback)
+        .map(|link| link.index)
+        .collect();
+    let (excluded, rest): (Vec<_>, Vec<_>) = listed
+        .iter()
+        .filter(|listed| !loopbacks.contains(&listed.held.interface))
+        .partition(|listed| interfaces.contains(&listed.held.interface));
+    let lasting = rest.into_iter().filter(|listed| listed.lasting);
+    let addresses: BTreeSet<_> = lasting.map(|listed| listed.held).collect();
+    Networks {
+        addresses: addresses.into_iter().collect(),
+        excluded: Excluded {
+            interfaces: &interfaces - &loopbacks,
+            addresses: excluded.iter().map(|listed| listed.held.ip).collect(),
+        },
+    }
 }
 
-/// The addresses the host's interfaces hold now, `own` being the networks that
-/// the runtime makes for containers.
-pub async fn read(own: &[IpNet]) -> Result<Vec<HeldAddress>, String> {
+/// What the host's interfaces hold now, where those with an address in one of
+/// `networks` are excluded.
+pub async fn read(networks: &[IpNet]) -> Result<Networks, String> {
     let links = links().await?;
-    let (connection, handle, _) = rtnetlink::new_connection()
-        .map_err(|e| format!("cannot open rtnetlink to read the host's addresses: {e}"))?;
-    tokio::spawn(connection);
+    let handle = open("read the host's addresses")?;
     let listed: Vec<_> = handle
         .address()
         .get()
@@ -104,7 +138,65 @@ pub async fn read(own: &[IpNet]) -> Result<Vec<HeldAddress>, String> {
         .try_collect()
         .await
         .map_err(|e| format!("cannot list the host's addresses: {e}"))?;
-    Ok(select(&links, &listed, own))
+    Ok(select(&links, &listed, networks))
+}
+
+fn open(what_for: &str) -> Result<rtnetlink::Handle, String> {
+    let (connection, handle, _) = rtnetlink::new_connection()
+        .map_err(|e| format!("cannot open rtnetlink to {what_for}: {e}"))?;
+    tokio::spawn(connection);
+    Ok(handle)
+}
+
+/// The interface that the host would send to an address by now, or nothing where
+/// it has no route there. The kernel answers for that one address, so whatever
+/// policy routing the host has is followed.
+// spec: MCON#finding-peers
+pub async fn sends_by(ip: IpAddr) -> Result<Option<u32>, String> {
+    let mut request = match ip.to_canonical() {
+        IpAddr::V4(ip) => RouteMessageBuilder::<Ipv4Addr>::new()
+            .destination_prefix(ip, 32)
+            .build(),
+        IpAddr::V6(ip) => RouteMessageBuilder::<Ipv6Addr>::new()
+            .destination_prefix(ip, 128)
+            .build(),
+    };
+    // The rest of the header describes a route to add.
+    request.header = RouteHeader {
+        address_family: request.header.address_family,
+        destination_prefix_length: request.header.destination_prefix_length,
+        ..RouteHeader::default()
+    };
+    let handle = open("look up a route")?;
+    let mut answer = Box::pin(handle.route().get(request).execute());
+    match answer.try_next().await {
+        Ok(Some(route)) => match outgoing(&route) {
+            Some(interface) => Ok(Some(interface)),
+            None => Err(format!("the route to {ip} names no interface")),
+        },
+        Ok(None) => Err(format!("the kernel gave no answer for a route to {ip}")),
+        Err(e) if is_no_route(&e) => Ok(None),
+        Err(e) => Err(format!("cannot look up the route to {ip}: {e}")),
+    }
+}
+
+fn outgoing(route: &RouteMessage) -> Option<u32> {
+    let mut attributes = route.attributes.iter();
+    attributes.find_map(|attribute| match attribute {
+        RouteAttribute::Oif(interface) => Some(*interface),
+        _ => None,
+    })
+}
+
+/// Whether the kernel answered that there is no way to an address, or none that
+/// may be used.
+fn is_no_route(e: &rtnetlink::Error) -> bool {
+    let none = [libc::ENETUNREACH, libc::EHOSTUNREACH, libc::EACCES];
+    matches!(
+        e,
+        rtnetlink::Error::NetlinkError(message)
+            if message.code.is_some_and(|code| none.contains(&code.get().abs()))
+    )
 }
 
 /// Tells of changes to the host's interfaces and addresses, without saying
@@ -166,7 +258,12 @@ mod tests {
         }
     }
 
-    // spec: MPRC#direction
+    fn held(networks: &Networks) -> Vec<String> {
+        let addresses = networks.addresses.iter();
+        addresses.map(|held| held.ip.to_string()).collect()
+    }
+
+    // spec: MPRC#excluded-interfaces
     #[test]
     fn interfaces_made_for_containers_are_left_out() {
         let links = [
@@ -175,7 +272,6 @@ mod tests {
             link(3, "podman1", None),
             link(4, "veth0", Some(3)),
             link(5, TRANSLATOR_LINK, None),
-            link(6, "tailscale0", None),
             link(7, MESH_LINK, None),
         ];
         let mut addresses = vec![
@@ -187,23 +283,68 @@ mod tests {
             listed(3, "10.89.0.1", 24),
             listed(4, "fe80::4", 64),
             listed(5, "fe80::5", 64),
-            listed(6, "100.64.0.9", 32),
             listed(7, "fe80::7a", 64),
         ];
         addresses[3].lasting = false;
-        let own = ["fd12:3456:789a::/48".parse().unwrap()];
-        let held: Vec<_> = select(&links, &addresses, &own)
-            .into_iter()
-            .map(|held| held.ip.to_string())
-            .collect();
-        assert_eq!(held, ["192.0.2.7", "fe80::7", "100.64.0.9"]);
+        addresses[5].lasting = false;
+        let told = ["fd12:3456:789a::/48".parse().unwrap()];
+        let networks = select(&links, &addresses, &told);
+        assert_eq!(held(&networks), ["192.0.2.7", "fe80::7"]);
+        let excluded = networks.excluded;
+        assert_eq!(excluded.interfaces, [3, 4, 5, 7].into());
+        // One that it will not hold for long is one of them all the same.
+        assert!(excluded.addresses.contains(&"10.89.0.1".parse().unwrap()));
+        assert!(!excluded.addresses.contains(&"127.0.0.1".parse().unwrap()));
+        assert_eq!(excluded.addresses.len(), 5);
+    }
+
+    // spec: LINUX#tailnet-interface
+    // spec: MPRC#excluded-interfaces
+    #[test]
+    fn a_tailnet_is_left_out_by_the_addresses_told_and_not_by_their_range() {
+        let links = [
+            link(2, "eth0", None),
+            link(3, "wwan0", None),
+            link(6, "tailscale0", None),
+        ];
+        let addresses = [
+            listed(2, "192.0.2.7", 24),
+            // A carrier's, which translates it.
+            listed(3, "100.72.0.4", 10),
+            listed(6, "100.64.0.9", 32),
+            listed(6, "fd7a:115c:a1e0::9", 128),
+            listed(6, "fe80::6", 64),
+        ];
+        let before = select(&links, &addresses, &[]);
+        assert_eq!(before.addresses.len(), 5);
+        assert_eq!(before.excluded, Excluded::default());
+
+        let told = ["100.64.0.9/32".parse().unwrap()];
+        let after = select(&links, &addresses, &told);
+        assert_eq!(held(&after), ["192.0.2.7", "100.72.0.4"]);
+        assert_eq!(after.excluded.interfaces, [6].into());
+        assert_eq!(after.excluded.addresses.len(), 3);
     }
 
     #[tokio::test]
     async fn the_kernel_can_be_asked_and_followed() {
         let _changes = Changes::follow().unwrap();
-        for held in read(&[]).await.unwrap() {
+        for held in read(&[]).await.unwrap().addresses {
             assert!(!held.ip.is_loopback());
         }
+    }
+
+    // spec: MCON#finding-peers
+    #[tokio::test]
+    async fn the_kernel_says_which_interface_an_address_is_reached_by() {
+        let links = links().await.unwrap();
+        let loopback = links.iter().find(|link| link.loopback).unwrap().index;
+        let by = async |ip: &str| sends_by(ip.parse().unwrap()).await.unwrap();
+        assert_eq!(by("127.0.0.1").await, Some(loopback));
+        assert_eq!(by("::ffff:127.0.0.1").await, Some(loopback));
+        assert_eq!(by("::1").await, Some(loopback));
+        // Whatever way out the machine has, or none.
+        by("192.0.2.1").await;
+        by("2001:db8::1").await;
     }
 }

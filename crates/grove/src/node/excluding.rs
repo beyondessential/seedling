@@ -1,0 +1,239 @@
+//! Leaving alone the interfaces that a node does not use by itself, and telling
+//! which connections run over one all the same.
+
+use std::{collections::BTreeSet, net::SocketAddr, sync::Arc, time::Duration};
+
+use futures_util::future::join_all;
+use tokio::time::Instant;
+
+use super::{Changing, Connection, Inner, Node, NodeError};
+use crate::{
+    address::{Excluded, NamedPort, Place},
+    id::NodeId,
+};
+
+/// How long to wait before asking again about what couldn't be told.
+const ASK_AGAIN: Duration = Duration::from_secs(30);
+
+/// How long a name that an operator gave has to be looked up, before a
+/// connection is taken not to have been found from it.
+const TO_LOOK_UP: Duration = Duration::from_secs(5 * 60);
+
+/// Which way a connection leads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Way {
+    Clear,
+    /// By an excluded interface.
+    Excluded {
+        /// Whether no operator gave the address it runs to.
+        unasked: bool,
+    },
+}
+
+/// What was found of which way a connection leads.
+struct Found {
+    /// Nothing where whatever was known before still stands.
+    way: Option<Way>,
+    /// Whether it is to be asked again before long.
+    unsettled: bool,
+}
+
+impl Found {
+    fn settled(way: Way) -> Self {
+        Self {
+            way: Some(way),
+            unsettled: false,
+        }
+    }
+}
+
+impl Node {
+    /// Leave these interfaces alone in place of any before, other than for what
+    /// an operator asks for. Every open connection is kept.
+    // spec: MPRC#excluded-interfaces
+    pub fn exclude(&self, excluded: Excluded) -> Result<(), NodeError> {
+        let inner = &self.inner;
+        {
+            let mut now = inner.excluded.lock().unwrap();
+            if *now == excluded {
+                return Ok(());
+            }
+            now.clone_from(&excluded);
+        }
+        inner.rerouted.send_replace(());
+        {
+            let mut changing = inner.changing.lock().unwrap();
+            let said = changing.book.announced(changing.primary().node_id());
+            if said.is_none_or(|said| {
+                said.addresses == changing.announceable_own(&excluded)
+                    && said.learned == changing.announceable_learned(&excluded)
+            }) {
+                return Ok(());
+            }
+            inner.announce(&mut changing)?;
+        }
+        inner.changed();
+        Ok(())
+    }
+}
+
+impl Changing {
+    /// Where this node is by its own account, less what is held by an interface
+    /// that it leaves alone.
+    // spec: MWIR#announcements
+    pub(super) fn announceable_own(&self, excluded: &Excluded) -> Vec<SocketAddr> {
+        let own = self.announces.addresses.iter().copied();
+        own.filter(|address| !excluded.holds(*address)).collect()
+    }
+
+    /// Where others see this node, other than at an address of its own.
+    // spec: MWIR#announcements
+    pub(super) fn announceable_learned(&self, excluded: &Excluded) -> Vec<SocketAddr> {
+        let learned = self.book.learned().iter().map(|held| held.address);
+        learned
+            .filter(|address| !self.announces.addresses.contains(address))
+            .filter(|address| !excluded.holds(*address))
+            .collect()
+    }
+
+    /// Whether a connection runs over an interface that this node does not use
+    /// by itself, without an operator having asked for it.
+    // spec: MPRC#excluded-connection
+    pub(super) fn is_excluded(&self, connection: &Connection) -> bool {
+        self.ways.get(&connection.number()) == Some(&Way::Excluded { unasked: true })
+    }
+
+    /// Every node that this one has a connection open with that isn't excluded.
+    // spec: MPRC#excluded-interfaces
+    pub(super) fn connected_as_wanted(&self) -> BTreeSet<NodeId> {
+        self.live()
+            .filter(|connection| !self.is_excluded(connection))
+            .map(Connection::peer)
+            .collect()
+    }
+
+    /// Whether an operator gave an address for a node, or a name that has led
+    /// to it. The port makes no difference, since the route is the same.
+    // spec: MPRC#excluded-connection
+    pub(super) fn is_given(&self, node: NodeId, address: SocketAddr) -> bool {
+        let ip = address.ip().to_canonical();
+        let mut given = self.given.get(&node).into_iter().flatten();
+        given.any(|place| match place {
+            Place::Address(given) => given.ip().to_canonical() == ip,
+            Place::Name(name) => self.led_to.get(name).is_some_and(|led| led.contains(&ip)),
+        })
+    }
+
+    fn names_given(&self, node: NodeId) -> Vec<NamedPort> {
+        let given = self.given.get(&node).into_iter().flatten();
+        let names = given.filter_map(|place| match place {
+            Place::Name(name) => Some(name.clone()),
+            Place::Address(_) => None,
+        });
+        names.collect()
+    }
+}
+
+impl Inner {
+    /// Look up a name that an operator gave, and remember where it led.
+    // spec: MPRC#excluded-connection
+    pub(super) async fn look_up_given(&self, name: &NamedPort) -> Vec<SocketAddr> {
+        let found = self.look_up(name).await;
+        if !found.is_empty() {
+            let ips = found.iter().map(|address| address.ip().to_canonical());
+            let led_to = &mut self.changing.lock().unwrap().led_to;
+            led_to.entry(name.clone()).or_default().extend(ips);
+        }
+        found
+    }
+
+    /// Tell which way each connection leads, each time that could be another
+    /// than before.
+    // spec: MPRC#excluded-interfaces
+    pub(super) async fn follow_routes(self: Arc<Self>) {
+        let mut rerouted = self.rerouted.subscribe();
+        loop {
+            rerouted.borrow_and_update();
+            let unsettled = self.tell_ways().await;
+            tokio::select! {
+                changed = rerouted.changed() => if changed.is_err() {
+                    return;
+                },
+                () = tokio::time::sleep(ASK_AGAIN), if unsettled => {}
+            }
+        }
+    }
+
+    /// Tell which way each connection with a host leads now, and say whether
+    /// some of it is to be asked again before long.
+    async fn tell_ways(&self) -> bool {
+        let connections: Vec<_> = {
+            let changing = self.changing.lock().unwrap();
+            let live = changing.live();
+            live.filter(|connection| connection.peer_type().host)
+                .cloned()
+                .collect()
+        };
+        let found = join_all(connections.iter().map(|one| self.way_of(one))).await;
+        let unsettled = found.iter().any(|found| found.unsettled);
+        let mut is_changed = false;
+        {
+            let changing = &mut *self.changing.lock().unwrap();
+            for (connection, found) in connections.iter().zip(found) {
+                let number = connection.number();
+                if let Some(way) = found.way
+                    && changing.connections.contains_key(&number)
+                {
+                    is_changed |= changing.ways.insert(number, way) != Some(way);
+                }
+            }
+        }
+        if is_changed {
+            // spec: MCON#learned-addresses
+            self.see(|_| true);
+            self.stir();
+        }
+        unsettled
+    }
+
+    async fn way_of(&self, connection: &Connection) -> Found {
+        let (peer, address) = (connection.peer(), connection.remote_address());
+        match self.leads_over_excluded(address).await {
+            Some(true) => {}
+            Some(false) => return Found::settled(Way::Clear),
+            None => {
+                return Found {
+                    way: None,
+                    unsettled: true,
+                };
+            }
+        }
+        let names = {
+            let changing = self.changing.lock().unwrap();
+            if changing.is_given(peer, address) {
+                return Found::settled(Way::Excluded { unasked: false });
+            }
+            changing.names_given(peer)
+        };
+        join_all(names.iter().map(|name| self.look_up_given(name))).await;
+
+        let changing = self.changing.lock().unwrap();
+        if changing.is_given(peer, address) {
+            return Found::settled(Way::Excluded { unasked: false });
+        }
+        let unknown = !names.iter().all(|name| changing.led_to.contains_key(name));
+        if unknown && Instant::now() < connection.opened() + TO_LOOK_UP {
+            // It may be from one of these that the connection came about.
+            let before = changing.ways.get(&connection.number());
+            let unasked = before == Some(&Way::Excluded { unasked: true });
+            return Found {
+                way: Some(Way::Excluded { unasked }),
+                unsettled: true,
+            };
+        }
+        Found {
+            way: Some(Way::Excluded { unasked: true }),
+            unsettled: unknown,
+        }
+    }
+}

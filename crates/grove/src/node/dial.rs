@@ -9,7 +9,6 @@ use tracing::debug;
 use super::{
     Event, Inner,
     connection::{ADMISSIONS_LIMIT, Connection, Failure, Opened, Reception, Shaken},
-    lookup::look_up,
 };
 use crate::{
     address::Place, id::NodeId, secret::StealthSecret, state::StateError, transport::Closing,
@@ -27,6 +26,33 @@ const WELCOME_LIMIT: Duration = ADMISSIONS_LIMIT.saturating_add(Duration::from_s
 /// How often to connect again when either end has just recovered its counter.
 pub(super) const ATTEMPTS: u32 = 3;
 pub(super) const RECOVERING: Duration = Duration::from_millis(250);
+
+/// Somewhere to try.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Lead {
+    pub(super) place: Place,
+    /// Whether an operator gave it for a peer, and so means it to be tried
+    /// whichever way it leads.
+    // spec: MCON#finding-peers
+    pub(super) given: bool,
+}
+
+impl Lead {
+    /// One that no operator gave for a peer.
+    pub(super) fn found(place: Place) -> Self {
+        Self {
+            place,
+            given: false,
+        }
+    }
+}
+
+/// What came of trying several places.
+pub(super) struct Raced<T> {
+    pub(super) outcome: Result<T, Failure>,
+    /// What was not tried, for leading over an excluded interface.
+    pub(super) left_out: BTreeSet<SocketAddr>,
+}
 
 /// Why a node could not be reached.
 #[derive(Debug, Snafu)]
@@ -50,7 +76,7 @@ pub(super) enum ConnectError {
 }
 
 impl Inner {
-    /// Connect to a node at any of `places`, all tried at once, under the
+    /// Connect to a node at any of `leads`, all tried at once, under the
     /// current stealth secret and then under each former one. With no `node`
     /// given, whichever node answers is taken if it is trusted.
     // spec: MCON#rotation
@@ -58,14 +84,14 @@ impl Inner {
     pub(super) async fn connect(
         self: &Arc<Self>,
         node: Option<NodeId>,
-        places: &[Place],
+        leads: &[Lead],
     ) -> Result<Connection, ConnectError> {
         let secrets: Vec<_> = {
             let changing = self.changing.lock().unwrap();
             let held = changing.book.secrets().iter();
             held.map(|held| held.secret.clone()).collect()
         };
-        self.dial(&secrets, node, places).await
+        self.dial(&secrets, node, leads).await
     }
 
     /// Connect to a peer that has just refused this node's counter.
@@ -78,7 +104,11 @@ impl Inner {
         address: SocketAddr,
     ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         Box::pin(async move {
-            match self.connect(Some(node), &[Place::Address(address)]).await {
+            let lead = Lead {
+                place: Place::Address(address),
+                given: self.changing.lock().unwrap().is_given(node, address),
+            };
+            match self.connect(Some(node), &[lead]).await {
                 Ok(connection) => self.tell(Event::Connected(connection)).await,
                 Err(error) => debug!(%node, "could not connect again: {error}"),
             }
@@ -89,19 +119,23 @@ impl Inner {
         self: &Arc<Self>,
         secrets: &[StealthSecret],
         node: Option<NodeId>,
-        places: &[Place],
+        leads: &[Lead],
     ) -> Result<Connection, ConnectError> {
         if secrets.is_empty() {
             return NoSecretSnafu.fail();
         }
-        if places.is_empty() {
+        if leads.is_empty() {
             return NoAddressSnafu.fail();
         }
         for attempt in 0..ATTEMPTS {
             tokio::time::sleep(RECOVERING * attempt).await;
             let inner = self.clone();
             let open = move |address, secret| inner.clone().open(address, secret, node);
-            let connection = match self.race(secrets, node, places, open).await {
+            let Raced { outcome, left_out } = self.race(secrets, node, leads, open).await;
+            if let Some(node) = node {
+                self.note_left_out(node, left_out);
+            }
+            let connection = match outcome {
                 Ok(opened) => opened.take(),
                 Err(Failure::CounterBehind { .. }) => continue,
                 Err(failure) => return Err(failure.into()),
@@ -154,67 +188,119 @@ impl Inner {
 
     /// Try every place under every secret, and take the first that works.
     /// Whatever else was opened is dropped.
+    // spec: MCON#finding-peers
     pub(super) async fn race<T, F>(
-        &self,
+        self: &Arc<Self>,
         secrets: &[StealthSecret],
         node: Option<NodeId>,
-        places: &[Place],
+        leads: &[Lead],
         try_one: impl Fn(SocketAddr, StealthSecret) -> F,
-    ) -> Result<T, Failure>
+    ) -> Raced<T>
     where
         T: Send + 'static,
         F: Future<Output = Result<T, Failure>> + Send + 'static,
     {
         enum Step<T> {
-            Found(Vec<SocketAddr>),
+            Found(Vec<SocketAddr>, bool),
+            /// Whether it leads over an excluded interface.
+            Led(SocketAddr, bool),
             Tried(SocketAddr, Result<T, Failure>),
         }
 
         let mut steps = JoinSet::new();
-        let mut tried = BTreeSet::new();
-        let mut try_at = |steps: &mut JoinSet<Step<T>>, address: SocketAddr| {
-            if !tried.insert(address) {
-                return;
-            }
-            for (nth, secret) in (0..).zip(secrets) {
-                let attempt = try_one(address, secret.clone());
-                steps.spawn(async move {
-                    tokio::time::sleep(HEAD_START * nth).await;
-                    Step::Tried(address, attempt.await)
-                });
-            }
-        };
-        for place in places {
+        let mut found = Vec::new();
+        for Lead { place, given } in leads.iter().cloned() {
             match place {
-                Place::Address(address) => try_at(&mut steps, *address),
+                Place::Address(address) => found.push((address, given)),
                 Place::Name(name) => {
-                    let (resolver, name) = (self.resolver.clone(), name.clone());
-                    steps.spawn(async move { Step::Found(look_up(&*resolver, &name).await) });
+                    let inner = self.clone();
+                    steps.spawn(async move {
+                        let found = match given {
+                            true => inner.look_up_given(&name).await,
+                            false => inner.look_up(&name).await,
+                        };
+                        Step::Found(found, given)
+                    });
                 }
             }
         }
 
+        let (mut asked, mut tried) = (BTreeSet::new(), BTreeSet::new());
+        let (mut answered, mut left_out) = (BTreeSet::new(), BTreeSet::new());
+        let mut open = Vec::new();
         let mut failed = Failure::NoAnswer;
-        let mut answered = BTreeSet::new();
-        while let Some(step) = steps.join_next().await {
-            match step {
-                Ok(Step::Found(addresses)) => {
-                    for address in addresses {
-                        try_at(&mut steps, address);
-                    }
+        let outcome = loop {
+            for (address, given) in found.drain(..) {
+                if given {
+                    open.push(address);
+                } else if asked.insert(address) {
+                    let inner = self.clone();
+                    steps.spawn(async move {
+                        // One that can't be told is tried, since a node that
+                        // left everything out would be cut off.
+                        let leads_over = inner.leads_over_excluded(address).await;
+                        Step::Led(address, leads_over.unwrap_or(false))
+                    });
                 }
-                Ok(Step::Tried(_, Ok(opened))) => return Ok(opened),
+            }
+            for address in open.drain(..) {
+                if !tried.insert(address) {
+                    continue;
+                }
+                for (nth, secret) in (0..).zip(secrets) {
+                    let attempt = try_one(address, secret.clone());
+                    steps.spawn(async move {
+                        tokio::time::sleep(HEAD_START * nth).await;
+                        Step::Tried(address, attempt.await)
+                    });
+                }
+            }
+            let Some(step) = steps.join_next().await else {
+                self.note_silence(&tried - &answered);
+                break Err(failed);
+            };
+            match step {
+                Ok(Step::Found(addresses, given)) => {
+                    found.extend(addresses.into_iter().map(|address| (address, given)));
+                }
+                Ok(Step::Led(address, true)) => {
+                    left_out.insert(address);
+                }
+                Ok(Step::Led(address, false)) => open.push(address),
+                Ok(Step::Tried(_, Ok(opened))) => break Ok(opened),
                 Ok(Step::Tried(_, Err(Failure::NoAnswer))) => {}
-                Ok(Step::Tried(_, Err(failure))) if failure.is_final(node) => return Err(failure),
+                Ok(Step::Tried(_, Err(failure))) if failure.is_final(node) => break Err(failure),
                 Ok(Step::Tried(address, Err(failure))) => {
                     answered.insert(address);
                     failed = failure;
                 }
                 Err(error) => debug!("an attempt to connect did not finish: {error}"),
             }
+        };
+        // It may also have been given.
+        left_out.retain(|address| !tried.contains(address));
+        // spec: MCON#blocked-port
+        let mut silences = self.silences.lock().unwrap();
+        for address in &left_out {
+            silences.break_at(*address);
         }
-        self.note_silence(&tried - &answered);
-        Err(failed)
+        Raced { outcome, left_out }
+    }
+
+    /// Remember which addresses of a node were left out.
+    // spec: MSHM#listing-nodes
+    fn note_left_out(&self, node: NodeId, left_out: BTreeSet<SocketAddr>) {
+        let is_changed = {
+            let noted = &mut self.changing.lock().unwrap().left_out;
+            let before = match left_out.is_empty() {
+                true => noted.remove(&node),
+                false => noted.insert(node, left_out.clone()),
+            };
+            before.unwrap_or_default() != left_out
+        };
+        if is_changed {
+            self.stir();
+        }
     }
 }
 

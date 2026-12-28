@@ -1,10 +1,16 @@
-//! Turning DNS names into addresses to try.
+//! Turning DNS names into addresses to try, and telling which way each leads.
 
-use std::{future::Future, net::SocketAddr, pin::Pin, time::Duration};
+use std::{
+    future::Future,
+    net::{IpAddr, SocketAddr},
+    pin::Pin,
+    time::Duration,
+};
 
 use tokio::time::timeout;
-use tracing::debug;
+use tracing::{debug, warn};
 
+use super::Inner;
 use crate::address::{NamedPort, can_be_announced};
 
 const LOOKUP_LIMIT: Duration = Duration::from_secs(10);
@@ -40,10 +46,57 @@ impl Resolver for SystemResolver {
     }
 }
 
-/// Look a name up, for the addresses that another node could be reached at.
+/// What a [`Routes`] is to find in its own time.
+pub type Routing = Pin<Box<dyn Future<Output = Result<Option<u32>, String>> + Send>>;
+
+/// Tells which way the machine sends.
 // spec: MCON#finding-peers
-pub(super) async fn look_up(resolver: &dyn Resolver, name: &NamedPort) -> Vec<SocketAddr> {
-    let mut found = resolver.look_up(name).await;
-    found.retain(|address| can_be_announced(address.ip()));
-    found
+pub trait Routes: Send + Sync + 'static {
+    /// The index of the interface that the machine would send to an address by
+    /// now, or nothing where it has no route there.
+    fn sends_by(&self, ip: IpAddr) -> Routing;
+}
+
+/// For a machine whose routes make no difference, as it excludes no interface.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AnyRoute;
+
+impl Routes for AnyRoute {
+    fn sends_by(&self, _ip: IpAddr) -> Routing {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+impl Inner {
+    /// Look a name up, for the addresses that another node could be reached at.
+    // spec: MCON#finding-peers
+    // spec: MWIR#announcements
+    pub(super) async fn look_up(&self, name: &NamedPort) -> Vec<SocketAddr> {
+        let mut found = self.resolver.look_up(name).await;
+        let excluded = self.excluded.lock().unwrap();
+        found.retain(|address| can_be_announced(address.ip()) && !excluded.holds(*address));
+        found
+    }
+
+    /// Whether this machine would send to an address by an interface that the
+    /// node does not use by itself, or nothing where that can't be told.
+    // spec: MCON#finding-peers
+    pub(super) async fn leads_over_excluded(&self, address: SocketAddr) -> Option<bool> {
+        let interfaces = self.excluded.lock().unwrap().interfaces.clone();
+        if interfaces.is_empty() {
+            return Some(false);
+        }
+        let interface = match address {
+            // A link-local address says which way it leads.
+            SocketAddr::V6(address) if address.scope_id() != 0 => Ok(Some(address.scope_id())),
+            _ => self.routes.sends_by(address.ip().to_canonical()).await,
+        };
+        match interface {
+            Ok(interface) => Some(interface.is_some_and(|by| interfaces.contains(&by))),
+            Err(error) => {
+                warn!(%address, "cannot tell which interface leads to a node: {error}");
+                None
+            }
+        }
+    }
 }

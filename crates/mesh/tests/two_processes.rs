@@ -96,6 +96,21 @@ impl Link {
         command.args(["ip", "address", change, address, "dev", "mesh0"]);
         assert!(command.status().unwrap().success());
     }
+
+    /// Give the two hosts a second link, as a tailnet they are both on.
+    fn tailnet(&self) {
+        let make = "
+            set -e
+            ip link add tail0 type veth peer name tail0 netns b
+            for of in 'a 1' 'b 2'; do
+                set -- $of
+                ip -n $1 addr add 100.64.0.$2/24 dev tail0
+                ip -n $1 link set tail0 up
+            done
+        ";
+        let mut command = self.within("a");
+        assert!(command.args(["sh", "-c", make]).status().unwrap().success());
+    }
 }
 
 impl Drop for Link {
@@ -235,6 +250,13 @@ fn request(method: &str, params: Value) -> Request {
     }
 }
 
+/// The addresses a host announces that nobody told it of.
+async fn own_addresses(host: &Host<'_>) -> Vec<String> {
+    let addresses = host.status().await.addresses.unwrap().into_iter();
+    let own = addresses.filter(|held| !held.learned);
+    own.map(|held| held.address).collect()
+}
+
 async fn joined(link: &Link) -> (Host<'_>, Host<'_>) {
     let (a, b) = tokio::join!(Host::new(link, "a"), Host::new(link, "b"));
     // Its own addresses are in the ticket without being given.
@@ -294,14 +316,9 @@ async fn a_mesh_outlives_its_processes() {
 async fn a_change_of_network_is_followed() {
     let Some(link) = Link::new() else { return };
     let (a, b) = joined(&link).await;
-    let own = async |host: &Host<'_>| -> Vec<String> {
-        let addresses = host.status().await.addresses.unwrap().into_iter();
-        let own = addresses.filter(|held| !held.learned);
-        own.map(|held| held.address).collect()
-    };
     link.address("a", "add", "198.51.100.1/24");
     a.until("it announces the new address", async |host| {
-        own(host).await.len() == 2
+        own_addresses(host).await.len() == 2
     })
     .await;
     assert_eq!(a.nodes().await[0].route, mesh::Route::Direct);
@@ -309,13 +326,13 @@ async fn a_change_of_network_is_followed() {
     // The two now have only a network that they weren't on before.
     link.address("b", "add", "198.51.100.2/24");
     b.until("it announces the new address", async |host| {
-        own(host).await.len() == 2
+        own_addresses(host).await.len() == 2
     })
     .await;
     link.address("a", "del", "192.0.2.1/24");
     link.address("b", "del", "192.0.2.2/24");
     a.until("it announces only the new address", async |host| {
-        own(host).await == ["198.51.100.1"]
+        own_addresses(host).await == ["198.51.100.1"]
     })
     .await;
     let told = json!({"sealed": false, "begun": true, "description": "Moved"});
@@ -324,6 +341,79 @@ async fn a_change_of_network_is_followed() {
         host.nodes().await[0].node.description.as_deref() == Some("Moved")
     })
     .await;
+}
+
+// spec: MPRC#excluded-interfaces
+// spec: MPRC#excluded-connection
+#[tokio::test]
+async fn an_excluded_network_is_used_only_once_it_is_asked_for() {
+    let Some(link) = Link::new() else { return };
+    let (a, b) = joined(&link).await;
+    let tell = async |host: &Host<'_>, of: Value| {
+        let mut told = json!({"sealed": false, "begun": true});
+        told.as_object_mut()
+            .unwrap()
+            .extend(of.as_object().unwrap().clone());
+        host.ask::<Value>("/process/tell", told).await;
+    };
+    let excluded = json!({"excluded_networks": ["100.64.0.1/32"]});
+    tell(&a, excluded.clone()).await;
+    link.tailnet();
+    b.until("it announces its address there", async |host| {
+        own_addresses(host).await.len() == 2
+    })
+    .await;
+    assert_eq!(own_addresses(&a).await, ["192.0.2.1"]);
+
+    // The two are left with that network alone, while neither excludes it.
+    tell(&a, json!({})).await;
+    a.until("it announces its address there", async |host| {
+        own_addresses(host).await.len() == 2
+    })
+    .await;
+    link.address("a", "del", "192.0.2.1/24");
+    link.address("b", "del", "192.0.2.2/24");
+    tell(&a, json!({"description": "Moved"})).await;
+    b.until("it hears from the other there", async |host| {
+        host.nodes().await[0].node.description.as_deref() == Some("Moved")
+    })
+    .await;
+    assert!(!a.nodes().await[0].route_excluded);
+
+    let conditions = async |host: &Host<'_>| {
+        let watched: Watched = host.ask(WATCH, json!({})).await;
+        watched.conditions.excluded
+    };
+    tell(&a, excluded.clone()).await;
+    a.until("it says so of the connection", async |host| {
+        !conditions(host).await.is_empty()
+    })
+    .await;
+    let second = b.id().await;
+    let [only] = &conditions(&a).await[..] else {
+        panic!("expected one excluded connection");
+    };
+    assert_eq!(only.node.node_id, second);
+    assert_eq!(only.address, "100.64.0.2:6374");
+    let node = &a.nodes().await[0];
+    assert!(node.route_excluded && node.route == mesh::Route::Direct);
+    assert_eq!(own_addresses(&a).await, Vec::<String>::new());
+
+    // spec: MSHM#setting-a-peers-addresses
+    let give = async |address: &str| {
+        let params = json!({"node": second, "addresses": [address]});
+        a.try_to("/mesh/nodes/addresses", params).await
+    };
+    assert!(give("100.64.0.1").await.is_err());
+    let taken = give("100.64.0.2").await.unwrap();
+    let mut given = excluded;
+    given["addresses"] = json!({second.as_str(): taken["addresses"]});
+    tell(&a, given).await;
+    a.until("the connection is as was asked for", async |host| {
+        conditions(host).await.is_empty()
+    })
+    .await;
+    assert_eq!(a.nodes().await[0].route, mesh::Route::Direct);
 }
 
 /// Kill a process as it answers a request to leave, each time a little later

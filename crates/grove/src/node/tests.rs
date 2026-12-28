@@ -14,6 +14,7 @@ use crate::{
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
+mod excluding;
 mod finding;
 mod joining;
 mod lists;
@@ -75,6 +76,8 @@ struct Setup {
     finds_hosts: bool,
     names: Vec<NamedPort>,
     resolver: Arc<dyn Resolver>,
+    excluded: Excluded,
+    routes: Arc<dyn Routes>,
 }
 
 impl Setup {
@@ -120,8 +123,9 @@ impl Node {
         node: Option<NodeId>,
         addresses: &[SocketAddr],
     ) -> Result<Connection, ConnectError> {
-        let places: Vec<_> = addresses.iter().copied().map(Place::Address).collect();
-        self.inner.connect(node, &places).await
+        let places = addresses.iter().copied().map(Place::Address);
+        let leads: Vec<_> = places.map(dial::Lead::found).collect();
+        self.inner.connect(node, &leads).await
     }
 }
 
@@ -209,6 +213,8 @@ impl Mesh {
             finds_hosts: false,
             names: vec![],
             resolver: Arc::new(SystemResolver),
+            excluded: Excluded::default(),
+            routes: Arc::new(AnyRoute),
         }
     }
 
@@ -230,6 +236,8 @@ impl Mesh {
                 state: setup.state.clone(),
                 resolver: setup.resolver,
                 networks: setup.networks,
+                excluded: setup.excluded,
+                routes: setup.routes,
                 finds_hosts: setup.finds_hosts,
             },
             setup.accepted,
@@ -1153,6 +1161,8 @@ async fn two_nodes_connect_over_udp() {
                 state: Arc::new(MemoryState::new(admitted(&[seed], &nodes))),
                 resolver: Arc::new(SystemResolver),
                 networks: vec![],
+                excluded: Excluded::default(),
+                routes: Arc::new(AnyRoute),
                 finds_hosts: false,
             },
         )

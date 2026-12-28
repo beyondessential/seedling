@@ -27,8 +27,9 @@ use std::{
 };
 
 use grove::{
+    address::Excluded,
     key::{IdentityKey, generate_identity_seed},
-    node::{Announces, Config, Event, Node, Offer, SystemResolver, begin},
+    node::{Announces, AnyRoute, Config, Event, Node, Offer, SystemResolver, begin},
     state::{Asker, MemoryState},
     ticket::Ticket,
     trust::NodeType,
@@ -51,6 +52,8 @@ impl Machine {
             state: self.state.clone(),
             resolver: Arc::new(SystemResolver),
             networks: vec![],
+            excluded: Excluded::default(),
+            routes: Arc::new(AnyRoute),
             finds_hosts: true,
         };
         Ok(Node::start_on(self.socket.try_clone()?, config)?)

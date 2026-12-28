@@ -119,10 +119,11 @@ pub struct Told {
     /// Whether the runtime has a record of a mesh of one having been begun.
     // spec: MPRC#unreadable-state
     pub begun: bool,
-    /// The networks the runtime makes for containers. Whichever interface has
-    /// an address in one of them is the runtime's own.
+    /// Whichever interface has an address in one of these is excluded from the
+    /// mesh.
+    // spec: MPRC#excluded-interfaces
     #[serde(default)]
-    pub own_networks: Vec<IpNet>,
+    pub excluded_networks: Vec<IpNet>,
     #[serde(default)]
     pub services: Vec<ToldService>,
     #[serde(default)]
@@ -265,6 +266,9 @@ pub struct Conditions {
     pub mixed: Vec<NodeSummary>,
     #[serde(default)]
     pub blocked: Vec<Blocked>,
+    // spec: MPRC#excluded-connection
+    #[serde(default)]
+    pub excluded: Vec<Excluded>,
     // spec: MSVC#links
     #[serde(default)]
     pub refused: Vec<RefusedLink>,
@@ -296,6 +300,16 @@ pub struct RefusedLink {
 pub struct Blocked {
     pub node: NodeSummary,
     /// The address and port that do not answer.
+    pub address: String,
+}
+
+/// A peer that the host is connected to over an excluded interface, without an
+/// operator having asked for it.
+// spec: MPRC#excluded-connection
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Excluded {
+    pub node: NodeSummary,
+    /// The address and port that the connection runs to.
     pub address: String,
 }
 

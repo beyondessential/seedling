@@ -3,13 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use seedling_protocol::{
-    mesh::{NodeSummary, Reason},
+    mesh::{MESH_PORT, NodeSummary, Reason},
     names::AppName,
 };
 use tracing::error;
 
 use super::{
-    control::{Blocked, CONNECTIONS, Conditions, RefusedLink, STATE, Standing},
+    control::{Blocked, CONNECTIONS, Conditions, Excluded, RefusedLink, STATE, Standing},
     services,
 };
 use crate::runtime::{
@@ -26,6 +26,7 @@ pub const REMOVAL_PENDING: &str = "mesh_removal_pending";
 pub const REMOVED: &str = "mesh_removed";
 pub const ENVIRONMENTS_MIXED: &str = "mesh_environments_mixed";
 pub const PORT_BLOCKED: &str = "mesh_port_blocked";
+pub const CONNECTION_EXCLUDED: &str = "mesh_connection_excluded";
 pub const TARGET_MISSING: &str = "mesh_service_target_missing";
 pub const SERVICES_UNREADABLE: &str = "mesh_services_unreadable";
 pub const CONNECTION_LOG_FAILED: &str = "mesh_connection_log_failed";
@@ -282,5 +283,17 @@ pub fn settle(db: &Db, standing: &Standing, so: &Conditions) -> rusqlite::Result
         );
         (node.node_id.clone(), description)
     });
-    sync(db, PORT_BLOCKED, blocked.collect())
+    sync(db, PORT_BLOCKED, blocked.collect())?;
+
+    let excluded = so.excluded.iter().map(|Excluded { node, address }| {
+        let description = format!(
+            "this server is connected to {} at {address}, over a network that the mesh does not \
+             use by itself, as it does not use Tailscale's; the mesh port, UDP {MESH_PORT}, may be \
+             blocked on the route meant for the mesh between the two servers, and if this one is \
+             the route it should use, give the node that address with `seedling-ctl mesh addresses`",
+            node.called(),
+        );
+        (node.node_id.clone(), description)
+    });
+    sync(db, CONNECTION_EXCLUDED, excluded.collect())
 }

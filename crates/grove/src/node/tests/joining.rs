@@ -2,7 +2,10 @@
 
 use std::{collections::BTreeSet, time::SystemTime};
 
-use super::*;
+use super::{
+    excluding::{Table, tailnet, without_tailnet},
+    *,
+};
 use crate::{
     address::Place,
     node::Offer,
@@ -409,7 +412,7 @@ async fn a_ticket_admits_one_node_while_it_lasts() {
     first.reach(&issuer).await.unwrap();
     settle().await;
     let used = second.redeem(&ticket).await;
-    assert!(matches!(used, Err(JoinError::NoAnswer)), "{used:?}");
+    assert!(matches!(used, Err(JoinError::NoAnswer { .. })), "{used:?}");
 
     let ticket = issuer.ticket();
     let [invite] = &issuer.node.invites()[..] else {
@@ -418,7 +421,7 @@ async fn a_ticket_admits_one_node_while_it_lasts() {
     assert!(issuer.node.cancel_invite(invite.id, &OPERATOR).unwrap());
     assert!(!issuer.node.cancel_invite(invite.id, &OPERATOR).unwrap());
     let cancelled = second.redeem(&ticket).await;
-    assert!(matches!(cancelled, Err(JoinError::NoAnswer)));
+    assert!(matches!(cancelled, Err(JoinError::NoAnswer { .. })));
 }
 
 // spec: MJN#invites
@@ -438,7 +441,7 @@ async fn an_expired_ticket_gets_no_answer_at_all() {
     }
     network.network.forget();
     let late = alone(&network, 2).redeem(&ticket).await;
-    assert!(matches!(late, Err(JoinError::NoAnswer)), "{late:?}");
+    assert!(matches!(late, Err(JoinError::NoAnswer { .. })), "{late:?}");
     assert_eq!(network.network.sent_by(address(1)), []);
     assert_eq!(issuer.state.snapshot().invites.len(), 0);
 }
@@ -504,6 +507,8 @@ async fn a_ticket_can_be_redeemed_by_a_name_alone() {
         state,
         resolver: Arc::new(names),
         networks: vec![],
+        excluded: Excluded::default(),
+        routes: Arc::new(AnyRoute),
         finds_hosts: false,
     };
     let socket = network.network.socket(address(2));
@@ -512,6 +517,55 @@ async fn a_ticket_can_be_redeemed_by_a_name_alone() {
     assert_eq!(joined.unwrap().outcome, Outcome::Joined);
     let sent = network.network.sent_by(address(2));
     assert!(sent.iter().all(|datagram| datagram.to != loopback));
+}
+
+// spec: MCON#finding-peers
+// spec: MWIR#tickets
+#[tokio::test(start_paused = true)]
+async fn a_ticket_that_leads_only_by_an_excluded_interface_reaches_nobody() {
+    let network = Mesh::new(&[]);
+    network.network.also_at(address(1), tailnet(1));
+    let (issuer, joiner) = (alone(&network, 1), alone(&network, 2));
+    let mut ticket = issuer.ticket();
+    ticket.addresses = vec![tailnet(1)];
+    let state = joiner.state.clone();
+    drop(joiner);
+    let joiner = network.start(Setup {
+        state,
+        routes: Arc::new(Table::default()),
+        excluded: without_tailnet(),
+        ..network.setup(2)
+    });
+    let joined = joiner.redeem(&ticket).await;
+    let Err(JoinError::NoAnswer { left_out }) = joined else {
+        panic!("{joined:?}");
+    };
+    assert_eq!(left_out, [tailnet(1)]);
+    let sent = network.network.sent_by(address(2));
+    assert!(sent.iter().all(|datagram| datagram.to != tailnet(1)));
+}
+
+// spec: MWIR#tickets
+// spec: MPRC#excluded-interfaces
+#[tokio::test(start_paused = true)]
+async fn a_ticket_says_nothing_of_an_excluded_address() {
+    let network = Mesh::new(&[]);
+    let issuer = alone(&network, 1);
+    let announced = Announces {
+        addresses: vec![address(1), tailnet(1)],
+        ..Announces::default()
+    };
+    issuer.node.announce(announced).unwrap();
+    issuer.node.exclude(without_tailnet()).unwrap();
+    assert_eq!(issuer.ticket().addresses, [address(1)]);
+
+    let only = Announces {
+        addresses: vec![tailnet(1)],
+        ..Announces::default()
+    };
+    issuer.node.announce(only).unwrap();
+    let issued = issuer.node.issue_ticket(offer(HOST_SIGNER), &OPERATOR);
+    assert!(matches!(issued, Err(InviteError::NowhereToGo)));
 }
 
 // spec: MJN#joining-two-hosts
@@ -703,7 +757,7 @@ async fn an_invite_goes_with_the_identity_it_names() {
         1
     );
     let late = alone(&network, 9).redeem(&ticket).await;
-    assert!(matches!(late, Err(JoinError::NoAnswer)), "{late:?}");
+    assert!(matches!(late, Err(JoinError::NoAnswer { .. })), "{late:?}");
 }
 
 /// A connection under a ticket's secret that says whatever a test has it say.

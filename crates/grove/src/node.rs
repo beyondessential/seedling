@@ -1,7 +1,7 @@
 //! A node of a mesh: its keys, its connections and what it passes on.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io,
     net::{IpAddr, SocketAddr, UdpSocket},
     sync::{
@@ -23,7 +23,7 @@ use tokio::{
 use tracing::{debug, error};
 
 use crate::{
-    address::{Description, LocalAddress, NamedPort, Place, announceable},
+    address::{Description, Excluded, LocalAddress, NamedPort, Place, announceable},
     book::{Book, BookError, ConnectionNumber, Judging, mesh_after, mesh_of_one},
     certificate,
     handshake::Credential,
@@ -40,7 +40,8 @@ use crate::{
 };
 
 use self::{
-    admission::Joining, beacons::Called, dial::ConnectError, finding::Silences, services::Services,
+    admission::Joining, beacons::Called, dial::ConnectError, excluding::Way, finding::Silences,
+    services::Services,
 };
 #[cfg(fuzzing)]
 pub(crate) use self::{
@@ -53,7 +54,7 @@ pub use self::{
     connection::{Connection, End},
     finding::Unanswered,
     invites::{InviteError, Offer},
-    lookup::{Looking, Resolver, SystemResolver},
+    lookup::{AnyRoute, Looking, Resolver, Routes, Routing, SystemResolver},
     services::{
         Connected, Local, NotConnected, Open, Request, TcpTraffic, TurnedAway, UdpSender,
         UdpTraffic, Volume,
@@ -66,6 +67,7 @@ mod admission;
 mod beacons;
 mod connection;
 mod dial;
+mod excluding;
 mod finding;
 mod held;
 mod invites;
@@ -98,6 +100,10 @@ pub struct Config {
     pub resolver: Arc<dyn Resolver>,
     /// The local networks to look for other nodes on.
     pub networks: Vec<LocalAddress>,
+    /// The interfaces to leave alone, but for what an operator asks for.
+    // spec: MPRC#excluded-interfaces
+    pub excluded: Excluded,
+    pub routes: Arc<dyn Routes>,
     /// Whether to go looking for the hosts of the mesh and keep a connection
     /// with each, as a host does.
     // spec: MCON#open-connections
@@ -186,6 +192,15 @@ struct Changing {
     given: BTreeMap<NodeId, Vec<Place>>,
     /// The address the other end of each connection sees this node at.
     seen_at: HashMap<ConnectionNumber, IpAddr>,
+    /// Which way each connection with a host leads, once that has been told.
+    ways: HashMap<ConnectionNumber, Way>,
+    /// The addresses of each host that were left out when it was last tried.
+    left_out: BTreeMap<NodeId, BTreeSet<SocketAddr>>,
+    /// Every address that each name an operator gave has led to.
+    led_to: HashMap<NamedPort, BTreeSet<IpAddr>>,
+    /// The nodes that an operator has given other addresses for, until they are
+    /// tried there.
+    given_anew: BTreeSet<NodeId>,
 }
 
 struct Inner {
@@ -196,7 +211,12 @@ struct Inner {
     called: Mutex<Called>,
     silences: Mutex<Silences>,
     connections_so_far: AtomicU64,
+    routes: Arc<dyn Routes>,
     networks: watch::Sender<Vec<LocalAddress>>,
+    /// Taken after any other lock.
+    excluded: Mutex<Excluded>,
+    /// Goes off when a connection may lead another way than it was told to.
+    rerouted: watch::Sender<()>,
     /// Taken only after what is changing, where both are.
     services: Mutex<Services>,
     finds_hosts: bool,
@@ -280,12 +300,19 @@ impl Node {
                 ended: HashMap::new(),
                 given: BTreeMap::new(),
                 seen_at: HashMap::new(),
+                ways: HashMap::new(),
+                left_out: BTreeMap::new(),
+                led_to: HashMap::new(),
+                given_anew: BTreeSet::new(),
             }),
             called: Mutex::default(),
             silences: Mutex::default(),
             services: Mutex::default(),
             finds_hosts: config.finds_hosts,
             networks: watch::Sender::new(config.networks),
+            excluded: Mutex::new(config.excluded),
+            routes: config.routes,
+            rerouted: watch::Sender::new(()),
             stirred: watch::Sender::new(()),
             resolver: config.resolver,
             events,
@@ -298,6 +325,7 @@ impl Node {
             tokio::spawn(inner.clone().renew_from_time_to_time()).abort_handle(),
             tokio::spawn(inner.clone().tick()).abort_handle(),
             tokio::spawn(inner.clone().hear_beacons()).abort_handle(),
+            tokio::spawn(inner.clone().follow_routes()).abort_handle(),
         ];
         if config.finds_hosts {
             tasks.extend([
@@ -703,17 +731,15 @@ impl Inner {
             return Ok(());
         };
         let Announces {
-            addresses,
-            names,
-            description,
+            names, description, ..
         } = changing.announces.clone();
-        let learned: Vec<_> = changing
-            .book
-            .learned()
-            .iter()
-            .map(|held| held.address)
-            .filter(|address| !addresses.contains(address))
-            .collect();
+        let (addresses, learned) = {
+            let excluded = self.excluded.lock().unwrap();
+            (
+                changing.announceable_own(&excluded),
+                changing.announceable_learned(&excluded),
+            )
+        };
         let signed = changing
             .identities
             .iter()
