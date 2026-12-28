@@ -644,6 +644,7 @@ fn host(db: &Db, tree: &mut Tree) -> Result<(), ExportError> {
             "description": mesh.description,
             "names": mesh.names,
             "peer_addresses": mesh.addresses,
+            "relaying": mesh.relaying,
             "exposed_services": exposed,
         }),
     );

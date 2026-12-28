@@ -13,7 +13,7 @@ use grove::{
     address::{Excluded, LocalAddress, NamedPort, Place},
     id::NodeId,
     key::IdentityKey,
-    node::{Announces, Config, Event, Events, Node, SystemResolver},
+    node::{Announces, Config, Event, Events, Node, RelaySettings, SystemResolver},
 };
 use ipnet::IpNet;
 use jiff::Timestamp;
@@ -31,6 +31,7 @@ use crate::{
     link::{Arrived, Link},
     networks::{Held, HostRoutes},
     port::Port,
+    relaying::{Relayed, SAVE_EVERY},
     store::{LinkTo, Unlocked},
     targets::Turns,
 };
@@ -65,6 +66,16 @@ const SHARED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 struct Live {
     store: Arc<Unlocked>,
     node: Node,
+    relayed: Relayed,
+}
+
+impl Live {
+    // spec: MPRC#relayed-amounts
+    fn save_relayed(&self) {
+        let now = SystemTime::now();
+        self.relayed.count(self.node.take_relayed(), now);
+        self.relayed.save(&self.store.store, now);
+    }
 }
 
 /// How this process is getting on.
@@ -168,6 +179,7 @@ impl Process {
             self.take_clients(clients),
             self.ask_again(),
             self.follow_traffic(),
+            self.keep_relayed(),
         );
     }
 
@@ -175,6 +187,7 @@ impl Process {
     pub async fn stop(&self) {
         if let State::Running(live) = self.state() {
             close(&live.node).await;
+            live.save_relayed();
         }
         self.link.finish().await;
         self.log.finish().await;
@@ -304,12 +317,17 @@ impl Process {
             excluded: self.excluded(),
             routes: Arc::new(HostRoutes),
             finds_hosts: true,
+            relaying: self.relaying(),
         };
         let (node, events) = Node::start(self.port.socket(), config).map_err(Fault::of_state)?;
         self.directory.sweep(&store.store);
         node.try_also(self.given());
         info!(node = %node.identities()[0], alone = node.is_alone(), "in a mesh");
-        let live = Arc::new(Live { store, node });
+        let live = Arc::new(Live {
+            store,
+            node,
+            relayed: Relayed::default(),
+        });
         self.offer(&live);
         self.become_(State::Running(live.clone()));
         // What changed while the node was being made reached none.
@@ -467,6 +485,7 @@ impl Process {
         self.forget_links(&live);
         let closed = self.offer(&live);
         live.node.try_also(self.given());
+        live.node.set_relaying(self.relaying());
         let announced = live.node.announce(self.announces());
         self.stir();
         announced.map_err(|error| error.to_string())?;
@@ -519,6 +538,27 @@ impl Process {
             }
         });
         given.collect()
+    }
+
+    /// How this host is to relay for others.
+    // spec: MRLY#relaying
+    fn relaying(&self) -> RelaySettings {
+        let told = self.told().unwrap_or_default().relaying;
+        RelaySettings {
+            enabled: told.enabled,
+            limit: told.limit,
+            cost: None,
+        }
+    }
+
+    // spec: MPRC#relayed-amounts
+    async fn keep_relayed(self: &Arc<Self>) {
+        loop {
+            tokio::time::sleep(SAVE_EVERY).await;
+            if let State::Running(live) = self.state() {
+                self.blocking(move |_| live.save_relayed()).await;
+            }
+        }
     }
 
     fn networks(&self) -> Vec<LocalAddress> {

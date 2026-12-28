@@ -1,5 +1,5 @@
 use clap::Parser;
-use seedling_protocol::mesh::{NodeSummary, RemovalState};
+use seedling_protocol::mesh::{NodeSummary, PathUse, RelaySettings, Relaying, RemovalState};
 
 use super::*;
 use crate::output::written;
@@ -67,7 +67,7 @@ fn entry(route: &str, change: Value) -> Node {
         "route": route, "last_connected_at": "2026-12-25T10:00:00Z",
         "last_heard_at": "2026-12-26T00:00:00Z",
         "admitted_by": node("c", Some("Central")), "admitted_by_revoked": false,
-        "addresses": ["clinic.example"],
+        "addresses": ["clinic.example"], "relays": [],
     });
     let changes = change.as_object().unwrap().clone();
     entry.as_object_mut().unwrap().extend(changes);
@@ -113,6 +113,94 @@ fn a_node_kept_off_a_network_comes_with_the_command_that_allows_it() {
 
     let neither = shown("direct", json!({}));
     assert!(!neither.contains("does not use"), "{neither}");
+}
+
+// spec: CLI#mesh
+#[test]
+fn a_relayed_node_comes_with_its_relays_in_order() {
+    let relays = [node("a", Some("Facility A")), node("c", None)];
+    let shown = written(|out| show::nodes(&[entry("relayed", json!({ "relays": relays }))], out));
+    let first = "Clinic (n.mesh.internal)  host signer  connected through \
+                 Facility A (a.mesh.internal), c.mesh.internal\n";
+    assert!(shown.starts_with(first), "{shown}");
+}
+
+fn pair(one: &str, usage: PathUse, rate: u64, carried: u64) -> RelayedPair {
+    RelayedPair {
+        nodes: [node(one, Some("Facility")), node("c", None)],
+        usage,
+        rate,
+        carried,
+    }
+}
+
+// spec: CLI#mesh
+#[test]
+fn relaying_is_shown_with_its_limit_and_its_pairs() {
+    let shown = |enabled, limit, rate, pairs: &[RelayedPair]| {
+        let relaying = Relaying {
+            settings: RelaySettings { enabled, limit },
+            rate,
+        };
+        written(|out| show::relaying(&relaying, pairs, out))
+    };
+    let pairs = [
+        pair("a", PathUse::InUse, 2_940_000, 3 << 20),
+        pair("b", PathUse::Backup, 0, 100),
+    ];
+    assert_eq!(
+        shown(true, Some(10_000_000), 3_400_000, &pairs),
+        "\
+Relaying is on, 3.4 Mbit/s of 10 Mbit/s.
+This server is relaying between:
+    Facility (a.mesh.internal) and c.mesh.internal  2.9 Mbit/s, 3.0 MiB in the last 24 hours
+    Facility (b.mesh.internal) and c.mesh.internal  backup, 100 B in the last 24 hours
+"
+    );
+    let first = |shown: String| shown.lines().next().unwrap().to_owned();
+    let on = first(shown(true, None, 12_300, &pairs));
+    assert_eq!(on, "Relaying is on, 12.3 kbit/s.");
+    assert_eq!(first(shown(false, None, 0, &[])), "Relaying is off.");
+    let off = first(shown(false, Some(500_000), 0, &[]));
+    assert_eq!(off, "Relaying is off, with a limit of 500 kbit/s while on.");
+    assert!(shown(true, None, 0, &[]).contains("no other nodes"));
+
+    let stopping = written(|out| show::cut_off(&pairs, out));
+    for said in ["cut off", "a.mesh.internal", "b.mesh.internal"] {
+        assert!(stopping.contains(said), "{stopping}");
+    }
+}
+
+// spec: CLI#mesh
+#[test]
+fn a_limit_is_given_in_megabits_or_taken_away() {
+    let limit = |given: &str| {
+        let parsed = TestCli::try_parse_from(["t", "relaying", "limit", given]).ok()?;
+        match parsed.command {
+            MeshCommand::Relaying {
+                command: Some(RelayingCommand::Limit { limit, .. }),
+            } => Some(limit),
+            _ => panic!("another command"),
+        }
+    };
+    for (given, bits) in [
+        ("10", Some(Some(10_000_000))),
+        ("2.9", Some(Some(2_900_000))),
+        ("0.5", Some(Some(500_000))),
+        ("--clear", Some(None)),
+        ("0", None),
+        ("-1", None),
+        ("0.0000001", None),
+        ("inf", None),
+        ("NaN", None),
+        ("fast", None),
+    ] {
+        assert_eq!(limit(given), bits, "{given}");
+    }
+    assert!(!parses("relaying limit"));
+    assert!(!parses("relaying limit 10 --clear"));
+    assert!(parses("relaying"));
+    assert!(parses("relaying off"));
 }
 
 // spec: CLI#mesh

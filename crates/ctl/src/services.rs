@@ -565,7 +565,7 @@ mod tests {
         };
         let mut far = node("far", Some("Central"));
         let more = serde_json::json!({
-            "mesh_address": "fd6d:6573:6800::1", "route": "direct", "last_connected_at": null,
+            "mesh_address": "fd6d:6573:6800::1", "route": "direct", "relays": [], "last_connected_at": null,
             "last_heard_at": null, "admitted_by": node("a", None), "admitted_by_revoked": false,
             "addresses": [],
         });
