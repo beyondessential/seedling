@@ -18,7 +18,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [ ] BES's own private enterprise number, as soon as Félix has registered it, out of order if need be
 - [x] Membership, and joining by ticket (#L11)
 - [x] Named migrations for the mesh state database, before another card changes it (#A12)
-- [ ] Services linked between hosts, with the connection log
+- [x] Services linked between hosts, with the connection log (#F12)
 - [ ] In Canopy: each machine's node ID, with a second one refused until an administrator allows it, then Canopy's own node in each environment's mesh
 - [ ] Joining through Canopy
 - [ ] Relaying and several paths
@@ -57,9 +57,11 @@ Canopy is a full node of each environment's mesh. Félix's intent is that a mesh
 - **Crates.** The operator interface's crypto provider is in `seedling-protocol`. Grove shares nothing with it, since the key exchange groups are all that provider changes and grove replaces them. Grove takes `aws-lc-rs`'s default provider directly, and doesn't depend on `seedling-protocol`, so a phone app doesn't pull in the operator interface's client. Grove isn't published. The name `grove` is taken on crates.io, so publishing it needs another name, which the phones and laptops card chooses. CI already builds grove for Android and iOS, and runs its tests on Linux, macOS and Windows.
 - **Mesh process.** The mesh runs as its own process from the start, supervised by Seedling. The daemon and the mesh process are upgraded separately, so the interface between them has to be versioned, and the daemon has to be able to direct a mesh process one release older than itself. Félix decided on #L11 that an upgrade drains the running mesh process onto the new one by itself: the new one takes new connections and the old one finishes its own up to a time limit, with the operator's Replace as the override. #L11 doesn't build it, and until its card lands the operator replaces the process. Connection IDs need no change for it, since only the node that issued an ID reads it.
 - **The mesh state database.** `mesh.db` takes migrations as named files, created with their own `just` command and collected by the build, under the rules for the runtime's database (#A12). One runs before the state key is loaded, so it can change a table and cannot read or write what is encrypted in it. A database holding a migration the running build does not carry leaves the state unusable: the process goes on answering the runtime but stops listening, beaconing and connecting, the runtime holds `mesh_state_unusable`, and discarding is refused, since nothing is damaged.
+- **The connection log** is a database of its own, `connections.db` in the mesh directory, with its own migrations and `just connections-migration` (#F12). It is kept apart from the mesh state so that damage to it can't take a node off its mesh, and leaving or discarding the mesh doesn't empty it. It goes into `seedling-logs` backups, and a host keeps 7 days of what a successful backup holds and otherwise 90 days, up to 1 GiB.
+- **Containers reach the mesh through `sdl-mesh`,** a persistent TUN device the daemon makes and routes the mesh prefix to. The mesh process attaches to it with no added privilege and runs a TCP stack in user space, so that an app's connection completes only once the far end has accepted (#F12). Access, queries and the wire format of services are in grove, so the phone apps can offer and use services too, and a phone's VPN interface hands over packets as the device does. Draining has to settle which process holds the device and writes the connection log while two run.
 - **Keep the way open** for running the mesh on a server that has no Seedling, and for taking over hostnames and IP addresses. A link must not assume that its destination was a hostname.
 - **Operator Interface and CLI.** Each child adds the methods and commands for what it builds, and specifies them in `interface/` as it does. Everything in the console's Mesh page needs a command as well. Events for the mesh go in `interface/events.md`, and the console's Events page sorts every type of event into a kind, so new ones need a place in that table.
-- **The threat model.** #F11 started its mesh sections, with what the mesh defends against, what a stranger holding the stealth secret can still do, and the mitigations for identity and connections. Each says that trust, relaying and services aren't covered yet, and the cards that build those add them.
+- **The threat model.** #F11 started its mesh sections, with what the mesh defends against, what a stranger holding the stealth secret can still do, and the mitigations for identity and connections. #L11 and #F12 added trust and services, and each section says relaying isn't covered yet, which the relaying card adds.
 - **Documents each child keeps current.** `docs/threat-model.md` and the guides change with the card that changes what they describe. The recovery guide has to give one set of steps for replacing a server, whether or not the old one is still up: the new one joins as a new node, links and access lists are repointed to it, and the old one leaves or is removed as retired.
 
 ## Invites before there is a mesh app
@@ -281,7 +283,7 @@ The BES Linux image that Seedling is deployed on runs `ufw`, which drops incomin
 
 - **UDP 6374 from the network.** The package adds a rule for it, on every interface, as the Debian package spec now says under Host firewall. The membership card builds it, in the rule list of `etc/ci/build-deb.sh`, with cases in `etc/ci/check-deb-firewall.sh`. Unlike #X10's rules, this one opens the host to the network, so the deployment guide's Host firewall section and `docs/threat-model.md` have to say so. TCP 6374 stays closed until there is a fallback that uses it.
 - **Beacons.** Sent from and to port 6374, they come under the same rule. On any other port they would need their own.
-- **Containers using a link.** Their traffic goes to the mesh process on the host, so `ufw` could drop it in the same way. The services card gives it a rule and a check, on the model of the runtime endpoints and endpoint checks in the host infrastructure spec.
+- **Containers using a link.** Their traffic is forwarded to the mesh process's device, so `ufw` treats it as routed traffic, which ufw drops by default though the BES image allows it. #F12 added `route` rules for links and for traffic delivered to exposed services, and an endpoint check against the mesh link endpoint, which the mesh process answers by itself.
 
 A host with a different firewall needs the port opened by hand. The VM rigs in `.workhorse/rigs/` boot the BES image, so they're the place to test this.
 
@@ -289,7 +291,7 @@ A host with a different firewall needs the port opened by hand. The VM rigs in `
 
 - **Membership:** what #F11 left to it, listed on its work card, as well as the beacon's format, the interface between the daemon and the mesh process, the mesh process as a component of `/infra/status` and of the console's Infrastructure page, where it can be running a different version from the daemon, how long an invite link's PIN is, and how many wrong ones the link allows. The mockup shows six digits.
 - **Journals:** the size limit on the copies a node keeps for its peers.
-- **Services:** how long the connection log is kept, and its size limit. If it later records HTTP paths, it leaves out query strings, which can hold patient identifiers.
+- **HTTP a request at a time:** if the connection log records HTTP paths, it leaves out query strings, which can hold patient identifiers.
 - **Phones and laptops:** whether to split by platform, and the fallback for networks that block UDP.
 
 ### Quiet nodes
