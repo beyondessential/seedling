@@ -71,10 +71,10 @@ F12 merged into R10's branch on 29 December 2026, so services are below this car
 
 ## Documents to change with the build
 
-- [ ] `docs/threat-model.md`: relaying in T10 and in the mesh mitigations, which now say it is not covered. What a relay learns (which two nodes, how much and when), what it can do (drop or delay), and what a node that lies about its routes gains
-- [ ] `docs/deploying.md`: relaying is on by default, limiting it, and what turning it off does
-- [ ] `docs/networking.md`: paths through relays
-- [ ] `docs/skill/debugging-runtime.md`: how to see which way a node is reached, and what to look at when a path does not open
+- [x] `docs/threat-model.md`: relaying in T10 and in the mesh mitigations, which now say it is not covered. What a relay learns (which two nodes, how much and when), what it can do (drop or delay), and what a node that lies about its routes gains
+- [x] `docs/deploying.md`: relaying is on by default, limiting it, and what turning it off does
+- [x] `docs/networking.md`: paths through relays
+- [x] `docs/skill/debugging-runtime.md`: how to see which way a node is reached, and what to look at when a path does not open
 
 ## Checklist
 
@@ -90,7 +90,7 @@ Each section leaves clippy, fmt, the tests it touches and both spec checks passi
 
 ### Grove: routes
 
-- [ ] `crates/grove/src/relaying/wire.rs`: changes to routes, path requests and answers, a change of use, and the header of a relayed packet, encoded and decoded with `cbor.rs` under MWIR's limits. Known-answer tests for each. Add the decoders to `fuzzing.rs` and `fuzz/fuzz_targets/decode.rs`
+- [x] `crates/grove/src/relaying/wire.rs`: changes to routes, path requests and answers, a change of use, and the header of a relayed packet, encoded and decoded with `cbor.rs` under MWIR's limits. Known-answer tests for each. Add the decoders to `fuzzing.rs` and `fuzz/fuzz_targets/decode.rs`
 - [x] `relaying/quality.rs`: the cost of a delay and a loss, in one function, and the smoothing. Take loss from the change in `PathStats`' sent and lost packets, less the MTU probes, which are lost by design. A hop with too few packets to judge keeps its last cost
 - [x] `relaying/routes.rs`: a table with no input or output of its own. It takes what each neighbour said, this node's hops and which nodes are trusted, and gives the paths to a node in order of cost and what to tell each neighbour. It applies the default relay costs, holds routes that are not trusted yet, and leaves out changes too small to send
 - [x] Property tests of that table: with random meshes and changes, no route goes in a circle, every node that can be reached is, and the messages stop once nothing changes
@@ -127,40 +127,40 @@ Each section leaves clippy, fmt, the tests it touches and both spec checks passi
 
 ### The mesh process
 
-- [ ] `just mesh-migration relayed-amounts`: bytes for each pair in 10 minute steps
-- [ ] `crates/mesh/src/relaying.rs`: save what grove counted every 5 minutes and on stopping, discard what is over a day old, and add up a day for the listing. A failure to save is logged once and tried again next time, with nothing lost from the count
-- [ ] `process.rs`: take whether to relay and the limit from what the daemon says, at the start and on each change, and go by the last known while the daemon is away
-- [ ] `process/answers.rs` and `forms.rs`: `relaying` in the status, `relayed` and `relays` in the node list, `/mesh/relaying/list`, and the check of `/mesh/relaying/set`
-- [ ] `tests/two_processes.rs`: a third host, with the first two unable to reach each other. They connect through it, amounts outlive a restart, and turning relaying off cuts them
+- [x] `just mesh-migration relayed-amounts`: bytes for each pair in 10 minute steps
+- [x] `crates/mesh/src/relaying.rs`: save what grove counted every 5 minutes and on stopping, discard what is over a day old, and add up a day for the listing. A failure to save is logged once and tried again next time, with nothing lost from the count
+- [x] `process.rs`: take whether to relay and the limit from what the daemon says, at the start and on each change, and go by the last known while the daemon is away
+- [x] `process/answers.rs` and `forms.rs`: `relaying` in the status, `relayed` and `relays` in the node list, `/mesh/relaying/list`, and the check of `/mesh/relaying/set`
+- [x] `tests/two_processes.rs`: a third host, with the first two unable to reach each other. They connect through it, amounts outlive a restart, and turning relaying off cuts them
 
 ### The daemon
 
-- [ ] `crates/protocol/src/mesh.rs`: `Relaying`, `RelayedPair`, `PathUse`, the parameters of the setting, `Route::Relayed` and `Node::relays`. A limit that is absent and one that is null mean different things, so it needs a type that keeps them apart, as `present` does for the description
-- [ ] `events/mesh.rs`: `MeshRelayingChanged`
-- [ ] `just migration mesh-relaying`: two columns on `mesh_settings`, for whether the host relays, on by default, and its limit, null by default. The existing trigger covers them for the configuration backup
-- [ ] `runtime/mesh/store.rs` and `runtime/mesh.rs`: read and set them, changing only what was given, with the event saying how it is afterwards. Settings that cannot be read stop the daemon telling the mesh process anything, as now, so it never relays because of a failed read
-- [ ] `runtime/mesh/control.rs`: `Told` gains both. `REVISION` stays at 2 unless a release has it by then, as above
-- [ ] `oi/handler/mesh.rs`: the two methods. `runtime/backups/config.rs`: both settings in `mesh.json`
-- [ ] `runtime/mesh/stub.rs`: a node reached through a relay, two pairs being relayed, one of them a backup, and the setting, for the console and its tests
-- [ ] Handler tests: each setting alone, both, neither, a limit of 0, a limit taken away, and a mesh process that is out of reach
+- [x] `crates/protocol/src/mesh.rs`: `Relaying`, `RelayedPair`, `PathUse`, the parameters of the setting, `Route::Relayed` and `Node::relays`. A limit that is absent and one that is null mean different things, so it needs a type that keeps them apart, as `present` does for the description
+- [x] `events/mesh.rs`: `MeshRelayingChanged`
+- [x] `just migration mesh-relaying`: two columns on `mesh_settings`, for whether the host relays, on by default, and its limit, null by default. The existing trigger covers them for the configuration backup
+- [x] `runtime/mesh/store.rs` and `runtime/mesh.rs`: read and set them, changing only what was given, with the event saying how it is afterwards. Settings that cannot be read stop the daemon telling the mesh process anything, as now, so it never relays because of a failed read
+- [x] `runtime/mesh/control.rs`: `Told` gains both. `REVISION` stays at 2 unless a release has it by then, as above
+- [x] `oi/handler/mesh.rs`: the two methods. `runtime/backups/config.rs`: both settings in `mesh.json`
+- [x] `runtime/mesh/stub.rs`: a node reached through a relay, two pairs being relayed, one of them a backup, and the setting, for the console and its tests
+- [x] Handler tests: each setting alone, both, neither, a limit of 0, a limit taken away, and a mesh process that is out of reach
 
 ### The command line
 
-- [ ] `crates/ctl/src/mesh.rs` and `mesh/show.rs`: `mesh relaying`, `on`, `off --yes`, and `limit` with a rate in Mbit/s or `--clear`. `off` lists the pairs first, with or without `--yes`. Relays in `mesh nodes`
-- [ ] Tests in `mesh/tests.rs`, with and without a limit
+- [x] `crates/ctl/src/mesh.rs` and `mesh/show.rs`: `mesh relaying`, `on`, `off --yes`, and `limit` with a rate in Mbit/s or `--clear`. `off` lists the pairs first, with or without `--yes`. Relays in `mesh nodes`
+- [x] Tests in `mesh/tests.rs`, with and without a limit
 
 ### The console
 
-- [ ] `lib/types.ts` and `lib/events.ts`: the new types and the event. `lib/metricUnits.ts`: a rate in bits per second, which nothing formats yet
-- [ ] `components/mesh/HostPanel.tsx`: the Relaying row, with its rate, and against its limit only where there is one
-- [ ] `components/mesh/RelayingDialog.tsx`, from its mockups: the limit, and Turn off inside it, which needs the `dangerous` mode and lists the pairs before it does it
-- [ ] `components/mesh/RelayedTable.tsx`: the pairs, from R10's Mesh page mockup, shown only while there are any. `NodeTables.tsx`: the relays a node is reached through
-- [ ] `routes/Mesh.tsx`: ask for both with the rest, every 10 seconds
-- [ ] Unit tests in `Mesh.test.tsx` and a case in `e2e/tests/mesh.spec.ts` that limits relaying and turns it off
+- [x] `lib/types.ts` and `lib/events.ts`: the new types and the event. `lib/metricUnits.ts`: a rate in bits per second, which nothing formats yet
+- [x] `components/mesh/HostPanel.tsx`: the Relaying row, with its rate, and against its limit only where there is one
+- [x] `components/mesh/RelayingDialog.tsx`, from its mockups: the limit, and Turn off inside it, which needs the `dangerous` mode and lists the pairs before it does it
+- [x] `components/mesh/RelayedTable.tsx`: the pairs, from R10's Mesh page mockup, shown only while there are any. `NodeTables.tsx`: the relays a node is reached through
+- [x] `routes/Mesh.tsx`: ask for both with the rest, every 10 seconds
+- [x] Unit tests in `Mesh.test.tsx` and a case in `e2e/tests/mesh.spec.ts` that limits relaying and turns it off
 
 ### Documents
 
-- [ ] The [documents to change with the build](#documents-to-change-with-the-build)
+- [x] The [documents to change with the build](#documents-to-change-with-the-build)
 
 ## Part two: several paths, once 904 is fixed
 
