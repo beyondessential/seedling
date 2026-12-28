@@ -389,6 +389,7 @@ It MUST show the rate at which the host is relaying against its limit, and MUST 
 It MUST list every other node the host knows of in its mesh, host nodes apart from device nodes, each with its description, mesh name, node type, whether it is reached directly, through which relays, or not at all, and which node admitted it.
 It MUST show a node that has [no connection open](../mesh/connections.md#open-connections) because none is in use with when it was last connected, and MUST NOT show it as out of reach.
 It MUST mark a node that the host has an [excluded connection](../mesh/process.md#excluded-connection) with, and MUST say that the mesh port may be blocked on the route meant for the mesh.
+It MUST mark a node that is not reached directly while the host [leaves out addresses](../interface/mesh.md#listing-nodes) it holds for it, and MUST say that those addresses lead over a network the mesh does not use by itself, and that [giving the node an address](../interface/mesh.md#setting-a-peers-addresses) there has the mesh use it.
 It MUST list [dormant](../mesh/trust.md#dormant-node) nodes apart from the others, each with when it was last heard from and, for a device node, when it [stops being trusted](../mesh/trust.md#devices-not-heard-from-for-a-year).
 While a former stealth secret is still accepted, it MUST say so, with the nodes not known to hold the current one.
 It MUST mark each node that was admitted by a [revoked](../mesh/trust.md#revoking-a-signer) signer.
