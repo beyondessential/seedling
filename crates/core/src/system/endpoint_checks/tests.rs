@@ -403,6 +403,50 @@ fn the_apps_checked_are_the_pods_the_proxy_sends_tcp_to() {
 }
 
 // spec: INFRA#runtime-endpoint-checks
+#[test]
+fn upstreams_that_cannot_be_read_leave_the_apps_addresses_not_known() {
+    let addrs = AppAddrs::default();
+    let rules = DataPlaneRules::default();
+    addrs.follow(&ProxyConfig::default(), &rules);
+    assert_eq!(*addrs.0.lock(), Some(vec![]), "the proxy serves no app");
+
+    let over_http = ProxyConfig {
+        service_listeners: vec![ServiceListener {
+            service: HttpServiceRef {
+                app: AppName::new_unchecked("demo"),
+                service: crate::defs::service::ServiceId::named("web"),
+            },
+            port: 61000,
+            service_port: 80,
+            routes: vec![ProxyRoute {
+                prefix: "/".to_owned(),
+                handler: ProxyRouteHandler::ReverseProxy {
+                    upstreams: vec![app(1).to_string()],
+                    proxy: Box::new(RouteProxy::unlimited(Default::default())),
+                },
+            }],
+        }],
+        ..Default::default()
+    };
+    let over_tcp = ProxyConfig {
+        l4_routes: vec![L4Route {
+            port: 5432,
+            proto: L4Proto::Tcp,
+            upstreams: vec!["demo.internal:5432".to_owned()],
+            http_service: None,
+            terminate_tls: false,
+            hostname: None,
+        }],
+        ..Default::default()
+    };
+    for config in [over_http, over_tcp] {
+        addrs.follow(&ProxyConfig::default(), &rules);
+        addrs.follow(&config, &rules);
+        assert_eq!(*addrs.0.lock(), None, "{config:?}");
+    }
+}
+
+// spec: INFRA#runtime-endpoint-checks
 #[tokio::test]
 async fn an_undetermined_check_gives_the_reason_of_every_container_it_tried() {
     let probe = FakeProbe::answering(Probed::Reachable);

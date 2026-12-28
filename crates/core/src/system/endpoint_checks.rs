@@ -14,6 +14,7 @@
 // spec: INFRA#runtime-endpoint-checks
 
 use std::{
+    cell::Cell,
     fmt,
     net::{IpAddr, SocketAddr},
     sync::Arc,
@@ -234,6 +235,15 @@ pub struct AppAddrs(Mutex<Option<Vec<SocketAddr>>>);
 impl AppAddrs {
     /// Take the addresses from a configuration and rules just applied.
     pub(crate) fn follow(&self, config: &ProxyConfig, rules: &DataPlaneRules) {
+        let unreadable = Cell::new(false);
+        let read = |upstream: &str, addr: Option<&str>| {
+            let addr: Option<SocketAddr> = addr.and_then(|addr| addr.parse().ok());
+            if addr.is_none() {
+                unreadable.set(true);
+                tracing::warn!(upstream, "could not read where the proxy sends traffic");
+            }
+            addr
+        };
         let routes = config
             .virtual_hosts
             .iter()
@@ -244,7 +254,7 @@ impl AppAddrs {
                 _ => None,
             })
             .flatten()
-            .filter_map(|upstream| upstream.strip_prefix("http://")?.parse().ok());
+            .filter_map(|upstream| read(upstream, upstream.strip_prefix("http://")));
         // The proxy gives a service's address for these, which the rules
         // translate to its pods. One pod is always the same to a check, where
         // the service's address may lead to a different one each time.
@@ -253,7 +263,7 @@ impl AppAddrs {
             .iter()
             .filter(|route| route.proto == L4Proto::Tcp && route.http_service.is_none())
             .flat_map(|route| &route.upstreams)
-            .filter_map(|upstream| upstream.parse::<SocketAddr>().ok())
+            .filter_map(|upstream| read(upstream, Some(upstream)))
             .flat_map(|service| {
                 rules.service_dnat.iter().filter(move |rule| {
                     rule.proto != ForwardProto::Udp
@@ -268,7 +278,9 @@ impl AppAddrs {
                 addrs.push(addr);
             }
         }
-        *self.0.lock() = Some(addrs);
+        // An empty list says the proxy serves no app, which an upstream that
+        // could not be read does not show.
+        *self.0.lock() = (!addrs.is_empty() || !unreadable.get()).then_some(addrs);
     }
 }
 
@@ -372,8 +384,8 @@ impl Watch {
             Some(addrs) => addrs,
             None => {
                 return Checked::Undetermined(
-                    "where the proxy sends traffic is not known until its configuration and \
-                     the packet rules are applied"
+                    "where the proxy sends traffic is not known: its configuration and the packet \
+                     rules are not applied yet, or an upstream in them cannot be read"
                         .to_owned(),
                 );
             }
