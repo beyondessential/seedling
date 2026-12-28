@@ -150,6 +150,10 @@ The mesh process MUST determine whether a connection is an excluded one each tim
 - the excluded interfaces change;
 - the addresses an operator has given for the peer change.
 
+Where an operator gave a DNS name for the peer that has led nowhere since it was given, the mesh process MUST take the connection as one at an address the operator gave, for the first 5 minutes from the first time the name could not be looked up.
+The mesh process MUST judge the connection without that name after those 5 minutes.
+The mesh process MUST keep a connection already judged excluded as an excluded one during those 5 minutes.
+
 > [!NOTE]
 > A beacon on a pod network would reach the host's own containers, and an address there means nothing to another host.
 >
@@ -163,6 +167,7 @@ The mesh process MUST determine whether a connection is an excluded one each tim
 > A route can move a connection onto an excluded interface at some other moment, and the connection is kept either way, so nothing turns on finding it as it happens.
 > What the operator acts on is the fault: the mesh port may be blocked on the route meant for it, a route may have failed, or the tailnet may be the route they want, which they say by giving the peer that address.
 > Each host goes by what its own operators gave, so two hosts that both exclude the interface are each given the other's address.
+> DNS is often slower to come up than the network after a host starts, and a fault for a connection the operator asked for would send them after nothing.
 >
 > A person's laptop can reach a server over the tailnet wherever it happens to be, which says nothing about a site's firewall and gives an operator nothing to act on.
 
