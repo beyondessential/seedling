@@ -451,3 +451,20 @@ async fn a_node_that_has_no_use_for_a_connection_is_left_alone() {
     settle().await;
     assert!(!one.state.snapshot().contacts[&id(2)].idle);
 }
+
+// spec: MCON#finding-peers
+#[tokio::test(start_paused = true)]
+async fn an_address_given_for_a_host_not_sought_yet_is_tried_at_once() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let one = mesh.start(mesh.finder(1));
+    let _two = mesh.node(2);
+    {
+        // It last refused this node, so it is otherwise left alone a while.
+        let mut changing = one.node.inner.changing.lock().unwrap();
+        changing.ended.insert(id(2), End::Refused);
+    }
+    one.gives(2, &[Place::Address(address(2))]);
+
+    settle().await;
+    assert_eq!(one.reaches(2), 1);
+}

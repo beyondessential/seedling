@@ -343,11 +343,6 @@ impl Inner {
         search
             .hosts
             .retain(|node, seek| seek.trying || sought.contains(node));
-        for node in std::mem::take(&mut changing.given_anew) {
-            if let Some(seek) = search.hosts.get_mut(&node) {
-                seek.hurry();
-            }
-        }
         for node in &sought {
             if !search.hosts.contains_key(node) {
                 let delay = changing.delay_for(*node);
@@ -368,6 +363,14 @@ impl Inner {
                     let reached = inner.connect(Some(node), &places).await;
                     (Target::Host(node), reached)
                 });
+            }
+        }
+
+        // Below the loop above, so that a node sought only now is hurried too.
+        // spec: MCON#finding-peers
+        for node in std::mem::take(&mut changing.given_anew) {
+            if let Some(seek) = search.hosts.get_mut(&node) {
+                seek.hurry();
             }
         }
 
