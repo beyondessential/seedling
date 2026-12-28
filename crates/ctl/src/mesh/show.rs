@@ -134,12 +134,14 @@ pub(super) fn nodes(nodes: &[Node], out: &mut impl Write) -> io::Result<()> {
         for address in &node.addresses {
             writeln!(out, "    also tried at {}", one_line(address))?;
         }
+        // spec: CLI#mesh
         if node.route_excluded {
             writeln!(
                 out,
                 "    connected over a network that the mesh does not use by itself"
             )?;
         }
+        // spec: CLI#mesh
         if node.addresses_left_out {
             // Those given take the place of any before.
             let given = node.addresses.iter().map(|given| one_line(given));

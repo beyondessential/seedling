@@ -120,7 +120,7 @@ impl Process {
                 address: address.to_string(),
             })
             .collect();
-        // spec: MPRC#excluded-connection
+        // spec: MPRC#excluded-interfaces
         conditions.excluded = node
             .peers()
             .into_iter()

@@ -285,6 +285,7 @@ pub fn settle(db: &Db, standing: &Standing, so: &Conditions) -> rusqlite::Result
     });
     sync(db, PORT_BLOCKED, blocked.collect())?;
 
+    // spec: MPRC#excluded-interfaces
     let excluded = so.excluded.iter().map(|Excluded { node, address }| {
         let description = format!(
             "this server is connected to {} at {address}, over a network that the mesh does not \
