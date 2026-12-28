@@ -179,8 +179,30 @@ A **node that has been taken over**, such as a stolen phone or a compromised
 server, holds a key that others trust. What it can do depends on its
 [node type](../.workhorse/specs/mesh/overview.md#node-types), and is described
 under [mesh trust](#mesh-trust-and-membership). What it can reach is described under
-[services over the mesh](#services-over-the-mesh). Relaying is separate work and is
-not described here yet.
+[services over the mesh](#services-over-the-mesh).
+
+A **relay** is any node that carries traffic between two others that cannot
+reach each other directly, and every node relays unless its relaying has been
+turned off ([MRLY#relaying](../.workhorse/specs/mesh/relaying.md#relaying)). The two ends'
+connection is an ordinary mesh connection, carried as QUIC inside the QUIC
+between each two neighbours on the way, so a relay can read neither what it
+carries nor which service it is for
+([MESH#confidentiality](../.workhorse/specs/mesh/overview.md#confidentiality),
+[MWIR#relayed-packets](../.workhorse/specs/mesh/wire.md#relayed-packets)). It
+does learn which two nodes are talking, how much and when. It can drop or delay
+what it carries, which the two ends see as a poor network, and a packet it
+alters is discarded at the far end.
+
+Routes, which tell a node's neighbours which others it can reach, are each
+node's own word and are not signed, so a node can claim a route it does not
+have ([MWIR#routes](../.workhorse/specs/mesh/wire.md#routes)). A lying node
+gains only traffic it still cannot read, which it can drop, or use to watch who
+talks to whom and how much. That is a denial of service and a position for
+traffic analysis, not a disclosure. A route names its relays, so
+it cannot lead round in a circle, and a node counts each relay's cost as no
+lower than the default for its kind of node, so a claim of an impossibly low
+cost attracts no more traffic than flawless links through that node would
+([MRLY#path-choice](../.workhorse/specs/mesh/relaying.md#path-choice)).
 
 ## What we do not defend against
 
@@ -494,8 +516,8 @@ builders enumerated in the [language specs](../.workhorse/specs/language/).
 This covers how a node proves which node it is and how two nodes that
 already trust each other connect. How it comes to trust one is under
 [mesh trust](#mesh-trust-and-membership), and what a node can then use is under
-[services over the mesh](#services-over-the-mesh). Relaying is separate work and is
-not described here yet.
+[services over the mesh](#services-over-the-mesh), and what a node that carries
+traffic for others can do is under [relaying](#relaying).
 
 - **Two keys, not one.** A long-lived post-quantum identity key (ML-DSA-65)
   signs short-lived mesh keys, and never takes part in TLS itself. A node ID
@@ -645,6 +667,51 @@ each service, and says who can use it.
   limits this to those who share one. An operator can turn compression off for a service
   where that matters
   ([MSVC#compression](../.workhorse/specs/mesh/services.md#compression)).
+
+### Relaying
+
+A node that cannot reach a peer directly reaches it through other nodes of the mesh,
+which carry its traffic without being able to read it.
+
+- **Relays read nothing.** Two nodes' connection through relays is an ordinary mesh
+  connection, with the same keys and checks as a direct one, and each of its packets
+  crosses each hop whole, inside the connection between those two neighbours. A relay
+  passes the packet on unchanged and sees neither its contents nor which service it is
+  for ([MESH#confidentiality](../.workhorse/specs/mesh/overview.md#confidentiality),
+  [MWIR#relayed-packets](../.workhorse/specs/mesh/wire.md#relayed-packets)).
+- **One pair cannot starve another.** An operator can limit how fast the host relays,
+  which counts only what it passes on for others. At its limit the host shares the rate
+  evenly between the pairs that have something to send through it, and gives what one
+  leaves unused to the others, so one large transfer cannot hold back another pair's
+  sync ([MRLY#relaying](../.workhorse/specs/mesh/relaying.md#relaying)). A host has no
+  limit until an operator sets one.
+- **Relaying can be turned off.** A host whose relaying is off withdraws every route it
+  has sent and closes every path through it
+  ([MWIR#routes](../.workhorse/specs/mesh/wire.md#routes),
+  [MWIR#paths-through-relays](../.workhorse/specs/mesh/wire.md#paths-through-relays)).
+  The operator is shown first whom it is relaying for, since a pair with no other path
+  is cut off from each other
+  ([MSHM#setting-how-the-host-relays](../.workhorse/specs/interface/mesh.md#setting-how-the-host-relays)).
+- **An operator sees what is relayed.** The host shows each pair of nodes it is relaying
+  for, with the rate now and the amount over the last 24 hours, and its total rate
+  ([MRLY#relay-activity](../.workhorse/specs/mesh/relaying.md#relay-activity),
+  [MSHM#listing-what-is-relayed](../.workhorse/specs/interface/mesh.md#listing-what-is-relayed)).
+- **A relayed address is no address.** The address of a path through relays is never
+  remembered, announced, or reported as one that others see the host at, and a host acts
+  on a peer's report of its address only for a path through no relay. A relay therefore
+  cannot have a host announce an address of the relay's choosing
+  ([MWIR#address-reports](../.workhorse/specs/mesh/wire.md#address-reports)).
+- **Paths only between trusted nodes.** A node on a path refuses it where it does not
+  trust either end or the next node, and closes it once it stops trusting any of them. A
+  route through a node it does not trust is held unused
+  ([MWIR#paths-through-relays](../.workhorse/specs/mesh/wire.md#paths-through-relays),
+  [MWIR#routes](../.workhorse/specs/mesh/wire.md#routes)).
+- **A lie about routes is bounded.** A route names every relay on it, and one that names
+  a node twice, or the node it is sent to, is disregarded, so no route leads round in a
+  circle. A relay's cost is counted as no lower than the default for its kind of node
+  ([MRLY#path-choice](../.workhorse/specs/mesh/relaying.md#path-choice)). Routes and
+  requests for a path have limits on their size, and their decoding is fuzzed with the
+  rest of what arrives from the network.
 
 ### Metadata endpoint and identity tokens
 
