@@ -21,7 +21,7 @@ use seedling_core::runtime::{
     mesh::control::{Told, ToldResult},
     retry::Backoff,
 };
-use tokio::sync::{RwLock, mpsc, watch};
+use tokio::sync::{Notify, RwLock, mpsc, watch};
 use tracing::{debug, error, info, warn};
 
 use crate::{
@@ -90,6 +90,9 @@ pub struct Process {
     excluded_networks: watch::Sender<Vec<IpNet>>,
     /// The local networks that the running node was last given.
     given_networks: Mutex<Vec<LocalAddress>>,
+    /// Goes off when a node has started without all of the host's networks
+    /// having been taken up.
+    owed: Notify,
     /// The peers whose hosts answer at an address where their mesh ports don't.
     blocked: Mutex<BTreeMap<NodeId, SocketAddr>>,
     /// Goes off when anything the runtime is told of may have changed.
@@ -142,6 +145,7 @@ impl Process {
             held,
             excluded_networks,
             given_networks: Mutex::default(),
+            owed: Notify::new(),
             blocked: Mutex::default(),
             stirred: watch::Sender::new(()),
             changing: RwLock::new(()),
@@ -314,7 +318,9 @@ impl Process {
         self.offer(&live);
         self.become_(State::Running(live.clone()));
         // What changed while the node was being made reached none.
-        self.give_networks(&live);
+        if !self.give_networks(&live) {
+            self.owed.notify_one();
+        }
         tokio::spawn(self.clone().follow(live.clone(), events));
         tokio::spawn(self.clone().see_through(live));
         Ok(())
@@ -542,21 +548,39 @@ impl Process {
     // spec: MPRC#network-changes
     async fn follow_networks(&self) {
         let mut held = self.held.clone();
-        while held.changed().await.is_ok() {
+        let mut backoff = Backoff::new(AGAIN.0, AGAIN.1);
+        let mut again = None;
+        loop {
+            tokio::select! {
+                Ok(()) = held.changed() => {}
+                () = self.owed.notified() => {}
+                () = tokio::time::sleep(again.unwrap_or_default()), if again.is_some() => {}
+            }
+            let mut taken = true;
             if let State::Running(live) = self.state() {
-                self.give_networks(&live);
+                taken = self.give_networks(&live);
                 self.stir();
             }
+            again = match taken {
+                true => {
+                    backoff.reset();
+                    None
+                }
+                false => Some(backoff.failed()),
+            };
         }
     }
 
-    /// Have a node go by the host's networks as they are now held.
-    fn give_networks(&self, live: &Live) {
+    /// Have a node go by the host's networks as they are now held, and say
+    /// whether it took up all of them. What it has already taken up is left be.
+    fn give_networks(&self, live: &Live) -> bool {
         let mut given = self.given_networks.lock().unwrap();
         let networks = self.networks();
+        let mut taken = true;
         // spec: MPRC#excluded-interfaces
         if let Err(error) = live.node.exclude(self.excluded()) {
             error!("could not announce this host's addresses anew: {error}");
+            taken = false;
         }
         // Containers' interfaces come and go all the time, and the peers are no
         // nearer for it.
@@ -566,7 +590,9 @@ impl Process {
         }
         if let Err(error) = live.node.announce(self.announces()) {
             error!("could not announce this host's addresses: {error}");
+            taken = false;
         }
+        taken
     }
 
     /// Go on looking at what couldn't be taken up, since the key store it is

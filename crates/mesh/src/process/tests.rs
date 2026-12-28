@@ -217,6 +217,58 @@ async fn a_change_that_no_node_was_there_for_reaches_it_with_the_next() {
     .await;
 }
 
+// spec: MPRC#network-changes
+#[tokio::test]
+async fn a_change_that_could_not_be_saved_is_tried_again() {
+    let at = |ip: &str| {
+        let mut held = Held::default();
+        held.networks.addresses.push(HeldAddress {
+            interface: 2,
+            ip: ip.parse().unwrap(),
+            prefix: 24,
+        });
+        held
+    };
+    let directory = TempDir::new().unwrap();
+    drop(files(&directory).begin(false).unwrap());
+    // The disk is full for a while, from a time that leaves the node to start.
+    let now = SystemTime::UNIX_EPOCH.elapsed().unwrap();
+    let (full, room) = (now + Duration::from_secs(2), now + Duration::from_secs(4));
+    change(
+        &directory,
+        &format!(
+            "CREATE TRIGGER full BEFORE INSERT ON announcement
+             WHEN unixepoch('subsec') BETWEEN {} AND {}
+             BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;",
+            full.as_secs_f64(),
+            room.as_secs_f64(),
+        ),
+    );
+    let (held, follows) = watch::channel(Some(at("192.0.2.1")));
+    let host = Host::following(directory, follows);
+    host.tell(json!({"sealed": false, "begun": true})).await;
+    let announces = |host: &Host, ip: &str| {
+        let State::Running(live) = host.process.state() else {
+            panic!("no node is running");
+        };
+        let said = live.node.announced(live.node.identities()[0]);
+        let ip: IpAddr = ip.parse().unwrap();
+        said.is_some_and(|said| said.addresses.iter().any(|one| one.ip() == ip))
+    };
+    assert!(announces(&host, "192.0.2.1"));
+
+    let into = full + Duration::from_millis(500);
+    let now = SystemTime::UNIX_EPOCH.elapsed().unwrap();
+    tokio::time::sleep(into.saturating_sub(now)).await;
+    held.send_replace(Some(at("192.0.2.2")));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!announces(&host, "192.0.2.2"), "the disk was not full");
+    host.until("the address is announced", async |host| {
+        announces(host, "192.0.2.2")
+    })
+    .await;
+}
+
 // spec: MPRC#unreadable-state
 #[tokio::test]
 async fn a_mesh_is_begun_only_where_none_was() {
