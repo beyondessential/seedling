@@ -484,9 +484,10 @@ async fn an_interface_is_left_out_again_when_that_could_not_be_announced() {
 async fn trying_one_address_says_nothing_of_the_others_left_out() {
     let mesh = Mesh::on_tailnet();
     let routes = Arc::new(Table::default());
+    let known = [reached(2, tailnet(2), false)];
     let one = mesh.start(Setup {
         routes: routes.clone(),
-        ..mesh.setup(1).keeping_off()
+        ..mesh.setup(1).knowing(known).keeping_off()
     });
     let _two = mesh.node(2);
     let other = SocketAddr::from(([100, 64, 1, 2], MESH_PORT));
@@ -501,15 +502,33 @@ async fn trying_one_address_says_nothing_of_the_others_left_out() {
         .unwrap_err();
     assert_eq!(left_out(), BTreeSet::from([tailnet(2), other]));
 
-    one.node
-        .connect(Some(id(2)), &[tailnet(2)])
-        .await
-        .unwrap_err();
+    one.node.connect(Some(id(2)), &[other]).await.unwrap_err();
     assert_eq!(left_out(), BTreeSet::from([tailnet(2), other]));
 
     // One that is tried is left out no longer.
     routes.lead(other, Ok(Some(LAN)));
     one.node.connect(Some(id(2)), &[other]).await.unwrap_err();
+    assert_eq!(left_out(), BTreeSet::from([tailnet(2)]));
+}
+
+// spec: MSHM#listing-nodes
+#[tokio::test(start_paused = true)]
+async fn an_address_that_a_node_is_no_longer_known_at_is_not_left_out() {
+    let mesh = Mesh::on_tailnet();
+    let known = [reached(2, tailnet(2), false)];
+    let one = mesh.start(mesh.setup(1).knowing(known).keeping_off());
+    let gone = SocketAddr::from(([100, 64, 1, 2], MESH_PORT));
+    let left_out = || {
+        let changing = one.node.inner.changing.lock().unwrap();
+        changing.left_out.get(&id(2)).cloned().unwrap_or_default()
+    };
+
+    let both = [tailnet(2), gone];
+    one.node.connect(Some(id(2)), &both).await.unwrap_err();
+    assert_eq!(left_out(), BTreeSet::from(both));
+
+    let all = one.node.inner.changing.lock().unwrap().places_of(id(2));
+    one.node.inner.connect(Some(id(2)), &all).await.unwrap_err();
     assert_eq!(left_out(), BTreeSet::from([tailnet(2)]));
 }
 

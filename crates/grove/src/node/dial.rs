@@ -139,7 +139,9 @@ impl Inner {
                 left_out,
             } = self.race(secrets, node, leads, open).await;
             if let Some(node) = node {
-                self.note_left_out(node, &tried, &left_out);
+                // One that has no answer went through every lead to the end.
+                let through = matches!(outcome, Err(Failure::NoAnswer)).then_some(leads);
+                self.note_left_out(node, through.unwrap_or_default(), &tried, &left_out);
             }
             let connection = match outcome {
                 Ok(opened) => opened.take(),
@@ -194,7 +196,6 @@ impl Inner {
 
     /// Try every place under every secret, and take the first that works.
     /// Whatever else was opened is dropped.
-    // spec: MCON#finding-peers
     pub(super) async fn race<T, F>(
         self: &Arc<Self>,
         secrets: &[StealthSecret],
@@ -240,6 +241,7 @@ impl Inner {
                 if given {
                     open.push(address);
                 } else if asked.insert(address) {
+                    // spec: MCON#finding-peers
                     let inner = self.clone();
                     steps.spawn(async move {
                         // One that can't be told is tried, since a node that
@@ -299,19 +301,24 @@ impl Inner {
 
     /// Remember which addresses of a node were left out, in place of what the
     /// same race tried. It says nothing of any other address of that node,
-    /// which another race may be looking at this moment.
+    /// which another race may be looking at this moment, unless it went through
+    /// everywhere that the node could be.
     // spec: MSHM#listing-nodes
     fn note_left_out(
         &self,
         node: NodeId,
+        through: &[Lead],
         tried: &BTreeSet<SocketAddr>,
         left_out: &BTreeSet<SocketAddr>,
     ) {
         let is_changed = {
-            let noted = &mut self.changing.lock().unwrap().left_out;
+            let changing = &mut *self.changing.lock().unwrap();
+            let mut places = changing.places_of(node).into_iter();
+            let is_all = places.all(|at| through.iter().any(|lead| lead.place == at.place));
+            let noted = &mut changing.left_out;
             let before = noted.get(&node).cloned().unwrap_or_default();
             let mut now = before.clone();
-            now.retain(|address| !tried.contains(address));
+            now.retain(|address| !is_all && !tried.contains(address));
             now.extend(left_out.iter().copied());
             match now.is_empty() {
                 true => noted.remove(&node),
