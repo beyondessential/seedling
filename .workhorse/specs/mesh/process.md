@@ -129,7 +129,8 @@ While it cannot read the exposed services, the runtime MUST hold a [`mesh_servic
 
 The runtime MUST exclude the interfaces that are its own, made for containers, among them the [NAT64 translator's](../runtime/nat64.md#translator) and [the one that carries the traffic of mesh services](../platform/linux.md#network-interfaces), and the interface that holds the host's tailnet addresses, which the [Linux platform](../platform/linux.md#tailnet-interface) settles how to recognise.
 It MUST NOT exclude any other.
-While the Tailscale daemon cannot be asked for the host's tailnet addresses, the runtime MUST go by what the Linux platform settles for that time, and MUST NOT count the excluded interfaces as something it [cannot read](#direction).
+While the Tailscale daemon cannot be asked for the host's tailnet addresses, the runtime MUST go by what the Linux platform settles for that time.
+The runtime MUST NOT count the excluded interfaces as something it [cannot read](#direction) during that time.
 The mesh process MUST treat every excluded interface alike, whatever the runtime excluded it for.
 
 The mesh process MUST NOT send a beacon on an excluded interface, answer one that arrives there, or [announce](wire.md#announcements) an address that is on one.
