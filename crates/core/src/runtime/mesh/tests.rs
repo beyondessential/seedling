@@ -7,7 +7,7 @@ use seedling_protocol::{
 use serde_json::json;
 
 use super::{
-    control::{Blocked, Excluded, REVISION},
+    control::{self, Blocked, Excluded, REVISION},
     stub::StubMesh,
     *,
 };
@@ -136,6 +136,23 @@ async fn the_mesh_process_is_started_and_told_what_is_set() {
     })
     .await;
     assert!(held(&db).is_empty());
+}
+
+// spec: MPRC#versions
+#[test]
+fn one_that_would_not_understand_what_it_is_told_to_leave_out_is_not_directed() {
+    assert!(!control::can_direct(2));
+}
+
+// spec: MPRC#excluded-interfaces
+#[test]
+fn what_an_earlier_form_was_told_to_leave_out_is_still_left_out() {
+    let kept = r#"{"sealed":false,"begun":true,"own_networks":["fd12:3456:789a::/48"]}"#;
+    let told: control::Told = serde_json::from_str(kept).unwrap();
+    assert_eq!(
+        told.excluded_networks,
+        ["fd12:3456:789a::/48".parse::<IpNet>().unwrap()]
+    );
 }
 
 // spec: MPRC#excluded-interfaces

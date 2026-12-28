@@ -30,7 +30,7 @@ use strum::VariantNames;
 /// the earlier form could not take, since members that one end doesn't know are
 /// ignored.
 // spec: MPRC#versions
-pub const REVISION: u32 = 2;
+pub const REVISION: u32 = 3;
 
 /// Whether this runtime can direct a mesh process of a revision.
 // spec: MPRC#versions
@@ -122,7 +122,8 @@ pub struct Told {
     /// Whichever interface has an address in one of these is excluded from the
     /// mesh.
     // spec: MPRC#excluded-interfaces
-    #[serde(default)]
+    // A process takes up what an earlier one stored, under the name it had then.
+    #[serde(default, alias = "own_networks")]
     pub excluded_networks: Vec<IpNet>,
     #[serde(default)]
     pub services: Vec<ToldService>,
