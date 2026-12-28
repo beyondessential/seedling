@@ -131,7 +131,13 @@ pub(super) struct Relaying {
     /// Goes off when a neighbour has told of its routes.
     pub(super) told: watch::Sender<()>,
     pub(super) known: watch::Sender<Arc<Known>>,
+    /// What a relay under test does with each packet, in place of nothing.
+    #[cfg(test)]
+    pub(super) meddles: Mutex<Option<Meddling>>,
 }
+
+#[cfg(test)]
+pub(super) type Meddling = Box<dyn FnMut(Bytes) -> Bytes + Send>;
 
 impl Relaying {
     pub(super) fn new(settings: RelaySettings) -> Self {
@@ -143,6 +149,8 @@ impl Relaying {
             }),
             told: watch::Sender::new(()),
             known: watch::Sender::default(),
+            #[cfg(test)]
+            meddles: Mutex::new(None),
         }
     }
 
@@ -257,6 +265,11 @@ pub(super) fn pass_on(inner: &Inner, connection: &Connection, number: u64, packe
     match onward {
         Some(Onward::Here(address)) => inner.transport.relayed().arrived(address, packet),
         Some(Onward::To(pair, hop)) if is_carried(&packet) => {
+            #[cfg(test)]
+            let packet = match inner.relaying.meddles.lock().unwrap().as_mut() {
+                Some(meddles) => meddles(packet),
+                None => packet,
+            };
             inner.relaying.carrier.carry(pair, &hop, packet);
         }
         Some(Onward::To(..)) | None => {}
@@ -677,7 +690,7 @@ impl Inner {
 
     /// Open a path to a node through these relays.
     // spec: MWIR#paths-through-relays
-    async fn open_path(
+    pub(super) async fn open_path(
         self: &Arc<Self>,
         node: NodeId,
         relays: &[NodeId],

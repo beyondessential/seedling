@@ -15,7 +15,6 @@ use std::{
 use noq::{
     AsyncUdpSocket, ConnectError, Connecting, ConnectionError, EndpointConfig, IdleTimeout,
     MtuDiscoveryConfig, NoneTokenStore, TokioRuntime, TransportConfig, UdpSender, VarInt,
-    congestion::Bbr3Config,
     crypto::rustls::{QuicClientConfig, QuicServerConfig},
     udp::Transmit,
 };
@@ -24,6 +23,7 @@ use tokio::sync::{Mutex, mpsc};
 use crate::{id::NodeId, secret::StealthSecret};
 
 use self::{
+    congestion::Pacing,
     connection_id::UnansweredConnectionIds,
     door::Door,
     session::{Answering, Opening},
@@ -34,6 +34,7 @@ pub(crate) use self::{
     socket::Arrived,
 };
 
+mod congestion;
 mod connection_id;
 mod door;
 mod initial;
@@ -93,7 +94,7 @@ fn transport_config(reports: bool) -> Arc<TransportConfig> {
         // The mesh is for sites whose links are poor, and this does far better
         // than the default on one that loses packets. It has to be on the hops
         // and on what they carry alike.
-        .congestion_controller_factory(Arc::new(Bbr3Config::default()))
+        .congestion_controller_factory(Arc::new(Pacing::default()))
         .mtu_discovery_config(Some(discovery))
         .datagram_send_buffer_size(DATAGRAMS_WAITING)
         .keep_alive_interval(Some(KEEP_ALIVE))

@@ -41,6 +41,7 @@ The build is in two parts for that reason. The first uses one path for each conn
 - **A relayed path has an address of its own inside the process,** which grove's socket turns into the hop and path number. `noq` then needs to know nothing of relays, as in R10's prototype. The addresses never leave the process. They come from the mesh prefix, which is never announced, or from 240.0.0.0/4 where the socket is IPv4 only, since `noq` then refuses an IPv6 address.
 - **A dead path is noticed by its silence, whatever its delay.** While an app is connected, each end sends something every 100 ms on the path in use. Arrivals are then spaced by that interval and not by the round trip, so a satellite link needs no longer wait than a fast one, only an allowance for how unevenly packets arrive. Start from 400 ms and four times that variation, and check it on the simulated links.
 - **BBR3 on every mesh connection, at both layers,** which R10 settled. "Only on lossy links" is not on offer: `noq` takes the congestion controller from the configuration as it makes a path, and nothing changes it afterwards, when the loss is known. So the choice is made before the first packet, and R10's measurements make it. BBR3 costs 7% to 22% on a clean nested network and gains between 2 and 7 times on one losing 1%, and the mesh exists for sites whose links are poor. It is one setting in grove's transport configuration, never a choice for each link or service, and it covers the connections of services too. BBR3 on the hops with Cubic inside gained nothing, so the connection carried inside needs it as well.
+- **`noq` 1.7.0's BBR3 is wrapped to put two faults right,** in `transport/congestion.rs`, found on the simulated network. It forgets on every other acknowledgement that the app had little to send, so a connection that carries only keep-alives takes its link to be very slow. After a minute idle, a 20 Mbit/s path through one relay carried under 1 Mbit/s for its first 8 seconds. It also doesn't tell apart the packet numbers of a handshake's stages, and can take a 66 ms round trip to be 2 ms for the first 10 seconds. With both put right, a path through a relay reaches full speed within a second or two of a quiet spell, and 500 KB each way through four relays takes about 1 second, where it took between 5 and 9. An occasional connection still spends a few seconds at reduced speed after it opens. Take the wrapper out once a `noq` release fixes both.
 - **A relayed attempt starts a second after the direct one,** and the first to work is taken. A direct attempt can take 30 seconds to fail.
 - **What relaying is allowed goes by the daemon's settings,** like the description, so it survives a rebuilt mesh state and is in the configuration backup.
 - **Sharing traffic across paths comes last and only if it measures faster,** since MRLY allows it and does not require it.
@@ -90,39 +91,39 @@ Each section leaves clippy, fmt, the tests it touches and both spec checks passi
 ### Grove: routes
 
 - [ ] `crates/grove/src/relaying/wire.rs`: changes to routes, path requests and answers, a change of use, and the header of a relayed packet, encoded and decoded with `cbor.rs` under MWIR's limits. Known-answer tests for each. Add the decoders to `fuzzing.rs` and `fuzz/fuzz_targets/decode.rs`
-- [ ] `relaying/quality.rs`: the cost of a delay and a loss, in one function, and the smoothing. Take loss from the change in `PathStats`' sent and lost packets, less the MTU probes, which are lost by design. A hop with too few packets to judge keeps its last cost
-- [ ] `relaying/routes.rs`: a table with no input or output of its own. It takes what each neighbour said, this node's hops and which nodes are trusted, and gives the paths to a node in order of cost and what to tell each neighbour. It applies the default relay costs, holds routes that are not trusted yet, and leaves out changes too small to send
-- [ ] Property tests of that table: with random meshes and changes, no route goes in a circle, every node that can be reached is, and the messages stop once nothing changes
-- [ ] `node/streams.rs` and `node/routes.rs`: a stream of kind 11 on each trusted connection, gathering changes for up to a second and withdrawing at once. Refuse one that is over the limits, and forget what it said. Routes stay while a peer is idle, and go when it is out of reach
-- [ ] `node.rs`: `Config` and `Node::set_relaying` take whether to relay, the limit and the node's own relay cost, for Canopy's node and for a phone on mobile data. Turning it off withdraws every route and closes every path
+- [x] `relaying/quality.rs`: the cost of a delay and a loss, in one function, and the smoothing. Take loss from the change in `PathStats`' sent and lost packets, less the MTU probes, which are lost by design. A hop with too few packets to judge keeps its last cost
+- [x] `relaying/routes.rs`: a table with no input or output of its own. It takes what each neighbour said, this node's hops and which nodes are trusted, and gives the paths to a node in order of cost and what to tell each neighbour. It applies the default relay costs, holds routes that are not trusted yet, and leaves out changes too small to send
+- [x] Property tests of that table: with random meshes and changes, no route goes in a circle, every node that can be reached is, and the messages stop once nothing changes
+- [x] `node/streams.rs` and `node/routes.rs`: a stream of kind 11 on each trusted connection, gathering changes for up to a second and withdrawing at once. Refuse one that is over the limits, and forget what it said. Routes stay while a peer is idle, and go when it is out of reach
+- [x] `node.rs`: `Config` and `Node::set_relaying` take whether to relay, the limit and the node's own relay cost, for Canopy's node and for a phone on mobile data. Turning it off withdraws every route and closes every path
 
 ### Grove: carrying packets
 
-- [ ] `transport/relayed.rs`: the addresses that stand for relayed paths, given out as paths open and never used again in the same run
-- [ ] `transport/socket.rs`: send what is for such an address as a relayed packet, splitting what `noq` batches, and hand `noq` what arrives on a path that ends here. Those packets pass the same check for a stealth secret as any other
-- [ ] `transport.rs`: BBR3, and MTU discovery that searches in steps of 1 byte near the limit. A small buffer for datagrams to send, in place of `noq`'s 1 MiB, checking that UDP services still do well with it. The 4,096 streams a peer can have open now cover paths as well, so the cap on paths has to leave room for services
-- [ ] `node/services.rs`: give streams of kind 10 to the relaying code from `receive_two_way`, which already waits for trust, and datagrams of kind 3 from `receive_datagrams`. Both then serve more than services, so move them out of there. Add the kind to `Datagram`, which is fuzzed already
-- [ ] `node/relaying.rs`: open a path as its start, answer one as its end, and join two hops as a relay. Each result, the 10 second wait at the start alone, use passed along, one stream ending the other, and closing when a hop, trust or relaying goes. A cap on the paths each neighbour can open, and on the total
-- [ ] `node/relaying/queue.rs`: a short queue for each pair, served in turn by bytes within the limit, dropping what has waited too long. With no limit there is no wait. Count bytes for each pair here, once each
-- [ ] Only send a relayed packet on a hop whose direct path is in use, in one function, `hop_with`
+- [x] `transport/relayed.rs`: the addresses that stand for relayed paths, given out as paths open and never used again in the same run
+- [x] `transport/socket.rs`: send what is for such an address as a relayed packet, splitting what `noq` batches, and hand `noq` what arrives on a path that ends here. Those packets pass the same check for a stealth secret as any other
+- [x] `transport.rs`: BBR3, and MTU discovery that searches in steps of 1 byte near the limit. A small buffer for datagrams to send, in place of `noq`'s 1 MiB, checking that UDP services still do well with it. The 4,096 streams a peer can have open now cover paths as well, so the cap on paths has to leave room for services
+- [x] `node/services.rs`: give streams of kind 10 to the relaying code from `receive_two_way`, which already waits for trust, and datagrams of kind 3 from `receive_datagrams`. Both then serve more than services, so move them out of there. Add the kind to `Datagram`, which is fuzzed already
+- [x] `node/relaying.rs`: open a path as its start, answer one as its end, and join two hops as a relay. Each result, the 10 second wait at the start alone, use passed along, one stream ending the other, and closing when a hop, trust or relaying goes. A cap on the paths each neighbour can open, and on the total
+- [x] `node/relaying/queue.rs`: a short queue for each pair, served in turn by bytes within the limit, dropping what has waited too long. With no limit there is no wait. Count bytes for each pair here, once each
+- [x] Only send a relayed packet on a hop whose direct path is in use, in one function, `hop_with`
 
 ### Grove: connecting through relays
 
-- [ ] `node/dial.rs`: a relayed attempt a second after the direct ones, at the best path known, then the next best where it is refused. Wait 30 seconds, or for a changed route, before asking again for one that was refused
-- [ ] `node/finding.rs`: a host reached only through relays counts as connected, and the search for a direct address goes on, with its usual wait. Look again when routes change
-- [ ] `finding.rs`: replace `needless` with MWIR's order, applied by both ends, and close a connection only once nothing is in use on it. Everything begins on the first in that order, through one function that `connection_to` uses too. A path between two other nodes counts as use, as `carries()` does for services
-- [ ] `node/services.rs`: `dial_for_use` tries relays as well, so that a phone reaches a service through one
-- [ ] `node/connection.rs`: `remote_address` and `met` take a relayed address to be no address. It is never remembered, announced, shown as silent or reported as one that others see this node at
-- [ ] `node/view.rs`: `Route::Relayed` with the relays, and what this node relays: each pair, its use, its rate over 10 seconds and its total
-- [ ] `testing.rs`: give links a rate, a delay, a loss and a largest packet, which the tests below need
+- [x] `node/dial.rs`: a relayed attempt a second after the direct ones, at the best path known, then the next best where it is refused. Wait 30 seconds, or for a changed route, before asking again for one that was refused
+- [x] `node/finding.rs`: a host reached only through relays counts as connected, and the search for a direct address goes on, with its usual wait. Look again when routes change
+- [x] `finding.rs`: replace `needless` with MWIR's order, applied by both ends, and close a connection only once nothing is in use on it. Everything begins on the first in that order, through one function that `connection_to` uses too. A path between two other nodes counts as use, as `carries()` does for services
+- [x] `node/services.rs`: `dial_for_use` tries relays as well, so that a phone reaches a service through one
+- [x] `node/connection.rs`: `remote_address` and `met` take a relayed address to be no address. It is never remembered, announced, shown as silent or reported as one that others see this node at
+- [x] `node/view.rs`: `Route::Relayed` with the relays, and what this node relays: each pair, its use, its rate over 10 seconds and its total
+- [x] `testing.rs`: give links a rate, a delay, a loss and a largest packet, which the tests below need
 
 ### Grove: tests on the simulated network
 
-- [ ] `node/tests/relaying.rs`: through one relay and through three; each refusal; a relay that turns off or is removed mid-way; a route that arrives before its node is trusted; two hosts that connect through relays at the same moment; a direct path that comes back; an idle peer woken to relay
-- [ ] What a relay can see: record every packet at the relay and check that none is readable or names a service
-- [ ] A limit shared evenly between pairs, with what one leaves going to the others
-- [ ] Links of 1,246 and 1,247 bytes, either side of what a hop can carry
-- [ ] Rerun R10's nested transfers here, over many seeds in simulated time, looking for the one that stalled. If it comes back, find the cause before going on
+- [x] `node/tests/relaying.rs`: through one relay and through three; each refusal; a relay that turns off or is removed mid-way; a route that arrives before its node is trusted; two hosts that connect through relays at the same moment; a direct path that comes back; an idle peer woken to relay
+- [x] What a relay can see: record every packet at the relay and check that none is readable or names a service
+- [x] A limit shared evenly between pairs, with what one leaves going to the others
+- [x] Links of 1,246 and 1,247 bytes, either side of what a hop can carry
+- [x] Rerun R10's nested transfers here, over many seeds in simulated time, looking for the one that stalled. If it comes back, find the cause before going on
 
 ### The mesh process
 

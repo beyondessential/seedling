@@ -21,14 +21,14 @@ use super::{
 use crate::address::mesh_address;
 use crate::service::{ANSWER_LIMIT, Access, Exposed, Protocol, QUIET_LIMIT, Refusal, ServiceName};
 
-const SYNC: u16 = 443;
-const TIME: u16 = 123;
+pub(super) const SYNC: u16 = 443;
+pub(super) const TIME: u16 = 123;
 
-fn called(name: &str) -> ServiceName {
+pub(super) fn called(name: &str) -> ServiceName {
     name.parse().unwrap()
 }
 
-fn sync() -> Exposed {
+pub(super) fn sync() -> Exposed {
     Exposed {
         name: called("tamanu-sync"),
         port: SYNC,
@@ -39,7 +39,7 @@ fn sync() -> Exposed {
     }
 }
 
-fn time() -> Exposed {
+pub(super) fn time() -> Exposed {
     Exposed {
         name: called("time"),
         port: TIME,
@@ -50,8 +50,8 @@ fn time() -> Exposed {
 }
 
 /// What an app has of a connection.
-struct App {
-    stream: DuplexStream,
+pub(super) struct App {
+    pub(super) stream: DuplexStream,
     was_reset: Arc<AtomicBool>,
 }
 
@@ -75,14 +75,14 @@ fn app() -> (App, Pipe) {
 }
 
 impl App {
-    async fn is_reset(&mut self) -> bool {
+    pub(super) async fn is_reset(&mut self) -> bool {
         let mut rest = Vec::new();
         let _ = self.stream.read_to_end(&mut rest).await;
         self.was_reset.load(Ordering::Relaxed)
     }
 
     /// Say something, and hear it from the other app.
-    async fn says(&mut self, words: &[u8], to: &mut App) {
+    pub(super) async fn says(&mut self, words: &[u8], to: &mut App) {
         self.stream.write_all(words).await.unwrap();
         let mut heard = vec![0; words.len()];
         to.stream.read_exact(&mut heard).await.unwrap();
@@ -124,15 +124,15 @@ impl AsyncWrite for Pipe {
     }
 }
 
-type Asking = JoinHandle<Result<Connected, NotConnected>>;
+pub(super) type Asking = JoinHandle<Result<Connected, NotConnected>>;
 
 impl Running {
-    fn asks(&self, of: &Running, port: u16, protocol: Protocol) -> Asking {
+    pub(super) fn asks(&self, of: &Running, port: u16, protocol: Protocol) -> Asking {
         let (node, of) = (self.node.clone(), of.id());
         tokio::spawn(async move { node.connect_service(of, port, protocol).await })
     }
 
-    async fn requested(&mut self) -> Request {
+    pub(super) async fn requested(&mut self) -> Request {
         loop {
             match self.events.recv().await {
                 Some(Event::Requested(request)) => return request,
@@ -149,7 +149,7 @@ impl Running {
 }
 
 /// A client's app and a target, with a connection between them.
-async fn joined(client: &Running, server: &mut Running) -> (App, App, [Arc<Volume>; 2]) {
+pub(super) async fn joined(client: &Running, server: &mut Running) -> (App, App, [Arc<Volume>; 2]) {
     let asking = client.asks(server, SYNC, Protocol::Tcp);
     let accepted = server.requested().await.accept().await.unwrap();
     let (Open::Tcp(far), Open::Tcp(near)) = (accepted, asking.await.unwrap().unwrap().open) else {
@@ -162,7 +162,7 @@ async fn joined(client: &Running, server: &mut Running) -> (App, App, [Arc<Volum
     (one, two, volumes)
 }
 
-async fn joined_for_udp(client: &Running, server: &mut Running) -> [UdpTraffic; 2] {
+pub(super) async fn joined_for_udp(client: &Running, server: &mut Running) -> [UdpTraffic; 2] {
     let asking = client.asks(server, TIME, Protocol::Udp);
     let accepted = server.requested().await.accept().await.unwrap();
     match (asking.await.unwrap().unwrap().open, accepted) {
