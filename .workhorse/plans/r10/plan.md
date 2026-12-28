@@ -86,6 +86,12 @@ What #C11 found in `noq` 1.7.0 that the mesh has to allow for:
 - Grove takes `noq` with default features off and without `platform-verifier`, since the mesh has no certificate authorities.
 - Two open upstream issues are panics that multipath can reach: 904, closing the first path before the handshake is confirmed, and 807, losing the last path with ACK frequency turned on. Grove keeps multipath off, so these matter from the relaying card, which has to check that both are fixed before it turns multipath on.
 
+What #G12 found measuring BBR3 on a simulated network, which the mesh works around in grove's `transport/congestion.rs`:
+
+- **A quiet connection forgets how fast its link is.** BBR3 clears the mark for "the application had nothing more to send" and sets it again for the current round in one `else if`, so an acknowledgement that ends one application-limited period cannot open the next. Idle stretches then count as measurements of the link. A connection through one relay that had been idle for a minute carried between 0.1 and 0.8 Mbit/s over its first 8 seconds on a 20 Mbit/s link, against 1 to 2 seconds to full speed with the workaround. This is upstream issue 873, open since October 2026 and unanswered, filed by someone outside BES.
+- **A new connection can take its round trip to be far too short.** BBR3 keeps its sent packets per packet number space, but the `Controller` trait it is reached through carries no space, so its implementation files every packet under the data space. A TODO in the source says so. An acknowledgement of a handshake packet then matches whichever data packet holds the same number, and the rate sample takes that packet's send time: a connection with a 66 ms round trip measured 2 ms and stayed at 0.5 Mbit/s until the measurement expired about 10 seconds later. Nobody has reported this upstream.
+- Both faults are in the published 1.7.0 source as described. The workaround comes out when a release carries both fixes, which is the same watch as 904 and 807 above.
+
 What #F11 found building grove, which later cards have to keep true:
 
 - **Never call `noq`'s `rebind`** with a new socket wrapper. `noq` takes the sender it answers strangers with from the socket when the endpoint is made, and a new wrapper would hand it one that sends. Swap the socket underneath the wrapper instead, which matters to whatever handles a host's network changing.
@@ -151,6 +157,7 @@ Each link had its own connection between neighbours, and the end-to-end connecti
 - **Loss matters far more than nesting.** Cubic, the default, collapses on lossy links with or without nesting. BBR3 at both layers was between about 2 and 7 times faster than nested Cubic there. BBR3 for the hops with Cubic inside gained nothing.
 - **BBR3 everywhere, at both layers,** is what the mesh uses, as [Open questions](#open-questions) records.
 - **BBR3 costs some speed when nested,** between 7% and 22% on a clean network, and more than half over four links with 1% loss. The spread between runs was wide with loss, so those figures are rough.
+- **These runs used fresh, busy connections,** so the first of the two BBR3 faults in [Transport library](#transport-library) cannot have touched them. The second may be part of why the spread was so wide, which is a guess rather than something measured.
 - **Acknowledgements don't pile up.** Nesting raised return packets on each link by about 2 times, and by up to about 2.5. They didn't multiply with each hop.
 - **Packet size.** Each link has to carry at least 1,247 bytes of UDP payload, with 9 bytes allowed for a mesh header. That is an MTU of 1,275 over IPv4 or 1,295 over IPv6. A link with an MTU of 1,280, such as one over Tailscale or WireGuard, just fits over IPv4 and doesn't over IPv6. Near the limit, `noq`'s MTU discovery has to search in smaller steps than its default.
 - **The queue for each hop** made no clear difference between 32 KB and 1 MB.
