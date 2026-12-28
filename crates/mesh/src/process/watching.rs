@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use grove::node::RemovalState;
 use seedling_core::runtime::mesh::control::{
-    Blocked, Conditions, Excluded, Standing, WATCH_FOR, WatchParams, Watched,
+    Blocked, Conditions, ExcludedConnection, Standing, WATCH_FOR, WatchParams, Watched,
 };
 use sha2::{Digest, Sha256};
 use tokio::time::{Instant, sleep_until};
@@ -124,7 +124,7 @@ impl Process {
         conditions.excluded = node
             .excluded_connections()
             .into_iter()
-            .map(|(peer, address)| Excluded {
+            .map(|(peer, address)| ExcludedConnection {
                 node: forms::summary(node, peer),
                 address: address.to_string(),
             })

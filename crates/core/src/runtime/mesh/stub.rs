@@ -32,9 +32,10 @@ use tokio::{sync::watch, time::timeout};
 use super::{
     MeshProcess,
     control::{
-        AskError, CONNECTIONS_MARK, CONNECTIONS_UNMARKED, Conditions, Discards, Excluded, HELLO,
-        Hello, MarkParams, RESOLVE, REVISION, Report, Request, ResolveParams, Resolved, Standing,
-        TELL, Told, ToldResult, Unmarked, UnmarkedParams, WATCH, WATCH_FOR, WatchParams, Watched,
+        AskError, CONNECTIONS_MARK, CONNECTIONS_UNMARKED, Conditions, Discards, ExcludedConnection,
+        HELLO, Hello, MarkParams, RESOLVE, REVISION, Report, Request, ResolveParams, Resolved,
+        Standing, TELL, Told, ToldResult, Unmarked, UnmarkedParams, WATCH, WATCH_FOR, WatchParams,
+        Watched,
     },
 };
 use crate::system::{BoxError, BoxFuture};
@@ -163,7 +164,8 @@ impl Pretence {
                 entry.closed_at = Some(Timestamp::now());
             }
         }
-        let is_given = |excluded: &Excluded| told.addresses.contains_key(&excluded.node.node_id);
+        let is_given =
+            |excluded: &ExcludedConnection| told.addresses.contains_key(&excluded.node.node_id);
         self.conditions
             .excluded
             .retain(|excluded| !is_given(excluded));
@@ -445,7 +447,7 @@ impl StubMesh {
             addresses_left_out: true,
             ..node(&laptop, Route::None, &clinic, 5)
         };
-        so.conditions.excluded = vec![Excluded {
+        so.conditions.excluded = vec![ExcludedConnection {
             node: clinic.clone(),
             address: "100.64.0.21:6374".into(),
         }];

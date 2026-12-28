@@ -9,7 +9,7 @@ use seedling_protocol::{
 use tracing::error;
 
 use super::{
-    control::{Blocked, CONNECTIONS, Conditions, Excluded, RefusedLink, STATE, Standing},
+    control::{Blocked, CONNECTIONS, Conditions, ExcludedConnection, RefusedLink, STATE, Standing},
     services,
 };
 use crate::runtime::{
@@ -286,7 +286,7 @@ pub fn settle(db: &Db, standing: &Standing, so: &Conditions) -> rusqlite::Result
     sync(db, PORT_BLOCKED, blocked.collect())?;
 
     // spec: MPRC#excluded-interfaces
-    let excluded = so.excluded.iter().map(|Excluded { node, address }| {
+    let excluded = so.excluded.iter().map(|ExcludedConnection { node, address }| {
         let description = format!(
             "this server is connected to {} at {address}, over a network that the mesh does not \
              use by itself, as it does not use Tailscale's; the mesh port, UDP {MESH_PORT}, may be \

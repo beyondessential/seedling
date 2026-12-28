@@ -7,7 +7,7 @@ use seedling_protocol::{
 use serde_json::json;
 
 use super::{
-    control::{self, Blocked, Excluded, REVISION},
+    control::{self, Blocked, ExcludedConnection, REVISION},
     stub::StubMesh,
     *,
 };
@@ -300,7 +300,7 @@ async fn the_faults_are_as_the_mesh_process_says_and_stay_while_it_cannot() {
                 node: node("far", Some("Clinic")),
                 address: "192.0.2.7:6374".into(),
             }],
-            excluded: vec![Excluded {
+            excluded: vec![ExcludedConnection {
                 node: node("near", Some("Pharmacy")),
                 address: "100.64.0.9:6374".into(),
             }],
