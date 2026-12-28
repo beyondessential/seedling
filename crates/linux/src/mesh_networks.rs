@@ -191,7 +191,14 @@ fn outgoing(route: &RouteMessage) -> Option<u32> {
 /// Whether the kernel answered that there is no way to an address, or none that
 /// may be used.
 fn is_no_route(e: &rtnetlink::Error) -> bool {
-    let none = [libc::ENETUNREACH, libc::EHOSTUNREACH, libc::EACCES];
+    // The request is always well formed, so EINVAL is about the address: IPv4
+    // under a blackhole route, or in 0.0.0.0/8.
+    let none = [
+        libc::ENETUNREACH,
+        libc::EHOSTUNREACH,
+        libc::EACCES,
+        libc::EINVAL,
+    ];
     matches!(
         e,
         rtnetlink::Error::NetlinkError(message)
@@ -234,6 +241,10 @@ impl Drop for Changes {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroI32;
+
+    use rtnetlink::packet_core::ErrorMessage;
+
     use super::*;
     use crate::host_report::addresses::Kind;
 
@@ -324,6 +335,25 @@ mod tests {
         assert_eq!(held(&after), ["192.0.2.7", "100.72.0.4"]);
         assert_eq!(after.excluded.interfaces, [6].into());
         assert_eq!(after.excluded.addresses.len(), 3);
+    }
+
+    // spec: MCON#finding-peers
+    #[test]
+    fn a_refusal_for_the_address_is_no_route() {
+        let answered = |code: i32| {
+            let mut message = ErrorMessage::default();
+            message.code = NonZeroI32::new(-code);
+            rtnetlink::Error::NetlinkError(message)
+        };
+        for code in [
+            libc::ENETUNREACH,
+            libc::EHOSTUNREACH,
+            libc::EACCES,
+            libc::EINVAL,
+        ] {
+            assert!(is_no_route(&answered(code)), "{code}");
+        }
+        assert!(!is_no_route(&answered(libc::ENOBUFS)));
     }
 
     #[tokio::test]
