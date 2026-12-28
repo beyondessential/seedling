@@ -136,4 +136,5 @@ test("a host relays for two nodes, under a limit the operator sets", async ({ pa
   // Left as it was found, since the tests of one file share a stack.
   await page.getByRole("button", { name: "Turn on" }).click();
   await expect(page.getByText("On, 2.9 of 5 Mbit/s in use")).toBeVisible();
+  await expect(page.getByRole("table", { name: "Relaying for" })).toBeVisible();
 });

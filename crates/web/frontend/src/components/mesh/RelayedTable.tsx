@@ -9,15 +9,15 @@ import {
   TableRow,
   Typography,
 } from "@mui/material";
-import { formatBitsPerSecond } from "../../lib/metricUnits";
-import { formatBytes } from "../../lib/metricUnits";
+import { formatBitsPerSecond, formatBytes } from "../../lib/metricUnits";
 import type { MeshRelayedPair } from "../../lib/types";
 import { nameOf, secondary } from "./nodes";
 
 const keyOf = (pair: MeshRelayedPair) => pair.nodes.map((node) => node.node_id).join(" ");
 
-/** The pairs of nodes the host carries traffic between, the fastest first.
- *  `carried` adds how much it has carried for each over the last day. */
+/** The pairs of nodes the host carries traffic between, in the order given.
+ *  `carried` adds how much it has carried for each over the last day, and
+ *  goes with the wider columns of the page. */
 // spec: UI#mesh
 export function RelayedTable({
   pairs,
@@ -41,8 +41,8 @@ export function RelayedTable({
           <TableHead>
             <TableRow>
               <TableCell>Nodes</TableCell>
-              <TableCell sx={{ width: 160 }}>Now</TableCell>
-              {carried && <TableCell sx={{ width: 160 }}>Last 24 h</TableCell>}
+              <TableCell sx={{ width: carried ? 180 : 140 }}>Now</TableCell>
+              {carried && <TableCell sx={{ width: 180 }}>Last 24 h</TableCell>}
             </TableRow>
           </TableHead>
           <TableBody>

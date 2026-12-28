@@ -286,6 +286,17 @@ describe("Relaying", () => {
     await closed();
   });
 
+  it("leaves relaying on where turning it off is cancelled", async () => {
+    const { request } = relaying();
+    await screen.findByText("On, 3.4 of 10 Mbit/s in use");
+    fireEvent.click(button("Edit relaying"));
+    press("Turn off");
+    press("Cancel");
+    await closed();
+    expect(request).not.toHaveBeenCalledWith("/mesh/relaying/set", expect.anything());
+    expect(screen.getByText("On, 3.4 of 10 Mbit/s in use")).toBeTruthy();
+  });
+
   it("keeps turning relaying off behind dangerous mode, where a limit is not", async () => {
     show({}, { "/mesh/relaying/list": pairs, "/mesh/relaying/set": {} }, "write");
     await screen.findByText("On, 3.4 of 10 Mbit/s in use");

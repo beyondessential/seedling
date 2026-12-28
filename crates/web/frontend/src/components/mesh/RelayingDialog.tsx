@@ -47,7 +47,6 @@ export function RelayingDialog({
         title="Turn relaying off?"
         submitLabel="Turn off"
         safety="dangerous"
-        maxWidth="md"
         loading={loading}
         error={error}
         onSubmit={() => void set({ enabled: false })}
