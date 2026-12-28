@@ -51,7 +51,7 @@ pub struct Peer {
     // spec: MTRU#revoking-a-signer
     pub admitted_by_revoked: bool,
     /// Where an excluded connection with it runs to.
-    // spec: MPRC#excluded-connection
+    // spec: MPRC#excluded-interfaces
     pub excluded_at: Option<SocketAddr>,
     /// Whether this node has no connection with it, and leaves out some of its
     /// addresses for leading over an excluded interface.
