@@ -203,6 +203,8 @@ async fn a_change_that_no_node_was_there_for_reaches_it_with_the_next() {
     host.process.become_(State::Waiting);
     held.send_replace(Some(at("192.0.2.2")));
     settle().await;
+    let given = host.process.given_networks.lock().unwrap().clone();
+    assert_eq!(given[0].ip.to_string(), "192.0.2.1");
     host.process.become_(State::Running(live.clone()));
 
     // What changes next is only what is excluded.

@@ -88,7 +88,9 @@ pub struct Process {
     /// Nothing until they have been read.
     held: watch::Receiver<Option<Held>>,
     excluded_networks: watch::Sender<Vec<IpNet>>,
-    /// The local networks that the running node was last given.
+    /// The local networks that the running node was last given. Held while
+    /// another node comes to be the running one, and taken before the state is
+    /// read.
     given_networks: Mutex<Vec<LocalAddress>>,
     /// Goes off when a node has started without all of the host's networks
     /// having been taken up.
@@ -313,12 +315,16 @@ impl Process {
         self.directory.sweep(&store.store);
         node.try_also(self.given());
         info!(node = %node.identities()[0], alone = node.is_alone(), "in a mesh");
-        *self.given_networks.lock().unwrap() = networks;
+        // Until the state has turned to this node, what is given would be given
+        // to the one before it, and recorded as this one's.
+        let mut given = self.given_networks.lock().unwrap();
+        *given = networks;
         let live = Arc::new(Live { store, node });
         self.offer(&live);
         self.become_(State::Running(live.clone()));
+        drop(given);
         // What changed while the node was being made reached none.
-        if !self.give_networks(&live) {
+        if !self.give_networks() {
             self.owed.notify_one();
         }
         tokio::spawn(self.clone().follow(live.clone(), events));
@@ -556,11 +562,8 @@ impl Process {
                 () = self.owed.notified() => {}
                 () = tokio::time::sleep(again.unwrap_or_default()), if again.is_some() => {}
             }
-            let mut taken = true;
-            if let State::Running(live) = self.state() {
-                taken = self.give_networks(&live);
-                self.stir();
-            }
+            let taken = self.give_networks();
+            self.stir();
             again = match taken {
                 true => {
                     backoff.reset();
@@ -571,10 +574,13 @@ impl Process {
         }
     }
 
-    /// Have a node go by the host's networks as they are now held, and say
-    /// whether it took up all of them. What it has already taken up is left be.
-    fn give_networks(&self, live: &Live) -> bool {
+    /// Have the running node, where there is one, go by the host's networks as
+    /// they are now held, and say whether nothing is left for it to take up.
+    fn give_networks(&self) -> bool {
         let mut given = self.given_networks.lock().unwrap();
+        let State::Running(live) = self.state() else {
+            return true;
+        };
         let networks = self.networks();
         let mut taken = true;
         // spec: MPRC#excluded-interfaces
