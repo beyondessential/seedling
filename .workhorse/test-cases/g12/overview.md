@@ -68,10 +68,11 @@ What needs real hosts, a real poor link or somebody's judgement is among the car
 - [ ] Two hosts that connect to each other at the same moment settle on the same connection, whether both are direct, both relayed, or one of each (verifies spec: MWIR)
 - [ ] The connection not chosen stays open while anything is in use on it, however long that is (verifies spec: MWIR)
 - [ ] A relay doesn't close a connection that carries a path for others for being out of use (verifies spec: MCON)
+- [ ] A new connection to a service begins on a direct connection ahead of a newer one through relays, from either end (verifies spec: MWIR)
 
 ## Several paths in one connection
 
-These wait for the fix to `noq` issue 904. Those with an app connected also need F12's services.
+These wait for the fix to `noq` issue 904.
 
 - [ ] A connection whose first path closes before its handshake is confirmed goes on, as in the upstream case for 904
 - [ ] A live transfer goes on over the backup within a second of the direct link being cut, with nothing lost and the connection never closed (verifies spec: MRLY)

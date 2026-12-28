@@ -26,7 +26,7 @@ The build is in two parts for that reason. The first uses one path for each conn
 - **A host relays without a limit until an operator sets one,** which R10 confirmed. A default would throttle a site at the moment it has lost its route, with nobody having chosen it. The console and the CLI therefore show the rate against a limit only where there is one, and the methods take and report no limit as null. The 10 Mbit/s in R10's Mesh page mockups is a limit an operator has set, not a default.
 
 - **A direct connection where the peer cannot add a direct path,** which R10 agreed to. Only the end that opened a QUIC connection can add a path to it, so where the other end is the one that can reach it directly, that end opens a direct connection. Both ends begin everything afterwards on it, in both directions, and the relayed connection closes once nothing on it is in use. What is already open finishes over the relays, so a connection an app holds open for a long time stays there until the app ends it. That cost is accepted because the alternative is cutting it.
-- **Two connections between the same nodes are settled by one rule on both ends:** a direct path first, then the lower opener's node ID, then the newest. grove now closes the older after 30 seconds whether or not it is in use, which would cut live connections once there are relays, so `needless` in `crates/grove/src/node/finding.rs` has to change.
+- **Two connections between the same nodes are settled by one rule on both ends:** a direct path first, then the lower opener's node ID, then the newest. grove keeps the newest, so `needless` in `crates/grove/src/node/finding.rs` and `connection_to` in `node/services.rs` have to change.
 - **A backup path is held only while an app is connected,** which R10 settled. It is there so that an app sees a pause and not a dropped connection, and statements can wait for whatever path comes next. If every pair of hosts always held one, a mesh of 20 hosts would have up to 190, most of them through one relay. It is kept for 5 minutes after the last app's connection, as a phone's connection is, so that short requests don't open and close one each time.
 - **A limit is shared evenly between pairs,** which R10 settled. Weighting by node type, or a share for each node, can wait until a real site shows a need.
 - **An open path is measured from end to end,** and one that is not open goes by the sum of what each node was told. A relay at its limit drops packets between two hops, where only the ends can notice.
@@ -39,7 +39,7 @@ The build is in two parts for that reason. The first uses one path for each conn
 - **Until multipath is on, relayed packets use the connection the neighbours already have,** since it has only one path. The choice of connection sits in one function, so that part two changes it there.
 - **A relayed path has an address of its own inside the process,** which grove's socket turns into the hop and path number. `noq` then needs to know nothing of relays, as in R10's prototype. The addresses never leave the process. They come from the mesh prefix, which is never announced, or from 240.0.0.0/4 where the socket is IPv4 only, since `noq` then refuses an IPv6 address.
 - **A dead path is noticed by its silence, whatever its delay.** While an app is connected, each end sends something every 100 ms on the path in use. Arrivals are then spaced by that interval and not by the round trip, so a satellite link needs no longer wait than a fast one, only an allowance for how unevenly packets arrive. Start from 400 ms and four times that variation, and check it on the simulated links.
-- **BBR3 on every mesh connection, at both layers,** which R10 settled. "Only on lossy links" is not on offer: `noq` takes the congestion controller from the configuration as it makes a path, and nothing changes it afterwards, when the loss is known. So the choice is made before the first packet, and R10's measurements make it. BBR3 costs 7% to 22% on a clean nested network and gains between 2 and 7 times on one losing 1%, and the mesh exists for sites whose links are poor. It is one setting in grove's transport configuration, never a choice for each link or service, and it covers F12's service connections too. BBR3 on the hops with Cubic inside gained nothing, so the connection carried inside needs it as well.
+- **BBR3 on every mesh connection, at both layers,** which R10 settled. "Only on lossy links" is not on offer: `noq` takes the congestion controller from the configuration as it makes a path, and nothing changes it afterwards, when the loss is known. So the choice is made before the first packet, and R10's measurements make it. BBR3 costs 7% to 22% on a clean nested network and gains between 2 and 7 times on one losing 1%, and the mesh exists for sites whose links are poor. It is one setting in grove's transport configuration, never a choice for each link or service, and it covers the connections of services too. BBR3 on the hops with Cubic inside gained nothing, so the connection carried inside needs it as well.
 - **A relayed attempt starts a second after the direct one,** and the first to work is taken. A direct attempt can take 30 seconds to fail.
 - **What relaying is allowed goes by the daemon's settings,** like the description, so it survives a rebuilt mesh state and is in the configuration backup.
 - **Sharing traffic across paths comes last and only if it measures faster,** since MRLY allows it and does not require it.
@@ -56,17 +56,16 @@ Measured on 28 December 2026 with `noq` 1.7.0, by adding a case to R10's nested 
 
 The other connection kept all of its room, and 50 of 50 packets of 1,209 bytes arrived over it each time. While the direct path worked, no datagram went over the backup.
 
-## Shared with F12
+## What F12 built that this builds on
 
-F12 is being built at the same time and changes the same table of streams. It has stream kinds 6 to 9 and datagram kinds 1 and 2, so this card has stream kinds 10 and 11 and datagram kind 3. R10's order puts F12 first.
+F12 merged into R10's branch on 29 December 2026, so services are below this card. Nothing in either part waits for it any longer.
 
-- **What has to wait for F12:** backups and quick failover, since both depend on whether an app is connected. Everything in part one can be built without it.
-- **`needless` in `finding.rs`** is changed by both. F12 begins new connections on the newest, where MWIR here puts a direct one first and then goes by node ID. The rule here is the one to end up with.
-- **The control interface's revision.** An older mesh process would ignore being told not to relay, and the console would say it is off while it relays. It has to go up unless F12's step to 2 is still unreleased, in which case both share it.
-
-- [ ] When both are on R10's branch, keep one statement that every node offers to receive QUIC datagrams, and one table of datagram kinds
-- [ ] Merge the two drafts' borrowed terms for QUIC datagrams and stream IDs, which are the same
-- [ ] Say in F12's service traffic that it is never on a hop connection, or keep that here alone
+- **Datagrams have one table of kinds in MWIR,** under Service datagrams, where relayed packets are kind 3. In code that is `Datagram` in `crates/grove/src/service.rs`, read in `receive_datagrams` in `node/services.rs`.
+- **Services stay off hop connections,** which MWIR says under Hop connections alone. `connection_to` in `node/services.rs` has to pass them over.
+- **Whether an app is connected** is `carries()` on a connection, which counts its connections to services and stirs the search when the last one ends. `needless` already spares a connection that carries one.
+- **The two ends don't yet choose the same connection.** `connection_to` takes the newest, preferring the host's primary identity, and `needless` keeps the newest. MWIR's order puts a direct one first and then goes by the opener's node ID. Preferring the primary identity stays, since that chooses between nodes and not between connections of one.
+- **The control interface stays at revision 2.** An older mesh process would ignore being told not to relay, so this needs a revision that says it understands. F12's step to 2 is on R10's branch and not on `main`, so no release has it and both can share it. If R10's work reaches `main` before this does, it goes to 3.
+- **One stream can have at most 1 MiB on its way** (`MAX_STREAM_WAITING`), which holds it to about 14 Mbit/s over a round trip of 600 ms, whatever the congestion controller does. Allow for that when measuring satellite links.
 
 ## Documents to change with the build
 
@@ -81,7 +80,8 @@ Each section leaves clippy, fmt, the tests it touches and both spec checks passi
 
 ### Before starting
 
-- [ ] Run **Update** on the card for R10's later changes, then read `docs/failure-modes.md` and get clippy, fmt and the spec checks clean
+- [x] Run **Update** on the card for R10's later changes
+- [ ] Read `docs/failure-modes.md`, and get clippy and fmt clean
 - [x] Draft `.workhorse/test-cases/g12/overview.md` for what tests cover, and add manual test cases to the card for what needs three hosts or a real poor link
 
 ## Part one: one path for each connection
@@ -99,8 +99,8 @@ Each section leaves clippy, fmt, the tests it touches and both spec checks passi
 
 - [ ] `transport/relayed.rs`: the addresses that stand for relayed paths, given out as paths open and never used again in the same run
 - [ ] `transport/socket.rs`: send what is for such an address as a relayed packet, splitting what `noq` batches, and hand `noq` what arrives on a path that ends here. Those packets pass the same check for a stealth secret as any other
-- [ ] `transport.rs`: offer datagrams, with a small buffer and BBR3, allow enough streams of both directions for the paths a node relays, and have MTU discovery search in steps of 1 byte near the limit
-- [ ] `node/streams.rs`: `receive_streams` resets every stream of both directions now. Give kind 10 to the relaying code, on trusted connections only
+- [ ] `transport.rs`: BBR3, and MTU discovery that searches in steps of 1 byte near the limit. A small buffer for datagrams to send, in place of `noq`'s 1 MiB, checking that UDP services still do well with it. The 4,096 streams a peer can have open now cover paths as well, so the cap on paths has to leave room for services
+- [ ] `node/services.rs`: give streams of kind 10 to the relaying code from `receive_two_way`, which already waits for trust, and datagrams of kind 3 from `receive_datagrams`. Both then serve more than services, so move them out of there. Add the kind to `Datagram`, which is fuzzed already
 - [ ] `node/relaying.rs`: open a path as its start, answer one as its end, and join two hops as a relay. Each result, the 10 second wait at the start alone, use passed along, one stream ending the other, and closing when a hop, trust or relaying goes. A cap on the paths each neighbour can open, and on the total
 - [ ] `node/relaying/queue.rs`: a short queue for each pair, served in turn by bytes within the limit, dropping what has waited too long. With no limit there is no wait. Count bytes for each pair here, once each
 - [ ] Only send a relayed packet on a hop whose direct path is in use, in one function, `hop_with`
@@ -109,7 +109,8 @@ Each section leaves clippy, fmt, the tests it touches and both spec checks passi
 
 - [ ] `node/dial.rs`: a relayed attempt a second after the direct ones, at the best path known, then the next best where it is refused. Wait 30 seconds, or for a changed route, before asking again for one that was refused
 - [ ] `node/finding.rs`: a host reached only through relays counts as connected, and the search for a direct address goes on, with its usual wait. Look again when routes change
-- [ ] `finding.rs`: replace `needless` with MWIR's order, applied by both ends, and close a connection only once nothing is in use on it. Everything begins on the first in that order, through one function that services use too
+- [ ] `finding.rs`: replace `needless` with MWIR's order, applied by both ends, and close a connection only once nothing is in use on it. Everything begins on the first in that order, through one function that `connection_to` uses too. A path between two other nodes counts as use, as `carries()` does for services
+- [ ] `node/services.rs`: `dial_for_use` tries relays as well, so that a phone reaches a service through one
 - [ ] `node/connection.rs`: `remote_address` and `met` take a relayed address to be no address. It is never remembered, announced, shown as silent or reported as one that others see this node at
 - [ ] `node/view.rs`: `Route::Relayed` with the relays, and what this node relays: each pair, its use, its rate over 10 seconds and its total
 - [ ] `testing.rs`: give links a rate, a delay, a loss and a largest packet, which the tests below need
@@ -136,7 +137,7 @@ Each section leaves clippy, fmt, the tests it touches and both spec checks passi
 - [ ] `events/mesh.rs`: `MeshRelayingChanged`
 - [ ] `just migration mesh-relaying`: two columns on `mesh_settings`, for whether the host relays, on by default, and its limit, null by default. The existing trigger covers them for the configuration backup
 - [ ] `runtime/mesh/store.rs` and `runtime/mesh.rs`: read and set them, changing only what was given, with the event saying how it is afterwards. Settings that cannot be read stop the daemon telling the mesh process anything, as now, so it never relays because of a failed read
-- [ ] `runtime/mesh/control.rs`: `Told` gains both, and `REVISION` goes up as above
+- [ ] `runtime/mesh/control.rs`: `Told` gains both. `REVISION` stays at 2 unless a release has it by then, as above
 - [ ] `oi/handler/mesh.rs`: the two methods. `runtime/backups/config.rs`: both settings in `mesh.json`
 - [ ] `runtime/mesh/stub.rs`: a node reached through a relay, two pairs being relayed, one of them a backup, and the setting, for the console and its tests
 - [ ] Handler tests: each setting alone, both, neither, a limit of 0, a limit taken away, and a mesh process that is out of reach
@@ -172,7 +173,7 @@ Each section leaves clippy, fmt, the tests it touches and both spec checks passi
 - [ ] `node/paths.rs`: a task for each connection that has the opener choose its paths and give each a status, and the acceptor copy it. It tells each relay the use of its path
 - [ ] There, notice silence as above, abandon the dead path, put the backup in use or open the next best, and go on trying a direct one
 - [ ] The margin for moving to a cheaper path, with a test where two paths of nearly equal cost do not trade places
-- [ ] Open the backup as an app's connection begins, and close it 5 minutes after the last. This goes by F12's count of what is on a connection
+- [ ] Open the backup as an app's connection begins, and close it 5 minutes after the last. This goes by `carries()`
 - [ ] The acceptor opens a direct connection of its own after 30 seconds with none
 - [ ] `network_changed`: `noq` closes and opens again every path of a connection's opener when it is given no hint, relayed ones included. Give it one that leaves those alone
 - [ ] Measure an open path from end to end, and show the path in use in `view.rs`
