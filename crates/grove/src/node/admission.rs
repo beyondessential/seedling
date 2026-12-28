@@ -482,7 +482,9 @@ impl Inner {
                     Ok(Candidate(shaken))
                 }
             };
-            let Raced { outcome, left_out } = self.race(&secrets, Some(node), &leads, open).await;
+            let Raced {
+                outcome, left_out, ..
+            } = self.race(&secrets, Some(node), &leads, open).await;
             let candidate = match outcome {
                 Err(Failure::NoAnswer) => {
                     let left_out = left_out.into_iter().collect::<Vec<_>>();

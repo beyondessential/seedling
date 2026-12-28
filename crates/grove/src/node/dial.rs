@@ -50,6 +50,8 @@ impl Lead {
 /// What came of trying several places.
 pub(super) struct Raced<T> {
     pub(super) outcome: Result<T, Failure>,
+    /// Every address that was dialled.
+    pub(super) tried: BTreeSet<SocketAddr>,
     /// What was not tried, for leading over an excluded interface.
     pub(super) left_out: BTreeSet<SocketAddr>,
 }
@@ -131,9 +133,13 @@ impl Inner {
             tokio::time::sleep(RECOVERING * attempt).await;
             let inner = self.clone();
             let open = move |address, secret| inner.clone().open(address, secret, node);
-            let Raced { outcome, left_out } = self.race(secrets, node, leads, open).await;
+            let Raced {
+                outcome,
+                tried,
+                left_out,
+            } = self.race(secrets, node, leads, open).await;
             if let Some(node) = node {
-                self.note_left_out(node, left_out);
+                self.note_left_out(node, &tried, &left_out);
             }
             let connection = match outcome {
                 Ok(opened) => opened.take(),
@@ -284,19 +290,34 @@ impl Inner {
         for address in &left_out {
             silences.break_at(*address);
         }
-        Raced { outcome, left_out }
+        Raced {
+            outcome,
+            tried,
+            left_out,
+        }
     }
 
-    /// Remember which addresses of a node were left out.
+    /// Remember which addresses of a node were left out, in place of what the
+    /// same race tried. It says nothing of any other address of that node,
+    /// which another race may be looking at this moment.
     // spec: MSHM#listing-nodes
-    fn note_left_out(&self, node: NodeId, left_out: BTreeSet<SocketAddr>) {
+    fn note_left_out(
+        &self,
+        node: NodeId,
+        tried: &BTreeSet<SocketAddr>,
+        left_out: &BTreeSet<SocketAddr>,
+    ) {
         let is_changed = {
             let noted = &mut self.changing.lock().unwrap().left_out;
-            let before = match left_out.is_empty() {
+            let before = noted.get(&node).cloned().unwrap_or_default();
+            let mut now = before.clone();
+            now.retain(|address| !tried.contains(address));
+            now.extend(left_out.iter().copied());
+            match now.is_empty() {
                 true => noted.remove(&node),
-                false => noted.insert(node, left_out.clone()),
+                false => noted.insert(node, now.clone()),
             };
-            before.unwrap_or_default() != left_out
+            before != now
         };
         if is_changed {
             self.stir();

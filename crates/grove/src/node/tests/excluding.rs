@@ -451,3 +451,37 @@ async fn an_interface_is_left_out_again_when_that_could_not_be_announced() {
     node.exclude(without_tailnet()).unwrap();
     assert_eq!(announced(), [address(1)]);
 }
+
+// spec: MSHM#listing-nodes
+#[tokio::test(start_paused = true)]
+async fn trying_one_address_says_nothing_of_the_others_left_out() {
+    let mesh = Mesh::on_tailnet();
+    let routes = Arc::new(Table::default());
+    let one = mesh.start(Setup {
+        routes: routes.clone(),
+        ..mesh.setup(1).keeping_off()
+    });
+    let _two = mesh.node(2);
+    let other = SocketAddr::from(([100, 64, 1, 2], MESH_PORT));
+    let left_out = || {
+        let changing = one.node.inner.changing.lock().unwrap();
+        changing.left_out.get(&id(2)).cloned().unwrap_or_default()
+    };
+
+    one.node
+        .connect(Some(id(2)), &[tailnet(2), other])
+        .await
+        .unwrap_err();
+    assert_eq!(left_out(), BTreeSet::from([tailnet(2), other]));
+
+    one.node
+        .connect(Some(id(2)), &[tailnet(2)])
+        .await
+        .unwrap_err();
+    assert_eq!(left_out(), BTreeSet::from([tailnet(2), other]));
+
+    // One that is tried is left out no longer.
+    routes.lead(other, Ok(Some(LAN)));
+    one.node.connect(Some(id(2)), &[other]).await.unwrap_err();
+    assert_eq!(left_out(), BTreeSet::from([tailnet(2)]));
+}
