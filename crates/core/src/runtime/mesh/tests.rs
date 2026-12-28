@@ -528,6 +528,67 @@ async fn only_one_that_cannot_be_directed_is_replaced_unasked() {
 }
 
 // spec: MPRC#versions
+// spec: MRLY#relaying
+#[tokio::test(start_paused = true)]
+async fn one_too_old_to_be_told_not_to_relay_is_replaced_and_told() {
+    let (db, process) = (db(), Arc::new(StubMesh::default()));
+    db.call(|db| {
+        store::set_relaying(
+            db,
+            RelayingParams {
+                enabled: Some(false),
+                limit: None,
+            },
+        )
+    })
+    .unwrap();
+    process.change(|so| {
+        so.running = Some(Hello {
+            version: "0.1.0".into(),
+            revision: REVISION - 1,
+            started_at: Timestamp::UNIX_EPOCH,
+            replaced_libraries: None,
+        });
+    });
+    let daemon = Daemon::start(&db, &process);
+    until("it is up", || daemon.mesh.running().is_ok()).await;
+    let installed = daemon.mesh.installed().await.unwrap();
+    assert_eq!(daemon.mesh.running().unwrap().version, installed);
+    let told = process.now().told.expect("the one in its place is told");
+    assert!(!told.relaying.enabled);
+}
+
+// spec: MPRC#direction
+// spec: FLT#mesh-faults
+#[tokio::test(start_paused = true)]
+async fn while_the_relaying_setting_cannot_be_read_the_mesh_process_goes_by_what_it_has() {
+    let (db, process) = (db(), Arc::new(StubMesh::default()));
+    let daemon = Daemon::start(&db, &process);
+    until("it is up", || daemon.mesh.running().is_ok()).await;
+    let off = json!({"enabled": false, "limit": 1_000_000});
+    daemon.mesh.relay(off, &actor()).await.unwrap();
+    let before = process.now().told.unwrap();
+    assert!(!before.relaying.enabled);
+    let started_at = process.now().running.unwrap().started_at;
+
+    configure(&db, "UPDATE mesh_settings SET relays = 'unknown'");
+    daemon.mesh.look_again();
+    until("that is a fault", || {
+        held(&db).iter().any(|f| f.0 == "mesh_unavailable")
+    })
+    .await;
+    assert!(daemon.mesh.running().is_err());
+    sleep(Duration::from_secs(300)).await;
+    assert_eq!(process.now().told.unwrap(), before);
+    assert_eq!(process.now().running.unwrap().started_at, started_at);
+
+    configure(&db, "UPDATE mesh_settings SET relays = 0");
+    daemon.mesh.look_again();
+    until("the fault clears", || held(&db).is_empty()).await;
+    assert_eq!(process.now().told.unwrap(), before);
+}
+
+// spec: MPRC#versions
 #[tokio::test(start_paused = true)]
 async fn an_installed_one_that_cannot_be_directed_is_left_running() {
     let (db, process) = (db(), Arc::new(StubMesh::default()));

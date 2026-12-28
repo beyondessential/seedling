@@ -351,6 +351,41 @@ async fn a_request_that_makes_no_sense_opens_nothing() {
     assert_eq!(asks_for(&nodes[0], &[2], 3).await, Ok(()));
 }
 
+// spec: MWIR#untrusted-nodes
+// spec: MWIR#paths-through-relays
+#[tokio::test(start_paused = true)]
+async fn a_node_that_is_not_trusted_opens_no_path_through_a_relay() {
+    let mesh = hosts(3, &[(1, 3)]);
+    let (two, three) = (mesh.host(2), mesh.host(3));
+    // It knows the others, but none of them has admitted it.
+    let known = [(2, HOST_SIGNER), (3, HOST_SIGNER)];
+    let stranger = mesh.start(mesh.setup_with(9, &known));
+    let reaching = tokio::spawn({
+        let (node, at, two) = (stranger.node.clone(), two.at(), two.id());
+        async move { node.connect(Some(two), &at).await }
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let connection = stranger
+        .node
+        .connections()
+        .into_iter()
+        .find(|c| c.peer() == id(2));
+    let connection = connection.expect("it has a connection while it is judged");
+    // Nothing is acted on, not even to refuse it, until the relay closes the
+    // connection for want of an admission.
+    assert_eq!(requests(&connection, &request(&[9, 2, 3])).await, None);
+    assert!(connection.is_closed());
+    assert!(reaching.await.unwrap().is_err());
+    assert_eq!(two.node.relayed(), []);
+    let peers = three
+        .node
+        .connections()
+        .iter()
+        .map(Connection::peer)
+        .collect::<Vec<_>>();
+    assert_eq!(peers, [id(2)]);
+}
+
 /// Three hosts, the first and last of which are connected through the second.
 async fn relayed_by_one() -> (Mesh, Running, Running, Running) {
     let mesh = hosts(3, &[(1, 3)]);
@@ -666,6 +701,62 @@ async fn a_stream_of_routes_that_makes_no_sense_is_forgotten() {
         assert_eq!(to_four(), Ok(vec![id(2)]));
         drop((said, again));
     }
+}
+
+// spec: MWIR#routes
+#[tokio::test(start_paused = true)]
+async fn changes_go_together_within_a_second_and_a_lost_link_at_once() {
+    // The first host passes on what the third says it reaches, to the second.
+    let mesh = hosts(5, &[]);
+    let (one, two, three) = (mesh.host(1), mesh.host(2), mesh.host(3));
+    one.reach(&two).await.unwrap();
+    one.reach(&three).await.unwrap();
+    settle().await;
+    let to = |seed| two.node.inner.relaying.next_path(id(seed)).is_ok();
+    let reaches = |seed| crate::relaying::wire::Change {
+        relay_cost: Some(1_000),
+        routes: vec![crate::relaying::wire::Route {
+            node: id(seed),
+            relays: vec![],
+            cost: 0,
+        }],
+        gone: vec![],
+    };
+    let connection = three
+        .node
+        .connections()
+        .into_iter()
+        .find(|connection| connection.peer() == id(1));
+    let mut stream = streams::open(
+        connection.expect("they are connected").quic(),
+        streams::kind::ROUTES,
+    )
+    .await
+    .unwrap();
+    let mut say = async |change: crate::relaying::wire::Change| {
+        for map in change.encode() {
+            stream.write_all(&map).await.unwrap();
+        }
+    };
+
+    say(reaches(4)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    say(reaches(5)).await;
+    tokio::time::sleep(Duration::from_millis(550)).await;
+    assert!(!to(4) && !to(5), "nothing is told before the second is up");
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert!(to(4) && to(5), "both are told together");
+
+    say(crate::relaying::wire::Change {
+        relay_cost: None,
+        routes: vec![],
+        gone: vec![id(4)],
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!to(4), "a lost link is told at once");
+    assert!(to(5));
+    drop(stream);
 }
 
 /// Send as fast as it goes for as long as the app is held, and count what

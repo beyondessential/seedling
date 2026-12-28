@@ -290,6 +290,23 @@ mod tests {
         }
     }
 
+    // spec: MSHM#setting-how-the-host-relays
+    #[test]
+    fn a_host_upgraded_from_before_the_setting_relays_with_no_limit() {
+        let db = Db::open_in_memory_before("20261228122621-mesh-relaying").unwrap();
+        set_description(&db, Some("Clinic")).unwrap();
+        db.finish_migrations().unwrap();
+        let held = settings(&db).unwrap();
+        assert_eq!(held.description.as_deref(), Some("Clinic"));
+        assert_eq!(
+            held.relaying,
+            RelaySettings {
+                enabled: true,
+                limit: None,
+            }
+        );
+    }
+
     // spec: MPRC#reports
     #[test]
     fn a_series_of_any_number_is_remembered() {
