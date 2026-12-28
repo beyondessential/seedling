@@ -18,6 +18,7 @@ An address is an IP address, or an IP address and a UDP port written as `<IPv4 a
 Wherever a request takes an address, the server MUST also take a [DNS name](../mesh/connections.md#finding-peers), with or without a port in the same form.
 An address or name given without a port has the [mesh port](../mesh/connections.md#mesh-port).
 The server MUST refuse with `requirements_invalid` an address or name that the host itself may not [announce](../mesh/wire.md#announcements).
+Where that is because an [excluded interface](../mesh/process.md#excluded-interfaces) of the host holds the address, `message` MUST say that the mesh does not use that interface.
 
 A node summary is an object with these members, which every object below that describes a node carries:
 
@@ -188,6 +189,7 @@ It MUST refuse the request with `mesh_refused` where the other host or this one 
 A host member that trusts any other node MUST refuse to join a host unless the two already trust each other.
 It MUST refuse the request with `mesh_unreachable` where no address in the ticket answers, or the exchange is cut off.
 The `message` of a `mesh_unreachable` refusal MUST name the addresses tried and the port and protocol a firewall has to allow, and MUST say that a ticket which has expired or been used or cancelled gets no answer either.
+Where the host [left out](../mesh/connections.md#finding-peers) addresses in the ticket because of an excluded interface, the `message` MUST name them apart from those it tried, and MUST say that the two hosts need another route to join.
 
 > [!NOTE]
 > A node [gives no sign of being there](../mesh/connections.md#hiding) to someone whose stealth secret it no longer accepts, so the two cases look the same from here.
