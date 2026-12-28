@@ -28,6 +28,14 @@ A named change to the database that holds the mesh state, which each such databa
 
 The interface through which the runtime directs the mesh process.
 
+### Excluded interface
+
+One of the host's network interfaces that the runtime has told the mesh process the mesh does not use by itself.
+
+### Excluded connection
+
+A connection between two [host nodes](overview.md#host-node-and-device-node) whose traffic a host sends straight to the other by an excluded interface, at an address that no operator of that host gave for the other, nor gave a DNS name for that it was found from.
+
 ## Mesh directory contents
 
 The mesh directory MUST be the directory `mesh` in the [data directory](../runtime/actuation.md#data-directory), and MUST be closed to every user but the one the daemon runs as.
@@ -109,7 +117,7 @@ Each time the runtime connects to the mesh process, and whenever any of it chang
 - the further addresses an operator has given for each [peer](overview.md#peer);
 - whether keys are to be kept sealed;
 - whether it has a record of a mesh of one having been [begun](#unreadable-state);
-- which of the host's network interfaces are the runtime's own, made for containers;
+- the host's [excluded interfaces](#excluded-interface);
 - the [exposed services](services.md#exposed-services), each with the addresses and ports its traffic goes to and whether they are outside the host, or that it has no target;
 - the [links](services.md#links), each as a node ID, a port and a protocol.
 
@@ -117,10 +125,51 @@ The mesh process MUST keep what it was last told, and MUST go on by it while the
 The runtime MUST NOT tell the mesh process anything while it cannot read one of these, and MUST NOT present what it could not read as empty.
 While it cannot read the exposed services, the runtime MUST hold a [`mesh_services_unreadable`](../runtime/faults.md#mesh-faults) fault.
 
-The mesh process MUST NOT send a beacon on an interface that is the runtime's own, answer one that arrives there, or [announce](wire.md#announcements) an address that is on one.
+### Excluded interfaces
+
+The runtime MUST exclude the interfaces that are its own, made for containers, among them the [NAT64 translator's](../runtime/nat64.md#translator) and [the one that carries the traffic of mesh services](../platform/linux.md#network-interfaces), and the interface that holds the host's tailnet addresses, which the [Linux platform](../platform/linux.md#tailnet-interface) settles how to recognise.
+It MUST NOT exclude any other.
+While the Tailscale daemon cannot be asked for the host's tailnet addresses, the runtime MUST go by what the Linux platform settles for that time.
+The runtime MUST NOT count the excluded interfaces as something it [cannot read](#direction) during that time.
+The mesh process MUST treat every excluded interface alike, whatever the runtime excluded it for.
+
+The mesh process MUST NOT send a beacon on an excluded interface, answer one that arrives there, or [announce](wire.md#announcements) an address that is on one.
+It MUST leave excluded interfaces out when it [tries a peer's addresses](connections.md#finding-peers) and when it [learns its own](connections.md#learned-addresses), as those sections set out.
+It MUST accept a connection that arrives on an excluded interface as it would on any other.
+
+When the excluded interfaces change, the mesh process MUST go by the new ones without restarting.
+It MUST keep an open connection that comes to run over an excluded interface, whether the interfaces or the routes changed, for as long as the connection works.
+
+While a host has an [excluded connection](#excluded-connection) with a peer, it MUST go on looking for a path to that peer that uses no excluded interface.
+The mesh process MUST move the connection to such a path without closing it, as [changing paths](relaying.md#changing-paths) sets out.
+The runtime MUST hold a [`mesh_connection_excluded`](../runtime/faults.md#mesh-faults) fault for each peer the host has an excluded connection with.
+The mesh process MUST determine whether a connection is an excluded one each time:
+
+- a path to the peer is opened;
+- the connection's traffic moves to another path;
+- the excluded interfaces change;
+- the addresses an operator has given for the peer change.
+
+Where an operator gave a DNS name for the peer that has led nowhere since it was given, the mesh process MUST take the connection as one at an address the operator gave, for the first 5 minutes from the first time the name could not be looked up.
+The mesh process MUST judge the connection without that name after those 5 minutes.
+The mesh process MUST keep a connection already judged excluded as an excluded one during those 5 minutes.
 
 > [!NOTE]
 > A beacon on a pod network would reach the host's own containers, and an address there means nothing to another host.
+>
+> The tailnet is how administrators reach a host, and the mesh is how applications reach each other.
+> Two hosts that connected over the tailnet by themselves would hide that the mesh port is blocked on the route meant for it.
+> An operator who wants the tailnet used gives the peer's address on it.
+>
+> A VPN that an operator set up as the route between two sites is that route, so the mesh uses it as it does any other network.
+>
+> Cutting a connection an app is using, to move it off the administrators' network, would trade a working link for a tidy one, and where the tailnet is the only route it would cut the two hosts off altogether.
+> A route can move a connection onto an excluded interface at some other moment, and the connection is kept either way, so nothing turns on finding it as it happens.
+> What the operator acts on is the fault: the mesh port may be blocked on the route meant for it, a route may have failed, or the tailnet may be the route they want, which they say by giving the peer that address.
+> Each host goes by what its own operators gave, so two hosts that both exclude the interface are each given the other's address.
+> DNS is often slower to come up than the network after a host starts, and a fault for a connection the operator asked for would send them after nothing.
+>
+> A person's laptop can reach a server over the tailnet wherever it happens to be, which says nothing about a site's firewall and gives an operator nothing to act on.
 
 ### Reports
 

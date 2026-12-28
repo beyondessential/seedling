@@ -96,12 +96,12 @@ async fn run(args: Args) -> std::io::Result<()> {
     // spec: MPRC#mesh-directory-contents
     let directory = Directory::new(args.data_dir.join(DIRECTORY), Box::new(Tpm))?;
     let listener = mesh_control::listen(&directory.socket()).await?;
-    let (own, own_follows) = watch::channel(Vec::new());
+    let (excluded, excluded_follows) = watch::channel(Vec::new());
     let (held, held_follows) = watch::channel(None);
     let (link, clients) = Link::start(mesh_link::attach)?;
     let log = ConnectionLog::start(directory.connection_log(), system_clock())?;
     let port = Port::new(args.port);
-    let process = Process::new(directory, port, held_follows, own, link, log);
+    let process = Process::new(directory, port, held_follows, excluded, link, log);
     info!(
         version = env!("CARGO_PKG_VERSION"),
         "the mesh process is up"
@@ -112,7 +112,7 @@ async fn run(args: Args) -> std::io::Result<()> {
     tokio::select! {
         () = serve => {}
         () = process.clone().run(clients) => {}
-        () = networks::follow(own_follows, held) => {}
+        () = networks::follow(excluded_follows, held) => {}
         _ = stopped.recv() => {}
         _ = interrupted.recv() => {}
     }

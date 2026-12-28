@@ -400,6 +400,8 @@ impl Process {
                 admitted_by: summary(node, peer.admitted_by),
                 admitted_by_revoked: peer.admitted_by_revoked,
                 addresses: told.addresses.get(&id).cloned().unwrap_or_default(),
+                route_excluded: peer.excluded_at.is_some(),
+                addresses_left_out: peer.left_out,
             }
         });
         Ok(peers.collect())
@@ -444,6 +446,24 @@ impl Process {
         }
     }
 
+    /// Where a request says that a node is, unless that is an address of this
+    /// host's own that the mesh leaves alone.
+    // spec: MSHM#shared-forms
+    fn places(&self, texts: &[String]) -> Answer<Vec<Place>> {
+        let (places, excluded) = (forms::places(texts)?, self.excluded());
+        for place in &places {
+            if let Place::Address(address) = place
+                && excluded.holds(*address)
+            {
+                return Err(OiError::invalid(format!(
+                    "{} is on a network interface of this server that the mesh does not use",
+                    address.ip()
+                )));
+            }
+        }
+        Ok(places)
+    }
+
     /// See whether a node can be tried at these places, and give both as they
     /// are written in full. The runtime keeps them, and then tells them.
     // spec: MSHM#setting-a-peers-addresses
@@ -454,7 +474,7 @@ impl Process {
             return Err(OiError::invalid("that is this server itself"));
         }
         let mut addresses = Vec::new();
-        for place in forms::places(&params.addresses)? {
+        for place in self.places(&params.addresses)? {
             let place = forms::placed(&place);
             if !addresses.contains(&place) {
                 addresses.push(place);
@@ -471,7 +491,7 @@ impl Process {
         let offer = Offer {
             node_type: forms::host_type(params.node_type)?,
             lasts: Offer::SHORTEST * params.days,
-            places: forms::places(&params.addresses)?,
+            places: self.places(&params.addresses)?,
         };
         let (_changing, live) = self.change()?;
         let _listening = self.listen().map_err(cannot_listen)?;
@@ -525,7 +545,7 @@ impl Process {
             redeemed = node
                 .redeem(&ticket, &confirmed, asked_by)
                 .await
-                .map_err(|error| of_join(error, &ticket))?;
+                .map_err(of_join)?;
             // Which nodes a name is of is only known once the other host has
             // said whom it trusts.
             // spec: MSHM#shared-forms
@@ -733,7 +753,7 @@ impl Process {
             }
             Some(ticket) => {
                 let redeemed = node.redeem_for(key, ticket, asked_by).await;
-                redeemed.map(drop).map_err(|error| of_join(error, ticket))
+                redeemed.map(drop).map_err(of_join)
             }
         };
         if let Err(error) = admitted {

@@ -14,6 +14,7 @@ use tokio::{
 };
 
 use super::{
+    excluding::{Table, tailnet, without_tailnet},
     finding::{HOUR, reached},
     *,
 };
@@ -640,6 +641,34 @@ async fn a_connection_that_carries_a_service_is_not_closed_for_having_another() 
     settle().await;
     assert!(older.is_closed());
     assert_eq!(one.node.connections().len(), 1);
+}
+
+// spec: MPRC#excluded-interfaces
+#[tokio::test(start_paused = true)]
+async fn an_excluded_connection_carries_only_what_it_already_did() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    mesh.network.also_at(address(2), tailnet(2));
+    let one = mesh.start(Setup {
+        routes: Arc::new(Table::default()),
+        ..mesh.finder(1)
+    });
+    let mut two = mesh.start(mesh.finder(2));
+    two.node.offer(vec![sync()]);
+    let proper = one.reach(&two).await.unwrap();
+    // A service goes over whichever connection opened last.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let excluded = one.node.connect(Some(id(2)), &[tailnet(2)]).await.unwrap();
+    let carried = |connection: &Connection| connection.carries().load(Ordering::Relaxed);
+    let (mut client, mut target, _) = joined(&one, &mut two).await;
+    assert_eq!([&proper, &excluded].map(carried), [0, 1]);
+
+    one.node.exclude(without_tailnet()).unwrap();
+    settle().await;
+    let _second = joined(&one, &mut two).await;
+    assert_eq!([&proper, &excluded].map(carried), [1, 1]);
+    tokio::time::sleep(HOUR).await;
+    assert!(!excluded.is_closed());
+    client.says(b"still here", &mut target).await;
 }
 
 // spec: MSVC#traffic

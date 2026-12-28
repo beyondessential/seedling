@@ -41,6 +41,7 @@ use crate::{
         canopy::link::CanopyLink,
         db::{Db, DbHandle},
         retry::Backoff,
+        tailscale,
     },
     system::{BoxError, BoxFuture},
 };
@@ -105,7 +106,8 @@ pub struct Around {
     pub events: EventSender,
     /// Whether the secret key is kept sealed, and so whether these keys are.
     pub sealed: bool,
-    pub own_networks: Vec<IpNet>,
+    /// The networks the runtime makes for containers.
+    pub container_networks: Vec<IpNet>,
     pub targets: Targets,
     pub canopy: Arc<CanopyLink>,
     /// Wakes the reconciler.
@@ -126,7 +128,7 @@ impl Around {
             db: db.clone(),
             events,
             sealed: true,
-            own_networks: Vec::new(),
+            container_networks: Vec::new(),
             targets: Targets {
                 apps: Arc::default(),
                 instances: Arc::new(DbInstanceRegistry::new(db.clone())),
@@ -159,7 +161,7 @@ pub struct Mesh {
     db: DbHandle,
     events: EventSender,
     sealed: bool,
-    own_networks: Vec<IpNet>,
+    container_networks: Vec<IpNet>,
     targets: Targets,
     canopy: Arc<CanopyLink>,
     tick_notify: Arc<Notify>,
@@ -193,7 +195,7 @@ impl Mesh {
             db: around.db,
             events: around.events,
             sealed: around.sealed,
-            own_networks: around.own_networks,
+            container_networks: around.container_networks,
             targets: around.targets,
             canopy: around.canopy,
             tick_notify: around.tick_notify,
@@ -561,7 +563,13 @@ impl Mesh {
     /// with either.
     // spec: MPRC#direction
     fn survey(&self) -> Result<Option<Told>, String> {
-        let (settings, begun) = self.records(|db| Ok((store::settings(db)?, store::begun(db)?)))?;
+        let (settings, begun, tailnet) = self.records(|db| {
+            Ok((
+                store::settings(db)?,
+                store::begun(db)?,
+                tailscale::addresses::last(db)?,
+            ))
+        })?;
         let exposing = match self.exposing() {
             Ok(exposing) => exposing,
             Err(why) => {
@@ -577,7 +585,14 @@ impl Mesh {
             addresses: settings.addresses,
             sealed: self.sealed,
             begun,
-            own_networks: self.own_networks.clone(),
+            // spec: MPRC#excluded-interfaces
+            // spec: LINUX#tailnet-interface
+            excluded_networks: self
+                .container_networks
+                .iter()
+                .copied()
+                .chain(tailnet.into_iter().map(IpNet::from))
+                .collect(),
             services: exposing.services,
             links: exposing.links,
         }))

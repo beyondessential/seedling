@@ -32,9 +32,10 @@ use tokio::{sync::watch, time::timeout};
 use super::{
     MeshProcess,
     control::{
-        AskError, CONNECTIONS_MARK, CONNECTIONS_UNMARKED, Conditions, Discards, HELLO, Hello,
-        MarkParams, RESOLVE, REVISION, Report, Request, ResolveParams, Resolved, Standing, TELL,
-        Told, ToldResult, Unmarked, UnmarkedParams, WATCH, WATCH_FOR, WatchParams, Watched,
+        AskError, CONNECTIONS_MARK, CONNECTIONS_UNMARKED, Conditions, Discards, ExcludedConnection,
+        HELLO, Hello, MarkParams, RESOLVE, REVISION, Report, Request, ResolveParams, Resolved,
+        Standing, TELL, Told, ToldResult, Unmarked, UnmarkedParams, WATCH, WATCH_FOR, WatchParams,
+        Watched,
     },
 };
 use crate::system::{BoxError, BoxFuture};
@@ -163,6 +164,11 @@ impl Pretence {
                 entry.closed_at = Some(Timestamp::now());
             }
         }
+        let is_given =
+            |excluded: &ExcludedConnection| told.addresses.contains_key(&excluded.node.node_id);
+        self.conditions
+            .excluded
+            .retain(|excluded| !is_given(excluded));
         self.told = Some(told);
         result
     }
@@ -430,11 +436,25 @@ impl StubMesh {
             admitted_by: by.clone(),
             admitted_by_revoked: false,
             addresses: Vec::new(),
+            route_excluded: false,
+            addresses_left_out: false,
         };
+        let over_tailnet = Node {
+            route_excluded: true,
+            ..node(&clinic, Route::Direct, &central, 0)
+        };
+        let left_out = Node {
+            addresses_left_out: true,
+            ..node(&laptop, Route::None, &clinic, 5)
+        };
+        so.conditions.excluded = vec![ExcludedConnection {
+            node: clinic.clone(),
+            address: "100.64.0.21:6374".into(),
+        }];
         so.nodes = vec![
             node(&central, Route::Direct, &so.itself(), 0),
-            node(&clinic, Route::Direct, &central, 0),
-            node(&laptop, Route::None, &clinic, 5),
+            over_tailnet,
+            left_out,
             node(&old, Route::None, &clinic, 24 * 45),
         ];
         so.removals = vec![Removal {
@@ -556,6 +576,8 @@ impl StubMesh {
                 for node in &mut nodes {
                     let given = told.addresses.get(&node.node.node_id);
                     node.addresses = given.cloned().unwrap_or_default();
+                    node.route_excluded &= node.addresses.is_empty();
+                    node.addresses_left_out &= node.addresses.is_empty();
                 }
                 to_answer(nodes)
             }

@@ -173,6 +173,24 @@ translation can usually reach out without any change. At a central site behind a
 router or a cloud firewall, forward UDP 6374 to the server, or allow it in the
 security group, so that the other sites can reach it.
 
+**Tailscale.** The mesh does not use the server's tailnet by itself. The tailnet is
+how administrators reach a server, and a mesh that ran over it would hide a mesh port
+that is blocked. Two servers whose only route to each other is Tailscale therefore do
+not connect, and joining two servers needs another route between them. A VPN that you
+set up between two sites, such as WireGuard, is used like any other network.
+
+- To have the mesh use the tailnet for one peer, give that peer its tailnet address
+  with `seedling-ctl mesh addresses <node> <address>`, and do the same on the peer,
+  which otherwise files the fault below. The addresses given replace any given for
+  the peer before.
+- `seedling-ctl mesh nodes` marks a peer that is out of reach while some of its
+  addresses are not tried for this reason, with the command to run.
+- A `mesh_connection_excluded` fault means that a connection runs over the tailnet
+  without anybody having asked for it, for example because the peer connected that way
+  or because Tailscale has since begun to carry the route to its address. The
+  connection keeps working. Check that UDP 6374 is open on the route meant for the
+  mesh, or give the peer that address if the tailnet is the route you want.
+
 **Joining two servers.** On either of the two, choose New invite on the console's
 Mesh page, or run:
 

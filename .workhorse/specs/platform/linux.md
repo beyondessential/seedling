@@ -87,6 +87,19 @@ The runtime determines the [host facts](../runtime/host.md#host-facts) and runs 
 > [!NOTE]
 > A unit enabled for the running system only is enabled until the host next boots, so it does not start at boot.
 
+### Tailnet interface
+
+The interface that holds the host's tailnet addresses, which the runtime [excludes from the mesh](../mesh/process.md#excluded-interfaces), is the network interface holding any address that the Tailscale daemon's local API reports as the host's own.
+The runtime MUST NOT recognise it by its name, or by the ranges its addresses are in.
+There is no such interface where the daemon reports no address, or where no interface holds one it reports.
+
+While the daemon cannot be asked, or has not finished starting, the runtime MUST go by the addresses it last reported, including those it reported before the runtime restarted.
+Where it has never reported any, the runtime MUST go on as though there were no such interface.
+
+> [!NOTE]
+> [Host reporting](#host-reporting) recognises tailnet addresses by their ranges, where a mistake only leaves an address out of a report.
+> Internet providers use `100.64.0.0/10` for address translation too, satellite ones among them, so excluding interfaces by that range could cut a site's uplink out of the mesh.
+
 ## Metrics
 
 The runtime samples the [metrics](../runtime/metrics.md) as follows on Linux.

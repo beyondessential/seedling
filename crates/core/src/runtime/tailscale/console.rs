@@ -190,7 +190,7 @@ impl ConsoleSource for TailscaleConsole {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use serde_json::json;
 
     use super::*;
@@ -415,7 +415,7 @@ mod tests {
     /// A stand-in for tailscaled's local API on a Unix socket, answering the
     /// status and serve configuration reads with the given bodies.
     #[cfg(unix)]
-    mod local_api {
+    pub(in crate::runtime::tailscale) mod local_api {
         use std::path::Path;
 
         use tokio::{

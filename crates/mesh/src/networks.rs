@@ -1,22 +1,48 @@
 //! Keeping up with the addresses that the host has.
 
-use std::time::Duration;
+use std::{net::IpAddr, time::Duration};
 
+use grove::{
+    address::Excluded,
+    node::{Routes, Routing},
+};
 use ipnet::IpNet;
 use seedling_core::runtime::retry::Backoff;
-use seedling_linux::mesh_networks::{Changes, HeldAddress, read};
+use seedling_linux::mesh_networks::{Changes, Networks, read, sends_by};
 use tokio::{
     sync::watch,
     time::{sleep, timeout},
 };
 use tracing::{error, warn};
 
-/// The addresses the host has.
+/// What the host's interfaces hold.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Held {
-    /// The networks that are the runtime's, whose interfaces were left out.
+    /// The networks whose interfaces were excluded.
     pub besides: Vec<IpNet>,
-    pub addresses: Vec<HeldAddress>,
+    pub networks: Networks,
+}
+
+impl Held {
+    /// What a node is to leave alone.
+    // spec: MPRC#excluded-interfaces
+    pub fn excluded(&self) -> Excluded {
+        let excluded = self.networks.excluded.clone();
+        Excluded {
+            interfaces: excluded.interfaces,
+            addresses: excluded.addresses,
+        }
+    }
+}
+
+/// The routes of this host, as they stand each time they are asked.
+// spec: MCON#finding-peers
+pub struct HostRoutes;
+
+impl Routes for HostRoutes {
+    fn sends_by(&self, ip: IpAddr) -> Routing {
+        Box::pin(sends_by(ip))
+    }
 }
 
 /// How long to let changes settle, since a network that comes up makes several.
@@ -27,14 +53,15 @@ const ANYWAY: Duration = Duration::from_secs(10 * 60);
 
 const AGAIN: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(60));
 
-/// Follow the addresses on the host's interfaces, but for those that `own` has
-/// as the runtime's. Nothing is taken to have changed while they can't be read.
+/// Follow the addresses on the host's interfaces, excluding those with one in
+/// the networks that `excluded` has. Nothing is taken to have changed while they
+/// can't be read.
 // spec: MPRC#network-changes
-pub async fn follow(mut own: watch::Receiver<Vec<IpNet>>, held: watch::Sender<Option<Held>>) {
+pub async fn follow(mut excluded: watch::Receiver<Vec<IpNet>>, held: watch::Sender<Option<Held>>) {
     let mut backoff = Backoff::new(AGAIN.0, AGAIN.1);
     loop {
         let problem = match Changes::follow() {
-            Ok(changes) => follow_with(changes, &mut own, &held, &mut backoff).await,
+            Ok(changes) => follow_with(changes, &mut excluded, &held, &mut backoff).await,
             Err(problem) => problem,
         };
         error!("lost track of the host's networks, and will try again: {problem}");
@@ -44,14 +71,14 @@ pub async fn follow(mut own: watch::Receiver<Vec<IpNet>>, held: watch::Sender<Op
 
 async fn follow_with(
     mut changes: Changes,
-    own: &mut watch::Receiver<Vec<IpNet>>,
+    excluded: &mut watch::Receiver<Vec<IpNet>>,
     held: &watch::Sender<Option<Held>>,
     backoff: &mut Backoff,
 ) -> String {
     loop {
-        let besides = own.borrow_and_update().clone();
+        let besides = excluded.borrow_and_update().clone();
         let found = match read(&besides).await {
-            Ok(addresses) => Some(Held { besides, addresses }),
+            Ok(networks) => Some(Held { besides, networks }),
             Err(problem) => return problem,
         };
         backoff.reset();
@@ -68,7 +95,7 @@ async fn follow_with(
                 // Whatever else comes by the time it settles is part of it.
                 while let Ok(Some(())) = timeout(SETTLE, changes.next()).await {}
             }
-            told = own.changed() => {
+            told = excluded.changed() => {
                 if told.is_err() {
                     warn!("nothing follows the host's networks any longer");
                     std::future::pending::<()>().await;

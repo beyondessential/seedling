@@ -309,6 +309,7 @@ fn a_write_to_runtime_state_leaves_configuration_unchanged() {
         "UPDATE tls_certificates SET note = 'n' WHERE origin = 'acme_dns'",
         "DELETE FROM tls_certificates WHERE origin = 'acme_dns'",
         "UPDATE mesh_progress SET begun = 1, report_series = 1, report_number = 1",
+        "INSERT INTO tailnet_addresses (address) VALUES ('100.64.0.9')",
     ] {
         db.conn
             .execute(write, [])

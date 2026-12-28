@@ -11,7 +11,7 @@ use rand::RngExt;
 use tokio::time::Instant;
 use tracing::debug;
 
-use super::{Changing, Event, Inner};
+use super::{Changing, Event, Inner, dial::Lead};
 use crate::{
     address::Place,
     beacon::{Beacon, Value},
@@ -219,8 +219,8 @@ impl Inner {
 
     // spec: MWIR#beacon-answers
     async fn follow_answer(self: Arc<Self>, address: SocketAddr, secret: StealthSecret) {
-        let places = [Place::Address(address)];
-        match self.dial(&[secret], None, &places).await {
+        let leads = [Lead::found(Place::Address(address))];
+        match self.dial(&[secret], None, &leads).await {
             Ok(connection) => self.tell(Event::Connected(connection)).await,
             Err(error) => debug!(%address, "could not reach whoever answered a beacon: {error}"),
         }

@@ -10,7 +10,7 @@ use std::{
 };
 
 use grove::{
-    address::{LocalAddress, NamedPort, Place},
+    address::{Excluded, LocalAddress, NamedPort, Place},
     id::NodeId,
     key::IdentityKey,
     node::{Announces, Config, Event, Events, Node, SystemResolver},
@@ -21,7 +21,7 @@ use seedling_core::runtime::{
     mesh::control::{Told, ToldResult},
     retry::Backoff,
 };
-use tokio::sync::{RwLock, mpsc, watch};
+use tokio::sync::{Notify, RwLock, mpsc, watch};
 use tracing::{debug, error, info, warn};
 
 use crate::{
@@ -29,7 +29,7 @@ use crate::{
     files::{Directory, Fault, Kept},
     forms,
     link::{Arrived, Link},
-    networks::Held,
+    networks::{Held, HostRoutes},
     port::Port,
     store::{LinkTo, Unlocked},
     targets::Turns,
@@ -87,7 +87,10 @@ pub struct Process {
     told: Mutex<Option<Told>>,
     /// Nothing until they have been read.
     held: watch::Receiver<Option<Held>>,
-    own_networks: watch::Sender<Vec<IpNet>>,
+    excluded_networks: watch::Sender<Vec<IpNet>>,
+    /// Goes off when a node has started, for what changed while it was being
+    /// made.
+    owed: Notify,
     /// The peers whose hosts answer at an address where their mesh ports don't.
     blocked: Mutex<BTreeMap<NodeId, SocketAddr>>,
     /// Goes off when anything the runtime is told of may have changed.
@@ -121,13 +124,13 @@ impl Drop for Listening<'_> {
 
 impl Process {
     /// Take up the node in a directory. `held` follows the host's addresses,
-    /// leaving out interfaces on the networks that this hands to
-    /// `own_networks`. Containers' traffic comes and goes by `link`.
+    /// excluding interfaces on the networks that this hands to
+    /// `excluded_networks`. Containers' traffic comes and goes by `link`.
     pub fn new(
         directory: Directory,
         port: Port,
         held: watch::Receiver<Option<Held>>,
-        own_networks: watch::Sender<Vec<IpNet>>,
+        excluded_networks: watch::Sender<Vec<IpNet>>,
         link: Link,
         log: ConnectionLog,
     ) -> Arc<Self> {
@@ -138,7 +141,8 @@ impl Process {
             state: watch::Sender::new(State::Waiting),
             told: Mutex::default(),
             held,
-            own_networks,
+            excluded_networks,
+            owed: Notify::new(),
             blocked: Mutex::default(),
             stirred: watch::Sender::new(()),
             changing: RwLock::new(()),
@@ -261,9 +265,12 @@ impl Process {
         };
         // What it first announces would otherwise be that it is nowhere.
         let mut held = self.held.clone();
-        let own = told.own_networks.clone();
+        let excluded = told.excluded_networks.clone();
         self.hold(told);
-        let read = held.wait_for(|held| held.as_ref().is_some_and(|held| held.besides == own));
+        let read = held.wait_for(|held| {
+            let held = held.as_ref();
+            held.is_some_and(|held| held.besides == excluded)
+        });
         if !matches!(tokio::time::timeout(TO_READ, read).await, Ok(Ok(_))) {
             warn!("the host's addresses are not known yet");
         }
@@ -272,9 +279,10 @@ impl Process {
     }
 
     fn hold(&self, told: Told) {
-        self.own_networks.send_if_modified(|own| {
-            let changed = *own != told.own_networks;
-            own.clone_from(&told.own_networks);
+        // spec: MPRC#excluded-interfaces
+        self.excluded_networks.send_if_modified(|excluded| {
+            let changed = *excluded != told.excluded_networks;
+            excluded.clone_from(&told.excluded_networks);
             changed
         });
         *self.told.lock().unwrap() = Some(told);
@@ -293,6 +301,8 @@ impl Process {
             state: store.clone(),
             resolver: Arc::new(SystemResolver),
             networks: self.networks(),
+            excluded: self.excluded(),
+            routes: Arc::new(HostRoutes),
             finds_hosts: true,
         };
         let (node, events) = Node::start(self.port.socket(), config).map_err(Fault::of_state)?;
@@ -302,6 +312,8 @@ impl Process {
         let live = Arc::new(Live { store, node });
         self.offer(&live);
         self.become_(State::Running(live.clone()));
+        // What changed while the node was being made reached none.
+        self.owed.notify_one();
         tokio::spawn(self.clone().follow(live.clone(), events));
         tokio::spawn(self.clone().see_through(live));
         Ok(())
@@ -511,7 +523,7 @@ impl Process {
 
     fn networks(&self) -> Vec<LocalAddress> {
         let held = self.held.borrow();
-        let addresses = held.iter().flat_map(|held| &held.addresses);
+        let addresses = held.iter().flat_map(|held| &held.networks.addresses);
         addresses
             .map(|held| LocalAddress {
                 interface: held.interface,
@@ -521,19 +533,52 @@ impl Process {
             .collect()
     }
 
+    fn excluded(&self) -> Excluded {
+        let held = self.held.borrow();
+        held.as_ref().map(Held::excluded).unwrap_or_default()
+    }
+
     // spec: MPRC#network-changes
     async fn follow_networks(&self) {
         let mut held = self.held.clone();
-        while held.changed().await.is_ok() {
-            let State::Running(live) = self.state() else {
-                continue;
-            };
-            live.node.network_changed(self.networks());
-            if let Err(error) = live.node.announce(self.announces()) {
-                error!("could not announce this host's addresses: {error}");
+        let mut backoff = Backoff::new(AGAIN.0, AGAIN.1);
+        let mut again = None;
+        loop {
+            tokio::select! {
+                Ok(()) = held.changed() => {}
+                () = self.owed.notified() => {}
+                () = tokio::time::sleep(again.unwrap_or_default()), if again.is_some() => {}
             }
+            let taken = self.give_networks();
             self.stir();
+            again = match taken {
+                true => {
+                    backoff.reset();
+                    None
+                }
+                false => Some(backoff.failed()),
+            };
         }
+    }
+
+    /// Have the running node, where there is one, go by the host's networks as
+    /// they are now held, and say whether nothing is left for it to take up.
+    fn give_networks(&self) -> bool {
+        let State::Running(live) = self.state() else {
+            return true;
+        };
+        let mut taken = true;
+        // spec: MPRC#excluded-interfaces
+        if let Err(error) = live.node.exclude(self.excluded()) {
+            error!("could not announce this host's addresses anew: {error}");
+            taken = false;
+        }
+        live.node.network_changed(self.networks());
+        if let Err(error) = live.node.announce(self.announces()) {
+            error!("could not announce this host's addresses: {error}");
+            taken = false;
+        }
+        taken
     }
 
     /// Go on looking at what couldn't be taken up, since the key store it is

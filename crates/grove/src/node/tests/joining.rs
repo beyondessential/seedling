@@ -2,7 +2,10 @@
 
 use std::{collections::BTreeSet, time::SystemTime};
 
-use super::*;
+use super::{
+    excluding::{Table, tailnet, without_tailnet},
+    *,
+};
 use crate::{
     address::Place,
     node::Offer,
@@ -18,6 +21,19 @@ fn offer(node_type: NodeType) -> Offer {
         node_type,
         lasts: DAY,
         places: vec![],
+    }
+}
+
+impl Mesh {
+    /// Deliver this many more datagrams, and then none.
+    fn cuts_off_after(&self, mut passed: u32) {
+        self.network.rule(move |_| match passed {
+            0 => Fate::Drop,
+            _ => {
+                passed -= 1;
+                Fate::Deliver
+            }
+        });
     }
 }
 
@@ -409,7 +425,7 @@ async fn a_ticket_admits_one_node_while_it_lasts() {
     first.reach(&issuer).await.unwrap();
     settle().await;
     let used = second.redeem(&ticket).await;
-    assert!(matches!(used, Err(JoinError::NoAnswer)), "{used:?}");
+    assert!(matches!(used, Err(JoinError::NoAnswer { .. })), "{used:?}");
 
     let ticket = issuer.ticket();
     let [invite] = &issuer.node.invites()[..] else {
@@ -418,7 +434,7 @@ async fn a_ticket_admits_one_node_while_it_lasts() {
     assert!(issuer.node.cancel_invite(invite.id, &OPERATOR).unwrap());
     assert!(!issuer.node.cancel_invite(invite.id, &OPERATOR).unwrap());
     let cancelled = second.redeem(&ticket).await;
-    assert!(matches!(cancelled, Err(JoinError::NoAnswer)));
+    assert!(matches!(cancelled, Err(JoinError::NoAnswer { .. })));
 }
 
 // spec: MJN#invites
@@ -438,7 +454,7 @@ async fn an_expired_ticket_gets_no_answer_at_all() {
     }
     network.network.forget();
     let late = alone(&network, 2).redeem(&ticket).await;
-    assert!(matches!(late, Err(JoinError::NoAnswer)), "{late:?}");
+    assert!(matches!(late, Err(JoinError::NoAnswer { .. })), "{late:?}");
     assert_eq!(network.network.sent_by(address(1)), []);
     assert_eq!(issuer.state.snapshot().invites.len(), 0);
 }
@@ -504,6 +520,8 @@ async fn a_ticket_can_be_redeemed_by_a_name_alone() {
         state,
         resolver: Arc::new(names),
         networks: vec![],
+        excluded: Excluded::default(),
+        routes: Arc::new(AnyRoute),
         finds_hosts: false,
     };
     let socket = network.network.socket(address(2));
@@ -512,6 +530,150 @@ async fn a_ticket_can_be_redeemed_by_a_name_alone() {
     assert_eq!(joined.unwrap().outcome, Outcome::Joined);
     let sent = network.network.sent_by(address(2));
     assert!(sent.iter().all(|datagram| datagram.to != loopback));
+}
+
+/// A host in a mesh of one, and another that leaves out the tailnet that the
+/// first can be reached over too.
+fn keeping_off_beside_another(names: Names) -> (Mesh, Running, Running) {
+    let network = Mesh::new(&[]);
+    network.network.also_at(address(1), tailnet(1));
+    let (issuer, joiner) = (alone(&network, 1), alone(&network, 2));
+    let state = joiner.state.clone();
+    drop(joiner);
+    let joiner = network.start(Setup {
+        state,
+        resolver: Arc::new(names),
+        routes: Arc::new(Table::default()),
+        excluded: Excluded {
+            addresses: BTreeSet::from([tailnet(2).ip()]),
+            ..without_tailnet()
+        },
+        ..network.setup(2)
+    });
+    (network, issuer, joiner)
+}
+
+// spec: MCON#finding-peers
+// spec: MWIR#tickets
+// spec: MSHM#joining
+#[tokio::test(start_paused = true)]
+async fn a_ticket_that_leads_only_by_an_excluded_interface_reaches_nobody() {
+    let names = Names::default();
+    names.point("tailnet.example.org", [tailnet(1)]);
+    names.point("both.example.org", [tailnet(1), address(77)]);
+    let (network, issuer, joiner) = keeping_off_beside_another(names);
+    let mut ticket = issuer.ticket();
+    ticket.addresses = vec![tailnet(1)];
+    ticket.names = vec![name("tailnet.example.org")];
+    let nobody_at = async |ticket: &Ticket| match joiner.redeem(ticket).await {
+        Err(JoinError::NoAnswer { sought }) => sought,
+        other => panic!("{other:?}"),
+    };
+    let only_left_out = Sought {
+        tried: vec![],
+        left_out: vec![tailnet(1)],
+    };
+    assert_eq!(nobody_at(&ticket).await, only_left_out);
+
+    // One of the addresses a name led to was tried, and another led nowhere.
+    let tried = [name("both.example.org"), name("nowhere.example.org")];
+    ticket.names.extend(tried.clone());
+    let tried = Sought {
+        tried: tried.map(Place::Name).to_vec(),
+        ..only_left_out
+    };
+    assert_eq!(nobody_at(&ticket).await, tried);
+    let sent = network.network.sent_by(address(2));
+    assert!(sent.iter().all(|datagram| datagram.to != tailnet(1)));
+}
+
+// spec: MCON#finding-peers
+#[tokio::test(start_paused = true)]
+async fn a_ticket_from_a_peer_is_redeemed_wherever_that_peer_was_given_to_be() {
+    let names = Names::default();
+    names.point("one.example.org", [tailnet(1)]);
+    let (_network, issuer, joiner) = keeping_off_beside_another(names);
+    joiner.redeem(&issuer.ticket()).await.unwrap();
+
+    let address = Place::Address(tailnet(1));
+    let other_port = Place::Address(SocketAddr::new(tailnet(1).ip(), 7000));
+    let named = Place::Name(name("one.example.org"));
+    for (told, given, is_redeemed) in [
+        (&address, None, false),
+        (&address, Some((1, &address)), true),
+        (&address, Some((1, &other_port)), true),
+        (&address, Some((3, &address)), false),
+        (&named, Some((1, &address)), false),
+        (&named, Some((1, &named)), true),
+        // The name is now known to lead there.
+        (&address, Some((1, &named)), true),
+    ] {
+        let given = given.map(|(node, place)| (id(node), vec![place.clone()]));
+        joiner.node.try_also(given.into_iter().collect());
+        let mut ticket = issuer.ticket();
+        (ticket.addresses, ticket.names) = Place::split([told.clone()]);
+        let redeemed = joiner.redeem(&ticket).await;
+        match is_redeemed {
+            true => assert_eq!(redeemed.unwrap().outcome, Outcome::Renewed, "{told:?}"),
+            false => assert!(
+                matches!(redeemed, Err(JoinError::NoAnswer { .. })),
+                "{told:?}: {redeemed:?}"
+            ),
+        }
+    }
+}
+
+// spec: MSHM#joining
+#[tokio::test(start_paused = true)]
+async fn an_exchange_that_is_cut_off_says_what_was_tried_and_what_was_left_out() {
+    let mut cuts = 0;
+    for passed in 0.. {
+        let (network, issuer, joiner) = keeping_off_beside_another(Names::default());
+        let mut ticket = issuer.ticket();
+        ticket.addresses = vec![address(1), tailnet(1)];
+        network.cuts_off_after(passed);
+        let sought = match joiner.redeem(&ticket).await {
+            Ok(_) => break,
+            Err(JoinError::CutOff { sought }) => {
+                cuts += 1;
+                sought
+            }
+            Err(JoinError::NoAnswer { sought }) => sought,
+            Err(other) => panic!("cut off after {passed}: {other:?}"),
+        };
+        assert_eq!(
+            sought,
+            Sought {
+                tried: vec![Place::Address(address(1))],
+                left_out: vec![tailnet(1)],
+            },
+            "cut off after {passed}"
+        );
+    }
+    assert!(cuts > 0);
+}
+
+// spec: MWIR#tickets
+// spec: MPRC#excluded-interfaces
+#[tokio::test(start_paused = true)]
+async fn a_ticket_says_nothing_of_an_excluded_address() {
+    let network = Mesh::new(&[]);
+    let issuer = alone(&network, 1);
+    let announced = Announces {
+        addresses: vec![address(1), tailnet(1)],
+        ..Announces::default()
+    };
+    issuer.node.announce(announced).unwrap();
+    issuer.node.exclude(without_tailnet()).unwrap();
+    assert_eq!(issuer.ticket().addresses, [address(1)]);
+
+    let only = Announces {
+        addresses: vec![tailnet(1)],
+        ..Announces::default()
+    };
+    issuer.node.announce(only).unwrap();
+    let issued = issuer.node.issue_ticket(offer(HOST_SIGNER), &OPERATOR);
+    assert!(matches!(issued, Err(InviteError::NowhereToGo)));
 }
 
 // spec: MJN#joining-two-hosts
@@ -553,14 +715,7 @@ async fn cut_off_everywhere(ends: HasOthers, restarts: bool) {
             HasOthers::Neither => (alone(&network, 9), alone(&network, 1)),
         };
         let ticket = issuer.ticket();
-        let mut left = passed;
-        network.network.rule(move |_| match left {
-            0 => Fate::Drop,
-            _ => {
-                left -= 1;
-                Fate::Deliver
-            }
-        });
+        network.cuts_off_after(passed);
         let done = redeemer.redeem_knowing(&ticket, &[10]).await.is_ok();
         tokio::time::sleep(Duration::from_secs(120)).await;
         network.network.rule(|_| Fate::Deliver);
@@ -703,7 +858,7 @@ async fn an_invite_goes_with_the_identity_it_names() {
         1
     );
     let late = alone(&network, 9).redeem(&ticket).await;
-    assert!(matches!(late, Err(JoinError::NoAnswer)), "{late:?}");
+    assert!(matches!(late, Err(JoinError::NoAnswer { .. })), "{late:?}");
 }
 
 /// A connection under a ticket's secret that says whatever a test has it say.

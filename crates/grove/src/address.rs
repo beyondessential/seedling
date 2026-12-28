@@ -1,6 +1,7 @@
 //! Where a node is: the addresses and names it is known and reached by.
 
 use std::{
+    collections::BTreeSet,
     fmt,
     net::{IpAddr, Ipv6Addr, SocketAddr},
     str::FromStr,
@@ -83,6 +84,23 @@ impl LocalAddress {
             _ => return false,
         };
         scoped && differing >= self.prefix.into()
+    }
+}
+
+/// The network interfaces that a node does not use by itself, such as one by
+/// which the machine is administered.
+// spec: MPRC#excluded-interfaces
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Excluded {
+    /// Their indexes.
+    pub interfaces: BTreeSet<u32>,
+    /// Every address they hold.
+    pub addresses: BTreeSet<IpAddr>,
+}
+
+impl Excluded {
+    pub fn holds(&self, address: SocketAddr) -> bool {
+        self.addresses.contains(&address.ip().to_canonical())
     }
 }
 

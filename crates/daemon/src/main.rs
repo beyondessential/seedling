@@ -829,7 +829,7 @@ async fn main() {
             db: db.clone(),
             events: event_tx.clone(),
             sealed: secret_key == seedling_core::runtime::secrets::key_file::KeyForm::Sealed,
-            own_networks: vec![
+            container_networks: vec![
                 node_prefix.into(),
                 seedling_core::system::proxy_ipv4_subnet().into(),
                 seedling_core::system::resolver::resolver_ipv4_subnet().into(),

@@ -1,7 +1,7 @@
 //! A node of a mesh: its keys, its connections and what it passes on.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io,
     net::{IpAddr, SocketAddr, UdpSocket},
     sync::{
@@ -16,14 +16,14 @@ use rand::RngExt;
 use rustls::sign::CertifiedKey;
 use snafu::{OptionExt, ResultExt, Snafu, ensure};
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{Semaphore, mpsc, watch},
     task::AbortHandle,
     time::Instant,
 };
 use tracing::{debug, error};
 
 use crate::{
-    address::{Description, LocalAddress, NamedPort, Place, announceable},
+    address::{Description, Excluded, LocalAddress, NamedPort, Place, announceable},
     book::{Book, BookError, ConnectionNumber, Judging, mesh_after, mesh_of_one},
     certificate,
     handshake::Credential,
@@ -40,7 +40,13 @@ use crate::{
 };
 
 use self::{
-    admission::Joining, beacons::Called, dial::ConnectError, finding::Silences, services::Services,
+    admission::Joining,
+    beacons::Called,
+    dial::ConnectError,
+    excluding::{Destination, LookedUp, Way},
+    finding::Silences,
+    lookup::ROUTES_ASKED,
+    services::Services,
 };
 #[cfg(fuzzing)]
 pub(crate) use self::{
@@ -49,11 +55,11 @@ pub(crate) use self::{
     streams::{Signers, decode_retired},
 };
 pub use self::{
-    admission::{Host, JoinError, Outcome, Redeemed, Refusal},
+    admission::{Host, JoinError, Outcome, Redeemed, Refusal, Sought},
     connection::{Connection, End},
     finding::Unanswered,
     invites::{InviteError, Offer},
-    lookup::{Looking, Resolver, SystemResolver},
+    lookup::{AnyRoute, Looking, Resolver, Routes, Routing, SystemResolver},
     services::{
         Connected, Local, NotConnected, Open, Request, TcpTraffic, TurnedAway, UdpSender,
         UdpTraffic, Volume,
@@ -66,6 +72,7 @@ mod admission;
 mod beacons;
 mod connection;
 mod dial;
+mod excluding;
 mod finding;
 mod held;
 mod invites;
@@ -98,6 +105,12 @@ pub struct Config {
     pub resolver: Arc<dyn Resolver>,
     /// The local networks to look for other nodes on.
     pub networks: Vec<LocalAddress>,
+    /// The interfaces to leave alone, but for what an operator asks for.
+    // spec: MPRC#excluded-interfaces
+    pub excluded: Excluded,
+    /// Which way this machine sends. It has to be the machine's real routes
+    /// where anything is excluded, or be it only later.
+    pub routes: Arc<dyn Routes>,
     /// Whether to go looking for the hosts of the mesh and keep a connection
     /// with each, as a host does.
     // spec: MCON#open-connections
@@ -186,6 +199,21 @@ struct Changing {
     given: BTreeMap<NodeId, Vec<Place>>,
     /// The address the other end of each connection sees this node at.
     seen_at: HashMap<ConnectionNumber, IpAddr>,
+    /// Which way each connection with a host leads, once that has been told,
+    /// and what it was told for. A connection that has moved elsewhere since is
+    /// to be told of again.
+    // spec: MPRC#excluded-interfaces
+    ways: HashMap<ConnectionNumber, (Destination, Way)>,
+    /// The addresses of each host that were left out when it was last tried,
+    /// and the interface that each was left out for.
+    left_out: BTreeMap<NodeId, BTreeMap<SocketAddr, u32>>,
+    /// What came of looking up each name an operator gave, for as long as it is
+    /// given.
+    // spec: MPRC#excluded-connection
+    looked_up: HashMap<NamedPort, LookedUp>,
+    /// The nodes that an operator has given other addresses for, until they are
+    /// tried there.
+    given_anew: BTreeSet<NodeId>,
 }
 
 struct Inner {
@@ -196,7 +224,15 @@ struct Inner {
     called: Mutex<Called>,
     silences: Mutex<Silences>,
     connections_so_far: AtomicU64,
+    routes: Arc<dyn Routes>,
+    /// Has room for as many as may ask after a route at once.
+    asking_routes: Semaphore,
     networks: watch::Sender<Vec<LocalAddress>>,
+    /// The interfaces that the node leaves alone, as it was last told them.
+    // spec: MPRC#excluded-interfaces
+    excluded: watch::Sender<Excluded>,
+    /// Goes off when a connection may lead another way than it was told to.
+    rerouted: watch::Sender<()>,
     /// Taken only after what is changing, where both are.
     services: Mutex<Services>,
     finds_hosts: bool,
@@ -280,12 +316,20 @@ impl Node {
                 ended: HashMap::new(),
                 given: BTreeMap::new(),
                 seen_at: HashMap::new(),
+                ways: HashMap::new(),
+                left_out: BTreeMap::new(),
+                looked_up: HashMap::new(),
+                given_anew: BTreeSet::new(),
             }),
             called: Mutex::default(),
             silences: Mutex::default(),
             services: Mutex::default(),
             finds_hosts: config.finds_hosts,
             networks: watch::Sender::new(config.networks),
+            excluded: watch::Sender::new(config.excluded),
+            routes: config.routes,
+            asking_routes: Semaphore::new(ROUTES_ASKED),
+            rerouted: watch::Sender::new(()),
             stirred: watch::Sender::new(()),
             resolver: config.resolver,
             events,
@@ -298,6 +342,7 @@ impl Node {
             tokio::spawn(inner.clone().renew_from_time_to_time()).abort_handle(),
             tokio::spawn(inner.clone().tick()).abort_handle(),
             tokio::spawn(inner.clone().hear_beacons()).abort_handle(),
+            tokio::spawn(inner.clone().follow_routes()).abort_handle(),
         ];
         if config.finds_hosts {
             tasks.extend([
@@ -703,17 +748,15 @@ impl Inner {
             return Ok(());
         };
         let Announces {
-            addresses,
-            names,
-            description,
+            names, description, ..
         } = changing.announces.clone();
-        let learned: Vec<_> = changing
-            .book
-            .learned()
-            .iter()
-            .map(|held| held.address)
-            .filter(|address| !addresses.contains(address))
-            .collect();
+        let (addresses, learned) = {
+            let excluded = self.excluded.borrow();
+            (
+                changing.announceable_own(&excluded),
+                changing.announceable_learned(&excluded),
+            )
+        };
         let signed = changing
             .identities
             .iter()

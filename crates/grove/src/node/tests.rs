@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, AtomicUsize};
+
 use rustls::crypto::aws_lc_rs::kx_group;
 
 use super::*;
@@ -14,6 +16,7 @@ use crate::{
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
+mod excluding;
 mod finding;
 mod joining;
 mod lists;
@@ -75,6 +78,8 @@ struct Setup {
     finds_hosts: bool,
     names: Vec<NamedPort>,
     resolver: Arc<dyn Resolver>,
+    excluded: Excluded,
+    routes: Arc<dyn Routes>,
 }
 
 impl Setup {
@@ -91,17 +96,26 @@ impl Setup {
 
 /// A stand-in for DNS, which finds only what it is given.
 #[derive(Default)]
-struct Names(Mutex<HashMap<String, Vec<SocketAddr>>>);
+struct Names {
+    pointed: Mutex<HashMap<String, Vec<SocketAddr>>>,
+    asked: AtomicUsize,
+}
 
 impl Names {
     fn point(&self, name: &str, at: impl Into<Vec<SocketAddr>>) {
-        self.0.lock().unwrap().insert(name.into(), at.into());
+        self.pointed.lock().unwrap().insert(name.into(), at.into());
+    }
+
+    /// How often anything has been looked up here.
+    fn asked(&self) -> usize {
+        self.asked.load(Ordering::Relaxed)
     }
 }
 
 impl Resolver for Names {
     fn look_up(&self, name: &NamedPort) -> Looking {
-        let names = self.0.lock().unwrap();
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        let names = self.pointed.lock().unwrap();
         let found = names.get(name.name.as_str()).cloned().unwrap_or_default();
         Box::pin(async move { found })
     }
@@ -120,8 +134,9 @@ impl Node {
         node: Option<NodeId>,
         addresses: &[SocketAddr],
     ) -> Result<Connection, ConnectError> {
-        let places: Vec<_> = addresses.iter().copied().map(Place::Address).collect();
-        self.inner.connect(node, &places).await
+        let places = addresses.iter().copied().map(Place::Address);
+        let leads: Vec<_> = places.map(dial::Lead::found).collect();
+        self.inner.connect(node, &leads).await
     }
 }
 
@@ -209,6 +224,8 @@ impl Mesh {
             finds_hosts: false,
             names: vec![],
             resolver: Arc::new(SystemResolver),
+            excluded: Excluded::default(),
+            routes: Arc::new(AnyRoute),
         }
     }
 
@@ -230,6 +247,8 @@ impl Mesh {
                 state: setup.state.clone(),
                 resolver: setup.resolver,
                 networks: setup.networks,
+                excluded: setup.excluded,
+                routes: setup.routes,
                 finds_hosts: setup.finds_hosts,
             },
             setup.accepted,
@@ -1153,6 +1172,8 @@ async fn two_nodes_connect_over_udp() {
                 state: Arc::new(MemoryState::new(admitted(&[seed], &nodes))),
                 resolver: Arc::new(SystemResolver),
                 networks: vec![],
+                excluded: Excluded::default(),
+                routes: Arc::new(AnyRoute),
                 finds_hosts: false,
             },
         )

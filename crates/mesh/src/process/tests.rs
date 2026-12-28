@@ -1,7 +1,7 @@
 use std::net::{IpAddr, UdpSocket};
 
 use grove::{
-    node::JoinError,
+    node::{JoinError, Sought},
     state::{Change, State as _},
     statement::{Admission, Content, Environment, Membership, Signed},
     trust::NodeType,
@@ -9,6 +9,7 @@ use grove::{
 use seedling_core::runtime::mesh::control::{
     Request, Standing, TELL, Taken, WATCH, WatchParams, Watched,
 };
+use seedling_linux::mesh_networks::HeldAddress;
 use seedling_protocol::{
     actor::Actor,
     error::{ErrorCode, OiError},
@@ -58,10 +59,18 @@ impl Host {
     }
 
     fn on(directory: TempDir) -> Self {
+        Self::holding(directory, Held::default())
+    }
+
+    /// A process on a host whose interfaces hold these.
+    fn holding(directory: TempDir, held: Held) -> Self {
+        let (_, held) = watch::channel(Some(held));
+        Self::following(directory, held)
+    }
+
+    fn following(directory: TempDir, held: watch::Receiver<Option<Held>>) -> Self {
         // Free a moment ago, and taken by nothing else that runs here.
         let port = UdpSocket::bind("[::]:0").unwrap().local_addr().unwrap();
-        let held = Held::default();
-        let (_, held) = watch::channel(Some(held));
         let (device, other) = wire();
         let (link, clients) = over(device);
         let (containers, arriving) = over(other);
@@ -168,6 +177,104 @@ fn operator() -> Actor {
         id: Some("someone".into()),
         ..Actor::default()
     }
+}
+
+// spec: MPRC#network-changes
+#[tokio::test]
+async fn a_change_that_no_node_was_there_for_reaches_it_with_the_next() {
+    let at = |ip: &str| {
+        let mut held = Held::default();
+        held.networks.addresses.push(HeldAddress {
+            interface: 2,
+            ip: ip.parse().unwrap(),
+            prefix: 24,
+        });
+        held
+    };
+    let (held, follows) = watch::channel(Some(at("192.0.2.1")));
+    let host = Host::following(TempDir::new().unwrap(), follows);
+    host.tell(json!({"sealed": false, "begun": false})).await;
+    let State::Running(live) = host.process.state() else {
+        panic!("no node is running");
+    };
+    // The node has no way to read its networks back, so what it announces shows
+    // that the change reached it.
+    let announces = |ip: &str| {
+        let said = live.node.announced(live.node.identities()[0]);
+        let ip: IpAddr = ip.parse().unwrap();
+        said.is_some_and(|said| said.addresses.iter().any(|one| one.ip() == ip))
+    };
+    let settle = || tokio::time::sleep(Duration::from_millis(50));
+    settle().await;
+
+    host.process.become_(State::Waiting);
+    held.send_replace(Some(at("192.0.2.2")));
+    settle().await;
+    assert!(announces("192.0.2.1"));
+    assert!(!announces("192.0.2.2"));
+    host.process.become_(State::Running(live.clone()));
+
+    // What changes next is only what is excluded.
+    let mut next = at("192.0.2.2");
+    let tailnet = "100.64.0.1".parse().unwrap();
+    next.networks.excluded.addresses.insert(tailnet);
+    held.send_replace(Some(next));
+    host.until("the node is given the address that is held", async |_| {
+        announces("192.0.2.2")
+    })
+    .await;
+}
+
+// spec: MPRC#network-changes
+#[tokio::test]
+async fn a_change_that_could_not_be_saved_is_tried_again() {
+    let at = |ip: &str| {
+        let mut held = Held::default();
+        held.networks.addresses.push(HeldAddress {
+            interface: 2,
+            ip: ip.parse().unwrap(),
+            prefix: 24,
+        });
+        held
+    };
+    let directory = TempDir::new().unwrap();
+    drop(files(&directory).begin(false).unwrap());
+    // The disk is full for a while, from a time that leaves the node to start.
+    let now = SystemTime::UNIX_EPOCH.elapsed().unwrap();
+    let (full, room) = (now + Duration::from_secs(2), now + Duration::from_secs(4));
+    change(
+        &directory,
+        &format!(
+            "CREATE TRIGGER full BEFORE INSERT ON announcement
+             WHEN unixepoch('subsec') BETWEEN {} AND {}
+             BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;",
+            full.as_secs_f64(),
+            room.as_secs_f64(),
+        ),
+    );
+    let (held, follows) = watch::channel(Some(at("192.0.2.1")));
+    let host = Host::following(directory, follows);
+    host.tell(json!({"sealed": false, "begun": true})).await;
+    let announces = |host: &Host, ip: &str| {
+        let State::Running(live) = host.process.state() else {
+            panic!("no node is running");
+        };
+        let said = live.node.announced(live.node.identities()[0]);
+        let ip: IpAddr = ip.parse().unwrap();
+        said.is_some_and(|said| said.addresses.iter().any(|one| one.ip() == ip))
+    };
+    assert!(announces(&host, "192.0.2.1"));
+
+    let into = full + Duration::from_millis(500);
+    let now = SystemTime::UNIX_EPOCH.elapsed().unwrap();
+    tokio::time::sleep(into.saturating_sub(now)).await;
+    held.send_replace(Some(at("192.0.2.2")));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!announces(&host, "192.0.2.2"), "the disk was not full");
+    host.until("the address is announced", async |host| {
+        announces(host, "192.0.2.2")
+    })
+    .await;
 }
 
 // spec: MPRC#unreadable-state
@@ -415,26 +522,75 @@ async fn what_makes_no_sense_is_refused() {
 }
 
 // spec: MSHM#joining
-#[tokio::test]
-async fn a_ticket_nobody_answers_says_what_was_tried() {
-    let host = Host::new().await;
-    let issued: mesh::IssuedInvite = host
-        .ask(
-            "/mesh/invites/issue",
-            json!({"addresses": ["192.0.2.7", "clinic.example"]}),
-        )
-        .await;
-    let refused = refusals::of_join(JoinError::NoAnswer, &issued.ticket.0.parse().unwrap());
+#[test]
+fn a_ticket_nobody_answers_says_what_was_tried() {
+    let sought = |tried: &[&str], left_out: &[&str]| Sought {
+        tried: tried.iter().map(|place| place.parse().unwrap()).collect(),
+        left_out: left_out.iter().map(|at| at.parse().unwrap()).collect(),
+    };
+    let no_answer = |sought| refusals::of_join(JoinError::NoAnswer { sought });
+    let refused = no_answer(sought(&["192.0.2.7", "clinic.example"], &[]));
     assert_eq!(refused.code, ErrorCode::MeshUnreachable);
     for said in [
-        "192.0.2.7:6374",
-        "clinic.example",
+        "nothing answered at 192.0.2.7:6374, clinic.example:6374.",
         "UDP port 6374",
         "expired",
     ] {
         assert!(refused.message.contains(said), "{}", refused.message);
     }
-    assert!(!refused.message.contains(&issued.ticket.0));
+    assert!(!refused.message.contains("another route"));
+
+    let left_out = &["192.0.2.7:6374"];
+    let some_left_out = sought(&["clinic.example"], left_out);
+    let unanswered = no_answer(some_left_out.clone()).message;
+    let cut_off = JoinError::CutOff {
+        sought: some_left_out,
+    };
+    let cut_off = refusals::of_join(cut_off).message;
+    for (message, what) in [
+        (unanswered, "nothing answered at"),
+        (cut_off, "cut off with the server at"),
+    ] {
+        let tried = format!("{what} clinic.example:6374.");
+        for said in [
+            &tried,
+            "did not try 192.0.2.7:6374,",
+            "another route",
+            "expired",
+        ] {
+            assert!(message.contains(said), "{message}");
+        }
+    }
+
+    let message = no_answer(sought(&[], left_out)).message;
+    assert!(
+        message.starts_with("This server did not try 192.0.2.7:6374,"),
+        "{message}"
+    );
+}
+
+// spec: MSHM#shared-forms
+// spec: MSHM#issuing-an-invite
+#[tokio::test]
+async fn an_address_the_mesh_does_not_use_is_refused_for_what_it_is() {
+    let mut held = Held::default();
+    let tailnet = "100.64.0.1".parse().unwrap();
+    held.networks.excluded.addresses.insert(tailnet);
+    let host = Host::holding(TempDir::new().unwrap(), held);
+    host.tell(json!({"sealed": false, "begun": false})).await;
+    for (addresses, said) in [
+        (
+            json!(["100.64.0.1"]),
+            "100.64.0.1 is on a network interface",
+        ),
+        (json!([]), "announce a DNS name"),
+    ] {
+        let issue = json!({"addresses": addresses});
+        let issued = host.try_to::<Value>("/mesh/invites/issue", issue).await;
+        let refused = issued.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::RequirementsInvalid);
+        assert!(refused.message.contains(said), "{}", refused.message);
+    }
 }
 
 #[tokio::test]

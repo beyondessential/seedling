@@ -26,7 +26,7 @@ pub(super) fn reached(seed: u8, address: SocketAddr, local: bool) -> Change {
 }
 
 /// When a node was last heard from, by how long the one holding it had run.
-fn heard(seed: u8, at: Duration) -> Change {
+pub(super) fn heard(seed: u8, at: Duration) -> Change {
     let clock = Some(SystemTime::now());
     Change::Heard {
         node: id(seed),
@@ -65,6 +65,13 @@ impl Mesh {
 }
 
 impl Running {
+    /// Have the first node find its local network to be another than it was.
+    fn is_on_a_wider_network(&self, mesh: &Mesh) {
+        let mut networks = mesh.on_lan(1).networks;
+        networks[0].prefix = 16;
+        self.node.network_changed(networks);
+    }
+
     fn reaches(&self, other: u8) -> usize {
         let connections = self.node.connections().into_iter();
         connections
@@ -73,7 +80,7 @@ impl Running {
     }
 }
 
-async fn minutes(minutes: u64) {
+pub(super) async fn minutes(minutes: u64) {
     tokio::time::sleep(Duration::from_secs(60 * minutes)).await;
 }
 
@@ -321,7 +328,7 @@ async fn a_beacon_from_elsewhere_or_a_stray_answer_gets_nothing() {
 
     // An answer to a beacon of this node's own, but too late.
     mesh.network.forget();
-    one.node.network_changed(mesh.on_lan(1).networks);
+    one.is_on_a_wider_network(&mesh);
     settle().await;
     let own = mesh.beacons().remove(0).bytes.try_into().unwrap();
     let Some(Beacon::Call(value)) = Beacon::open(&first_secret(), &own) else {
@@ -426,7 +433,7 @@ async fn a_change_of_network_keeps_what_still_works() {
         panic!("expected one connection");
     };
     mesh.network.forget();
-    one.node.network_changed(mesh.on_lan(1).networks);
+    one.is_on_a_wider_network(&mesh);
     minutes(2).await;
     assert!(!kept.is_closed());
     assert_eq!(one.reaches(2), 1);
@@ -450,4 +457,21 @@ async fn a_node_that_has_no_use_for_a_connection_is_left_alone() {
     two.reach(&one).await.unwrap();
     settle().await;
     assert!(!one.state.snapshot().contacts[&id(2)].idle);
+}
+
+// spec: MCON#finding-peers
+#[tokio::test(start_paused = true)]
+async fn an_address_given_for_a_host_not_sought_yet_is_tried_at_once() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let one = mesh.start(mesh.finder(1));
+    let _two = mesh.node(2);
+    {
+        // It last refused this node, so it is otherwise left alone a while.
+        let mut changing = one.node.inner.changing.lock().unwrap();
+        changing.ended.insert(id(2), End::Refused);
+    }
+    one.gives(2, &[Place::Address(address(2))]);
+
+    settle().await;
+    assert_eq!(one.reaches(2), 1);
 }
