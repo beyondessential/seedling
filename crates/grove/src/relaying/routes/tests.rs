@@ -231,14 +231,14 @@ fn a_route_told_again_as_it_was_keeps_its_version() {
     let stream = say(&mut table, 1, 1, HOST_COST, &[route(9, &[2], HOST_COST)]);
     let first = version(&table);
 
-    // The same route again, on that stream and on one that takes its place.
+    // The same route again, on that stream and on one that takes its place
+    // while the stream before it is still held.
     tells(&mut table, stream, route(9, &[2], HOST_COST));
     assert_eq!(version(&table), first, "on the same stream");
     let stream = say(&mut table, 1, 2, HOST_COST, &[route(9, &[2], HOST_COST)]);
     assert_eq!(version(&table), first, "on a new stream");
 
-    // A cost or relays that differ are a change, and so is a route told again
-    // after the stream said it was gone.
+    // A cost or relays that differ are a change.
     tells(&mut table, stream, route(9, &[2], HOST_COST * 3));
     let dearer = version(&table);
     assert_ne!(dearer, first, "a cost that differs");
@@ -246,14 +246,25 @@ fn a_route_told_again_as_it_was_keeps_its_version() {
     let elsewhere = version(&table);
     assert_ne!(elsewhere, dearer, "relays that differ");
 
-    let stream = table.begin(node(1), 3, HOST_COST, |_| true);
+    // So is a route told again after every stream that held it said it was
+    // gone, and one on a stream that takes the place of the only one holding
+    // it, which is let go of with the connection it was on.
     let gone = Change {
         gone: vec![node(9)],
         ..Change::default()
     };
     table.take(node(1), stream, gone).unwrap();
     tells(&mut table, stream, route(9, &[3], HOST_COST * 3));
-    assert_ne!(version(&table), elsewhere, "one that was gone");
+    let again = version(&table);
+    assert_ne!(again, elsewhere, "one that was gone");
+
+    let stream = table.begin(node(1), 2, HOST_COST, |open| open == 2);
+    tells(&mut table, stream, route(9, &[3], HOST_COST * 3));
+    assert_ne!(
+        version(&table),
+        again,
+        "one on a stream in place of the last"
+    );
 }
 
 // spec: MWIR#routes
