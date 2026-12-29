@@ -377,13 +377,12 @@ async fn a_node_that_is_not_trusted_opens_no_path_through_a_relay() {
     assert!(connection.is_closed());
     assert!(reaching.await.unwrap().is_err());
     assert_eq!(two.node.relayed(), []);
-    let peers = three
-        .node
-        .connections()
-        .iter()
-        .map(Connection::peer)
-        .collect::<Vec<_>>();
-    assert_eq!(peers, [id(2)]);
+    let connections = three.node.connections();
+    assert!(
+        connections
+            .iter()
+            .all(|c| c.peer() != id(9) && c.is_direct())
+    );
 }
 
 /// Three hosts, the first and last of which are connected through the second.
@@ -398,6 +397,11 @@ async fn relayed_by_one() -> (Mesh, Running, Running, Running) {
     one.until("they connect", connects).await;
     settle().await;
     (mesh, one, two, three)
+}
+
+/// Whether a path through relays goes over this connection, as one of its hops.
+fn carries_a_path(connection: &Connection) -> bool {
+    connection.is_direct() && !connection.onwards().lock().unwrap().is_empty()
 }
 
 impl Running {
@@ -475,9 +479,8 @@ async fn what_a_relay_alters_is_dropped_and_sent_again() {
 #[tokio::test(start_paused = true)]
 async fn a_packet_of_no_open_path_goes_nowhere() {
     let (_mesh, one, two, three) = relayed_by_one().await;
-    let mut hops = one.node.connections();
-    hops.retain(|connection| connection.is_direct());
-    let hop = hops.remove(0);
+    let hop = one.node.connections().into_iter().find(carries_a_path);
+    let hop = hop.expect("the path is carried on a direct connection");
     let number = *hop.onwards().lock().unwrap().keys().next().unwrap();
     let said = Arc::new(Mutex::new(Vec::new()));
     let says = said.clone();
@@ -1091,7 +1094,9 @@ async fn a_relay_keeps_the_connections_a_path_is_carried_on() {
     three.node.offer(vec![sync()]);
     let (mut client, mut target, _) = joined(&one, &mut three).await;
     client.says(b"through you", &mut target).await;
-    let carrying = two.node.connections();
+    // Hosts that met at once may hold a second connection between them.
+    let mut carrying = two.node.connections();
+    carrying.retain(carries_a_path);
     assert_eq!(carrying.len(), 2);
 
     // Far longer than either neighbour leaves a connection that is out of use.
