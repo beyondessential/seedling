@@ -1,5 +1,5 @@
 import { TextField, Typography } from "@mui/material";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { useOiAction } from "../../hooks/useOiAction";
 import type { MeshRelayedPair, MeshRelaying } from "../../lib/types";
 import { OutlinedActionButton } from "../ActionButton";
@@ -40,6 +40,8 @@ export function RelayingDialog({
     }
   };
   const limit = limitOf(text);
+  // The button pressed to get here is gone, so focus would fall to the page.
+  const takeFocus = useCallback((warning: HTMLElement | null) => warning?.focus(), []);
 
   // spec: MSHM#setting-how-the-host-relays
   if (stopping) {
@@ -54,7 +56,7 @@ export function RelayingDialog({
         onSubmit={() => void set({ enabled: false })}
         onClose={onClose}
       >
-        <Typography>
+        <Typography ref={takeFocus} tabIndex={-1}>
           {relayed === null
             ? "Could not tell which nodes are using this server as a relay."
             : relayed.length > 0

@@ -310,6 +310,14 @@ describe("Relaying", () => {
     expect(dialog().getByText("A number above 0, or empty for no limit")).toBeTruthy();
   });
 
+  it("takes focus to the warning when asked to turn relaying off", async () => {
+    relaying();
+    await screen.findByText("On, 3.4 of 10 Mbit/s in use");
+    fireEvent.click(button("Edit relaying"));
+    press("Turn off");
+    expect(document.activeElement).toBe(dialog().getByText(/no other path is cut off/));
+  });
+
   it("leaves relaying on where turning it off is cancelled", async () => {
     const { request } = relaying();
     await screen.findByText("On, 3.4 of 10 Mbit/s in use");
