@@ -3,7 +3,7 @@
 
 use std::{io, time::Duration};
 
-use noq::SendStream;
+use noq::{SendStream, WriteError};
 use tokio::time::Instant;
 use tracing::debug;
 
@@ -38,7 +38,7 @@ impl Inner {
             return Ok(());
         }
         let mut known = self.relaying.known.subscribe();
-        let mut stream: Option<(SendStream, Told)> = None;
+        let mut stream_and_told: Option<(SendStream, Told)> = None;
         let mut gathering = None;
         loop {
             let now = known.borrow_and_update().clone();
@@ -46,13 +46,22 @@ impl Inner {
                 Some(_) => now.paths.to_tell(connection.peer(), connection.peer_type()),
                 None => Default::default(),
             };
-            let (stream, told) = match (&mut stream, now.own_cost) {
+            let (stream, told) = match (&mut stream_and_told, now.own_cost) {
                 (Some(open), _) => open,
-                (none, Some(_)) => {
-                    gathering = Some(Instant::now() - GATHER_FOR);
-                    let opened = streams::open(connection.quic(), kind::ROUTES).await?;
-                    none.insert((opened, Told::default()))
-                }
+                (none, Some(_)) => match streams::open(connection.quic(), kind::ROUTES).await {
+                    Ok(opened) => {
+                        gathering = Some(Instant::now() - GATHER_FOR);
+                        none.insert((opened, Told::default()))
+                    }
+                    Err(error) if connection.is_closed() => return Err(error),
+                    Err(error) => {
+                        debug!(peer = %connection.peer(), "could not begin to tell of routes: {error}");
+                        if known.changed().await.is_err() {
+                            return Ok(());
+                        }
+                        continue;
+                    }
+                },
                 (None, None) => {
                     if known.changed().await.is_err() {
                         return Ok(());
@@ -66,11 +75,30 @@ impl Inner {
             } else {
                 let since = *gathering.get_or_insert_with(Instant::now);
                 if !change.gone.is_empty() || since.elapsed() >= GATHER_FOR {
-                    for map in change.encode() {
-                        stream.write_all(&map).await?;
-                    }
-                    told.note(&change);
+                    let written = async {
+                        for map in change.encode() {
+                            stream.write_all(&map).await?;
+                        }
+                        Ok::<_, WriteError>(())
+                    };
                     gathering = None;
+                    match written.await {
+                        Ok(()) => told.note(&change),
+                        Err(error) if connection.is_closed() => return Err(error.into()),
+                        // The other end has refused the stream, and forgotten
+                        // what came on it. A new one takes its place at the next
+                        // change, the wait for which keeps one that goes on
+                        // refusing from being told over and over.
+                        // spec: MWIR#routes
+                        Err(error) => {
+                            debug!(peer = %connection.peer(), "a stream of routes was refused: {error}");
+                            stream_and_told = None;
+                            if known.changed().await.is_err() {
+                                return Ok(());
+                            }
+                            continue;
+                        }
+                    }
                 }
             }
             let until = gathering.map(|since: Instant| since + GATHER_FOR);

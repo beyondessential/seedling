@@ -22,7 +22,7 @@ use crate::{
     node::streams::{self, Reader},
     relaying::{
         PathUse,
-        wire::{MAX_REQUEST, Outcome, PathAnswer, PathRequest, Refusal},
+        wire::{MAX_REQUEST, MAX_ROUTES, Outcome, PathAnswer, PathRequest, Refusal},
     },
     service::Datagram,
     testing::Link,
@@ -848,6 +848,45 @@ async fn changes_go_together_within_a_second_and_a_lost_link_at_once() {
     assert!(!to(4), "a lost link is told at once");
     assert!(to(5));
     drop(stream);
+}
+
+// spec: MWIR#routes
+#[tokio::test(start_paused = true)]
+async fn a_refused_stream_of_routes_is_followed_by_a_new_one() {
+    let mesh = hosts(5, &[]);
+    let nodes: Vec<_> = (1..=5).map(|seed| mesh.node(seed)).collect();
+    let (one, two) = (&nodes[0], &nodes[1]);
+    one.reach(two).await.unwrap();
+    settle().await;
+    let to = |seed| two.node.inner.relaying.next_path(id(seed)).is_ok();
+
+    // The second comes to hold more from the first than it may send, and so
+    // refuses what is said next.
+    let bloated = crate::relaying::wire::Change {
+        relay_cost: None,
+        routes: vec![crate::relaying::wire::Route {
+            node: id(9),
+            relays: vec![id(8); MAX_ROUTES / 32],
+            cost: 0,
+        }],
+        gone: vec![],
+    };
+    let is_over =
+        two.node.inner.relaying.table(|table| {
+            (1..100).any(|stream| table.take(id(1), stream, bloated.clone()).is_err())
+        });
+    assert!(is_over);
+    one.reach(&nodes[2]).await.unwrap();
+    settle().await;
+    assert!(!to(3), "what was said is forgotten");
+
+    // Writing of this finds the stream refused, and the change after it goes on
+    // a new one.
+    for other in &nodes[3..] {
+        one.reach(other).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    assert!(to(3) && to(4) && to(5));
 }
 
 /// Send as fast as it goes for as long as the app is held, and count what
