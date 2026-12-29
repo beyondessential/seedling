@@ -29,4 +29,12 @@ Checkpoint green: fmt, clippy, spec scripts, grove lib (301), ctl (43), mesh lib
 
 ## Round 3
 
-Next and last at this rigour's cap: every reviewer, told rounds 1 and 2.
+Every reviewer again, told rounds 1 and 2. Accessibility came back clean. Found 2 critical, 6 suggestions, 2 nits (one suggestion folded into a critical as a duplicate), most of them in round 2's own fixes.
+
+- Fixed: a dial now takes its paths once and walks only those; a hop connect runs to its end in its own task, so a silent relay is noted unreached; route versions read from a stream still held rather than copied forward; announced and learned addresses filtered by what could be announced; the routes back-off resets after a quiet spell; one way to overfill a stream in tests; the console's table and dialog share one relayed-read state; the CLI's byte amounts move unit at the edge; the MWIR rule on untried addresses limited to what a peer or ticket gave.
+
+Checkpoint green: fmt, clippy, spec scripts, grove lib (304), ctl (43), mesh lib (74) and its two-process tests (7), console tsc and vitest (825). `programs_on_two_hosts_reach_each_other` timed out once in the checkpoint, then passed the full two-process run and four runs alone; a flake to watch, like round 1's relaying one.
+
+## Where it stands
+
+The cap of three rounds is reached without a clean round: each round's fixes drew findings of their own, mostly in the dialling and routes code. That area has had the most rework and is where the hosted review is likeliest to find more.
