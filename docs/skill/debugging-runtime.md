@@ -87,7 +87,7 @@ see it, set `SEEDLING_LOG=info,grove=debug` for `seedling-mesh.service` with
 | `DoesNotRelay` | `mesh relaying` on that node, whose relaying is off |
 | `NextUnreachable` | Whether that node reaches the next one directly, as for a peer that is `unreachable` |
 | `NotTrusted` | `mesh nodes` on that node, for the next node or either end. A node just admitted is trusted once the admission reaches it |
-| `HopTooSmall` | The link from that node to the next carries less than 1,247 bytes of UDP payload, an MTU of 1,275 over IPv4 or 1,295 over IPv6, as through some VPNs |
+| `HopTooSmall` | A link between that node and a neighbour on the path, on either side of it, carries less than 1,247 bytes of UDP payload (an MTU of 1,275 over IPv4 or 1,295 over IPv6, as through some VPNs), or had not shown within four seconds of the hop opening that it can |
 | `TooManyPaths` | That node is relaying for as many paths as it can |
 
 #### A link that does not work
