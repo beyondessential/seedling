@@ -627,6 +627,37 @@ async fn every_path_is_tried_once_however_long_each_takes_to_fail() {
     assert!(took < Duration::from_secs(50), "{took:?}");
 }
 
+// spec: MWIR#routes
+#[tokio::test(start_paused = true)]
+async fn a_relay_that_answers_nothing_is_noted_as_out_of_reach() {
+    let mesh = hosts(3, &[(1, 3)]);
+    let nodes: Vec<_> = (1..=3).map(|seed| mesh.node(seed)).collect();
+    nodes[0].reach(&nodes[1]).await.unwrap();
+    nodes[1].reach(&nodes[2]).await.unwrap();
+    settle().await;
+    let one = &nodes[0].node.inner;
+    let ways = || one.relaying.known.borrow().paths.to(id(3)).to_vec();
+    assert_eq!(ways().len(), 1);
+
+    // The hop to the relay is closed as being out of use, so that its routes
+    // are kept, and the relay then answers nothing at all.
+    for connection in nodes[0].node.connections() {
+        connection.close();
+    }
+    settle().await;
+    mesh.network.cut(address(1), address(2));
+    assert_eq!(ways().len(), 1, "the relay's routes are kept");
+
+    // Asking for a path gives up on the relay long before a connect to it
+    // does, and the connect runs on to say that it could not be reached.
+    assert!(one.connect_through_relays(id(3)).await.is_err());
+    nodes[0]
+        .until("the relay was never noted as out of reach", |_| {
+            ways().is_empty()
+        })
+        .await;
+}
+
 // spec: MWIR#paths-through-relays
 #[tokio::test(start_paused = true)]
 async fn routes_that_change_during_a_dial_do_not_extend_it() {

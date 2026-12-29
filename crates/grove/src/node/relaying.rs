@@ -120,6 +120,9 @@ struct State {
     passed_over: HashMap<(NodeId, Vec<NodeId>), (Instant, u64)>,
     /// The paths that end here, by the address `noq` has for each.
     ends: HashMap<SocketAddr, Arc<PathEnd>>,
+    /// The try at a hop to each node that one is being opened to, which goes
+    /// off once that try is over.
+    hopping: HashMap<NodeId, watch::Receiver<bool>>,
     /// How many paths each neighbour has asked to go through here.
     through: HashMap<NodeId, usize>,
 }
@@ -705,16 +708,51 @@ impl Inner {
 
     /// A connection to carry a path's packets to a node over, which is opened
     /// where there is none.
+    ///
+    /// The try at opening one runs to its own end, in a task of its own, so
+    /// that a node that answers nothing is noted as out of reach even where
+    /// everything that waits for the hop has given up first. One node is tried
+    /// once at a time, and everything asking for a hop to it waits on that try.
     // spec: MRLY#relaying
     // spec: MWIR#paths-through-relays
+    // spec: MWIR#routes
     async fn hop_to(self: &Arc<Self>, node: NodeId) -> Option<Connection> {
         let find = || self.changing.lock().unwrap().hop_with(node).cloned();
         if let Some(open) = find() {
             return Some(open);
         }
+        let mut over = {
+            let hopping = &mut self.relaying.state.lock().unwrap().hopping;
+            match hopping.get(&node) {
+                Some(going) => going.clone(),
+                None => {
+                    let (sender, receiver) = watch::channel(false);
+                    hopping.insert(node, receiver.clone());
+                    let inner = self.clone();
+                    tokio::spawn(async move {
+                        inner.open_hop_to(node).await;
+                        let state = &mut inner.relaying.state.lock().unwrap();
+                        state.hopping.remove(&node);
+                        sender.send_replace(true);
+                    });
+                    receiver
+                }
+            }
+        };
+        let _ = over.wait_for(|over| *over).await;
+        find()
+    }
+
+    /// Open a connection to carry a path's packets to a node over, and say
+    /// whether the node turned out to be out of reach.
+    // spec: MWIR#routes
+    async fn open_hop_to(self: &Arc<Self>, node: NodeId) {
         let places = {
             let changing = self.changing.lock().unwrap();
-            changing.book.standing(node).trusted()?;
+            if changing.hop_with(node).is_some() || changing.book.standing(node).trusted().is_none()
+            {
+                return;
+            }
             changing.places_of(node)
         };
         match self.connect(Some(node), &places).await {
@@ -726,7 +764,6 @@ impl Inner {
                 self.note_unreached(node);
             }
         }
-        find()
     }
 
     /// Open a path to a node through these relays.
