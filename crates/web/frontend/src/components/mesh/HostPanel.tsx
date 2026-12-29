@@ -8,7 +8,6 @@ import { formatRelative } from "../../lib/relative";
 import type {
   MeshIdentity,
   MeshLeaveResult,
-  MeshRelayedPair,
   MeshRelaying,
   RunningMesh,
 } from "../../lib/types";
@@ -17,7 +16,7 @@ import { ActionDialog } from "../ActionDialog";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { OiErrorAlert } from "../OiErrorAlert";
 import { listOf, Mono, mono, TYPE_NAMES } from "./nodes";
-import { RelayingDialog } from "./RelayingDialog";
+import { RelayingDialog, type RelayedRead } from "./RelayingDialog";
 
 type Open =
   | "description"
@@ -129,8 +128,7 @@ export function HostPanel({
   onDeparted,
 }: {
   status: RunningMesh;
-  /** Who the host relays for, `null` while that could not be read. */
-  relayed: MeshRelayedPair[] | null;
+  relayed: RelayedRead;
   onChanged: () => void;
   onDeparted: (departed: Departed) => void;
 }) {

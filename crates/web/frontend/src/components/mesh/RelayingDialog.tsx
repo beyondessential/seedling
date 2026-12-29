@@ -16,6 +16,21 @@ export function limitOf(text: string): number | null | undefined {
   return Number.isFinite(bits) && bits >= 1 ? bits : undefined;
 }
 
+/** Who the host relays for, as far as that has been read. */
+export type RelayedRead = MeshRelayedPair[] | "loading" | "failed";
+
+/** What turning relaying off would do, as far as can be told. */
+// spec: MSHM#setting-how-the-host-relays
+function warningOf(relayed: RelayedRead): string {
+  if (relayed === "loading") return "Reading which nodes are using this server as a relay…";
+  if (relayed === "failed") {
+    return "Could not tell which nodes are using this server as a relay. Relaying cannot be turned off until that is known.";
+  }
+  return relayed.length > 0
+    ? "These nodes can no longer reach each other through this server. Any pair with no other path is cut off."
+    : "No nodes are using this server as a relay now.";
+}
+
 /** The limit on how fast the host relays, and the way to stop it relaying. */
 // spec: UI#mesh
 export function RelayingDialog({
@@ -25,8 +40,7 @@ export function RelayingDialog({
   onClose,
 }: {
   relaying: MeshRelaying;
-  /** Who the host relays for, `null` while that could not be read. */
-  relayed: MeshRelayedPair[] | null;
+  relayed: RelayedRead;
   onChanged: () => void;
   onClose: () => void;
 }) {
@@ -50,20 +64,16 @@ export function RelayingDialog({
         title="Turn relaying off?"
         submitLabel="Turn off"
         safety="dangerous"
-        canSubmit={relayed !== null}
+        canSubmit={Array.isArray(relayed)}
         loading={loading}
         error={error}
         onSubmit={() => void set({ enabled: false })}
         onClose={onClose}
       >
-        <Typography ref={takeFocus} tabIndex={-1}>
-          {relayed === null
-            ? "Could not tell which nodes are using this server as a relay."
-            : relayed.length > 0
-              ? "These nodes can no longer reach each other through this server. Any pair with no other path is cut off."
-              : "No nodes are using this server as a relay now."}
+        <Typography ref={takeFocus} tabIndex={-1} aria-live="polite">
+          {warningOf(relayed)}
         </Typography>
-        {!!relayed?.length && <RelayedTable pairs={relayed} />}
+        {Array.isArray(relayed) && relayed.length > 0 && <RelayedTable pairs={relayed} />}
       </ActionDialog>
     );
   }

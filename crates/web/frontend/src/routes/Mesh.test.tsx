@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { takenFrom } from "../components/mesh/ExposeDialog";
 import type {
@@ -293,7 +293,9 @@ describe("Relaying", () => {
     await screen.findByText(/boom/);
     fireEvent.click(button("Edit relaying"));
     press("Turn off");
-    expect(dialog().getByText(/Could not tell which nodes/)).toBeTruthy();
+    const warning = dialog().getByText(/Could not tell which nodes/);
+    expect(warning.textContent).toContain("cannot be turned off until");
+    expect(warning.getAttribute("aria-live")).toBe("polite");
     expect(dialog().queryByText(/No nodes are using/)).toBeNull();
     expect(
       (dialog().getByRole("button", { name: "Turn off" }) as HTMLButtonElement).disabled,
@@ -316,6 +318,29 @@ describe("Relaying", () => {
     expect(
       (dialog().getByRole("button", { name: "Turn off" }) as HTMLButtonElement).disabled,
     ).toBe(true);
+  });
+
+  // spec: MSHM#setting-how-the-host-relays
+  it("says the list is being read, and then what it holds", async () => {
+    let answer: (list: MeshRelayedPair[]) => void = () => undefined;
+    const read = new Promise<MeshRelayedPair[]>((resolve) => (answer = resolve));
+    const { request } = relaying();
+    const usual = request.getMockImplementation()!;
+    request.mockImplementation(async (method, params) =>
+      method === "/mesh/relaying/list" ? { ok: true, value: await read } : usual(method, params),
+    );
+    await screen.findByText("On, 3.4 of 10 Mbit/s in use");
+    fireEvent.click(button("Edit relaying"));
+    press("Turn off");
+    const off = () =>
+      (dialog().getByRole("button", { name: "Turn off" }) as HTMLButtonElement).disabled;
+    const warning = dialog().getByText(/Reading which nodes/);
+    expect(warning.getAttribute("aria-live")).toBe("polite");
+    expect(dialog().queryByText(/Could not tell/)).toBeNull();
+    expect(off()).toBe(true);
+    await act(async () => answer(pairs));
+    expect(warning.textContent).toMatch(/no other path is cut off/);
+    expect(off()).toBe(false);
   });
 
   it("says what a limit must be while what is typed is not one", async () => {

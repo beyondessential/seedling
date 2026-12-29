@@ -285,7 +285,7 @@ function Running({
         <HostPanel
           status={status}
           // spec: MSHM#setting-how-the-host-relays
-          relayed={relayedFailed ? null : relayed.data}
+          relayed={relayedFailed ? "failed" : (relayed.data ?? "loading")}
           onChanged={refresh}
           onDeparted={onDeparted}
         />
