@@ -475,3 +475,17 @@ async fn an_address_given_for_a_host_not_sought_yet_is_tried_at_once() {
     settle().await;
     assert_eq!(one.reaches(2), 1);
 }
+
+// spec: MWIR#paths-through-relays
+#[tokio::test(start_paused = true)]
+async fn an_address_of_a_path_that_was_found_is_nowhere_to_try() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let announced = SocketAddr::from(([240, 0, 0, 2], MESH_PORT));
+    let reached_at = SocketAddr::from(([240, 0, 0, 0], 3));
+    let known = [reached(2, reached_at, false)];
+    let one = mesh.start(mesh.setup(1).knowing(known));
+    one.hears_where(2, announced, 1);
+
+    let changing = one.node.inner.changing.lock().unwrap();
+    assert_eq!(changing.places_of(id(2)), []);
+}

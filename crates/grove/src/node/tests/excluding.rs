@@ -101,7 +101,7 @@ impl Running {
     }
 
     /// Take in that another node says it is at this address alone.
-    fn hears_where(&self, other: u8, address: SocketAddr, sequence: u64) {
+    pub(super) fn hears_where(&self, other: u8, address: SocketAddr, sequence: u64) {
         let changing = &mut *self.node.inner.changing.lock().unwrap();
         let said = Content::Announcement(Announcement {
             number: AnnouncementNumber {

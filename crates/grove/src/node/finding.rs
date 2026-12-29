@@ -24,6 +24,7 @@ use crate::{
     book::ConnectionNumber,
     id::NodeId,
     node::Connection,
+    transport::is_relayed,
 };
 
 /// How long to wait after failing to reach a node, at first and at most.
@@ -274,6 +275,8 @@ impl Changing {
         let found = reached
             .map(|reached| reached.address)
             .chain(announced.chain(learned).copied())
+            // spec: MWIR#paths-through-relays
+            .filter(|address| !is_relayed(*address))
             .map(Place::Address)
             .chain(names.map(Place::Name))
             .map(Lead::found);

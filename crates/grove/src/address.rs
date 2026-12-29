@@ -42,8 +42,10 @@ pub fn can_be_announced(ip: IpAddr) -> bool {
             !(ip.is_loopback()
                 || ip.is_link_local()
                 || ip.is_unspecified()
-                || ip.is_broadcast()
-                || ip.is_multicast())
+                || ip.is_multicast()
+                // No machine can have one of these, the broadcast address among
+                // them, and paths through relays are numbered in them.
+                || ip.octets()[0] >= 240)
         }
         IpAddr::V6(ip) => {
             !(ip.is_loopback()
@@ -464,6 +466,8 @@ mod tests {
             "169.254.1.1",
             "0.0.0.0",
             "255.255.255.255",
+            "240.0.0.2",
+            "::ffff:254.1.1.1",
             "::1",
             "::ffff:127.0.0.1",
             "[fe80::1]:6374",

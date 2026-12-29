@@ -30,8 +30,8 @@ pub(crate) const HOP_ROOM: usize = 1_200 + 9;
 
 /// Whether an address is of a path through relays.
 ///
-/// Those over IPv6 are in the range of the mesh's own addresses, which no node
-/// announces, and those over IPv4 in one that no machine can have.
+/// Those over IPv6 are in the range of the mesh's own addresses, and those over
+/// IPv4 in one that no machine can have. No node announces either.
 pub(crate) fn is_relayed(address: SocketAddr) -> bool {
     match address.ip().to_canonical() {
         IpAddr::V4(ip) => ip.octets()[0] >= 240 && !ip.is_broadcast(),
