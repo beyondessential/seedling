@@ -1483,8 +1483,8 @@ old one.
 A node that cannot reach a peer directly reaches it through one or more other nodes,
 as many as it needs. Each node that relays tells its neighbours, over a stream of their
 connection, which other nodes it can reach and at what cost, and the node that starts a
-path names every relay on it. It tries the best path it knows a second after it begins
-trying the peer's addresses, takes whichever works first, and on a refusal tries the
+path names every relay on it. It tries the best path it knows one to two seconds after it
+begins trying the peer's addresses, takes whichever works first, and on a refusal tries the
 next best. While a peer is reached through relays, the search for a direct address goes
 on. Once a direct connection opens, everything new begins on it, and the relayed
 connection closes when nothing on it is in use.
