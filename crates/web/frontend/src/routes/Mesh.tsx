@@ -278,7 +278,7 @@ function Running({
       <Stack spacing={4} divider={<Divider />}>
         <HostPanel
           status={status}
-          relayed={relayed.data ?? []}
+          relayed={relayed.data}
           onChanged={refresh}
           onDeparted={onDeparted}
         />

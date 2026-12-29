@@ -129,7 +129,8 @@ export function HostPanel({
   onDeparted,
 }: {
   status: RunningMesh;
-  relayed: MeshRelayedPair[];
+  /** Who the host relays for, `null` while that could not be read. */
+  relayed: MeshRelayedPair[] | null;
   onChanged: () => void;
   onDeparted: (departed: Departed) => void;
 }) {

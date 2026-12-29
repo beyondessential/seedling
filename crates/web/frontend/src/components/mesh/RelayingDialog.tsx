@@ -25,7 +25,8 @@ export function RelayingDialog({
   onClose,
 }: {
   relaying: MeshRelaying;
-  relayed: MeshRelayedPair[];
+  /** Who the host relays for, `null` while that could not be read. */
+  relayed: MeshRelayedPair[] | null;
   onChanged: () => void;
   onClose: () => void;
 }) {
@@ -47,17 +48,20 @@ export function RelayingDialog({
         title="Turn relaying off?"
         submitLabel="Turn off"
         safety="dangerous"
+        canSubmit={relayed !== null}
         loading={loading}
         error={error}
         onSubmit={() => void set({ enabled: false })}
         onClose={onClose}
       >
         <Typography>
-          {relayed.length > 0
-            ? "These nodes can no longer reach each other through this server. Any pair with no other path is cut off."
-            : "No nodes are using this server as a relay now."}
+          {relayed === null
+            ? "Could not tell which nodes are using this server as a relay."
+            : relayed.length > 0
+              ? "These nodes can no longer reach each other through this server. Any pair with no other path is cut off."
+              : "No nodes are using this server as a relay now."}
         </Typography>
-        {relayed.length > 0 && <RelayedTable pairs={relayed} />}
+        {!!relayed?.length && <RelayedTable pairs={relayed} />}
       </ActionDialog>
     );
   }

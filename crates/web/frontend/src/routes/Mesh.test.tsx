@@ -286,6 +286,21 @@ describe("Relaying", () => {
     await closed();
   });
 
+  // spec: MSHM#setting-how-the-host-relays
+  it("does not offer to turn relaying off while who is relayed for is unread", async () => {
+    const failed = { ok: false, error: { code: "internal", message: "boom" } };
+    const { request } = relaying({}, { "/mesh/relaying/list": failed });
+    await screen.findByText(/boom/);
+    fireEvent.click(button("Edit relaying"));
+    press("Turn off");
+    expect(dialog().getByText(/Could not tell which nodes/)).toBeTruthy();
+    expect(dialog().queryByText(/No nodes are using/)).toBeNull();
+    expect(
+      (dialog().getByRole("button", { name: "Turn off" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(request).not.toHaveBeenCalledWith("/mesh/relaying/set", expect.anything());
+  });
+
   it("leaves relaying on where turning it off is cancelled", async () => {
     const { request } = relaying();
     await screen.findByText("On, 3.4 of 10 Mbit/s in use");
