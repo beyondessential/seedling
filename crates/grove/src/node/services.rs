@@ -482,7 +482,11 @@ impl Inner {
         let served = match kind {
             kind::TCP => self.serve(connection, streams, Protocol::Tcp).await,
             kind::UDP => self.serve(connection, streams, Protocol::Udp).await,
-            _ => self.answer_query(connection, &mut streams).await,
+            kind::SERVICE_QUERY => self.answer_query(connection, &mut streams).await,
+            // Only the kinds above come here. Dropping both directions resets
+            // them, as a stream of a kind that is not acted on is.
+            // spec: MWIR#streams
+            _ => return,
         };
         if let Err(error) = served {
             debug!(peer = %connection.peer(), "a request came to nothing: {error}");
