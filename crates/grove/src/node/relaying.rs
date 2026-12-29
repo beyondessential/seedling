@@ -114,7 +114,6 @@ pub(super) struct Known {
 
 #[derive(Default)]
 struct State {
-    settings: RelaySettings,
     table: Table,
     quality: HashMap<NodeId, Quality>,
     /// Until when to pass over a path to a node, unless it is told of again.
@@ -128,6 +127,9 @@ struct State {
 pub(super) struct Relaying {
     state: Mutex<State>,
     carrier: Carrier,
+    /// How this node relays, which goes off when it changes.
+    // spec: MRLY#relaying
+    settings: watch::Sender<RelaySettings>,
     /// Goes off when a neighbour has told of its routes.
     pub(super) told: watch::Sender<()>,
     pub(super) known: watch::Sender<Arc<Known>>,
@@ -143,10 +145,8 @@ impl Relaying {
     pub(super) fn new(settings: RelaySettings) -> Self {
         Self {
             carrier: Carrier::new(settings.limit),
-            state: Mutex::new(State {
-                settings,
-                ..State::default()
-            }),
+            state: Mutex::default(),
+            settings: watch::Sender::new(settings),
             told: watch::Sender::new(()),
             known: watch::Sender::default(),
             #[cfg(test)]
@@ -155,7 +155,7 @@ impl Relaying {
     }
 
     pub(super) fn is_enabled(&self) -> bool {
-        self.state.lock().unwrap().settings.enabled
+        self.settings.borrow().enabled
     }
 
     /// Change what is held of the routes that others have told of.
@@ -536,14 +536,15 @@ impl Node {
     // spec: MRLY#relaying
     pub fn set_relaying(&self, settings: RelaySettings) {
         let relaying = &self.inner.relaying;
-        let before = {
-            let mut state = relaying.state.lock().unwrap();
-            std::mem::replace(&mut state.settings, settings)
-        };
+        let mut before = settings;
+        let changed = relaying.settings.send_if_modified(|held| {
+            before = std::mem::replace(held, settings);
+            before != settings
+        });
         if before.limit != settings.limit {
             relaying.carrier.set_limit(settings.limit);
         }
-        if before != settings {
+        if changed {
             self.inner.stir();
         }
     }
@@ -649,16 +650,14 @@ impl Inner {
     }
 
     fn find_paths(&self) -> Known {
+        let settings = *self.relaying.settings.borrow();
         let changing = self.changing.lock().unwrap();
         let state = self.relaying.state.lock().unwrap();
         let around = changing.around(&state.quality);
-        let own_cost = changing
-            .own_type()
-            .filter(|_| state.settings.enabled)
-            .map(|own| {
-                let least = default_cost(own);
-                state.settings.cost.map_or(least, |cost| cost.max(least))
-            });
+        let own_cost = changing.own_type().filter(|_| settings.enabled).map(|own| {
+            let least = default_cost(own);
+            settings.cost.map_or(least, |cost| cost.max(least))
+        });
         Known {
             paths: state.table.paths(&around),
             own_cost,
@@ -831,16 +830,27 @@ impl Inner {
 
     /// Wait until this node may no longer have its part in a path.
     // spec: MWIR#paths-through-relays
+    /// Only trust and the relay settings bear on the answer, so this waits on
+    /// those alone: every path through the node would otherwise wake at every
+    /// connection met or parted.
     async fn disallowed(&self, request: &PathRequest, place: &Place) {
-        let mut stirred = self.stirred.subscribe();
+        let mut judged = self.revision.subscribe();
+        let mut settings = self.relaying.settings.subscribe();
         loop {
-            stirred.borrow_and_update();
+            judged.borrow_and_update();
+            settings.borrow_and_update();
             let is_allowed = match place {
                 Place::End(_) => true,
                 Place::Relay { .. } => self.relaying.is_enabled(),
             };
-            if !is_allowed || !self.trusts_ends(request, place) || stirred.changed().await.is_err()
-            {
+            if !is_allowed || !self.trusts_ends(request, place) {
+                return;
+            }
+            let changed = tokio::select! {
+                changed = judged.changed() => changed,
+                changed = settings.changed() => changed,
+            };
+            if changed.is_err() {
                 return;
             }
         }
