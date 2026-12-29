@@ -162,7 +162,11 @@ impl Inner {
         node: NodeId,
     ) -> Result<Connection, ConnectError> {
         let mut failed = ConnectError::NoPath { node };
-        while let Some((path, open)) = self.open_best_path(node).await {
+        // Each path is tried at most once here, so that this ends however long
+        // the tries take; the search asks again for those that were passed over.
+        // spec: MWIR#paths-through-relays
+        let mut tried = BTreeSet::new();
+        while let Some((path, open)) = self.open_best_path(node, &mut tried).await {
             let lead = Lead::found(Place::Address(open.address()));
             match self.connect(Some(node), &[lead]).await {
                 Ok(connection) => {

@@ -184,12 +184,23 @@ impl Relaying {
     /// when there next could be one.
     // spec: MWIR#paths-through-relays
     pub(super) fn next_path(&self, node: NodeId) -> Result<Path, Option<Instant>> {
+        self.next_path_beyond(node, &BTreeSet::new())
+    }
+
+    /// The same, leaving out the paths whose relays `tried` holds, which the
+    /// caller has already had a go at.
+    // spec: MWIR#paths-through-relays
+    fn next_path_beyond(
+        &self,
+        node: NodeId,
+        tried: &BTreeSet<Vec<NodeId>>,
+    ) -> Result<Path, Option<Instant>> {
         let known = self.known.borrow().clone();
         let now = Instant::now();
         let state = self.state.lock().unwrap();
         let mut again = None;
         for path in known.paths.to(node) {
-            if path.relays.is_empty() {
+            if path.relays.is_empty() || tried.contains(&path.relays) {
                 continue;
             }
             match state.passed_over.get(&(node, path.relays.clone())) {
@@ -767,10 +778,21 @@ impl Inner {
         })
     }
 
-    /// Open the best path to a node that will open.
+    /// Open the best path to a node that will open, leaving out the paths whose
+    /// relays `tried` holds and adding to it each one this has a go at.
+    ///
+    /// Every path is tried at most once, however long the tries take: a path
+    /// whose pass-over has lapsed meanwhile is for the next search to ask for,
+    /// which is what keeps this from going round for ever where there are more
+    /// slow paths than a pass-over lasts.
     // spec: MWIR#paths-through-relays
-    pub(super) async fn open_best_path(self: &Arc<Self>, node: NodeId) -> Option<(Path, OpenPath)> {
-        while let Ok(path) = self.relaying.next_path(node) {
+    pub(super) async fn open_best_path(
+        self: &Arc<Self>,
+        node: NodeId,
+        tried: &mut BTreeSet<Vec<NodeId>>,
+    ) -> Option<(Path, OpenPath)> {
+        while let Ok(path) = self.relaying.next_path_beyond(node, tried) {
+            tried.insert(path.relays.clone());
             match self.open_path(node, &path.relays).await {
                 Ok(open) => return Some((path, open)),
                 Err(answer) => {

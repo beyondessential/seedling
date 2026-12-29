@@ -593,6 +593,42 @@ async fn a_packet_of_no_open_path_goes_nowhere() {
 
 // spec: MWIR#paths-through-relays
 #[tokio::test(start_paused = true)]
+async fn every_path_is_tried_once_however_long_each_takes_to_fail() {
+    let mesh = hosts(6, &[(1, 6)]);
+    let nodes: Vec<_> = (1..=6).map(|seed| mesh.node(seed)).collect();
+    for relay in 1..=4 {
+        nodes[0].reach(&nodes[relay]).await.unwrap();
+        nodes[relay].reach(&nodes[5]).await.unwrap();
+    }
+    settle().await;
+    let one = &nodes[0].node.inner;
+    let ways = one.relaying.known.borrow().paths.to(id(6)).len();
+    assert_eq!(ways, 4, "one way through each relay");
+
+    // Every hop is closed while in use, and then cut, so that each path takes
+    // the whole wait for an answer to fail: four of those outlast the first
+    // pass-over.
+    for connection in nodes[0].node.connections() {
+        connection.close();
+    }
+    settle().await;
+    for relay in 2..=5 {
+        mesh.network.cut(address(1), address(relay));
+    }
+    assert_eq!(one.relaying.known.borrow().paths.to(id(6)).len(), 4);
+
+    let begun = Instant::now();
+    let limit = Duration::from_secs(300);
+    let ended = tokio::time::timeout(limit, one.connect_through_relays(id(6))).await;
+    let ended = ended.expect("it gave up rather than trying on for ever");
+    assert!(ended.is_err(), "no path opened");
+    let took = begun.elapsed();
+    // Four waits of ten seconds, and no more.
+    assert!(took < Duration::from_secs(50), "{took:?}");
+}
+
+// spec: MWIR#paths-through-relays
+#[tokio::test(start_paused = true)]
 async fn a_path_that_was_refused_is_passed_over_for_a_while() {
     let mesh = hosts(4, &[(1, 4)]);
     // The way through 2 is the better, and too small.
@@ -625,7 +661,10 @@ async fn a_path_that_was_refused_is_passed_over_for_a_while() {
 
     // It is asked again at once where a route that it depends on has changed.
     assert_eq!(asks_for(&nodes[0], &[2], 4).await.unwrap_err().1, 2);
-    let again = one.open_best_path(id(4)).await.unwrap();
+    let again = one
+        .open_best_path(id(4), &mut BTreeSet::new())
+        .await
+        .unwrap();
     assert_eq!(again.0.relays, [id(3)]);
     assert_eq!(next(), Ok(vec![id(3)]));
     let slower = Link {
