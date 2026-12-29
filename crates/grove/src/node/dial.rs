@@ -230,7 +230,13 @@ impl Inner {
                 places.all(|at| leads.iter().any(|lead| lead.place == at.place))
             });
             let raced = self.race(secrets, node, leads, open).await;
-            if let Some(node) = node {
+            // A race over paths through relays tries none of a node's own
+            // addresses.
+            // spec: MSHM#listing-nodes
+            let is_through_relays = leads
+                .iter()
+                .all(|lead| matches!(lead.place, Place::Address(address) if is_relayed(address)));
+            if let Some(node) = node.filter(|_| !is_through_relays) {
                 self.note_left_out(node, is_everywhere, &raced);
             }
             let connection = match raced.outcome {

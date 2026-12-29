@@ -446,6 +446,33 @@ async fn a_relayed_connection_is_judged_by_the_hop_it_leaves_on() {
     assert_eq!(named, [id(2)]);
 }
 
+// spec: MSHM#listing-nodes
+#[tokio::test(start_paused = true)]
+async fn reaching_a_node_through_relays_says_nothing_of_the_addresses_left_out() {
+    let mesh = hosts(3, &[(1, 3)]);
+    let routes = Arc::new(ByExcluded::default());
+    routes.0.lock().unwrap().insert(address(3).ip());
+    let one = mesh.start(Setup {
+        routes,
+        excluded: Excluded {
+            interfaces: BTreeSet::from([EXCLUDED]),
+            addresses: BTreeSet::new(),
+        },
+        ..mesh.setup(1)
+    });
+    let (two, three) = (mesh.node(2), mesh.node(3));
+    one.reach(&two).await.unwrap();
+    two.reach(&three).await.unwrap();
+    settle().await;
+
+    let direct = one.node.connect(Some(id(3)), &[address(3)]).await;
+    direct.unwrap_err();
+    assert_eq!(one.leaves_out(3), BTreeSet::from([address(3)]));
+    let relayed = one.node.inner.connect_through_relays(id(3)).await;
+    relayed.unwrap();
+    assert_eq!(one.leaves_out(3), BTreeSet::from([address(3)]));
+}
+
 /// Three hosts, the first and last of which are connected through the second.
 async fn relayed_by_one() -> (Mesh, Running, Running, Running) {
     let mesh = hosts(3, &[(1, 3)]);

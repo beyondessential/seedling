@@ -93,7 +93,7 @@ impl Running {
     }
 
     /// The addresses of another node that are noted as left out.
-    fn leaves_out(&self, other: u8) -> BTreeSet<SocketAddr> {
+    pub(super) fn leaves_out(&self, other: u8) -> BTreeSet<SocketAddr> {
         let changing = self.node.inner.changing.lock().unwrap();
         let left_out = changing.left_out.get(&id(other));
         let left_out = left_out.into_iter().flat_map(BTreeMap::keys);
