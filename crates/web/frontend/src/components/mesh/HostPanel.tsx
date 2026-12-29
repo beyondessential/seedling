@@ -1,6 +1,6 @@
 import EditIcon from "@mui/icons-material/Edit";
 import { Box, Paper, TextField, Typography } from "@mui/material";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useDialogAction } from "../../hooks/useDialogAction";
 import { useOiAction } from "../../hooks/useOiAction";
 import { formatBitsPerSecond, formatRateOfLimit } from "../../lib/metricUnits";
@@ -136,6 +136,23 @@ export function HostPanel({
   const { on, open, run, dialog } = useDialogAction<Open>(onChanged);
   const direct = useOiAction();
 
+  // Turning relaying on or off swaps the row's control for another, which
+  // would drop the focus of whoever pressed the one that goes.
+  const relayingControl = useRef<HTMLSpanElement>(null);
+  const turnedTo = useRef<boolean | null>(null);
+  useEffect(() => {
+    if (turnedTo.current !== status.relaying.enabled || on === "relaying") return;
+    turnedTo.current = null;
+    if (document.activeElement === document.body) {
+      relayingControl.current?.querySelector("button")?.focus();
+    }
+  });
+  const turnOn = async () => {
+    if ((await direct.execute("/mesh/relaying/set", { enabled: true })) === null) return;
+    turnedTo.current = true;
+    onChanged();
+  };
+
   const show = (next: Open, initial = "") => {
     setText(initial);
     open(next);
@@ -240,18 +257,20 @@ export function HostPanel({
           <Row
             term="Relaying"
             action={
-              status.relaying.enabled ? (
-                <Edit what="relaying" onClick={() => show("relaying")} />
-              ) : (
-                <OutlinedActionButton
-                  safety="write"
-                  size="small"
-                  disabled={direct.loading}
-                  onClick={() => void change("/mesh/relaying/set", { enabled: true })}
-                >
-                  Turn on
-                </OutlinedActionButton>
-              )
+              <Box component="span" ref={relayingControl} sx={{ display: "contents" }}>
+                {status.relaying.enabled ? (
+                  <Edit what="relaying" onClick={() => show("relaying")} />
+                ) : (
+                  <OutlinedActionButton
+                    safety="write"
+                    size="small"
+                    disabled={direct.loading}
+                    onClick={() => void turnOn()}
+                  >
+                    Turn on
+                  </OutlinedActionButton>
+                )}
+              </Box>
             }
           >
             {relayingState(status.relaying)}
@@ -382,6 +401,7 @@ export function HostPanel({
           relaying={status.relaying}
           relayed={relayed}
           onChanged={onChanged}
+          onTurnedOff={() => (turnedTo.current = false)}
           onClose={dialog.onClose}
         />
       )}

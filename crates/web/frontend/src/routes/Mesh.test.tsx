@@ -384,6 +384,29 @@ describe("Relaying", () => {
     expect(can("Turn off")).toBe(false);
   });
 
+  it("moves focus to the row's new control once relaying is turned on or off", async () => {
+    let enabled = false;
+    relaying(
+      {},
+      {
+        "/mesh/status": () => ({ ...status, relaying: { enabled, limit: null, rate: 0 } }),
+        "/mesh/relaying/set": (params: unknown) => {
+          enabled = (params as { enabled: boolean }).enabled;
+          return {};
+        },
+      },
+    );
+    await screen.findByText("Off");
+    button("Turn on").focus();
+    fireEvent.click(button("Turn on"));
+    await waitFor(() => expect(document.activeElement).toBe(button("Edit relaying")));
+
+    fireEvent.click(button("Edit relaying"));
+    press("Turn off");
+    press("Turn off");
+    await waitFor(() => expect(document.activeElement).toBe(button("Turn on")));
+  });
+
   it("turns relaying back on from the row that says it is off", async () => {
     const { sent } = relaying({ relaying: { enabled: false, limit: null, rate: 0 } });
     expect(await screen.findByText("Off")).toBeTruthy();

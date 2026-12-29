@@ -37,18 +37,21 @@ export function RelayingDialog({
   relaying,
   relayed,
   onChanged,
+  onTurnedOff,
   onClose,
 }: {
   relaying: MeshRelaying;
   relayed: RelayedRead;
   onChanged: () => void;
+  onTurnedOff: () => void;
   onClose: () => void;
 }) {
   const [text, setText] = useState(relaying.limit === null ? "" : String(relaying.limit / 1e6));
   const [stopping, setStopping] = useState(false);
   const { execute, loading, error } = useOiAction();
-  const set = async (params: unknown) => {
+  const set = async (params: unknown, onSet?: () => void) => {
     if ((await execute("/mesh/relaying/set", params)) !== null) {
+      onSet?.();
       onChanged();
       onClose();
     }
@@ -68,7 +71,7 @@ export function RelayingDialog({
         canSubmit={Array.isArray(relayed)}
         loading={loading}
         error={error}
-        onSubmit={() => void set({ enabled: false })}
+        onSubmit={() => void set({ enabled: false }, onTurnedOff)}
         onClose={onClose}
       >
         <Box
