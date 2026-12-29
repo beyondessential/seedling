@@ -365,6 +365,15 @@ impl PathStream {
         Ok(stream)
     }
 
+    /// Ask a hop for a path and wait for its answer, with no limit of its own
+    /// on the wait. Nothing where the hop gave no answer that could be read.
+    // spec: MWIR#paths-through-relays
+    async fn ask(connection: &Connection, request: &PathRequest) -> Option<(Self, PathAnswer)> {
+        let mut stream = Self::open(connection, request).await.ok()?;
+        let answer = PathAnswer::decode(&stream.item().await?)?;
+        Some((stream, answer))
+    }
+
     fn number(&self) -> u64 {
         VarInt::from(self.send.id()).into_inner()
     }
@@ -711,13 +720,10 @@ impl Inner {
             nodes: [&[start], relays, &[node]].concat(),
             usage: PathUse::InUse,
         };
-        let asking = async {
-            let mut stream = PathStream::open(&connection, &request).await.ok()?;
-            let answer = PathAnswer::decode(&stream.item().await?)?;
-            Some((stream, answer))
-        };
-        let asked = timeout(ANSWER_LIMIT, asking).await.ok().flatten();
-        let (mut stream, answer) = asked.ok_or(unreachable)?;
+        // Only the node a path starts at times the wait for an answer.
+        // spec: MWIR#paths-through-relays
+        let asked = timeout(ANSWER_LIMIT, PathStream::ask(&connection, &request)).await;
+        let (mut stream, answer) = asked.ok().flatten().ok_or(unreachable)?;
         if answer.outcome != Outcome::Open {
             return Err(answer);
         }
@@ -910,12 +916,7 @@ impl Inner {
             if !has_room(&far).await || !has_room(connection).await {
                 return Err(refused(Refusal::HopTooSmall));
             }
-            let mut stream = PathStream::open(&far, request)
-                .await
-                .map_err(|_| unreachable)?;
-            let answer = stream.item().await;
-            let answer = answer.and_then(|answer| PathAnswer::decode(&answer));
-            let answer = answer.ok_or(unreachable)?;
+            let (stream, answer) = PathStream::ask(&far, request).await.ok_or(unreachable)?;
             match answer.outcome {
                 Outcome::Open => Ok((far, stream, answer)),
                 Outcome::Refused(_) => Err(answer),
