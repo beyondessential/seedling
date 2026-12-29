@@ -20,4 +20,13 @@ Checkpoint green: fmt, clippy, spec scripts, grove lib (298), protocol (140), ct
 
 ## Round 2
 
-Next: the reviewers that found something (all but none), each told round 1's ledger.
+All seven reviewers again (each found something in round 1), told round 1's ledger and asked to break its fixes. Found 2 critical, 8 suggestions, 7 nits (filed), and one wrong finding (operator-given relayed addresses; Place parsing already refuses them).
+
+- Fixed: a relayed seek that never ends when every path fails slowly; a route told again unchanged undoing a pass-over; the routes stream replacement backing off; receive_service's wildcard; the confirmation's loading, failed and stale states, its announced question, and focus after on or off; unit edges in the console and CLI; disallowed's comment; the debugging guide's HopTooSmall row; 240/4 and mesh addresses written into MWIR#announcements.
+- Skipped: a peer-named relay target noted unreached on failure (per MWIR#routes, bounded); route memory per stream not per node (lying trusted node); the queue's generic seam and hand-kept totals (smallest testable seam); dial inferring a relayed race from its leads (is_relayed is grove's single test).
+
+Checkpoint green: fmt, clippy, spec scripts, grove lib (301), ctl (43), mesh lib (74), console tsc and vitest (825).
+
+## Round 3
+
+Next and last at this rigour's cap: every reviewer, told rounds 1 and 2.
