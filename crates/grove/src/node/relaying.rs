@@ -555,7 +555,7 @@ impl Changing {
     /// The connection that a hop to a node goes over, where there is one with a
     /// direct path in use.
     // spec: MWIR#relayed-packets
-    fn hop_with(&self, node: NodeId) -> Option<&Connection> {
+    pub(super) fn hop_with(&self, node: NodeId) -> Option<&Connection> {
         self.first_with(node, |connection| connection.is_direct())
     }
 

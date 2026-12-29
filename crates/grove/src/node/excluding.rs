@@ -178,13 +178,24 @@ impl Changing {
     }
 
     /// Whether a connection runs over an interface that this node does not use
-    /// by itself, without an operator having asked for it.
+    /// by itself, without an operator having asked for it, or goes through
+    /// relays from a hop that does.
     // spec: MPRC#excluded-interfaces
     pub(super) fn is_excluded(&self, connection: &Connection) -> bool {
+        // A path through relays leaves this node by its hop to the first one.
+        // spec: MRLY#path-choice
+        if let Some(first) = connection.relays().first() {
+            return self
+                .hop_with(*first)
+                .is_some_and(|hop| self.is_excluded(hop));
+        }
         self.way_now(connection) == Some(Way::Excluded { unasked: true })
     }
 
     pub(super) fn excluded_connections(&self) -> BTreeMap<NodeId, SocketAddr> {
+        // One through relays sends nothing straight to the peer, so it has no
+        // address to name and is the relay's excluded connection, not this one.
+        // spec: MPRC#excluded-connection
         self.live()
             .filter(|connection| self.is_excluded(connection))
             .filter_map(|connection| Some((connection.peer(), connection.remote_address()?)))
