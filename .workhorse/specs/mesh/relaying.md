@@ -65,7 +65,7 @@ A [Canopy node](joining.md#canopy-nodes) MUST give itself a relay cost of 10.
 A node MUST count a relay's cost as no lower than the default for its kind of node, whatever that relay says.
 A direct path has no relays, so its cost before measurement is 0.
 A node MUST use the path of lowest cost, as far as the margin for [changing paths](#changing-paths) allows.
-Between two host nodes, a path on which either end sends by one of its [excluded interfaces](process.md#excluded-interfaces), to an address that no operator of either end [gave](connections.md#finding-peers), MUST cost more than every other path, whatever their relay costs and measured quality.
+Between two host nodes, the opener of a connection MUST count a path on which it sends by one of its [excluded interfaces](process.md#excluded-interfaces), to an address that no operator of its own [gave](connections.md#finding-peers), as costing more than every other path, whatever their relay costs and measured quality.
 The two ends of a connection MUST agree on which paths it uses.
 
 > [!NOTE]

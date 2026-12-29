@@ -177,11 +177,15 @@ impl Changing {
         hosts.all(|connection| self.way_now(connection).is_some())
     }
 
-    /// Whether a connection runs over an interface that this node does not use
-    /// by itself, without an operator having asked for it, or goes through
-    /// relays from a hop that does.
-    // spec: MPRC#excluded-interfaces
+    /// Whether a connection that this node opened runs over an interface that
+    /// it does not use by itself, without an operator having asked for it, or
+    /// goes through relays from a hop that does.
     pub(super) fn is_excluded(&self, connection: &Connection) -> bool {
+        // Only the end that opened a connection knows whether it was asked for.
+        // spec: MPRC#excluded-interfaces
+        if !connection.is_opener() {
+            return false;
+        }
         // A path through relays leaves this node by its hop to the first one.
         // spec: MRLY#path-choice
         if let Some(first) = connection.relays().first() {

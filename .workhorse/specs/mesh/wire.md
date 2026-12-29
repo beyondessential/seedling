@@ -901,12 +901,15 @@ Two nodes that have several connections with each other, hop connections aside, 
 3. the one opened last.
 
 They MUST close each of the others once it is no longer [in use](connections.md#open-connections).
+The opener of an [excluded connection](process.md#excluded-connection) MUST put it after every other, whatever this order says.
 
 > [!NOTE]
 > What was sent on a path that has died is sent again only once the path is abandoned, so making it a backup is not enough.
 > Two ends that chose separately could each keep a path that the other had given up.
 > Two hosts that lose their direct path together can each open a connection through relays at the same moment, and both then have to keep the same one.
 > A host behind address translation opens its own connections, so the connections it can move back to a direct path are usually the ones it already has.
+> The acceptor of an excluded connection cannot tell that it is one, and may go on putting it first until the opener closes it.
+> That takes a route or an interface changing under an open connection, and whatever is dialled afterwards leaves the excluded address out.
 
 ## Tickets
 
