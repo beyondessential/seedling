@@ -1072,6 +1072,14 @@ async fn a_second_stream_of_routes_refused_in_a_row_waits_longer() {
     // one second and another of gathering, and then of two seconds.
     assert!(waited[0] < Duration::from_millis(3_500), "{waited:?}");
     assert!(waited[1] > Duration::from_millis(3_500), "{waited:?}");
+
+    // A refusal longer after its stream was opened than the back-off ever
+    // waits is of no run of them, and waits from the start again.
+    tokio::time::sleep(Duration::from_secs(61)).await;
+    more_than_may_be_held(two);
+    until("it was never refused", &|| !to(3)).await;
+    let after = until("it was never told again", &|| to(3)).await;
+    assert!(after < Duration::from_millis(3_500), "{after:?}");
 }
 
 /// Send as fast as it goes for as long as the app is held, and count what

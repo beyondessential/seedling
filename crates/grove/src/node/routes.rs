@@ -24,7 +24,9 @@ use crate::{
 const GATHER_FOR: Duration = Duration::from_secs(1);
 
 /// How long to leave a peer that has refused a stream of routes before opening
-/// another to it, doubling with each refusal in a row up to this much.
+/// another to it, doubling with each refusal in quick succession up to this
+/// much. A refusal that comes longer than the cap after the stream it refused
+/// was opened is one of no run, and waits from the start again.
 // spec: MWIR#routes
 const REFUSED_FOR: Duration = GATHER_FOR;
 const REFUSED_CAP: Duration = Duration::from_secs(60);
@@ -44,11 +46,11 @@ impl Inner {
             return Ok(());
         }
         let mut known = self.relaying.known.subscribe();
-        let mut stream_and_told: Option<(SendStream, Told)> = None;
+        let mut stream_and_told: Option<(SendStream, Told, Instant)> = None;
         let mut gathering = None;
         // What a refusal waits before another stream is opened: it doubles with
-        // each refusal in a row, up to the cap, and begins again with the
-        // connection, since this runs for the life of one.
+        // each refusal in quick succession, up to the cap, and begins again
+        // with the connection and wherever a stream lasted longer than the cap.
         // spec: MWIR#routes
         let (mut back_off, mut refused_until) = (REFUSED_FOR, None);
         loop {
@@ -66,7 +68,7 @@ impl Inner {
                 Some(_) => now.paths.to_tell(connection.peer(), connection.peer_type()),
                 None => Default::default(),
             };
-            let (stream, told) = match (&mut stream_and_told, now.own_cost) {
+            let (stream, told, opened_at) = match (&mut stream_and_told, now.own_cost) {
                 (Some(open), _) => open,
                 (none, Some(_)) => match streams::open(connection.quic(), kind::ROUTES).await {
                     Ok(opened) => {
@@ -76,7 +78,7 @@ impl Inner {
                         // spec: MWIR#routes
                         let at_once = refused_until.is_none();
                         gathering = at_once.then(|| Instant::now() - GATHER_FOR);
-                        none.insert((opened, Told::default()))
+                        none.insert((opened, Told::default(), Instant::now()))
                     }
                     Err(error) if connection.is_closed() => return Err(error),
                     Err(error) => {
@@ -94,6 +96,7 @@ impl Inner {
                     continue;
                 }
             };
+            let opened_at = *opened_at;
             let change = told.change_to(now.own_cost, &routes);
             if change.is_empty() {
                 gathering = None;
@@ -119,6 +122,13 @@ impl Inner {
                         Err(error) => {
                             debug!(peer = %connection.peer(), "a stream of routes was refused: {error}");
                             stream_and_told = None;
+                            // Only refusals in quick succession build the wait
+                            // up: one that comes long after the stream it
+                            // refused was opened begins again.
+                            // spec: MWIR#routes
+                            if opened_at.elapsed() > REFUSED_CAP {
+                                back_off = REFUSED_FOR;
+                            }
                             refused_until = Some(Instant::now() + back_off);
                             back_off = back_off.saturating_mul(2).min(REFUSED_CAP);
                             if known.changed().await.is_err() {
