@@ -180,37 +180,41 @@ impl Relaying {
         );
     }
 
-    /// The best path through relays to a node that isn't being passed over, or
-    /// when there next could be one.
+    /// Every path through relays to a node that isn't being passed over, the
+    /// best of them first, and when the next of those passed over could be
+    /// tried.
     // spec: MWIR#paths-through-relays
-    pub(super) fn next_path(&self, node: NodeId) -> Result<Path, Option<Instant>> {
-        self.next_path_beyond(node, &BTreeSet::new())
-    }
-
-    /// The same, leaving out the paths whose relays `tried` holds, which the
-    /// caller has already had a go at.
-    // spec: MWIR#paths-through-relays
-    fn next_path_beyond(
-        &self,
-        node: NodeId,
-        tried: &BTreeSet<Vec<NodeId>>,
-    ) -> Result<Path, Option<Instant>> {
+    fn to_try(&self, node: NodeId) -> (Vec<Path>, Option<Instant>) {
         let known = self.known.borrow().clone();
         let now = Instant::now();
         let state = self.state.lock().unwrap();
-        let mut again = None;
+        let (mut to_try, mut again) = (Vec::new(), None);
         for path in known.paths.to(node) {
-            if path.relays.is_empty() || tried.contains(&path.relays) {
+            if path.relays.is_empty() {
                 continue;
             }
             match state.passed_over.get(&(node, path.relays.clone())) {
                 Some((until, version)) if *until > now && *version == path.version => {
                     again = Some(again.map_or(*until, |again: Instant| again.min(*until)));
                 }
-                _ => return Ok(path.clone()),
+                _ => to_try.push(path.clone()),
             }
         }
-        Err(again)
+        (to_try, again)
+    }
+
+    /// The best path through relays to a node that isn't being passed over, or
+    /// when there next could be one.
+    // spec: MWIR#paths-through-relays
+    pub(super) fn next_path(&self, node: NodeId) -> Result<Path, Option<Instant>> {
+        let (to_try, again) = self.to_try(node);
+        to_try.into_iter().next().ok_or(again)
+    }
+
+    /// The paths through relays to a node to have a go at now, the best first.
+    // spec: MWIR#paths-through-relays
+    pub(super) fn paths_to_try(&self, node: NodeId) -> Vec<Path> {
+        self.to_try(node).0
     }
 }
 
@@ -778,21 +782,15 @@ impl Inner {
         })
     }
 
-    /// Open the best path to a node that will open, leaving out the paths whose
-    /// relays `tried` holds and adding to it each one this has a go at.
-    ///
-    /// Every path is tried at most once, however long the tries take: a path
-    /// whose pass-over has lapsed meanwhile is for the next search to ask for,
-    /// which is what keeps this from going round for ever where there are more
-    /// slow paths than a pass-over lasts.
+    /// Open the first of `paths` that will open, passing over each that is
+    /// refused and leaving the rest of them to be tried.
     // spec: MWIR#paths-through-relays
-    pub(super) async fn open_best_path(
+    pub(super) async fn open_one_of(
         self: &Arc<Self>,
         node: NodeId,
-        tried: &mut BTreeSet<Vec<NodeId>>,
+        paths: &mut impl Iterator<Item = Path>,
     ) -> Option<(Path, OpenPath)> {
-        while let Ok(path) = self.relaying.next_path_beyond(node, tried) {
-            tried.insert(path.relays.clone());
+        for path in paths {
             match self.open_path(node, &path.relays).await {
                 Ok(open) => return Some((path, open)),
                 Err(answer) => {

@@ -629,6 +629,69 @@ async fn every_path_is_tried_once_however_long_each_takes_to_fail() {
 
 // spec: MWIR#paths-through-relays
 #[tokio::test(start_paused = true)]
+async fn routes_that_change_during_a_dial_do_not_extend_it() {
+    // The second host relays, and can reach none of the others.
+    let mesh = hosts(6, &[(1, 6)]);
+    let (one, two) = (mesh.host(1), mesh.host(2));
+    one.reach(&two).await.unwrap();
+    settle().await;
+    for other in 3..=6 {
+        mesh.network.cut(address(2), address(other));
+    }
+    settle().await;
+
+    // It goes on telling of another way to the sixth, each one new, for longer
+    // than trying them all can take.
+    let inner = one.node.inner.clone();
+    let stream = inner
+        .relaying
+        .table(|table| table.begin(id(2), 99, 1_000, |_| true));
+    let ways: Vec<Vec<u8>> = (3..=5)
+        .flat_map(|first| {
+            let rest = (3..=5).filter(move |other| *other != first);
+            let pairs = rest.clone().map(move |other| vec![first, other]);
+            std::iter::once(vec![first]).chain(pairs)
+        })
+        .collect();
+    let telling = tokio::spawn({
+        let inner = inner.clone();
+        async move {
+            for relays in ways {
+                let change = crate::relaying::wire::Change {
+                    relay_cost: None,
+                    routes: vec![crate::relaying::wire::Route {
+                        node: id(6),
+                        relays: relays.into_iter().map(id).collect(),
+                        cost: 0,
+                    }],
+                    gone: vec![],
+                };
+                inner
+                    .relaying
+                    .table(|table| table.take(id(2), stream, change))
+                    .unwrap();
+                inner.relaying.told.send_replace(());
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        }
+    });
+    settle().await;
+    assert_eq!(inner.relaying.known.borrow().paths.to(id(6)).len(), 1);
+
+    // Only the one way it knew of when the dial began is tried, and that takes
+    // the whole wait for an answer, since the second host answers for as long
+    // as it tries to reach the next.
+    let begun = Instant::now();
+    let ended = tokio::time::timeout(HOUR, inner.connect_through_relays(id(6))).await;
+    let ended = ended.expect("it gave up rather than trying on for ever");
+    assert!(ended.is_err(), "no path opened");
+    let took = begun.elapsed();
+    assert!(took < Duration::from_secs(30), "{took:?}");
+    telling.abort();
+}
+
+// spec: MWIR#paths-through-relays
+#[tokio::test(start_paused = true)]
 async fn a_path_that_was_refused_is_passed_over_for_a_while() {
     let mesh = hosts(4, &[(1, 4)]);
     // The way through 2 is the better, and too small.
@@ -661,10 +724,8 @@ async fn a_path_that_was_refused_is_passed_over_for_a_while() {
 
     // It is asked again at once where a route that it depends on has changed.
     assert_eq!(asks_for(&nodes[0], &[2], 4).await.unwrap_err().1, 2);
-    let again = one
-        .open_best_path(id(4), &mut BTreeSet::new())
-        .await
-        .unwrap();
+    let mut paths = one.relaying.paths_to_try(id(4)).into_iter();
+    let again = one.open_one_of(id(4), &mut paths).await.unwrap();
     assert_eq!(again.0.relays, [id(3)]);
     assert_eq!(next(), Ok(vec![id(3)]));
     let slower = Link {
