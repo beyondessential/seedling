@@ -23,6 +23,12 @@ use crate::{
 // spec: MWIR#routes
 const GATHER_FOR: Duration = Duration::from_secs(1);
 
+/// How long to leave a peer that has refused a stream of routes before opening
+/// another to it, doubling with each refusal in a row up to this much.
+// spec: MWIR#routes
+const REFUSED_FOR: Duration = GATHER_FOR;
+const REFUSED_CAP: Duration = Duration::from_secs(60);
+
 impl Inner {
     /// Tell the other end of a connection which nodes it can reach through this
     /// one, for as long as the connection is open.
@@ -40,8 +46,22 @@ impl Inner {
         let mut known = self.relaying.known.subscribe();
         let mut stream_and_told: Option<(SendStream, Told)> = None;
         let mut gathering = None;
+        // What a refusal waits before another stream is opened: it doubles with
+        // each refusal in a row, up to the cap, and begins again with the
+        // connection, since this runs for the life of one.
+        // spec: MWIR#routes
+        let (mut back_off, mut refused_until) = (REFUSED_FOR, None);
         loop {
             let now = known.borrow_and_update().clone();
+            // A stream that was refused is followed by another only once the
+            // back-off has passed, and then only at a change.
+            // spec: MWIR#routes
+            if stream_and_told.is_none()
+                && let Some(until) = refused_until.filter(|until| *until > Instant::now())
+            {
+                tokio::time::sleep_until(until).await;
+                continue;
+            }
             let routes = match now.own_cost {
                 Some(_) => now.paths.to_tell(connection.peer(), connection.peer_type()),
                 None => Default::default(),
@@ -50,7 +70,12 @@ impl Inner {
                 (Some(open), _) => open,
                 (none, Some(_)) => match streams::open(connection.quic(), kind::ROUTES).await {
                     Ok(opened) => {
-                        gathering = Some(Instant::now() - GATHER_FOR);
+                        // The first stream of a connection has the whole table
+                        // to write and nothing to wait for; one that follows a
+                        // refusal gathers as any other change does.
+                        // spec: MWIR#routes
+                        let at_once = refused_until.is_none();
+                        gathering = at_once.then(|| Instant::now() - GATHER_FOR);
                         none.insert((opened, Told::default()))
                     }
                     Err(error) if connection.is_closed() => return Err(error),
@@ -87,12 +112,15 @@ impl Inner {
                         Err(error) if connection.is_closed() => return Err(error.into()),
                         // The other end has refused the stream, and forgotten
                         // what came on it. A new one takes its place at the next
-                        // change, the wait for which keeps one that goes on
-                        // refusing from being told over and over.
+                        // change once the back-off has passed, which keeps one
+                        // that goes on refusing from being told the whole table
+                        // over and over.
                         // spec: MWIR#routes
                         Err(error) => {
                             debug!(peer = %connection.peer(), "a stream of routes was refused: {error}");
                             stream_and_told = None;
+                            refused_until = Some(Instant::now() + back_off);
+                            back_off = back_off.saturating_mul(2).min(REFUSED_CAP);
                             if known.changed().await.is_err() {
                                 return Ok(());
                             }

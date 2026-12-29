@@ -928,6 +928,73 @@ async fn a_refused_stream_of_routes_is_followed_by_a_new_one() {
     assert!(to(3) && to(4) && to(5));
 }
 
+/// More routes from the first node than a node may hold, for the second to
+/// refuse what comes next on the stream it holds them on.
+fn more_than_may_be_held(two: &Running) {
+    let bloated = crate::relaying::wire::Change {
+        relay_cost: None,
+        routes: vec![crate::relaying::wire::Route {
+            node: id(9),
+            relays: vec![id(8); MAX_ROUTES / 32],
+            cost: 0,
+        }],
+        gone: vec![],
+    };
+    let relaying = &two.node.inner.relaying;
+    let streams = relaying.table(|table| table.streams_from(id(1)));
+    let over = streams
+        .into_iter()
+        .any(|stream| relaying.table(|table| table.take(id(1), stream, bloated.clone()).is_err()));
+    assert!(over, "it now holds more than it may");
+}
+
+// spec: MWIR#routes
+#[tokio::test(start_paused = true)]
+async fn a_second_stream_of_routes_refused_in_a_row_waits_longer() {
+    let mesh = hosts(5, &[]);
+    let nodes: Vec<_> = (1..=5).map(|seed| mesh.node(seed)).collect();
+    let (one, two) = (&nodes[0], &nodes[1]);
+    one.reach(two).await.unwrap();
+    one.reach(&nodes[2]).await.unwrap();
+    settle().await;
+    let to = |seed| two.node.inner.relaying.next_path(id(seed)).is_ok();
+    assert!(to(3));
+
+    // The first always has something new to tell, so that what is measured is
+    // the wait after a refusal and not the wait for a change.
+    let cost = std::cell::Cell::new(5_000);
+    let stirs = || {
+        cost.set(cost.get() + 1);
+        one.node.set_relaying(RelaySettings {
+            cost: Some(cost.get()),
+            ..RelaySettings::default()
+        });
+    };
+    let until = async |what: &str, is_so: &dyn Fn() -> bool| {
+        let begun = Instant::now();
+        while !is_so() {
+            assert!(begun.elapsed() < Duration::from_secs(120), "{what}");
+            stirs();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        begun.elapsed()
+    };
+
+    // Each refusal has the second forget what the first told it, until the
+    // first finds the stream refused and opens another.
+    let mut waited = Vec::new();
+    for other in &nodes[3..] {
+        more_than_may_be_held(two);
+        one.reach(other).await.unwrap();
+        until("it was never refused", &|| !to(3)).await;
+        waited.push(until("it was never told again", &|| to(3)).await);
+    }
+    // A second of gathering before the refusal is found, then the back-off of
+    // one second and another of gathering, and then of two seconds.
+    assert!(waited[0] < Duration::from_millis(3_500), "{waited:?}");
+    assert!(waited[1] > Duration::from_millis(3_500), "{waited:?}");
+}
+
 /// Send as fast as it goes for as long as the app is held, and count what
 /// arrives.
 fn floods(client: App, target: App) -> (tokio::task::JoinHandle<()>, Arc<AtomicU64>) {

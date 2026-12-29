@@ -217,6 +217,13 @@ impl Table {
         }
     }
 
+    /// The streams of routes a node has going here.
+    #[cfg(test)]
+    pub(crate) fn streams_from(&self, from: NodeId) -> Vec<u64> {
+        let said = self.said.get(&from).into_iter().flatten();
+        said.map(|said| said.stream).collect()
+    }
+
     /// Forget what came on one stream.
     pub(crate) fn forget(&mut self, from: NodeId, stream: u64) {
         self.retain(from, |said| said.stream != stream);
