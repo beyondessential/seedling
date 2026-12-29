@@ -1335,3 +1335,30 @@ async fn a_connection_that_has_been_quiet_is_as_fast_as_ever() {
     let rate = arrived.load(Ordering::Relaxed) * 8 / 3;
     assert!(rate > 12 * MEGABIT, "{rate} bit/s");
 }
+
+/// Close the connection a node holds to another, after a moment.
+fn loses(one: &Running, to: u8) {
+    let hop = one.node.connections();
+    let hop = hop.into_iter().find(|hop| hop.peer() == id(to));
+    let hop = hop.expect("connected");
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        hop.close();
+    });
+}
+
+// spec: MWIR#paths-through-relays
+#[tokio::test(start_paused = true)]
+async fn a_hop_lost_while_its_room_is_found_out_is_one_that_cannot_be_reached() {
+    // The hop is never settled to be large enough, so it is still being
+    // measured when it closes.
+    let (_mesh, nodes) = five_in_a_row(2, 1_246).await;
+    loses(&nodes[1], 3);
+    let refused = Err((Refusal::NextUnreachable, 2));
+    assert_eq!(asks_for(&nodes[0], &[2, 3, 4], 5).await, refused);
+
+    let (_mesh, nodes) = five_in_a_row(1, 1_246).await;
+    loses(&nodes[0], 2);
+    let refused = Err((Refusal::NextUnreachable, 1));
+    assert_eq!(asks_for(&nodes[0], &[2, 3, 4], 5).await, refused);
+}

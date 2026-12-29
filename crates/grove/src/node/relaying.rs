@@ -423,10 +423,22 @@ impl Drop for PathStream {
     }
 }
 
-/// Wait for a hop to find out that it can carry the packets of a path, where it
-/// can.
+/// What a hop turned out to be able to do with the packets of a path.
 // spec: MWIR#paths-through-relays
-async fn has_room(connection: &Connection) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Room {
+    /// It can carry them.
+    Enough,
+    /// It settled on carrying less, or never settled at all.
+    TooSmall,
+    /// It closed before that could be found out, so nothing is known of it.
+    Lost,
+}
+
+/// Wait for a hop to find out that it can carry the packets of a path, and say
+/// what came of that.
+// spec: MWIR#paths-through-relays
+async fn has_room(connection: &Connection) -> Room {
     let quic = connection.quic();
     let found = async {
         while quic.max_datagram_size().is_none_or(|size| size < HOP_ROOM) {
@@ -437,7 +449,13 @@ async fn has_room(connection: &Connection) -> bool {
             tokio::time::sleep(ROOM_CHECK).await;
         }
     };
-    timeout(ROOM_LIMIT, found).await.is_ok()
+    tokio::select! {
+        found = timeout(ROOM_LIMIT, found) => match found {
+            Ok(()) => Room::Enough,
+            Err(_) => Room::TooSmall,
+        },
+        _ = connection.closed() => Room::Lost,
+    }
 }
 
 /// Keeps count of a path that a neighbour has asked for.
@@ -713,8 +731,13 @@ impl Inner {
         let first = relays.first().ok_or(unreachable)?;
         let connection = timeout(ANSWER_LIMIT, self.hop_to(*first)).await;
         let connection = connection.ok().flatten().ok_or(unreachable)?;
-        if !has_room(&connection).await {
-            return Err(refused(Refusal::HopTooSmall));
+        match has_room(&connection).await {
+            Room::Enough => {}
+            Room::TooSmall => return Err(refused(Refusal::HopTooSmall)),
+            // The first hop was lost before it could be told apart from one
+            // that is too small.
+            // spec: MWIR#paths-through-relays
+            Room::Lost => return Err(unreachable),
         }
         let request = PathRequest {
             nodes: [&[start], relays, &[node]].concat(),
@@ -868,12 +891,17 @@ impl Inner {
         relays: &[NodeId],
         place: &Place,
     ) {
-        if !has_room(connection).await {
-            let answer = PathAnswer {
-                outcome: Outcome::Refused(Refusal::HopTooSmall),
-                from: own,
-            };
-            return stream.refuse(&answer).await;
+        match has_room(connection).await {
+            Room::Enough => {}
+            Room::TooSmall => {
+                let answer = PathAnswer {
+                    outcome: Outcome::Refused(Refusal::HopTooSmall),
+                    from: own,
+                };
+                return stream.refuse(&answer).await;
+            }
+            // There is no longer anyone to answer.
+            Room::Lost => return,
         }
         // The first packet can come as soon as the answer has gone.
         let _ended = Ended::new(self, connection, stream.number(), relays.to_vec());
@@ -908,18 +936,29 @@ impl Inner {
         let Some(_counted) = Counted::new(self, connection.peer()) else {
             return near.refuse(&refused(Refusal::TooManyPaths)).await;
         };
+        // Nothing to answer where the answer could no longer be heard.
         let onward = async {
-            let unreachable = refused(Refusal::NextUnreachable);
+            let unreachable = Some(refused(Refusal::NextUnreachable));
+            let too_small = Some(refused(Refusal::HopTooSmall));
             let far = self.hop_to(next).await.ok_or(unreachable)?;
             // Each end of a hop finds out for itself how much it can carry, and
             // packets are to go both ways.
-            if !has_room(&far).await || !has_room(connection).await {
-                return Err(refused(Refusal::HopTooSmall));
+            match has_room(&far).await {
+                Room::Enough => {}
+                Room::TooSmall => return Err(too_small),
+                // The hop to the next node was lost before the answer came.
+                // spec: MWIR#paths-through-relays
+                Room::Lost => return Err(unreachable),
+            }
+            match has_room(connection).await {
+                Room::Enough => {}
+                Room::TooSmall => return Err(too_small),
+                Room::Lost => return Err(None),
             }
             let (stream, answer) = PathStream::ask(&far, request).await.ok_or(unreachable)?;
             match answer.outcome {
                 Outcome::Open => Ok((far, stream, answer)),
-                Outcome::Refused(_) => Err(answer),
+                Outcome::Refused(_) => Err(Some(answer)),
             }
         };
         let onward = tokio::select! {
@@ -930,7 +969,8 @@ impl Inner {
         };
         let (far, mut far_stream, answer) = match onward {
             Ok(onward) => onward,
-            Err(answer) => return near.refuse(&answer).await,
+            Err(Some(answer)) => return near.refuse(&answer).await,
+            Err(None) => return,
         };
 
         let mut pair = [request.nodes[0], request.nodes[request.nodes.len() - 1]];
