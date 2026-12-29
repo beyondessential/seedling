@@ -23,6 +23,7 @@ import { InviteDialog } from "../components/mesh/InviteDialog";
 import { JoinDialog, JoinOutcome, JoinPanel, useJoin } from "../components/mesh/JoinDialog";
 import { listOf, Mono, mono, nameOf } from "../components/mesh/nodes";
 import { RelayedTable } from "../components/mesh/RelayedTable";
+import { useRelayedRead } from "../components/mesh/RelayingDialog";
 import { InvitesTable, NodeTables } from "../components/mesh/NodeTables";
 import { RemoveDialog } from "../components/mesh/RemoveDialog";
 import { OiErrorAlert } from "../components/OiErrorAlert";
@@ -200,12 +201,7 @@ function Running({
   const { refetch: refetchRemovals } = removals;
   const { refetch: refetchServices } = services;
   const { refetch: refetchRelayed } = relayed;
-  // A failed read leaves the last good list in place, and the next one clears
-  // the error while in flight, so the outcome of the last to finish is kept.
-  const [relayedFailed, setRelayedFailed] = useState(false);
-  if (!relayed.loading && relayedFailed !== (relayed.error !== null)) {
-    setRelayedFailed(relayed.error !== null);
-  }
+  const relayedRead = useRelayedRead(relayed);
   const refresh = useCallback(() => {
     refetchStatus();
     refetchNodes();
@@ -285,12 +281,12 @@ function Running({
         <HostPanel
           status={status}
           // spec: MSHM#setting-how-the-host-relays
-          relayed={relayedFailed ? "failed" : (relayed.data ?? "loading")}
+          relayed={relayedRead}
           onChanged={refresh}
           onDeparted={onDeparted}
         />
-        {!!relayed.data?.length && (
-          <RelayedTable pairs={relayed.data} heading="Relaying for" carried />
+        {Array.isArray(relayedRead) && relayedRead.length > 0 && (
+          <RelayedTable pairs={relayedRead} heading="Relaying for" carried />
         )}
         {status.alone ? (
           <Box

@@ -312,6 +312,7 @@ describe("Relaying", () => {
     await waitFor(() => expect(button("Refresh").disabled).toBe(false));
     fireEvent.click(button("Refresh"));
     await screen.findByText(/boom/);
+    expect(screen.queryByRole("table", { name: "Relaying for" })).toBeNull();
     fireEvent.click(button("Edit relaying"));
     press("Turn off");
     expect(dialog().getByText(/Could not tell which nodes/)).toBeTruthy();

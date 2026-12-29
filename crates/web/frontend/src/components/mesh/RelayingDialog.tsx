@@ -1,5 +1,6 @@
 import { Box, TextField, Typography } from "@mui/material";
 import { useCallback, useId, useState } from "react";
+import type { OiQueryState } from "../../hooks/useOi";
 import { useOiAction } from "../../hooks/useOiAction";
 import type { MeshRelayedPair, MeshRelaying } from "../../lib/types";
 import { OutlinedActionButton } from "../ActionButton";
@@ -18,6 +19,21 @@ export function limitOf(text: string): number | null | undefined {
 
 /** Who the host relays for, as far as that has been read. */
 export type RelayedRead = MeshRelayedPair[] | "loading" | "failed";
+
+/** What a query for who the host relays for has established. A list is given
+ *  only while the last read to finish succeeded. */
+// spec: MSHM#setting-how-the-host-relays
+export function useRelayedRead({
+  data,
+  loading,
+  error,
+}: OiQueryState<MeshRelayedPair[]>): RelayedRead {
+  // A failed read leaves the last good list in place, and the next one clears
+  // the error while in flight, so the outcome of the last to finish is kept.
+  const [failed, setFailed] = useState(false);
+  if (!loading && failed !== (error !== null)) setFailed(error !== null);
+  return failed ? "failed" : (data ?? "loading");
+}
 
 /** What turning relaying off would do, as far as can be told. */
 // spec: MSHM#setting-how-the-host-relays
