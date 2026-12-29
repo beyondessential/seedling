@@ -22,6 +22,12 @@ const TOO_LONG: Duration = Duration::from_millis(200);
 /// How much can wait for each pair, whatever its limit.
 const MAX_WAITING: usize = 4 << 20;
 
+/// How much can wait for every pair together, which a node has to hold in
+/// memory. Beyond it a packet goes nowhere, as one offered to a full socket
+/// does.
+// spec: MWIR#relayed-packets
+const MAX_ALL: usize = 64 << 20;
+
 /// How much a pair can send on each of its turns, which is a packet at least.
 const TURN: usize = 1_500;
 
@@ -32,9 +38,21 @@ const CATCH_UP: Duration = Duration::from_millis(10);
 // spec: MSHM#listing-what-is-relayed
 const RATE_OVER: u64 = 10;
 
-struct Waiting {
+/// Where a packet that is passed on goes.
+pub(super) trait Sends: Clone {
+    /// Send a packet on, and say whether it fitted and has gone.
+    fn send(&self, packet: &[u8]) -> bool;
+}
+
+impl Sends for Hop {
+    fn send(&self, packet: &[u8]) -> bool {
+        Hop::send(self, packet)
+    }
+}
+
+struct Waiting<H> {
     packet: Bytes,
-    hop: Hop,
+    hop: H,
     since: Instant,
 }
 
@@ -98,9 +116,8 @@ impl Limit {
 }
 
 /// A pair with a path open.
-#[derive(Default)]
-struct Carried {
-    waiting: VecDeque<Waiting>,
+struct Carried<H> {
+    waiting: VecDeque<Waiting<H>>,
     size: usize,
     /// How much it may still send on this turn.
     credit: usize,
@@ -109,54 +126,88 @@ struct Carried {
     rate: Rate,
 }
 
-struct Queues {
+impl<H> Default for Carried<H> {
+    fn default() -> Self {
+        Self {
+            waiting: VecDeque::new(),
+            size: 0,
+            credit: 0,
+            paths: 0,
+            in_use: 0,
+            rate: Rate::default(),
+        }
+    }
+}
+
+impl<H> Carried<H> {
+    /// Drop what has waited too long, and say how much that was.
+    // spec: MWIR#relayed-packets
+    fn expire(&mut self, now: Instant) -> usize {
+        let mut gone = 0;
+        while let Some(waiting) = self
+            .waiting
+            .pop_front_if(|waiting| now.saturating_duration_since(waiting.since) > TOO_LONG)
+        {
+            gone += waiting.packet.len();
+        }
+        self.size -= gone;
+        gone
+    }
+}
+
+struct Queues<H> {
     started: Instant,
     limit: Option<Limit>,
-    pairs: BTreeMap<Pair, Carried>,
+    pairs: BTreeMap<Pair, Carried<H>>,
     /// The pairs with something waiting, the one whose turn it is first.
     turns: VecDeque<Pair>,
+    /// How much is waiting for every pair together.
+    size: usize,
     rate: Rate,
     /// How much each pair has had carried since that was last asked for.
     untaken: BTreeMap<Pair, u64>,
 }
 
-enum Next {
-    Send(Pair, Waiting),
+enum Next<H> {
+    Send(Pair, Waiting<H>),
     Wait(Duration),
     Nothing,
 }
 
-impl Queues {
+impl<H> Queues<H> {
     // spec: MRLY#relaying
-    fn next(&mut self, now: Instant) -> Next {
-        while let Some(pair) = self.turns.front().copied() {
-            let Some(carried) = self.pairs.get_mut(&pair) else {
-                self.turns.pop_front();
+    fn next(&mut self, now: Instant) -> Next<H> {
+        let Self {
+            limit,
+            pairs,
+            turns,
+            size,
+            ..
+        } = self;
+        while let Some(pair) = turns.front().copied() {
+            let Some(carried) = pairs.get_mut(&pair) else {
+                turns.pop_front();
                 continue;
             };
-            while let Some(waiting) = carried
-                .waiting
-                .pop_front_if(|waiting| now.saturating_duration_since(waiting.since) > TOO_LONG)
-            {
-                carried.size -= waiting.packet.len();
-            }
+            *size -= carried.expire(now);
             let Some(len) = carried.waiting.front().map(|first| first.packet.len()) else {
                 carried.credit = 0;
-                self.turns.pop_front();
+                turns.pop_front();
                 continue;
             };
             if carried.credit < len {
                 carried.credit += TURN.max(len);
-                self.turns.rotate_left(1);
+                turns.rotate_left(1);
                 continue;
             }
-            if let Some(limit) = &mut self.limit
+            if let Some(limit) = limit
                 && let Err(wait) = limit.take(now, len)
             {
                 return Next::Wait(wait);
             }
             carried.credit -= len;
             carried.size -= len;
+            *size -= len;
             let first = carried.waiting.pop_front().expect("just looked at");
             return Next::Send(pair, first);
         }
@@ -174,12 +225,12 @@ impl Queues {
 }
 
 /// Passes packets on between other nodes, no faster than its limit.
-pub(super) struct Carrier {
-    queues: Mutex<Queues>,
+pub(super) struct Carrier<H = Hop> {
+    queues: Mutex<Queues<H>>,
     ready: Notify,
 }
 
-impl Carrier {
+impl<H: Sends> Carrier<H> {
     pub(super) fn new(limit: Option<u64>) -> Self {
         Self {
             queues: Mutex::new(Queues {
@@ -187,6 +238,7 @@ impl Carrier {
                 limit: limit.map(Limit::new),
                 pairs: BTreeMap::new(),
                 turns: VecDeque::new(),
+                size: 0,
                 rate: Rate::default(),
                 untaken: BTreeMap::new(),
             }),
@@ -200,24 +252,36 @@ impl Carrier {
     }
 
     /// Pass a packet on, or have it wait its turn.
-    pub(super) fn carry(&self, pair: Pair, hop: &Hop, packet: Bytes) {
+    pub(super) fn carry(&self, pair: Pair, hop: &H, packet: Bytes) {
         {
-            let queues = &mut *self.queues.lock().unwrap();
-            if queues.limit.is_some() || !queues.turns.is_empty() {
-                let Some(carried) = queues.pairs.get_mut(&pair) else {
+            let Queues {
+                limit,
+                pairs,
+                turns,
+                size,
+                ..
+            } = &mut *self.queues.lock().unwrap();
+            if limit.is_some() || !turns.is_empty() {
+                let Some(carried) = pairs.get_mut(&pair) else {
                     return;
                 };
-                if carried.size + packet.len() > MAX_WAITING {
+                // A pair whose turn comes around rarely would otherwise hold
+                // packets long after both ends have given up on them.
+                // spec: MWIR#relayed-packets
+                let now = Instant::now();
+                *size -= carried.expire(now);
+                if carried.size + packet.len() > MAX_WAITING || *size + packet.len() > MAX_ALL {
                     return;
                 }
-                if carried.waiting.is_empty() && !queues.turns.contains(&pair) {
-                    queues.turns.push_back(pair);
+                if carried.waiting.is_empty() && !turns.contains(&pair) {
+                    turns.push_back(pair);
                 }
                 carried.size += packet.len();
+                *size += packet.len();
                 carried.waiting.push_back(Waiting {
                     packet,
                     hop: hop.clone(),
-                    since: Instant::now(),
+                    since: now,
                 });
                 self.ready.notify_one();
                 return;
@@ -227,7 +291,7 @@ impl Carrier {
     }
 
     // spec: MSHM#listing-what-is-relayed
-    fn send(&self, pair: Pair, hop: &Hop, packet: &[u8]) {
+    fn send(&self, pair: Pair, hop: &H, packet: &[u8]) {
         if hop.send(packet) {
             self.queues.lock().unwrap().count(pair, packet.len());
         }
@@ -267,13 +331,16 @@ impl Carrier {
     }
 
     pub(super) fn close(&self, pair: Pair, usage: PathUse) {
-        let queues = &mut *self.queues.lock().unwrap();
-        if let Some(carried) = queues.pairs.get_mut(&pair) {
+        let Queues {
+            pairs, turns, size, ..
+        } = &mut *self.queues.lock().unwrap();
+        if let Some(carried) = pairs.get_mut(&pair) {
             carried.paths -= 1;
             carried.in_use -= usize::from(usage == PathUse::InUse);
             if carried.paths == 0 {
-                queues.pairs.remove(&pair);
-                queues.turns.retain(|other| *other != pair);
+                *size -= carried.size;
+                pairs.remove(&pair);
+                turns.retain(|other| *other != pair);
             }
         }
     }
@@ -310,6 +377,34 @@ mod tests {
 
     const SECOND: Duration = Duration::from_secs(1);
 
+    /// A hop that a test never sends over.
+    #[derive(Clone)]
+    struct Nowhere;
+
+    impl Sends for Nowhere {
+        fn send(&self, _: &[u8]) -> bool {
+            true
+        }
+    }
+
+    fn pair(first: u8) -> Pair {
+        [first, first + 1].map(|byte| NodeId::from_bytes([byte; NodeId::LEN]))
+    }
+
+    /// A carrier with a limit, so that everything offered to it waits.
+    fn carrier() -> Carrier<Nowhere> {
+        Carrier::new(Some(1_000))
+    }
+
+    fn opened(carrier: &Carrier<Nowhere>, pair: Pair) {
+        carrier.open(pair, PathUse::InUse);
+    }
+
+    /// How much is waiting for every pair together.
+    fn waiting(carrier: &Carrier<Nowhere>) -> usize {
+        carrier.queues.lock().unwrap().size
+    }
+
     // spec: MSHM#listing-what-is-relayed
     #[test]
     fn a_rate_is_over_ten_seconds_and_falls_to_nothing() {
@@ -341,5 +436,53 @@ mod tests {
             assert!(rate <= bits, "{rate} of {bits}");
             assert!(rate >= bits * 9 / 10, "{rate} of {bits}");
         }
+    }
+
+    // spec: MWIR#relayed-packets
+    #[tokio::test(start_paused = true)]
+    async fn a_pair_whose_turn_rarely_comes_drops_what_waited_too_long() {
+        let carrier = carrier();
+        let (busy, rare) = (pair(1), pair(3));
+        opened(&carrier, busy);
+        opened(&carrier, rare);
+        let packet = Bytes::from_static(&[0; 1_000]);
+        carrier.carry(rare, &Nowhere, packet.clone());
+        for _ in 0..10 {
+            carrier.carry(busy, &Nowhere, packet.clone());
+        }
+        assert_eq!(waiting(&carrier), 11_000);
+
+        tokio::time::sleep(TOO_LONG * 2).await;
+        carrier.carry(rare, &Nowhere, Bytes::from_static(&[0; 100]));
+        let queues = carrier.queues.lock().unwrap();
+        assert_eq!(queues.pairs[&rare].size, 100, "only the new packet is left");
+        assert_eq!(queues.turns.iter().filter(|at| **at == rare).count(), 1);
+        drop(queues);
+        assert_eq!(waiting(&carrier), 10_100, "the other pair keeps its own");
+    }
+
+    // spec: MWIR#relayed-packets
+    #[tokio::test(start_paused = true)]
+    async fn no_more_waits_for_every_pair_together_than_the_whole_carrier_holds() {
+        let carrier = carrier();
+        let packet = Bytes::from_static(&[0; 1 << 20]);
+        let pairs: Vec<_> = (0..40).map(|nth| pair(nth * 2)).collect();
+        for pair in &pairs {
+            opened(&carrier, *pair);
+            for _ in 0..MAX_WAITING / packet.len() {
+                carrier.carry(*pair, &Nowhere, packet.clone());
+            }
+        }
+        assert_eq!(
+            waiting(&carrier),
+            MAX_ALL,
+            "{} pairs offered more",
+            pairs.len()
+        );
+        let first = carrier.queues.lock().unwrap().pairs[&pairs[0]].size;
+        assert_eq!(first, MAX_WAITING, "the first pair filled its own share");
+
+        carrier.close(pairs[0], PathUse::InUse);
+        assert_eq!(waiting(&carrier), MAX_ALL - MAX_WAITING);
     }
 }
