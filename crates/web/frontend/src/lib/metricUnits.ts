@@ -37,7 +37,8 @@ const BIT_UNITS = ["bit/s", "kbit/s", "Mbit/s", "Gbit/s", "Tbit/s"];
 function bitUnit(bits: number): [number, string] {
   let per = 1;
   let unit = 0;
-  while (Math.abs(bits) >= per * 1000 && unit < BIT_UNITS.length - 1) {
+  // Judged as rounded for showing, so that nothing reads as 1000 of a unit.
+  while (Number((Math.abs(bits) / per).toFixed(1)) >= 1000 && unit < BIT_UNITS.length - 1) {
     per *= 1000;
     unit += 1;
   }

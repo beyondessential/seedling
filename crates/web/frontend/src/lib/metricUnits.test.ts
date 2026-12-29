@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { axisTop, formatBytes, formatRateOfLimit, formatSeconds, UNITS } from "./metricUnits";
+import {
+  axisTop,
+  formatBitsPerSecond,
+  formatBytes,
+  formatRateOfLimit,
+  formatSeconds,
+  UNITS,
+} from "./metricUnits";
 
 describe("unit formatters", () => {
   it("formats bytes in binary units", () => {
@@ -21,6 +28,14 @@ describe("unit formatters", () => {
     expect(formatRateOfLimit(0, 10_000_000)).toBe("0 of 10 Mbit/s");
     expect(formatRateOfLimit(40_000_000, 1_000_000_000)).toBe("40 Mbit/s of 1 Gbit/s");
     expect(formatRateOfLimit(2_000_000_000, 1_000_000)).toBe("2 Gbit/s of 1 Mbit/s");
+  });
+
+  it("moves a bit rate to the next unit rather than showing 1000 of one", () => {
+    expect(formatBitsPerSecond(999)).toBe("999 bit/s");
+    expect(formatBitsPerSecond(999_940)).toBe("999.9 kbit/s");
+    expect(formatBitsPerSecond(999_960)).toBe("1 Mbit/s");
+    expect(formatBitsPerSecond(999_960_000)).toBe("1 Gbit/s");
+    expect(formatRateOfLimit(500_000, 999_960)).toBe("0.5 of 1 Mbit/s");
   });
 
   it("formats cores, counts, shares and durations", () => {
