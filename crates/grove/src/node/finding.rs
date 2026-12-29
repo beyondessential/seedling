@@ -272,11 +272,17 @@ impl Changing {
         let announced = said.clone().flat_map(|said| &said.addresses);
         let learned = said.clone().flat_map(|said| &said.learned);
         let names = said.flat_map(|said| &said.names).cloned();
-        let found = reached
+        // A node is still reached where it was last reached, which can be an
+        // address it could not announce, such as a link-local one a beacon
+        // found it at.
+        let reached = reached
             .map(|reached| reached.address)
-            .chain(announced.chain(learned).copied())
-            // spec: MWIR#announcements
-            .filter(|address| !is_relayed(*address))
+            .filter(|address| !is_relayed(*address));
+        // spec: MWIR#announcements
+        let said = announced.chain(learned).copied();
+        let said = said.filter(|address| can_be_announced(canonical(*address).ip()));
+        let found = reached
+            .chain(said)
             .map(Place::Address)
             .chain(names.map(Place::Name))
             .map(Lead::found);

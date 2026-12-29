@@ -102,14 +102,26 @@ impl Running {
 
     /// Take in that another node says it is at this address alone.
     pub(super) fn hears_where(&self, other: u8, address: SocketAddr, sequence: u64) {
+        self.hears_of(other, &[address], &[], sequence);
+    }
+
+    /// Take in that another node says it is at these addresses, and has
+    /// learned of itself at these others.
+    pub(super) fn hears_of(
+        &self,
+        other: u8,
+        addresses: &[SocketAddr],
+        learned: &[SocketAddr],
+        sequence: u64,
+    ) {
         let changing = &mut *self.node.inner.changing.lock().unwrap();
         let said = Content::Announcement(Announcement {
             number: AnnouncementNumber {
                 counter: 1,
                 sequence,
             },
-            addresses: vec![address],
-            learned: vec![],
+            addresses: addresses.to_vec(),
+            learned: learned.to_vec(),
             names: vec![],
             description: None,
             latest_secret: changing.book.current_secret().unwrap().latest(),

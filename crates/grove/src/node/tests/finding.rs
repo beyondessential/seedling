@@ -489,3 +489,32 @@ async fn an_address_of_a_path_that_was_found_is_nowhere_to_try() {
     let changing = one.node.inner.changing.lock().unwrap();
     assert_eq!(changing.places_of(id(2)), []);
 }
+
+// spec: MWIR#announcements
+#[tokio::test(start_paused = true)]
+async fn an_address_a_peer_could_not_announce_is_nowhere_to_try() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let at = |ip: [u8; 4]| SocketAddr::from((ip, MESH_PORT));
+    let unannounceable = [
+        at([255, 255, 255, 255]),
+        at([127, 0, 0, 1]),
+        at([169, 254, 0, 2]),
+        at([0, 0, 0, 0]),
+    ];
+    let said = at([203, 0, 113, 2]);
+    // It was last reached at a link-local address, which a beacon found.
+    let link_local = at([169, 254, 0, 3]);
+    let known = [reached(2, link_local, true)];
+    let one = mesh.start(mesh.setup(1).knowing(known));
+    let announced = [&unannounceable[..], &[said]].concat();
+    one.hears_of(2, &announced, &unannounceable, 1);
+
+    let changing = one.node.inner.changing.lock().unwrap();
+    let tried: Vec<_> = changing.places_of(id(2));
+    let places: Vec<_> = tried.iter().map(|lead| lead.place.clone()).collect();
+    assert_eq!(
+        places,
+        [Place::Address(link_local), Place::Address(said)],
+        "only what the peer could have announced, and where it was reached"
+    );
+}
