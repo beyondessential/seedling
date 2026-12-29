@@ -851,10 +851,13 @@ impl Inner {
     }
 
     /// Wait until this node may no longer have its part in a path.
-    // spec: MWIR#paths-through-relays
+    ///
     /// Only trust and the relay settings bear on the answer, so this waits on
-    /// those alone: every path through the node would otherwise wake at every
-    /// connection met or parted.
+    /// the book's revision and on the settings, rather than on everything that
+    /// stirs the node: a connection parted would otherwise wake every path
+    /// through it. A connection met wakes them still, by way of the judgement
+    /// that follows it.
+    // spec: MWIR#paths-through-relays
     async fn disallowed(&self, request: &PathRequest, place: &Place) {
         let mut judged = self.revision.subscribe();
         let mut settings = self.relaying.settings.subscribe();
