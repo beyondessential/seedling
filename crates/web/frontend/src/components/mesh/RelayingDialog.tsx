@@ -86,7 +86,9 @@ export function RelayingDialog({
         fullWidth
         autoFocus
         error={limit === undefined}
-        helperText="Empty for no limit"
+        helperText={
+          limit === undefined ? "A number above 0, or empty for no limit" : "Empty for no limit"
+        }
         value={text}
         onChange={(e) => setText(e.target.value)}
       />

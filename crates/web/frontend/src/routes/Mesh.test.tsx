@@ -301,6 +301,15 @@ describe("Relaying", () => {
     expect(request).not.toHaveBeenCalledWith("/mesh/relaying/set", expect.anything());
   });
 
+  it("says what a limit must be while what is typed is not one", async () => {
+    relaying();
+    await screen.findByText("On, 3.4 of 10 Mbit/s in use");
+    fireEvent.click(button("Edit relaying"));
+    expect(dialog().getByText("Empty for no limit")).toBeTruthy();
+    type("Limit (Mbit/s)", "0");
+    expect(dialog().getByText("A number above 0, or empty for no limit")).toBeTruthy();
+  });
+
   it("leaves relaying on where turning it off is cancelled", async () => {
     const { request } = relaying();
     await screen.findByText("On, 3.4 of 10 Mbit/s in use");
