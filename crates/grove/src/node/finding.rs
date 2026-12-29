@@ -309,12 +309,8 @@ impl Changing {
                 let first = open[0];
                 // One that carries an app's connection or a path is in use, and
                 // is looked at again once it carries none.
-                // Each end judges for itself whether a connection is excluded,
-                // so one put first for that alone is not sure to be first at both.
                 let unused = open[1..].iter().filter(|other| {
-                    other.carries().load(Ordering::Relaxed) == 0
-                        && is_sure(first, other)
-                        && self.is_excluded(first) == self.is_excluded(other)
+                    other.carries().load(Ordering::Relaxed) == 0 && is_sure(first, other)
                 });
                 needless.extend(unused.copied().cloned());
             } else {
