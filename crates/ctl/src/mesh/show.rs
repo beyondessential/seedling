@@ -168,9 +168,10 @@ pub(super) fn nodes(nodes: &[Node], out: &mut impl Write) -> io::Result<()> {
 
 /// A rate given in bits per second.
 fn rate(bits: u64) -> String {
+    // Each unit starts where the one below would round to 1000.
     let (per, unit) = match bits {
-        1_000_000_000.. => (1e9, "Gbit/s"),
-        1_000_000.. => (1e6, "Mbit/s"),
+        999_950_000.. => (1e9, "Gbit/s"),
+        999_950.. => (1e6, "Mbit/s"),
         1_000.. => (1e3, "kbit/s"),
         _ => (1.0, "bit/s"),
     };

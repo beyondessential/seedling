@@ -164,6 +164,15 @@ This server is relaying between:
     let off = first(shown(false, Some(500_000), 0, &[]));
     assert_eq!(off, "Relaying is off, with a limit of 500 kbit/s while on.");
     assert!(shown(true, None, 0, &[]).contains("no other nodes"));
+    for (bits, said) in [
+        (999, "999 bit/s"),
+        (999_940, "999.9 kbit/s"),
+        (999_960, "1 Mbit/s"),
+        (999_960_000, "1 Gbit/s"),
+    ] {
+        let line = first(shown(true, None, bits, &[]));
+        assert_eq!(line, format!("Relaying is on, {said}."));
+    }
 
     let stopping = written(|out| show::cut_off(&pairs, out));
     for said in ["cut off", "a.mesh.internal", "b.mesh.internal"] {
