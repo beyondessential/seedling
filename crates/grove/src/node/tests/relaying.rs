@@ -993,20 +993,7 @@ async fn a_refused_stream_of_routes_is_followed_by_a_new_one() {
 
     // The second comes to hold more from the first than it may send, and so
     // refuses what is said next.
-    let bloated = crate::relaying::wire::Change {
-        relay_cost: None,
-        routes: vec![crate::relaying::wire::Route {
-            node: id(9),
-            relays: vec![id(8); MAX_ROUTES / 32],
-            cost: 0,
-        }],
-        gone: vec![],
-    };
-    let is_over =
-        two.node.inner.relaying.table(|table| {
-            (1..100).any(|stream| table.take(id(1), stream, bloated.clone()).is_err())
-        });
-    assert!(is_over);
+    more_than_may_be_held(two);
     one.reach(&nodes[2]).await.unwrap();
     settle().await;
     assert!(!to(3), "what was said is forgotten");
