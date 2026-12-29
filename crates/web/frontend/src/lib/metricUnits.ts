@@ -51,9 +51,14 @@ export function formatBitsPerSecond(bits: number): string {
   return `${oneDecimal(bits / per)} ${unit}`;
 }
 
-/** A rate against the limit it is held to, both in the same unit. */
+/** A rate against the limit it is held to, in the same unit unless that would
+ *  show either as nothing when it is not. */
 export function formatRateOfLimit(bits: number, limit: number): string {
   const [per, unit] = bitUnit(Math.max(bits, limit));
+  const lost = (value: number) => value !== 0 && oneDecimal(value / per) === "0";
+  if (lost(bits) || lost(limit)) {
+    return `${formatBitsPerSecond(bits)} of ${formatBitsPerSecond(limit)}`;
+  }
   return `${oneDecimal(bits / per)} of ${oneDecimal(limit / per)} ${unit}`;
 }
 
