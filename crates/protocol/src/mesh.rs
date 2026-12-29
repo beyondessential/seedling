@@ -183,6 +183,7 @@ pub struct Node {
     pub mesh_address: String,
     pub route: Route,
     /// The relays it is reached through, in order from the host.
+    #[serde(default)]
     pub relays: Vec<NodeSummary>,
     pub last_connected_at: Option<Timestamp>,
     pub last_heard_at: Option<Timestamp>,
