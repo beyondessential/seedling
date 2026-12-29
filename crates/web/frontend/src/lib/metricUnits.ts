@@ -22,7 +22,7 @@ const BYTE_UNITS = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
 export function formatBytes(value: number): string {
   let v = value;
   let unit = 0;
-  while (Math.abs(v) >= 1024 && unit < BYTE_UNITS.length - 1) {
+  while (Math.round(Math.abs(v)) >= 1024 && unit < BYTE_UNITS.length - 1) {
     v /= 1024;
     unit += 1;
   }
@@ -71,7 +71,7 @@ export function formatNumber(value: number): string {
 }
 
 export function formatSeconds(value: number): string {
-  if (Math.abs(value) < 1) return `${(value * 1000).toFixed(Math.abs(value) < 0.01 ? 1 : 0)} ms`;
+  if (Math.abs(value) < 0.9995) return `${(value * 1000).toFixed(Math.abs(value) < 0.01 ? 1 : 0)} ms`;
   return `${value.toFixed(2)} s`;
 }
 

@@ -38,6 +38,12 @@ describe("unit formatters", () => {
     expect(formatRateOfLimit(500_000, 999_960)).toBe("0.5 of 1 Mbit/s");
   });
 
+  it("does the same for bytes and durations", () => {
+    expect(formatBytes(1023.7)).toBe("1.0 KiB");
+    expect(formatBytes(1024 ** 2 - 1)).toBe("1.0 MiB");
+    expect(formatSeconds(0.9996)).toBe("1.00 s");
+  });
+
   it("formats cores, counts, shares and durations", () => {
     expect(UNITS.cores.format(0.04)).toBe("0.04");
     expect(UNITS.cores.format(2.46)).toBe("2.5");
