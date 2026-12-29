@@ -463,6 +463,9 @@ impl Inner {
         search
             .relayed
             .retain(|node, seek| seek.trying || through_relays(node));
+        // Those that were due and found no path, which wait for what is known
+        // to change, or for the time that `next` then holds.
+        let mut pathless = BTreeSet::new();
         for node in sought.iter().filter(|node| through_relays(node)) {
             let seek = search.relayed.entry(*node);
             let seek = seek.or_insert_with(|| Seek::after(alone_for()));
@@ -479,10 +482,10 @@ impl Inner {
                     });
                 }
                 // Any that is told of meanwhile has this look again.
-                Err(Some(again)) => {
-                    next = Some(next.map_or(again, |next| next.min(again)));
+                Err(again) => {
+                    pathless.insert(*node);
+                    next = [next, again].into_iter().flatten().min();
                 }
-                Err(None) => {}
             }
         }
 
@@ -510,7 +513,11 @@ impl Inner {
             }
         }
 
-        let relayed = search.relayed.values().filter(|seek| !seek.is_due());
+        // The clock is not asked again, so that one which has come due since it
+        // was passed over has this look again at once.
+        let relayed = search.relayed.iter();
+        let relayed = relayed.filter(|(node, _)| !pathless.contains(node));
+        let relayed = relayed.map(|(_, seek)| seek);
         let seeks = search.hosts.values().chain(&search.anybody).chain(relayed);
         for seek in seeks.filter(|seek| !seek.trying) {
             next = Some(next.map_or(seek.at, |next| next.min(seek.at)));
