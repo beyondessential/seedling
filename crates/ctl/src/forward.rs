@@ -64,13 +64,17 @@ pub(crate) fn format_bytes(n: u64) -> String {
     if n < 1024 {
         return format!("{n} B");
     }
-    if n < 1024 * 1024 {
-        return format!("{:.1} KiB", n as f64 / 1024.0);
+    let mut value = n as f64 / 1024.0;
+    let mut unit = "KiB";
+    for larger in ["MiB", "GiB"] {
+        // Judged as rounded for showing, so that nothing reads as 1024.0 of a unit.
+        if (value * 10.0).round() < 10_240.0 {
+            break;
+        }
+        value /= 1024.0;
+        unit = larger;
     }
-    if n < 1024 * 1024 * 1024 {
-        return format!("{:.1} MiB", n as f64 / (1024.0 * 1024.0));
-    }
-    format!("{:.1} GiB", n as f64 / (1024.0 * 1024.0 * 1024.0))
+    format!("{value:.1} {unit}")
 }
 
 /// Drain complete newline-delimited JSON status messages from `line_buf` and
@@ -341,6 +345,12 @@ mod tests {
         assert_eq!(format_bytes(1536), "1.5 KiB");
         assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MiB");
         assert_eq!(format_bytes(3 * 1024 * 1024 * 1024), "3.0 GiB");
+        assert_eq!(format_bytes(1023), "1023 B");
+        assert_eq!(format_bytes(1_048_524), "1023.9 KiB");
+        assert_eq!(format_bytes(1_048_575), "1.0 MiB");
+        assert_eq!(format_bytes(1_073_689_395), "1023.9 MiB");
+        assert_eq!(format_bytes(1_073_741_823), "1.0 GiB");
+        assert_eq!(format_bytes(1024 * 1024 * 1024 * 1024), "1024.0 GiB");
     }
 
     #[test]
