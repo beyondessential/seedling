@@ -14,16 +14,9 @@ If the release also has upstream pull request 936, the wrapper in grove's `trans
 
 MWIR has a node take any connection whose opener did not offer multipath to be a hop connection, which carries relayed packets and no routes or services. #G12 offers multipath on none, so a node with this work would take every connection from a node without it to be a hop connection, and the two could not work together. No release has the mesh, so nothing is needed while that stays so. If R10's work is to be released before this, settle with Félix first how the two get along.
 
-## What #H12 left for this work
+## Nothing for the tailnet
 
-#H12 merged on 29 December 2026 and leaves the host's tailnet out of what the mesh uses by itself. Two of its requirements need several paths in one connection:
-
-- **An excluded connection moves to a proper path without closing** (Mesh process control, under Excluded interfaces). Until this work, grove opens a second connection by a proper route and closes the excluded one once nothing on it is in use. With multipath, the proper path is added to the same connection, and whether the connection is excluded is judged again each time its traffic moves to another path.
-- **An unasked path over an excluded interface costs more than every other path between two hosts** (Mesh relaying, under Path choice), relayed ones included. The opener judges this for both ends, as it chooses their paths.
-
-Félix settled on 29 December 2026 that **only the end that opens a connection judges whether it is excluded.** The acceptor takes it as it would any other, and raises no fault for it. A host never opens a connection by an excluded interface unless its operator gave the address, so one that arrives there was asked for at the other end, or the other end does not exclude that route. Giving the address on one server is therefore enough. The two ends need not tell each other anything, and a connection becomes excluded only where its opener's routes, interfaces or given addresses change under it, or where the opener could not tell the route when it tried. #G12 changes the specs and grove to match.
-
-The check is in `crates/grove/src/node/excluding.rs`, and `is_excluded` on the node's state answers it for a connection. It goes by the connection's remote address, so a connection with several paths needs it for each path.
+#H12 leaves the host's tailnet out of what the mesh dials by itself. It also judged open connections, and had two requirements waiting for several paths in one connection. Félix decided on 29 December 2026 to take the judging out, on a card of its own: the rule is only that a host doesn't dial over the tailnet unless an operator gave the address, and a connection that is open is like any other. So paths need no ranking for it and no connection has to be moved off it. A path that the opener adds follows the same rule as any address it dials.
 
 ## Decisions already made
 
@@ -72,7 +65,7 @@ The other connection kept all of its room, and 50 of 50 packets of 1,209 bytes a
 - [ ] The acceptor opens a direct connection of its own after 30 seconds with none
 - [ ] `network_changed`: `noq` closes and opens again every path of a connection's opener when it is given no hint, relayed ones included. Give it one that leaves those alone
 - [ ] Measure an open path from end to end, and show the path in use in `view.rs`
-- [ ] At the opener, judge each path of a connection for whether it is excluded, put an unasked excluded one after every other, and move an excluded connection onto a proper path without closing it, as above
+- [ ] Leave out an address that leads over an excluded interface when adding a direct path, unless an operator gave it, as for any other dial
 - [ ] Tests: cut the direct path mid-transfer and see it go on within a second; bring it back; lose both; lose the relay; both ends lose the same path at once; a satellite's delay with no false alarm
 
 ### Sharing traffic
