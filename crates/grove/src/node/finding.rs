@@ -275,7 +275,7 @@ impl Changing {
         let found = reached
             .map(|reached| reached.address)
             .chain(announced.chain(learned).copied())
-            // spec: MWIR#paths-through-relays
+            // spec: MWIR#announcements
             .filter(|address| !is_relayed(*address))
             .map(Place::Address)
             .chain(names.map(Place::Name))

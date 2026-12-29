@@ -222,14 +222,16 @@ A node's announcement of its [addresses](connections.md#finding-peers), and of t
 
 An address is an array of a byte string and an unsigned integer: the 4 bytes of an IPv4 address or the 16 bytes of an IPv6 address, and then the UDP port.
 A name is an array of a text string and an unsigned integer: a DNS name of at most 253 characters, and then the UDP port.
-A node MUST NOT announce a loopback address, a link-local address, a [mesh address](addresses.md#mesh-address) or an address held by one of its [excluded interfaces](process.md#excluded-interfaces), in either address field.
+A node MUST NOT announce a loopback address, a link-local address, an IPv4 address in 240.0.0.0/4, a [mesh address](addresses.md#mesh-address) or an address held by one of its [excluded interfaces](process.md#excluded-interfaces), in either address field.
 A learned address MUST NOT also be in field 5, and its port MUST be the [mesh port](connections.md#mesh-port).
 Any of fields 5, 9 and 10 MAY be empty, and a node MUST act on an announcement that gives no address or name at all.
 A node MUST disregard all but the first 8 addresses in field 9, all but the first 8 names in field 10, and a name that is longer than that or that is not in the form of a DNS name.
 A node MUST disregard an address that a name resolves to and that the node could not itself announce.
+A node MUST NOT try to reach a peer at an IPv4 address in 240.0.0.0/4 or at a mesh address, however it came by the address.
 
 > [!NOTE]
 > A name that resolves to a loopback or mesh address would otherwise have a node try to reach a peer on itself.
+> No network routes 240.0.0.0/4, which is reserved, so a node can number its [paths through relays](#paths-through-relays) there as it does those over IPv6 among the mesh addresses.
 > A host that has only link-local addresses has none to give.
 > A [ticket](#tickets) carries no address a node may not announce, so two hosts join over a route the mesh uses rather than over the host's tailnet, and a host whose only address is on its tailnet issues no ticket until it has another.
 > An operator can still [give an address](connections.md#finding-peers) for a peer the host already knows.

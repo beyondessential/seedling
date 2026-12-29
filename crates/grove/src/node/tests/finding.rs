@@ -476,7 +476,7 @@ async fn an_address_given_for_a_host_not_sought_yet_is_tried_at_once() {
     assert_eq!(one.reaches(2), 1);
 }
 
-// spec: MWIR#paths-through-relays
+// spec: MWIR#announcements
 #[tokio::test(start_paused = true)]
 async fn an_address_of_a_path_that_was_found_is_nowhere_to_try() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
