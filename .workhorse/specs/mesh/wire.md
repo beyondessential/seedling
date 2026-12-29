@@ -227,11 +227,11 @@ A learned address MUST NOT also be in field 5, and its port MUST be the [mesh po
 Any of fields 5, 9 and 10 MAY be empty, and a node MUST act on an announcement that gives no address or name at all.
 A node MUST disregard all but the first 8 addresses in field 9, all but the first 8 names in field 10, and a name that is longer than that or that is not in the form of a DNS name.
 A node MUST disregard an address that a name resolves to and that the node could not itself announce.
-A node MUST NOT try to reach a peer at an IPv4 address in 240.0.0.0/4 or at a mesh address, however it came by the address.
+A node MUST NOT try to reach a peer at an address that it could not itself announce and that a peer announced or a ticket gave it.
 
 > [!NOTE]
 > A name that resolves to a loopback or mesh address would otherwise have a node try to reach a peer on itself.
-> No network routes 240.0.0.0/4, which is reserved, so a node can number its [paths through relays](#paths-through-relays) there as it does those over IPv6 among the mesh addresses.
+> No network routes 240.0.0.0/4, which is reserved.
 > A host that has only link-local addresses has none to give.
 > A [ticket](#tickets) carries no address a node may not announce, so two hosts join over a route the mesh uses rather than over the host's tailnet, and a host whose only address is on its tailnet issues no ticket until it has another.
 > An operator can still [give an address](connections.md#finding-peers) for a peer the host already knows.
