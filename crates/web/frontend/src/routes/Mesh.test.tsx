@@ -301,6 +301,23 @@ describe("Relaying", () => {
     expect(request).not.toHaveBeenCalledWith("/mesh/relaying/set", expect.anything());
   });
 
+  // spec: MSHM#setting-how-the-host-relays
+  it("does not go on trusting a list once a later read of it has failed", async () => {
+    const failed = { ok: false, error: { code: "internal", message: "boom" } };
+    let reads = 0;
+    relaying({}, { "/mesh/relaying/list": () => (reads++ === 0 ? pairs : failed) });
+    await screen.findByRole("table", { name: "Relaying for" });
+    await waitFor(() => expect(button("Refresh").disabled).toBe(false));
+    fireEvent.click(button("Refresh"));
+    await screen.findByText(/boom/);
+    fireEvent.click(button("Edit relaying"));
+    press("Turn off");
+    expect(dialog().getByText(/Could not tell which nodes/)).toBeTruthy();
+    expect(
+      (dialog().getByRole("button", { name: "Turn off" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+
   it("says what a limit must be while what is typed is not one", async () => {
     relaying();
     await screen.findByText("On, 3.4 of 10 Mbit/s in use");

@@ -200,6 +200,12 @@ function Running({
   const { refetch: refetchRemovals } = removals;
   const { refetch: refetchServices } = services;
   const { refetch: refetchRelayed } = relayed;
+  // A failed read leaves the last good list in place, and the next one clears
+  // the error while in flight, so the outcome of the last to finish is kept.
+  const [relayedFailed, setRelayedFailed] = useState(false);
+  if (!relayed.loading && relayedFailed !== (relayed.error !== null)) {
+    setRelayedFailed(relayed.error !== null);
+  }
   const refresh = useCallback(() => {
     refetchStatus();
     refetchNodes();
@@ -278,7 +284,8 @@ function Running({
       <Stack spacing={4} divider={<Divider />}>
         <HostPanel
           status={status}
-          relayed={relayed.data}
+          // spec: MSHM#setting-how-the-host-relays
+          relayed={relayedFailed ? null : relayed.data}
           onChanged={refresh}
           onDeparted={onDeparted}
         />
