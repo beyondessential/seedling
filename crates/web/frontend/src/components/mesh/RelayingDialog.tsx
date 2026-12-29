@@ -1,5 +1,5 @@
-import { TextField, Typography } from "@mui/material";
-import { useCallback, useState } from "react";
+import { Box, TextField, Typography } from "@mui/material";
+import { useCallback, useId, useState } from "react";
 import { useOiAction } from "../../hooks/useOiAction";
 import type { MeshRelayedPair, MeshRelaying } from "../../lib/types";
 import { OutlinedActionButton } from "../ActionButton";
@@ -55,7 +55,8 @@ export function RelayingDialog({
   };
   const limit = limitOf(text);
   // The button pressed to get here is gone, so focus would fall to the page.
-  const takeFocus = useCallback((warning: HTMLElement | null) => warning?.focus(), []);
+  const takeFocus = useCallback((question: HTMLElement | null) => question?.focus(), []);
+  const warningId = useId();
 
   // spec: MSHM#setting-how-the-host-relays
   if (stopping) {
@@ -70,10 +71,19 @@ export function RelayingDialog({
         onSubmit={() => void set({ enabled: false })}
         onClose={onClose}
       >
-        <Typography ref={takeFocus} tabIndex={-1} aria-live="polite">
-          {warningOf(relayed)}
-        </Typography>
-        {Array.isArray(relayed) && relayed.length > 0 && <RelayedTable pairs={relayed} />}
+        <Box
+          ref={takeFocus}
+          tabIndex={-1}
+          role="group"
+          aria-label="Turn relaying off?"
+          aria-describedby={warningId}
+          sx={{ display: "flex", flexDirection: "column", gap: 2 }}
+        >
+          <Typography id={warningId} aria-live="polite">
+            {warningOf(relayed)}
+          </Typography>
+          {Array.isArray(relayed) && relayed.length > 0 && <RelayedTable pairs={relayed} />}
+        </Box>
       </ActionDialog>
     );
   }

@@ -352,12 +352,15 @@ describe("Relaying", () => {
     expect(dialog().getByText("A number above 0, or empty for no limit")).toBeTruthy();
   });
 
-  it("takes focus to the warning when asked to turn relaying off", async () => {
+  it("takes focus to the question and its warning when asked to turn relaying off", async () => {
     relaying();
     await screen.findByText("On, 3.4 of 10 Mbit/s in use");
     fireEvent.click(button("Edit relaying"));
     press("Turn off");
-    expect(document.activeElement).toBe(dialog().getByText(/no other path is cut off/));
+    const asked = dialog().getByRole("group", { name: "Turn relaying off?" });
+    expect(document.activeElement).toBe(asked);
+    const warning = dialog().getByText(/no other path is cut off/);
+    expect(asked.getAttribute("aria-describedby")).toBe(warning.id);
   });
 
   it("leaves relaying on where turning it off is cancelled", async () => {
