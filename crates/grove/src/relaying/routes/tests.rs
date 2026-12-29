@@ -209,6 +209,53 @@ fn routes_go_with_the_connection_unless_it_was_idle() {
     assert!(known(&both, 9) && !known(&both, 8));
 }
 
+// spec: MWIR#paths-through-relays
+#[test]
+fn a_route_told_again_as_it_was_keeps_its_version() {
+    let everyone = [(1, HOST), (2, HOST), (3, HOST), (9, HOST)];
+    let around = around(&everyone, &[(1, 0)]);
+    let version = |table: &Table| {
+        let paths = table.paths(&around);
+        let ways = paths.to(node(9));
+        assert_eq!(ways.len(), 1, "{ways:?}");
+        ways[0].version
+    };
+    let tells = |table: &mut Table, stream, told| {
+        let change = Change {
+            routes: vec![told],
+            ..Change::default()
+        };
+        table.take(node(1), stream, change).unwrap();
+    };
+    let mut table = Table::default();
+    let stream = say(&mut table, 1, 1, HOST_COST, &[route(9, &[2], HOST_COST)]);
+    let first = version(&table);
+
+    // The same route again, on that stream and on one that takes its place.
+    tells(&mut table, stream, route(9, &[2], HOST_COST));
+    assert_eq!(version(&table), first, "on the same stream");
+    let stream = say(&mut table, 1, 2, HOST_COST, &[route(9, &[2], HOST_COST)]);
+    assert_eq!(version(&table), first, "on a new stream");
+
+    // A cost or relays that differ are a change, and so is a route told again
+    // after the stream said it was gone.
+    tells(&mut table, stream, route(9, &[2], HOST_COST * 3));
+    let dearer = version(&table);
+    assert_ne!(dearer, first, "a cost that differs");
+    tells(&mut table, stream, route(9, &[3], HOST_COST * 3));
+    let elsewhere = version(&table);
+    assert_ne!(elsewhere, dearer, "relays that differ");
+
+    let stream = table.begin(node(1), 3, HOST_COST, |_| true);
+    let gone = Change {
+        gone: vec![node(9)],
+        ..Change::default()
+    };
+    table.take(node(1), stream, gone).unwrap();
+    tells(&mut table, stream, route(9, &[3], HOST_COST * 3));
+    assert_ne!(version(&table), elsewhere, "one that was gone");
+}
+
 // spec: MWIR#routes
 #[test]
 fn a_node_can_send_only_so_many_routes() {

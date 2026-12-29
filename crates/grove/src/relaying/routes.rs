@@ -108,6 +108,9 @@ struct Said {
     connection: ConnectionNumber,
     relay_cost: Cost,
     routes: BTreeMap<NodeId, Held>,
+    /// What the stream this one takes the place of held, until each route is
+    /// told again or said to be gone.
+    earlier: BTreeMap<NodeId, Held>,
     size: usize,
 }
 
@@ -148,12 +151,17 @@ impl Table {
     ) -> u64 {
         let stream = self.next();
         let said = self.said.entry(from).or_default();
+        // What the stream this one takes the place of held, so that a route
+        // told again as it was keeps the version it had there.
+        // spec: MWIR#paths-through-relays
+        let earlier = said.last().map(|last| last.routes.clone());
         said.retain(|said| said.connection != connection && is_open(said.connection));
         said.push(Said {
             stream,
             connection,
             relay_cost,
             routes: BTreeMap::new(),
+            earlier: earlier.unwrap_or_default(),
             size: 0,
         });
         stream
@@ -177,10 +185,23 @@ impl Table {
             if let Some(held) = said.routes.remove(&node) {
                 said.size -= held.size;
             }
+            said.earlier.remove(&node);
         }
         for route in change.routes {
             let size = route.encoded_len();
             said.size += size;
+            // A route that is as it was keeps its version, so that a path
+            // passed over for it is not asked for again before its time.
+            // spec: MWIR#paths-through-relays
+            let held = said
+                .routes
+                .get(&route.node)
+                .or(said.earlier.get(&route.node));
+            let version = match held {
+                Some(held) if held.route == route => held.version,
+                _ => version,
+            };
+            said.earlier.remove(&route.node);
             let held = Held {
                 version,
                 size,
