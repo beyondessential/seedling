@@ -1,6 +1,6 @@
 # Relaying, second part: backup paths and moving live connections
 
-For the work card "Backup paths, and live mesh connections moved between paths without closing". It was the second half of #G12's plan, kept here because that plan is removed when #G12 merges. #G12 builds the first half, with one path for each connection. The behaviour is in Mesh relaying (MRLY), Mesh wire formats (MWIR), Mesh management (MSHM) and Mesh process (MPRC). The measurements are under Nested QUIC in [R10's plan](plan.md#moving-a-live-connection).
+For the work card "Backup paths, and live mesh connections moved between paths without closing". It was the second half of #G12's plan, kept here because that plan was removed when #G12 merged. #G12 built the first half, with one path for each connection, and merged into R10's branch on 30 December 2026. The behaviour is in Mesh relaying (MRLY), Mesh wire formats (MWIR), Mesh management (MSHM) and Mesh process (MPRC). The measurements are under Nested QUIC in [R10's plan](plan.md#moving-a-live-connection).
 
 ## Blocked on `noq`
 
@@ -20,7 +20,7 @@ MWIR has a node take any connection whose opener did not offer multipath to be a
 
 ## Decisions already made
 
-- **Relayed packets get a direct connection of their own between neighbours,** the hop connection, with multipath off. `noq` sizes every datagram for the smallest path of a connection, backups included, and a new path starts at 1,200 bytes. A shared connection would have no room for a relayed packet once it held a relayed backup, which is the usual case in a mesh of three. It costs one more handshake between two neighbours, the first time a path goes through them. #G12 carries them on the connection the neighbours already have, and the choice sits in one function, `hop_with` in `crates/grove/src/node/relaying.rs`.
+- **Relayed packets get a direct connection of their own between neighbours,** the hop connection, with multipath off. `noq` sizes every datagram for the smallest path of a connection, backups included, and a new path starts at 1,200 bytes. A shared connection would have no room for a relayed packet once it held a relayed backup, which is the usual case in a mesh of three. It costs one more handshake between two neighbours, the first time a path goes through them. #G12 carried them on the connection the neighbours already have, and the choice sits in one function, `hop_with` in `crates/grove/src/node/relaying.rs`.
 - **The opener of a connection chooses its paths,** and the acceptor follows the path status that QUIC multipath carries. `noq` does not copy a status to the other end by itself.
 - **A backup path is held only while an app is connected,** and for 5 minutes after the last app's connection, so that short requests don't open and close one each time. If every pair of hosts always held one, a mesh of 20 hosts would have up to 190, most of them through one relay.
 - **A dead path is noticed by its silence, whatever its delay.** While an app is connected, each end sends something every 100 ms on the path in use. Arrivals are then spaced by that interval and not by the round trip, so a satellite link needs no longer wait than a fast one, only an allowance for how unevenly packets arrive. Start from 400 ms and four times that variation, and check it on the simulated links.
