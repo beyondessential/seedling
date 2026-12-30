@@ -463,6 +463,9 @@ async fn what_makes_no_sense_is_refused() {
             "/mesh/names",
             json!({"names": (0..9).map(|n| format!("n{n}.example")).collect::<Vec<_>>()}),
         ),
+        ("/mesh/relaying/set", json!({})),
+        ("/mesh/relaying/set", json!({"limit": 0})),
+        ("/mesh/relaying/set", json!({"limit": -1})),
         (
             "/mesh/nodes/addresses",
             json!({"node": own, "addresses": []}),
@@ -999,4 +1002,27 @@ async fn a_watch_waits_for_something_new() {
     host.ask::<Value>("/mesh/invites/issue", ticket).await;
     let watched = tokio::time::timeout(Duration::from_secs(5), waiting).await;
     assert_eq!(watched.unwrap().unwrap().reports.len(), 1);
+}
+
+// spec: MSHM#refusals
+// spec: MSHM#setting-how-the-host-relays
+#[tokio::test]
+async fn how_the_host_relays_stays_as_it_is_while_the_host_leaves() {
+    let host = Host::new().await;
+    let off = json!({"enabled": false});
+    let leaving = host.process.changing.write().await;
+    let refused = host
+        .try_to::<Value>("/mesh/relaying/set", off.clone())
+        .await;
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::MeshRefused);
+    assert!(refused.message.contains("leaving"), "{}", refused.message);
+    let pairs: Vec<mesh::RelayedPair> = host.ask("/mesh/relaying/list", Value::Null).await;
+    assert!(pairs.is_empty());
+    drop(leaving);
+    // The runtime keeps it, so it's given back as it was asked for.
+    assert_eq!(
+        host.ask::<Value>("/mesh/relaying/set", off.clone()).await,
+        off
+    );
 }

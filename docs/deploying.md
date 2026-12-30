@@ -221,6 +221,26 @@ seedling-ctl mesh join < ticket
 Give it a DNS name with `seedling-ctl mesh names central.example.org`, and the
 others look the name up afresh each time they try it.
 
+**Relaying.** Each server carries traffic for others of its mesh that cannot reach
+each other directly, so a facility that has lost its direct route to central still
+reaches it through another server that can. A server that relays cannot read what it
+carries. Every server relays by default, with no limit on how fast. To see whether it
+relays, how fast, and which pairs of nodes it is relaying for with how much it carried
+for each over the last 24 hours, run:
+
+```bash
+seedling-ctl mesh relaying
+```
+
+- `seedling-ctl mesh relaying limit 10` holds it to 10 Mbit/s for every pair of nodes
+  together. Each pair with something to send gets an even share, and what one leaves
+  unused goes to the others. `seedling-ctl mesh relaying limit --clear` takes the limit
+  away.
+- `seedling-ctl mesh relaying off --yes` stops it, and `seedling-ctl mesh relaying on`
+  starts it again. Without `--yes`, `off` lists the pairs the server is relaying for
+  and changes nothing. A pair with no other path is cut off from each other when it
+  stops, and the server cannot tell whether they have one.
+
 **Removing a server.** `seedling-ctl mesh remove <node>` first shows what would
 follow. The server is cut off here at once, and at each other server once its own
 operator confirms. Choose `--retired` for a server that was replaced or returned,

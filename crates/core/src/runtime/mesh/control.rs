@@ -17,7 +17,7 @@ use seedling_protocol::{
     error::OiError,
     events::mesh::MeshChange,
     mesh::{
-        NodeSummary, Removal,
+        NodeSummary, RelaySettings, Removal,
         services::{Access, LoggedConnection, Protocol},
     },
 };
@@ -125,6 +125,9 @@ pub struct Told {
     // A process takes up what an earlier one stored, under the name it had then.
     #[serde(default, alias = "own_networks")]
     pub excluded_networks: Vec<IpNet>,
+    // spec: MRLY#relaying
+    #[serde(default)]
+    pub relaying: RelaySettings,
     #[serde(default)]
     pub services: Vec<ToldService>,
     #[serde(default)]
@@ -420,7 +423,7 @@ mod tests {
             "sealed": true, "begun": false, "colour": "green",
         }))
         .unwrap();
-        assert!(told.sealed && told.names.is_empty());
+        assert!(told.sealed && told.names.is_empty() && told.relaying.enabled);
         let request: Request = serde_json::from_value(json!({"method": HELLO, "x": 1})).unwrap();
         assert_eq!(request.params, Value::Null);
     }

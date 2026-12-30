@@ -385,7 +385,7 @@ The console MUST keep the DNS status current from `CanopyDnsChanged` events, and
 ## Mesh
 
 The Mesh page MUST show the host's own [node](../mesh/overview.md#node): its description, its [mesh name](../mesh/addresses.md#mesh-names), its [node type](../mesh/overview.md#node-type), and each other [identity](../mesh/identity.md#several-identities) the host holds, with which is primary.
-It MUST show the rate at which the host is relaying against its limit, and MUST list the [pairs of nodes it is relaying for](../mesh/relaying.md#relay-activity) while there are any, keeping both current while the page is open.
+It MUST show whether the host [relays](../mesh/relaying.md#relaying) and the rate at which it is relaying, against its limit where it has one and alone where it has none, and MUST list the [pairs of nodes it is relaying for](../mesh/relaying.md#relay-activity) while there are any, keeping both current while the page is open.
 It MUST list every other node the host knows of in its mesh, host nodes apart from device nodes, each with its description, mesh name, node type, whether it is reached directly, through which relays, or not at all, and which node admitted it.
 It MUST show a node that has [no connection open](../mesh/connections.md#open-connections) because none is in use with when it was last connected, and MUST NOT show it as out of reach.
 It MUST list [dormant](../mesh/trust.md#dormant-node) nodes apart from the others, each with when it was last heard from and, for a device node, when it [stops being trusted](../mesh/trust.md#devices-not-heard-from-for-a-year).

@@ -19,7 +19,10 @@ use seedling_protocol::{
     actor::Actor,
     error::{ErrorCode, OiError, to_answer},
     events::{EventSender, mesh::MeshChange},
-    mesh::{AddressesParams, DescribeParams, MeshState, NamesParams, ReplaceResult, StatusResult},
+    mesh::{
+        AddressesParams, DescribeParams, MeshState, NamesParams, RelayingParams, ReplaceResult,
+        StatusResult,
+    },
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -583,6 +586,7 @@ impl Mesh {
             description: settings.description,
             names: settings.names,
             addresses: settings.addresses,
+            relaying: settings.relaying,
             sealed: self.sealed,
             begun,
             // spec: MPRC#excluded-interfaces
@@ -665,32 +669,43 @@ impl Mesh {
     pub async fn describe(&self, params: Value, actor: &Arc<Actor>) -> Result<Value, OiError> {
         let checked: DescribeParams = self.check("/mesh/describe", params, actor).await?;
         let text = checked.description;
-        let change = MeshChange::DescriptionChanged { text: text.clone() };
-        let set = move |db: &Db| store::set_description(db, text.as_deref());
-        self.set(set, change, actor).await
+        let set = move |db: &Db| {
+            store::set_description(db, text.as_deref())?;
+            Ok(MeshChange::DescriptionChanged { text })
+        };
+        self.set(set, actor).await
     }
 
     // spec: MSHM#setting-the-names-the-host-announces
     pub async fn announce(&self, params: Value, actor: &Arc<Actor>) -> Result<Value, OiError> {
         let checked: NamesParams = self.check("/mesh/names", params, actor).await?;
         let names = checked.names;
-        let change = MeshChange::NamesChanged {
-            names: names.clone(),
+        let set = move |db: &Db| {
+            store::set_names(db, &names)?;
+            Ok(MeshChange::NamesChanged { names })
         };
-        let set = move |db: &Db| store::set_names(db, &names);
-        self.set(set, change, actor).await
+        self.set(set, actor).await
     }
 
     // spec: MSHM#setting-a-peers-addresses
     pub async fn set_addresses(&self, params: Value, actor: &Arc<Actor>) -> Result<Value, OiError> {
         let checked = self.check("/mesh/nodes/addresses", params, actor).await?;
         let AddressesParams { node, addresses } = checked;
-        let change = MeshChange::PeerAddressesChanged {
-            node_id: node.clone(),
-            addresses: addresses.clone(),
+        let set = move |db: &Db| {
+            store::set_addresses(db, &node, &addresses)?;
+            Ok(MeshChange::PeerAddressesChanged {
+                node_id: node,
+                addresses,
+            })
         };
-        let set = move |db: &Db| store::set_addresses(db, &node, &addresses);
-        self.set(set, change, actor).await
+        self.set(set, actor).await
+    }
+
+    // spec: MSHM#setting-how-the-host-relays
+    pub async fn relay(&self, params: Value, actor: &Arc<Actor>) -> Result<Value, OiError> {
+        let checked: RelayingParams = self.check("/mesh/relaying/set", params, actor).await?;
+        let set = move |db: &Db| store::set_relaying(db, checked).map(MeshChange::RelayingChanged);
+        self.set(set, actor).await
     }
 
     /// Have the mesh process say whether something may be set, and what it
@@ -705,14 +720,14 @@ impl Mesh {
         serde_json::from_value(checked).map_err(OiError::internal)
     }
 
-    /// Keep something an operator set, and tell the mesh process.
+    /// Keep something an operator set, which gives the event that it is, and
+    /// tell the mesh process.
     async fn set(
         &self,
-        set: impl FnOnce(&Db) -> rusqlite::Result<()> + Send + 'static,
-        change: MeshChange,
+        set: impl FnOnce(&Db) -> rusqlite::Result<MeshChange> + Send + 'static,
         actor: &Arc<Actor>,
     ) -> Result<Value, OiError> {
-        self.db.call(set).map_err(OiError::internal)?;
+        let change = self.db.call(set).map_err(OiError::internal)?;
         self.events.mesh(change, Some(actor.clone()));
         // It's told before its next report as well, so this is only sooner.
         if let Err(why) = self.tell().await {

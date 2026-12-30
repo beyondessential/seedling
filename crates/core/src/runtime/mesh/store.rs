@@ -3,7 +3,10 @@
 use std::collections::BTreeMap;
 
 use rusqlite::{OptionalExtension as _, params};
-use seedling_protocol::events::PublishedEvent;
+use seedling_protocol::{
+    events::PublishedEvent,
+    mesh::{RelaySettings, RelayingParams},
+};
 
 use super::control::Taken;
 use crate::runtime::{
@@ -19,6 +22,8 @@ pub struct Settings {
     pub names: Vec<String>,
     /// The further addresses of each peer, by its node ID.
     pub addresses: BTreeMap<String, Vec<String>>,
+    // spec: MRLY#relaying
+    pub relaying: RelaySettings,
 }
 
 pub fn settings(db: &Db) -> rusqlite::Result<Settings> {
@@ -27,6 +32,7 @@ pub fn settings(db: &Db) -> rusqlite::Result<Settings> {
             .query_row("SELECT description, names FROM mesh_settings", [], |r| {
                 Ok((r.get(0)?, from_json(1, &r.get::<_, String>(1)?)?))
             })?;
+    let relaying = relaying(db)?;
     let addresses = db
         .conn
         .prepare("SELECT node_id, addresses FROM mesh_peer_addresses")?
@@ -38,6 +44,35 @@ pub fn settings(db: &Db) -> rusqlite::Result<Settings> {
         description,
         names,
         addresses,
+        relaying,
+    })
+}
+
+fn relaying(db: &Db) -> rusqlite::Result<RelaySettings> {
+    db.conn
+        .query_row("SELECT relays, relay_limit FROM mesh_settings", [], |r| {
+            Ok(RelaySettings {
+                enabled: r.get(0)?,
+                limit: r.get::<_, Option<i64>>(1)?.map(i64::cast_unsigned),
+            })
+        })
+}
+
+/// Change what is given of how the host relays, and give all of it as it is
+/// then.
+// spec: MSHM#setting-how-the-host-relays
+pub fn set_relaying(db: &Db, params: RelayingParams) -> rusqlite::Result<RelaySettings> {
+    db.atomically(|db| {
+        if let Some(enabled) = params.enabled {
+            db.conn
+                .execute("UPDATE mesh_settings SET relays = ?1", [enabled])?;
+        }
+        if let Some(limit) = params.limit {
+            let limit = limit.map(u64::cast_signed);
+            db.conn
+                .execute("UPDATE mesh_settings SET relay_limit = ?1", [limit])?;
+        }
+        relaying(db)
     })
 }
 
@@ -222,10 +257,54 @@ mod tests {
             description: Some("Clinic".into()),
             names: vec!["clinic.example".into()],
             addresses: BTreeMap::from([("n1".into(), vec!["192.0.2.2".into()])]),
+            relaying: RelaySettings::default(),
         };
         assert_eq!(settings(&db).unwrap(), set);
         set_description(&db, None).unwrap();
         assert_eq!(settings(&db).unwrap().description, None);
+    }
+
+    // spec: MSHM#setting-how-the-host-relays
+    #[test]
+    fn relaying_changes_only_in_what_is_given() {
+        let db = Db::open_in_memory().unwrap();
+        let mut held = RelaySettings {
+            enabled: true,
+            limit: None,
+        };
+        assert_eq!(settings(&db).unwrap().relaying, held);
+        for (enabled, limit) in [
+            (None, Some(Some(10_000_000))),
+            (Some(false), None),
+            (Some(true), None),
+            (None, Some(Some(u64::MAX))),
+            (Some(false), Some(None)),
+        ] {
+            held = RelaySettings {
+                enabled: enabled.unwrap_or(held.enabled),
+                limit: limit.unwrap_or(held.limit),
+            };
+            let after = set_relaying(&db, RelayingParams { enabled, limit }).unwrap();
+            assert_eq!(after, held);
+            assert_eq!(settings(&db).unwrap().relaying, held);
+        }
+    }
+
+    // spec: MSHM#setting-how-the-host-relays
+    #[test]
+    fn a_host_upgraded_from_before_the_setting_relays_with_no_limit() {
+        let db = Db::open_in_memory_before("20261228122621-mesh-relaying").unwrap();
+        set_description(&db, Some("Clinic")).unwrap();
+        db.finish_migrations().unwrap();
+        let held = settings(&db).unwrap();
+        assert_eq!(held.description.as_deref(), Some("Clinic"));
+        assert_eq!(
+            held.relaying,
+            RelaySettings {
+                enabled: true,
+                limit: None,
+            }
+        );
     }
 
     // spec: MPRC#reports

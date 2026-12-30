@@ -167,7 +167,8 @@ impl Changing {
     // spec: MPRC#excluded-interfaces
     pub(super) fn way_now(&self, connection: &Connection) -> Option<Way> {
         let (told_for, way) = self.ways.get(&connection.number())?;
-        (*told_for == connection.remote_address().into()).then_some(*way)
+        let now = connection.remote_address().map(Destination::from);
+        (*told_for == now).then_some(*way)
     }
 
     /// Whether it has been told which way each connection with a host leads now.
@@ -177,24 +178,36 @@ impl Changing {
     }
 
     /// Whether a connection runs over an interface that this node does not use
-    /// by itself, without an operator having asked for it.
+    /// by itself, without an operator having asked for it, or goes through
+    /// relays from a hop that does.
     // spec: MPRC#excluded-interfaces
     pub(super) fn is_excluded(&self, connection: &Connection) -> bool {
+        // A path through relays leaves this node by its hop to the first one.
+        // spec: MRLY#path-choice
+        if let Some(first) = connection.relays().first() {
+            return self
+                .hop_with(*first)
+                .is_some_and(|hop| self.is_excluded(hop));
+        }
         self.way_now(connection) == Some(Way::Excluded { unasked: true })
     }
 
     pub(super) fn excluded_connections(&self) -> BTreeMap<NodeId, SocketAddr> {
+        // One through relays sends nothing straight to the peer, so it has no
+        // address to name and is the relay's excluded connection, not this one.
+        // spec: MPRC#excluded-connection
         self.live()
             .filter(|connection| self.is_excluded(connection))
-            .map(|connection| (connection.peer(), connection.remote_address()))
+            .filter_map(|connection| Some((connection.peer(), connection.remote_address()?)))
             .collect()
     }
 
-    /// Every node that this one has a connection open with that isn't excluded.
+    /// Every node that this one has a direct connection open with that isn't
+    /// excluded.
     // spec: MPRC#excluded-interfaces
     pub(super) fn connected_as_wanted(&self) -> BTreeSet<NodeId> {
         self.live()
-            .filter(|connection| !self.is_excluded(connection))
+            .filter(|connection| connection.is_direct() && !self.is_excluded(connection))
             .map(Connection::peer)
             .collect()
     }
@@ -344,10 +357,16 @@ impl Inner {
     }
 
     /// Which way a connection leads, and what that was told for.
-    async fn way_of(&self, connection: &Connection) -> (Destination, Found) {
-        let (peer, address) = (connection.peer(), connection.remote_address());
+    async fn way_of(&self, connection: &Connection) -> (Option<Destination>, Found) {
+        let peer = connection.peer();
+        // One through relays is sent to the first relay, by that one's own
+        // connection.
+        // spec: MPRC#excluded-connection
+        let Some(address) = connection.remote_address() else {
+            return (None, Found::Told(Way::Clear));
+        };
         let found = self.way_to(connection, peer, address).await;
-        (address.into(), found)
+        (Some(address.into()), found)
     }
 
     async fn way_to(&self, connection: &Connection, peer: NodeId, address: SocketAddr) -> Found {
@@ -379,7 +398,7 @@ impl Inner {
         }) {
             // It may be from one of these that the connection came about.
             let before = changing.ways.get(&connection.number());
-            let unasked = before == Some(&(address.into(), Way::Excluded { unasked: true }));
+            let unasked = before == Some(&(Some(address.into()), Way::Excluded { unasked: true }));
             return Found::ForNow(Way::Excluded { unasked });
         }
         Found::Told(Way::Excluded { unasked: true })

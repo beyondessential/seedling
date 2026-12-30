@@ -25,12 +25,14 @@ jobs:
             target: decode
     # cargo-fuzz needs nightly, and rust-toolchain.toml pins the repo to stable;
     # RUSTUP_TOOLCHAIN outranks the toolchain file for every cargo call here.
+    # Pinned because the nightly after this one no longer compiles asn1-rs 0.7.2,
+    # which grove's fuzz crate reaches through x509-parser; unpin once fixed.
     env:
-      RUSTUP_TOOLCHAIN: nightly
+      RUSTUP_TOOLCHAIN: nightly-2026-12-28
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Configure toolchain
-        run: rustup toolchain install --profile minimal --no-self-update nightly
+        run: rustup toolchain install --profile minimal --no-self-update "$RUSTUP_TOOLCHAIN"
       - uses: taiki-e/install-action@v2.90.8
         with:
           tool: cargo-fuzz

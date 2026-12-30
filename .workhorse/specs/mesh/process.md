@@ -14,7 +14,7 @@ The directory in which the mesh process keeps its keys and its state.
 
 ### Mesh state
 
-Everything the mesh process has to remember between runs other than its [identity keys](identity.md#identity-keys): its [stealth secrets](connections.md#stealth-secrets), its [membership statements](trust.md#membership-statement), the [removals an operator has dismissed](trust.md#removing-a-host-node), the [remembered addresses](connections.md#finding-peers) and latest [announcement](wire.md#announcements) of each node it knows of, host nodes that were removed or have departed included, its [invites](joining.md#invites), its [counters](identity.md#counters), how long since it last heard from each node, whether each node's last connection was closed for being [out of use](connections.md#open-connections), the [secret endings](wire.md#secret-endings) and statements of [unknown kinds](wire.md#unknown-kinds) it keeps, the [reports](#reports) the runtime has not taken, and what the runtime last [told it](#direction).
+Everything the mesh process has to remember between runs other than its [identity keys](identity.md#identity-keys): its [stealth secrets](connections.md#stealth-secrets), its [membership statements](trust.md#membership-statement), the [removals an operator has dismissed](trust.md#removing-a-host-node), the [remembered addresses](connections.md#finding-peers) and latest [announcement](wire.md#announcements) of each node it knows of, host nodes that were removed or have departed included, its [invites](joining.md#invites), its [counters](identity.md#counters), how long since it last heard from each node, whether each node's last connection was closed for being [out of use](connections.md#open-connections), how much it has [relayed](#relayed-amounts) in the last day, the [secret endings](wire.md#secret-endings) and statements of [unknown kinds](wire.md#unknown-kinds) it keeps, the [reports](#reports) the runtime has not taken, and what the runtime last [told it](#direction).
 
 ### State key
 
@@ -57,8 +57,18 @@ The mesh process MUST protect every stealth secret in the mesh state, every stat
 > [!NOTE]
 > The identity key cannot protect the state itself, since it is [only ever used to sign](identity.md#identity-keys).
 
-The mesh process MUST have saved a change to the mesh state durably before it acts on the change or tells another node or the runtime of it.
+Other than for [relayed amounts](#relayed-amounts), the mesh process MUST have saved a change to the mesh state durably before it acts on the change or tells another node or the runtime of it.
 A change that cannot be saved MUST leave the mesh state as it was.
+
+### Relayed amounts
+
+The mesh process MUST save how much it has carried for each [pair of nodes it relays for](relaying.md#relay-activity) at least every 5 minutes while it is relaying, and when it stops.
+It MUST discard what it carried more than a day ago.
+A mesh process that cannot save these amounts MUST go on relaying.
+
+> [!NOTE]
+> Every other change is saved before it is acted on, which for these would mean a write for each packet.
+> A mesh process that is killed can lose the last few minutes of them.
 
 ### Unreadable state
 
@@ -115,6 +125,7 @@ Each time the runtime connects to the mesh process, and whenever any of it chang
 - the host's [description](addresses.md#descriptions);
 - the [DNS names](connections.md#finding-peers) the host announces;
 - the further addresses an operator has given for each [peer](overview.md#peer);
+- whether the host [relays](relaying.md#relaying), and the limit on how fast;
 - whether keys are to be kept sealed;
 - whether it has a record of a mesh of one having been [begun](#unreadable-state);
 - the host's [excluded interfaces](#excluded-interface);

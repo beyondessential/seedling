@@ -4,7 +4,7 @@ id: MWIR
 
 # Mesh wire formats
 
-Applies to the bytes that [mesh nodes](overview.md#node) exchange: how keys and identifiers are written, how statements are signed, how a connection opens, how its first packets are kept from strangers, how the traffic of services is carried, how a host is admitted by a [ticket](joining.md#ticket), and how nodes find each other on a local network.
+Applies to the bytes that [mesh nodes](overview.md#node) exchange: how keys and identifiers are written, how statements are signed, how a connection opens, how its first packets are kept from strangers, how the traffic of services is carried, how nodes [relay](relaying.md) for one another, how a host is admitted by a [ticket](joining.md#ticket), and how nodes find each other on a local network.
 
 ## Borrowed terms
 
@@ -27,6 +27,8 @@ Applies to the bytes that [mesh nodes](overview.md#node) exchange: how keys and 
 | Zstandard frame, window size | a unit of Zstandard compressed data, and how far back in it a decoder has to remember, as defined in [RFC 8878](https://www.rfc-editor.org/rfc/rfc8878) |
 | ICMPv6 message, echo request, echo reply | the messages of those names, as defined in [RFC 4443](https://www.rfc-editor.org/rfc/rfc4443) |
 | protocol number | the number by which IP names the protocol a packet carries, as registered with [IANA](https://www.iana.org/assignments/protocol-numbers/protocol-numbers.xhtml) |
+| multipath | the QUIC extension by which one connection uses several paths at once, as defined in [RFC 10069](https://www.rfc-editor.org/rfc/rfc10069), with the transport parameter `0x3e` |
+| path status, abandoning a path | how one end of a multipath connection tells the other whether it would have a path used or kept as a backup, and that a path is over, as the same RFC defines |
 | QUIC bit | the second-highest bit of a QUIC packet's first byte, as named in [RFC 9287](https://www.rfc-editor.org/rfc/rfc9287) |
 
 ## Terminology
@@ -50,6 +52,18 @@ A value that names a [stealth secret](connections.md#stealth-secret) without dis
 ### Statement ID
 
 A value that names a signed statement by what it says.
+
+### Hop
+
+The direct way between two nodes that have a connection open, with no [relay](relaying.md#relay) on it.
+
+### Hop connection
+
+A second connection between the two ends of a [hop](#hop), which carries [paths](relaying.md#path) between other nodes.
+
+### Route
+
+What one node tells another of a [path](relaying.md#path) it has to a third.
 
 ## Keys and identifiers
 
@@ -208,14 +222,16 @@ A node's announcement of its [addresses](connections.md#finding-peers), and of t
 
 An address is an array of a byte string and an unsigned integer: the 4 bytes of an IPv4 address or the 16 bytes of an IPv6 address, and then the UDP port.
 A name is an array of a text string and an unsigned integer: a DNS name of at most 253 characters, and then the UDP port.
-A node MUST NOT announce a loopback address, a link-local address, a [mesh address](addresses.md#mesh-address) or an address held by one of its [excluded interfaces](process.md#excluded-interfaces), in either address field.
+A node MUST NOT announce a loopback address, a link-local address, an IPv4 address in 240.0.0.0/4, a [mesh address](addresses.md#mesh-address) or an address held by one of its [excluded interfaces](process.md#excluded-interfaces), in either address field.
 A learned address MUST NOT also be in field 5, and its port MUST be the [mesh port](connections.md#mesh-port).
 Any of fields 5, 9 and 10 MAY be empty, and a node MUST act on an announcement that gives no address or name at all.
 A node MUST disregard all but the first 8 addresses in field 9, all but the first 8 names in field 10, and a name that is longer than that or that is not in the form of a DNS name.
 A node MUST disregard an address that a name resolves to and that the node could not itself announce.
+A node MUST NOT try to reach a peer at an address that it could not itself announce and that a peer announced or a ticket gave it.
 
 > [!NOTE]
 > A name that resolves to a loopback or mesh address would otherwise have a node try to reach a peer on itself.
+> No network routes 240.0.0.0/4, which is reserved.
 > A host that has only link-local addresses has none to give.
 > A [ticket](#tickets) carries no address a node may not announce, so two hosts join over a route the mesh uses rather than over the host's tailnet, and a host whose only address is on its tailnet issues no ticket until it has another.
 > An operator can still [give an address](connections.md#finding-peers) for a peer the host already knows.
@@ -421,7 +437,7 @@ A revision of this protocol that a node of the current revision cannot interoper
 
 A host node MUST offer, in its transport parameters, both to send and to receive address discovery reports, and a device node MUST offer neither.
 A node MAY send a report before its [connection checks](#connection-checks) have passed.
-A host node MUST act on a report only on a connection with a node it trusts as a host node, only once the connection checks have passed, and only where the connection goes through no [relay](relaying.md#relay) and does not run over an [excluded interface](process.md#excluded-interfaces).
+A host node MUST act on a report only on a connection with a node it trusts as a host node, only once the connection checks have passed, and only where the report is of a path that goes through no [relay](relaying.md#relay) and does not run over an [excluded interface](process.md#excluded-interfaces).
 It MUST disregard every other report.
 
 > [!NOTE]
@@ -501,6 +517,8 @@ Every stream a node opens MUST begin with the kind of the stream, a CBOR unsigne
 | 7 | bidirectional | a [UDP connection](#udp-connections) to a service |
 | 8 | unidirectional | one [large UDP packet](#udp-connections) |
 | 9 | bidirectional | a [service query](#service-queries) |
+| 10 | bidirectional | a [path through relays](#paths-through-relays) |
+| 11 | unidirectional | [routes](#routes) |
 
 A node MUST refuse a stream of a kind it does not know, and MUST NOT close the connection for it.
 
@@ -713,6 +731,7 @@ A QUIC datagram MUST begin with its kind, a CBOR unsigned integer:
 | --- | --- |
 | 1 | a UDP connection's number, a CBOR unsigned integer, and then the payload of one packet of it |
 | 2 | an ICMPv6 message, from its type to its end |
+| 3 | a path's number, a CBOR unsigned integer, and then a [relayed packet](#relayed-packets) |
 
 A node MUST drop a datagram of a kind it does not know.
 The checksum of an ICMPv6 message MUST be that of a packet from the [mesh address](addresses.md#mesh-address) of the node that sends it to that of the node it is for.
@@ -732,6 +751,164 @@ A node MUST refuse the rest of a query longer than 65,536 bytes, and of an answe
 
 > [!NOTE]
 > A peer that does not know how to narrow a query answers with more than was asked for, and never with less, so the asking node is the one that decides what matches.
+
+## Relaying
+
+This section applies to [relaying](relaying.md): how nodes learn what paths there are, how one is opened, and what is carried over it.
+Every CBOR value in it MUST be in deterministic encoding.
+A node MUST ignore the items of an array, and the fields of a map, that it does not know.
+
+A cost is an unsigned integer, in thousandths of the unit that [relay costs](relaying.md#relay-cost) are given in.
+What a hop costs is what its [measured quality](relaying.md#measured-quality) adds.
+For a node it has no connection open with, a node MUST go by what it last measured, or by a cost of 0 where it has never measured any.
+
+### Routes
+
+A node that relays MUST open one stream of routes on each connection with a node it trusts, other than a [hop connection](#hop-connections), once its [connection checks](#connection-checks) have passed, or when its relaying is turned on after that.
+After its kind, the stream MUST hold any number of CBOR maps, each a change to what the node has said before on that stream:
+
+| key | field | type |
+| --- | --- | --- |
+| 1 | the relay cost of the node itself | unsigned integer |
+| 2 | the routes that are new or have changed | array of routes |
+| 3 | the node IDs of the nodes it no longer has a route to | array of byte strings |
+
+The first map MUST have field 1, and any map MAY leave out a field that has nothing to say.
+A route is a CBOR array of:
+
+1. the node ID of the node it leads to, a byte string;
+2. the node IDs of the relays between the sender and that node, in order from the sender, an array of byte strings, empty where the sender reaches the node directly;
+3. what the path costs from the sender on, an unsigned integer: its hops and those relays, with the sender's own relay cost left out.
+
+To each node it has a stream of routes to, a node MUST send one route to every other node that it trusts and has a path to, including one it has no connection open with but takes to be [within reach](connections.md#open-connections).
+That route MUST be the one of lowest cost among those that do not go through the receiver, and where every route does, the node MUST send none.
+A node MUST send a [device node](overview.md#host-node-and-device-node) only the routes that lead to host nodes.
+A node MUST send a route again when its relays change, and when its cost has changed since it was last sent by more than a tenth and by more than 100.
+It MUST send word of a route it no longer has as soon as it knows, and MAY gather other changes for up to one second.
+A node whose relaying is turned off MUST withdraw every route it has sent.
+
+A node MUST disregard a route that names itself or names any node twice.
+It MUST NOT use a route that leads to or through a node it does not trust, but MUST hold it, and MUST judge it again whenever [which nodes it trusts](trust.md#trusted-nodes) changes.
+It MUST take a route to cost no less than the [default relay costs](relaying.md#path-choice) of the relays on it, and the sender's relay cost to be no less than the default for its kind of node.
+What a path through the sender costs the receiver is the hop between them, the sender's relay cost and the route's cost together.
+
+A node MUST forget the routes a node has sent once it has no connection with that node, unless the last was closed for being [out of use](connections.md#open-connections).
+It MUST keep them then until that node opens another stream of routes, which takes the place of every one before it, or until it fails to reach that node.
+A node MUST refuse the rest of a stream that it cannot decode on which one map is longer than 1,048,576 bytes, or whose routes come to more than 16,777,216 bytes together, and MUST then forget the routes it had from it.
+
+> [!NOTE]
+> A route to a node that has just joined can arrive before the admission of that node does, and would not be sent again.
+> On a local network the delay is so short that it can double from one moment to the next, which changes the cost by far too little to alter which path is chosen.
+> Naming the relays keeps a route from ever going round in a circle, and lets each node check the cost it is told.
+> Routes are not signed statements: each is one node's own word to its neighbour, over a connection that already proves whose word it is, and a signature many times its size would have to be made each time a hop went up or down.
+> A node that lies about its routes gains only traffic it cannot read, and the two ends find out that a path does not work when they try it.
+> Many phones can come and go at a busy node, and a phone has no use for a route to another.
+
+### Paths through relays
+
+A node opens a path by opening a stream of kind 10 to the first relay on it, and each relay opens one to the node after it.
+Each of these streams MUST be on a [hop connection](#hop-connections), which the node opening the stream MUST open first where the two nodes have none.
+After the kind, it MUST send a request, which is a CBOR array of:
+
+1. the node IDs of every node on the path, in order from the node it starts at to the node at the other end, an array of byte strings;
+2. the use of the path, an unsigned integer: 1 where it is in use, and 2 where it is a [backup](relaying.md#changing-paths).
+
+The receiver MUST take its own place on the path from where the request names it, and MUST send the node after it the same request.
+It is the node at the other end where it is the last that the request names.
+
+The receiver MUST answer on the same stream with a CBOR array of a result from the table below, an unsigned integer, and then the node ID of the node whose result it is, a byte string.
+
+| result | meaning |
+| --- | --- |
+| 0 | the path is open |
+| 1 | the node does not relay |
+| 2 | the node cannot reach the next one |
+| 3 | the node does not trust the next one, or a node at either end of the path |
+| 4 | the hop to the next node cannot carry a packet of 1,200 bytes |
+| 5 | the node is relaying for as many paths as it can |
+
+A relay MUST answer 0 only once the node after it has, and MUST otherwise pass back the answer it was given.
+It MUST answer 2 where it cannot connect to the next node, or loses its hop to that node before the answer comes.
+The node the path starts at MUST reset its stream where it has no answer after 10 seconds, and a relay MUST NOT set a limit of its own on the wait.
+A node MUST answer 3 to a request that names any node twice, or that does not name it after the node the path starts at.
+A node MUST reset the stream where a request or an answer is one it cannot decode or is longer than 65,536 bytes, and MUST take a stream reset before it is answered, and a result it does not know, as 2.
+
+A node whose request is refused or times out MUST pass over that path and ask for the next best one it knows of.
+It MUST ask again for a path it has passed over only once a route it depends on has changed, or after at least 30 seconds.
+
+Once the path is open, the node it starts at MUST send the use of the path on the stream again, as a CBOR unsigned integer, each time it changes, and each relay MUST pass it on.
+Any node on the path MAY close it, by finishing or resetting its streams of the path.
+A relay that sees one of its two streams end MUST end the other.
+A relay MUST close a path when its relaying is turned off, when it loses the hop on either side, and when it stops trusting the next node or a node at either end.
+
+> [!NOTE]
+> With the whole path in the request, the node at the other end can show an operator each relay that it is [reached through](../interface/mesh.md#listing-nodes).
+> Relays that each timed the wait would give up in order from the first, before one further along could say what was wrong.
+> A relay further along takes the word of the one before it for where a path starts.
+> It goes by that only to refuse a node it has removed and to show an operator [what is relayed](relaying.md#relay-activity).
+> The two ends prove who they are to each other, as they do on any connection.
+
+### Hop connections
+
+A node MUST open a hop connection directly, and where it already has a direct path to the other node, MUST open it to the address that path goes to.
+The opener of a hop connection MUST NOT offer multipath on it, and MUST offer multipath on every other connection.
+A node MUST take a connection on which the opener did not offer multipath to be a hop connection.
+In everything else that this spec requires of the opening of a connection, a hop connection MUST be as any other.
+A node MUST NOT send routes on a hop connection, or carry an app's connection to a [service](services.md) over one.
+Either end MAY open streams of kind 10 on it, whichever of them opened the connection.
+
+> [!NOTE]
+> A QUIC implementation can size every datagram on a connection for the smallest of its paths, those held as a backup included.
+> A path through relays carries smaller packets than a hop does, so a connection that has one can be left with no room for a packet of 1,200 bytes on its way between two other nodes.
+> With one path and no other, a hop connection also cannot send a relayed packet through a further relay.
+> A node behind address translation can be reached at the address of a path it is already using, so either end can open a hop connection.
+
+### Relayed packets
+
+A packet between the two ends of a path MUST be carried over each hop as one QUIC datagram of [kind 3](#service-datagrams) on the hop connection that has the path's stream, which holds, in order:
+
+1. its kind;
+2. the path's number on that hop, which is the stream ID of the path's stream there, a CBOR unsigned integer;
+3. the packet, which is what the two ends would have sent each other as the payload of one UDP datagram.
+
+A relay MUST pass on the packet unchanged.
+A node MUST carry a packet over a hop alone, and never through a further relay.
+A node MUST drop a packet whose number is not that of a path open on that hop, one too large for the next hop, and one whose first byte has the QUIC bit clear.
+A relay MUST drop what it cannot send on in time, or within its own [limit](relaying.md#relaying), and MUST NOT tell either end that it has.
+
+> [!NOTE]
+> The two ends see a relay's limit as they see any slow network, and send no faster than it allows.
+> A path that crossed another path would add a layer of encryption at each crossing, and could lead back to itself.
+
+### Connections over several paths
+
+A connection through relays MUST be an ordinary mesh connection, with everything this spec requires of one, whose packets travel as [relayed packets](#relayed-packets).
+Both ends of a connection other than a [hop connection](#hop-connections) MUST offer multipath, and MUST allow each other at least 8 paths at a time.
+
+The opener of a connection MUST choose which of its paths are in use and which are backups, and MUST give each path the status that says so.
+The acceptor MUST give each path the status that the opener last gave it, and MUST send only on paths that are in use while any of them works.
+The opener MUST tell each relay on a path the same.
+
+Either end MUST abandon a path that has stopped working, unless the connection has no other.
+The opener MUST then put the backup in use, or where there is none, MUST at once open the next best path it knows of and put that in use.
+While a connection has no direct path, whether it lost one or never had one, the opener MUST go on trying to add one.
+
+Only the opener of a connection can add a path to it.
+Once a connection has had no direct path for 30 seconds, the acceptor MUST go on trying to open a new connection to the opener directly.
+
+Two nodes that have several connections with each other, hop connections aside, MUST begin everything on the same one, which is the first of them by these, in order:
+
+1. one that has a direct path, ahead of one that has none;
+2. one opened by the node whose node ID sorts first byte by byte;
+3. the one opened last.
+
+They MUST close each of the others once it is no longer [in use](connections.md#open-connections).
+
+> [!NOTE]
+> What was sent on a path that has died is sent again only once the path is abandoned, so making it a backup is not enough.
+> Two ends that chose separately could each keep a path that the other had given up.
+> Two hosts that lose their direct path together can each open a connection through relays at the same moment, and both then have to keep the same one.
+> A host behind address translation opens its own connections, so the connections it can move back to a direct path are usually the ones it already has.
 
 ## Tickets
 

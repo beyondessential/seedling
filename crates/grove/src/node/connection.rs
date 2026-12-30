@@ -19,6 +19,7 @@ use tracing::{debug, error, warn};
 use super::{
     Event, Inner,
     held::{Asks, Buckets, Ends, Named, Summary},
+    relaying::{Onwards, PathEnd},
     services::{LargePackets, Packets},
     streams,
 };
@@ -32,7 +33,7 @@ use crate::{
     secret::SecretId,
     state::{ReachedAddress, StateError},
     statement::{Content, Signed, Statement},
-    transport::{Arrival, Closing},
+    transport::{Arrival, Closing, is_relayed},
     trust::{NodeType, Standing},
 };
 
@@ -101,13 +102,16 @@ struct Shared {
     secret: SecretId,
     /// Where the other end was when the connection opened.
     first_address: SocketAddr,
+    /// The path through relays that it goes over, where it does.
+    path: Option<Arc<PathEnd>>,
     opened: Instant,
     /// Whether this end closed it for being out of use.
     out_of_use: AtomicBool,
     reception: watch::Sender<Reception>,
     compared: watch::Sender<Compared>,
-    /// How many connections to services it carries.
+    /// How many connections to services it carries, and paths through relays.
     carries: AtomicUsize,
+    onwards: Onwards,
     packets: Packets,
     large_packets: LargePackets,
 }
@@ -139,12 +143,22 @@ impl Connection {
     }
 
     /// Where the other end is, which can change while the connection is open.
-    pub fn remote_address(&self) -> SocketAddr {
-        self.0
-            .quic
-            .path(PathId::ZERO)
-            .and_then(|path| path.remote_address().ok())
-            .map_or(self.0.first_address, canonical)
+    /// Nothing where the connection goes through relays.
+    pub fn remote_address(&self) -> Option<SocketAddr> {
+        let path = self.0.quic.path(PathId::ZERO);
+        let address = path.and_then(|path| path.remote_address().ok());
+        self.is_direct()
+            .then(|| address.map_or(self.0.first_address, canonical))
+    }
+
+    /// The relays it goes through, in order from this node, and none where it is
+    /// direct.
+    pub fn relays(&self) -> &[NodeId] {
+        self.0.path.as_deref().map_or(&[], PathEnd::relays)
+    }
+
+    pub(super) fn is_direct(&self) -> bool {
+        self.0.path.is_none()
     }
 
     pub fn is_closed(&self) -> bool {
@@ -206,6 +220,10 @@ impl Connection {
         &self.0.carries
     }
 
+    pub(super) fn onwards(&self) -> &Onwards {
+        &self.0.onwards
+    }
+
     pub(super) fn packets(&self) -> &Packets {
         &self.0.packets
     }
@@ -216,6 +234,14 @@ impl Connection {
 
     pub(super) fn is_opener(&self) -> bool {
         self.0.quic.side().is_client()
+    }
+
+    /// The node that opened it.
+    pub(super) fn opener(&self) -> NodeId {
+        match self.is_opener() {
+            true => self.0.local,
+            false => self.0.peer,
+        }
     }
 
     pub(super) fn ends(&self) -> Ends {
@@ -316,12 +342,10 @@ impl End {
 
 impl fmt::Debug for Connection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "Connection({} at {})",
-            self.peer(),
-            self.remote_address()
-        )
+        match self.remote_address() {
+            Some(address) => write!(f, "Connection({} at {address})", self.peer()),
+            None => write!(f, "Connection({} through {:?})", self.peer(), self.relays()),
+        }
     }
 }
 
@@ -374,6 +398,7 @@ pub(super) struct Shaken {
     secret: SecretId,
     pub(super) address: SocketAddr,
     pub(super) is_local: bool,
+    path: Option<Arc<PathEnd>>,
 }
 
 impl Inner {
@@ -402,6 +427,11 @@ impl Inner {
         secret: SecretId,
     ) -> Result<Shaken, Failure> {
         let address = canonical(connecting.remote_address());
+        let path = match is_relayed(address) {
+            // It may have closed already.
+            true => Some(self.relaying.end_at(address).ok_or(Failure::NoAnswer)?),
+            false => None,
+        };
         // spec: MWIR#connection-opening
         let quic = match timeout(HANDSHAKE_LIMIT, connecting).await {
             Err(_) | Ok(Err(ConnectionError::TimedOut)) => return Err(Failure::NoAnswer),
@@ -439,6 +469,7 @@ impl Inner {
             secret,
             address,
             is_local: self.is_local(address),
+            path,
         })
     }
 
@@ -462,11 +493,13 @@ impl Inner {
             },
             secret: shaken.secret,
             first_address: shaken.address,
+            path: shaken.path,
             opened: Instant::now(),
             out_of_use: AtomicBool::new(false),
             reception: watch::Sender::new(Reception::Waiting),
             compared: watch::Sender::default(),
             carries: AtomicUsize::new(0),
+            onwards: Onwards::default(),
             packets: Packets::default(),
             large_packets: LargePackets::default(),
         }));
@@ -604,6 +637,20 @@ impl Inner {
                         () = inner.learn_from(&connection) => {}
                     }
                 },
+                async {
+                    tokio::select! {
+                        _ = connection.closed() => {}
+                        () = inner.tell_routes(&connection) => {}
+                    }
+                },
+                async {
+                    if let Some(path) = &connection.0.path {
+                        tokio::select! {
+                            _ = connection.closed() => {}
+                            () = path.over() => connection.close_as(Closing::Again),
+                        }
+                    }
+                },
                 inner.receive_datagrams(&connection),
                 // Whatever reached this node ahead of the end of the connection
                 // is still taken in.
@@ -623,13 +670,16 @@ impl Inner {
             let announced = changing.book.announced(peer);
             // Where a node behind address translation calls from is no place to
             // reach it.
-            let leads_back = connection.is_opener()
-                || address.port() == MESH_PORT
-                || announced.is_some_and(|said| said.addresses.contains(&address));
-            let reached = leads_back.then(|| ReachedAddress {
+            let leads_back = |address: &SocketAddr| {
+                connection.is_opener()
+                    || address.port() == MESH_PORT
+                    || announced.is_some_and(|said| said.addresses.contains(address))
+            };
+            let reached = address.filter(leads_back).map(|address| ReachedAddress {
                 address,
                 local: self.is_local(address),
             });
+            changing.reached_by_relays.remove(&peer);
             match changing.book.has_left() {
                 true => Ok(()),
                 false => changing.book.note_met(peer, reached),
@@ -638,7 +688,9 @@ impl Inner {
         if let Err(error) = noted {
             error!("could not remember where a node was reached: {error}");
         }
-        self.silences.lock().unwrap().break_at(address);
+        if let Some(address) = address {
+            self.silences.lock().unwrap().break_at(address);
+        }
         // spec: MPRC#excluded-interfaces
         self.rerouted.send_replace(());
         self.use_up(peer);
@@ -654,10 +706,17 @@ impl Inner {
             changing.connections.remove(&connection.number());
             changing.seen_at.remove(&connection.number());
             changing.ways.remove(&connection.number());
-            if connection.is_trusted() && !changing.connected().contains(&peer) {
+            let is_last = !changing.connected().contains(&peer);
+            // spec: MCON#open-connections
+            let idle = connection.was_out_of_use();
+            let number = connection.number();
+            self.relaying
+                .table(|table| table.parted(peer, number, is_last, idle));
+            if connection.is_trusted() && is_last {
                 changing.ended.insert(peer, end);
-                // spec: MCON#open-connections
-                let idle = connection.was_out_of_use();
+                if idle && !connection.is_direct() {
+                    changing.reached_by_relays.insert(peer);
+                }
                 if !changing.book.has_left()
                     && let Err(error) = changing.book.note_apart(peer, idle)
                 {

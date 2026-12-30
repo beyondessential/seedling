@@ -1,5 +1,5 @@
-//! Mesh processes as they are run, each on a network of its own with the other,
-//! stopped and killed at awkward moments.
+//! Mesh processes as they are run, each on a network of its own with one or two
+//! others, stopped and killed at awkward moments.
 //!
 //! The networks are made in namespaces, which takes no privilege on most
 //! machines. Where it does, these tests are skipped.
@@ -21,30 +21,52 @@ use tempfile::TempDir;
 #[path = "two_processes/services.rs"]
 mod services;
 
-/// Two hosts, `a` and `b`, that share a link with addresses made by nobody but
-/// themselves. Each has the device that containers' traffic goes over, as the
-/// daemon makes it.
-const LINK: &str = "
+#[path = "two_processes/relaying.rs"]
+mod relaying;
+
+/// How to make a host with the device that containers' traffic goes over, as
+/// the daemon makes it, and how to give one an address on a link.
+const MAKE: &str = "
 set -e
 mount -t tmpfs none /run
-ip netns add a
-ip netns add b
-ip -n a link add mesh0 type veth peer name mesh0 netns b
-for of in 'a 1' 'b 2'; do
-    set -- $of
+host() {
+    ip netns add $1
     ip -n $1 link set lo up
-    ip -n $1 addr add 192.0.2.$2/24 dev mesh0
-    ip -n $1 link set mesh0 up
     ip -n $1 addr add fd5e::$2/128 dev lo
     ip -n $1 tuntap add dev sdl-mesh mode tun
     ip -n $1 link set sdl-mesh up
     ip -n $1 route add fd6d:6573:6800::/64 dev sdl-mesh
-done
-echo ready
-exec cat
+}
+joins() {
+    ip -n $1 addr add $3/24 dev $2
+    ip -n $1 link set $2 up
+}
 ";
 
-/// The two hosts' networks, which go when this does.
+/// Two hosts, `a` and `b`, that share a link with addresses made by nobody but
+/// themselves.
+const LINKED: &str = "
+host a 1
+host b 2
+ip -n a link add mesh0 type veth peer name mesh0 netns b
+joins a mesh0 192.0.2.1
+joins b mesh0 192.0.2.2
+";
+
+/// Those two with no way to each other, and `c` with a link to each.
+const APART: &str = "
+host a 1
+host b 2
+host c 3
+ip -n a link add mesh0 type veth peer name mesh0 netns c
+ip -n b link add mesh0 type veth peer name mesh1 netns c
+joins a mesh0 192.0.2.1
+joins c mesh0 192.0.2.3
+joins b mesh0 198.51.100.2
+joins c mesh1 198.51.100.3
+";
+
+/// The hosts' networks, which go when this does.
 struct Link {
     holder: Child,
     _input: ChildStdin,
@@ -52,6 +74,10 @@ struct Link {
 
 impl Link {
     fn new() -> Option<Self> {
+        Self::made(LINKED)
+    }
+
+    fn made(hosts: &str) -> Option<Self> {
         let mut holder = Command::new("unshare")
             .args([
                 "--user",
@@ -60,7 +86,7 @@ impl Link {
                 "--mount",
                 "sh",
                 "-c",
-                LINK,
+                &format!("{MAKE}{hosts}echo ready\nexec cat\n"),
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -257,13 +283,18 @@ async fn own_addresses(host: &Host<'_>) -> Vec<String> {
     own.map(|held| held.address).collect()
 }
 
+/// Have a host take another into its mesh.
+async fn admit(host: &Host<'_>, other: &Host<'_>) {
+    // Its own addresses are in the ticket without being given.
+    let issued: mesh::IssuedInvite = host.ask("/mesh/invites/issue", json!({})).await;
+    let join = json!({"ticket": issued.ticket});
+    let joined: mesh::JoinResult = other.ask("/mesh/join", join).await;
+    assert_eq!(joined.outcome, mesh::JoinOutcome::Joined);
+}
+
 async fn joined(link: &Link) -> (Host<'_>, Host<'_>) {
     let (a, b) = tokio::join!(Host::new(link, "a"), Host::new(link, "b"));
-    // Its own addresses are in the ticket without being given.
-    let issued: mesh::IssuedInvite = a.ask("/mesh/invites/issue", json!({})).await;
-    let join = json!({"ticket": issued.ticket});
-    let joined: mesh::JoinResult = b.ask("/mesh/join", join).await;
-    assert_eq!(joined.outcome, mesh::JoinOutcome::Joined);
+    admit(&a, &b).await;
     a.until_connected().await;
     b.until_connected().await;
     (a, b)

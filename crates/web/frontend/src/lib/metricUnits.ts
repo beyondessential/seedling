@@ -22,12 +22,45 @@ const BYTE_UNITS = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
 export function formatBytes(value: number): string {
   let v = value;
   let unit = 0;
-  while (Math.abs(v) >= 1024 && unit < BYTE_UNITS.length - 1) {
+  while (Math.round(Math.abs(v)) >= 1024 && unit < BYTE_UNITS.length - 1) {
     v /= 1024;
     unit += 1;
   }
   if (unit === 0) return `${Math.round(v)} B`;
   return `${v.toFixed(Math.abs(v) < 10 ? 1 : 0)} ${BYTE_UNITS[unit]}`;
+}
+
+const BIT_UNITS = ["bit/s", "kbit/s", "Mbit/s", "Gbit/s", "Tbit/s"];
+
+/** What to divide a rate in bits per second by to show it, and what to call
+ *  the result. */
+function bitUnit(bits: number): [number, string] {
+  let per = 1;
+  let unit = 0;
+  // Judged as rounded for showing, so that nothing reads as 1000 of a unit.
+  while (Number((Math.abs(bits) / per).toFixed(1)) >= 1000 && unit < BIT_UNITS.length - 1) {
+    per *= 1000;
+    unit += 1;
+  }
+  return [per, BIT_UNITS[unit]];
+}
+
+const oneDecimal = (value: number) => value.toFixed(1).replace(/\.0$/, "");
+
+export function formatBitsPerSecond(bits: number): string {
+  const [per, unit] = bitUnit(bits);
+  return `${oneDecimal(bits / per)} ${unit}`;
+}
+
+/** A rate against the limit it is held to, in the same unit unless that would
+ *  show either as nothing when it is not. */
+export function formatRateOfLimit(bits: number, limit: number): string {
+  const [per, unit] = bitUnit(Math.max(bits, limit));
+  const lost = (value: number) => value !== 0 && oneDecimal(value / per) === "0";
+  if (lost(bits) || lost(limit)) {
+    return `${formatBitsPerSecond(bits)} of ${formatBitsPerSecond(limit)}`;
+  }
+  return `${oneDecimal(bits / per)} of ${oneDecimal(limit / per)} ${unit}`;
 }
 
 export function formatNumber(value: number): string {
@@ -38,7 +71,7 @@ export function formatNumber(value: number): string {
 }
 
 export function formatSeconds(value: number): string {
-  if (Math.abs(value) < 1) return `${(value * 1000).toFixed(Math.abs(value) < 0.01 ? 1 : 0)} ms`;
+  if (Math.abs(value) < 0.9995) return `${(value * 1000).toFixed(Math.abs(value) < 0.01 ? 1 : 0)} ms`;
   return `${value.toFixed(2)} s`;
 }
 

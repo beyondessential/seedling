@@ -4,10 +4,14 @@ use std::io::{self, Write};
 
 use seedling_protocol::mesh::{
     Invite, IssuedInvite, JoinOutcome, JoinResult, LeaveResult, MeshState, Node, NodeSummary,
-    NodeType, Reason, Removal, RemovalState, Review, Route, StatusResult,
+    NodeType, PathUse, Reason, RelaySettings, RelayedPair, Relaying, Removal, RemovalState, Review,
+    Route, StatusResult,
 };
 
-use crate::output::{UNDETERMINED, one_line, time};
+use crate::{
+    forward::format_bytes,
+    output::{UNDETERMINED, one_line, time},
+};
 
 /// How a node is called: its description where it has one, and always the name
 /// that commands take.
@@ -78,6 +82,9 @@ pub(super) fn status(status: &StatusResult, out: &mut impl Write) -> io::Result<
     for node in status.canopy_nodes.iter().flatten() {
         writeln!(out, "Canopy          {}", name(node))?;
     }
+    if let Some(relaying) = &status.relaying {
+        writeln!(out, "Relaying        {}", how_it_relays(relaying))?;
+    }
     if let Some(at) = status.secret_changed_at {
         writeln!(out, "Stealth secret  changed at {}", time(at))?;
     }
@@ -105,6 +112,7 @@ pub(super) fn nodes(nodes: &[Node], out: &mut impl Write) -> io::Result<()> {
         );
         let route = match node.route {
             Route::Direct => "connected".to_owned(),
+            Route::Relayed => format!("connected through {}", names(&node.relays)),
             Route::Idle => format!("idle, {last_connected}"),
             Route::None => format!("unreachable, {last_connected}"),
         };
@@ -156,6 +164,78 @@ pub(super) fn nodes(nodes: &[Node], out: &mut impl Write) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// A rate given in bits per second.
+fn rate(bits: u64) -> String {
+    // Each unit starts where the one below would round to 1000.
+    let (per, unit) = match bits {
+        999_950_000.. => (1e9, "Gbit/s"),
+        999_950.. => (1e6, "Mbit/s"),
+        1_000.. => (1e3, "kbit/s"),
+        _ => (1.0, "bit/s"),
+    };
+    let shown = format!("{:.1}", bits as f64 / per);
+    format!("{} {unit}", shown.trim_end_matches(".0"))
+}
+
+// spec: MSHM#status
+fn how_it_relays(relaying: &Relaying) -> String {
+    let RelaySettings { enabled, limit } = relaying.settings;
+    match (enabled, limit) {
+        (true, Some(limit)) => format!("on, {} of {}", rate(relaying.rate), rate(limit)),
+        (true, None) => format!("on, {}", rate(relaying.rate)),
+        (false, Some(limit)) => format!("off, with a limit of {} while on", rate(limit)),
+        (false, None) => "off".to_owned(),
+    }
+}
+
+fn relayed(pairs: &[RelayedPair], out: &mut impl Write) -> io::Result<()> {
+    for pair in pairs {
+        let [one, other] = &pair.nodes;
+        let usage = match pair.usage {
+            PathUse::InUse => rate(pair.rate),
+            PathUse::Backup => "backup".to_owned(),
+        };
+        writeln!(
+            out,
+            "    {} and {}  {usage}, {} in the last 24 hours",
+            name(one),
+            name(other),
+            format_bytes(pair.carried)
+        )?;
+    }
+    Ok(())
+}
+
+// spec: CLI#mesh
+pub(super) fn relaying(
+    relaying: &Relaying,
+    pairs: &[RelayedPair],
+    out: &mut impl Write,
+) -> io::Result<()> {
+    writeln!(out, "Relaying is {}.", how_it_relays(relaying))?;
+    match pairs {
+        [] => writeln!(out, "This server is relaying for no other nodes."),
+        pairs => {
+            writeln!(out, "This server is relaying between:")?;
+            relayed(pairs, out)
+        }
+    }
+}
+
+/// Whom turning relaying off would leave without a path through this server.
+// spec: CLI#mesh
+pub(super) fn cut_off(pairs: &[RelayedPair], out: &mut impl Write) -> io::Result<()> {
+    if pairs.is_empty() {
+        return writeln!(out, "This server is relaying for no other nodes.");
+    }
+    writeln!(
+        out,
+        "This server is relaying between these, and any pair with no other path is cut off from \
+         each other when it stops:"
+    )?;
+    relayed(pairs, out)
 }
 
 /// The ticket alone on `out`, and when it expires on `err`.

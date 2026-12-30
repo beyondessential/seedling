@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use rand::RngExt;
 use snafu::Snafu;
 use tokio::{task::JoinSet, time::timeout};
 use tracing::debug;
@@ -21,7 +22,7 @@ use crate::{
     id::NodeId,
     secret::StealthSecret,
     state::StateError,
-    transport::Closing,
+    transport::{Closing, is_relayed},
 };
 
 /// How long the current stealth secret has to itself before a former one is
@@ -73,6 +74,12 @@ pub(super) struct Raced<T> {
     pub(super) places: Vec<Place>,
 }
 
+/// How long to try to reach a node directly before trying through relays as
+/// well, and how much longer that can be. Two hosts that lose each other at the
+/// same moment would otherwise often both open a path.
+const DIRECT_ALONE: Duration = Duration::from_secs(1);
+const DIRECT_LONGER: Duration = Duration::from_secs(1);
+
 /// Why a node could not be reached.
 #[derive(Debug, Snafu)]
 pub(super) enum ConnectError {
@@ -82,6 +89,8 @@ pub(super) enum ConnectError {
     NoAddress,
     #[snafu(display("nothing answered at any address"))]
     NoAnswer,
+    #[snafu(display("no path through relays is known to {node}"))]
+    NoPath { node: NodeId },
     #[snafu(display("the node that answered was refused: {reason}"))]
     Refused { reason: String },
     #[snafu(display("the node that answered refused this one"))]
@@ -92,6 +101,11 @@ pub(super) enum ConnectError {
     State { source: StateError },
     #[snafu(display("the counters of the two nodes could not be settled"))]
     Counter,
+}
+
+/// How long to try to reach a node directly before trying through relays.
+pub(super) fn alone_for() -> Duration {
+    DIRECT_ALONE + DIRECT_LONGER.mul_f64(rand::rng().random_range(0.0..=1.0))
 }
 
 impl Inner {
@@ -120,16 +134,82 @@ impl Inner {
     pub(super) fn reconnect(
         self: Arc<Self>,
         node: NodeId,
-        address: SocketAddr,
+        address: Option<SocketAddr>,
     ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         Box::pin(async move {
-            let place = Place::Address(address);
-            let lead = self.changing.lock().unwrap().lead_to(node, place);
-            match self.connect(Some(node), &[lead]).await {
+            let connected = match address {
+                Some(address) => {
+                    let lead = self
+                        .changing
+                        .lock()
+                        .unwrap()
+                        .lead_to(node, Place::Address(address));
+                    self.connect(Some(node), &[lead]).await
+                }
+                None => self.connect_through_relays(node).await,
+            };
+            match connected {
                 Ok(connection) => self.tell(Event::Connected(connection)).await,
                 Err(error) => debug!(%node, "could not connect again: {error}"),
             }
         })
+    }
+
+    /// Connect to a node over the best path through relays that works.
+    // spec: MWIR#paths-through-relays
+    pub(super) async fn connect_through_relays(
+        self: &Arc<Self>,
+        node: NodeId,
+    ) -> Result<Connection, ConnectError> {
+        let mut failed = ConnectError::NoPath { node };
+        // Which paths there are to try is settled when the dial begins, so that
+        // this ends however long the tries take and whatever a neighbour says
+        // of its routes meanwhile; the search asks again for those that were
+        // passed over.
+        // spec: MWIR#paths-through-relays
+        let mut paths = self.relaying.paths_to_try(node).into_iter();
+        while let Some((path, open)) = self.open_one_of(node, &mut paths).await {
+            let lead = Lead::found(Place::Address(open.address()));
+            match self.connect(Some(node), &[lead]).await {
+                Ok(connection) => {
+                    open.hold_for(&connection);
+                    return Ok(connection);
+                }
+                Err(error) => {
+                    debug!(%node, relays = ?path.relays, "a path led to nothing: {error}");
+                    self.pass_over(node, &path);
+                    failed = error;
+                }
+            }
+        }
+        Err(failed)
+    }
+
+    /// Connect to a node directly, or through relays where that takes a while.
+    // spec: MRLY#relaying
+    pub(super) async fn connect_any_way(
+        self: &Arc<Self>,
+        node: NodeId,
+    ) -> Result<Connection, ConnectError> {
+        let places = self.changing.lock().unwrap().places_of(node);
+        let direct = self.connect(Some(node), &places);
+        let relayed = async {
+            if !places.is_empty() {
+                tokio::time::sleep(alone_for()).await;
+            }
+            self.connect_through_relays(node).await
+        };
+        tokio::pin!(direct, relayed);
+        tokio::select! {
+            connected = &mut direct => match connected {
+                Ok(connection) => Ok(connection),
+                Err(error) => relayed.await.map_err(|_| error),
+            },
+            connected = &mut relayed => match connected {
+                Ok(connection) => Ok(connection),
+                Err(_) => direct.await,
+            },
+        }
     }
 
     pub(super) async fn dial(
@@ -156,7 +236,13 @@ impl Inner {
                 places.all(|at| leads.iter().any(|lead| lead.place == at.place))
             });
             let raced = self.race(secrets, node, leads, open).await;
-            if let Some(node) = node {
+            // A race over paths through relays tries none of a node's own
+            // addresses.
+            // spec: MSHM#listing-nodes
+            let is_through_relays = leads
+                .iter()
+                .all(|lead| matches!(lead.place, Place::Address(address) if is_relayed(address)));
+            if let Some(node) = node.filter(|_| !is_through_relays) {
                 self.note_left_out(node, is_everywhere, &raced);
             }
             let connection = match raced.outcome {
@@ -254,7 +340,8 @@ impl Inner {
         let mut failed = Failure::NoAnswer;
         let (outcome, is_through) = loop {
             for (address, given) in found.drain(..) {
-                if given {
+                // A path through relays leads only to the relay it begins at.
+                if given || is_relayed(address) {
                     open.push(address);
                 } else if asked.insert(address) {
                     // spec: MCON#finding-peers
@@ -275,7 +362,8 @@ impl Inner {
                 }
             }
             let Some(step) = steps.join_next().await else {
-                self.note_silence(&tried - &answered);
+                let silent = tried.difference(&answered).copied();
+                self.note_silence(silent.filter(|address| !is_relayed(*address)));
                 break (Err(failed), true);
             };
             match step {

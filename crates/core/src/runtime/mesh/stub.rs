@@ -18,8 +18,9 @@ use seedling_protocol::{
         AddIdentityParams, AddressesParams, Admitted, AnnouncedAddress, CancelInviteParams,
         Choices, DescribeParams, DismissParams, EndFormerResult, Identity, IdentityRef, Invite,
         IssueInviteParams, IssuedInvite, JoinOutcome, JoinParams, JoinResult, LeaveResult,
-        MeshState, NamesParams, Node, NodeSummary, NodeType, Reason, Removal, RemovalParams,
-        RemovalState, RemoveParams, Removed, Review, Route, StatusResult, TicketText,
+        MeshState, NamesParams, Node, NodeSummary, NodeType, PathUse, Reason, RelayedPair,
+        Relaying, RelayingParams, Removal, RemovalParams, RemovalState, RemoveParams, Removed,
+        Review, Route, StatusResult, TicketText,
         services::{
             ConnectionState, ConnectionsParams, ConnectionsResult, Direction, LoggedConnection,
             OfferedParams, OfferedService, Protocol, RefusedFor,
@@ -63,6 +64,8 @@ pub struct Pretence {
     removals: Vec<Removal>,
     former_secrets: usize,
     secret_changed_at: Timestamp,
+    /// The pairs that this host relays for while it relays.
+    relayed: Vec<RelayedPair>,
     /// What each peer that can be reached offers.
     pub offers: Vec<OfferedService>,
     /// The connection log, the earliest first.
@@ -96,6 +99,7 @@ impl Default for StubMesh {
             removals: Vec::new(),
             former_secrets: 0,
             secret_changed_at: Timestamp::now(),
+            relayed: Vec::new(),
             offers: Vec::new(),
             connections: Vec::new(),
             marked: Vec::new(),
@@ -145,6 +149,7 @@ impl Pretence {
         self.removals.clear();
         self.conditions = Conditions::default();
         self.former_secrets = 0;
+        self.relayed.clear();
         self.offers.clear();
     }
 
@@ -181,6 +186,22 @@ impl Pretence {
             description: self.told.as_ref().and_then(|told| told.description.clone()),
             node_type: own.node_type,
             dormant: false,
+        }
+    }
+
+    fn relaying(&self) -> Relaying {
+        let told = self.told.as_ref().map(|told| told.relaying);
+        Relaying {
+            settings: told.unwrap_or_default(),
+            rate: self.relayed().iter().map(|pair| pair.rate).sum(),
+        }
+    }
+
+    fn relayed(&self) -> &[RelayedPair] {
+        let told = self.told.as_ref();
+        match told.is_none_or(|told| told.relaying.enabled) {
+            true => &self.relayed,
+            false => &[],
         }
     }
 
@@ -412,7 +433,7 @@ impl StubMesh {
     /// The few hosts there are in the mesh that any ticket leads to.
     fn join(&self, so: &mut Pretence) {
         let first = self.next();
-        for _ in 0..4 {
+        for _ in 0..5 {
             self.next();
         }
         let own = self.next();
@@ -425,12 +446,14 @@ impl StubMesh {
         let laptop = named(2, "Warehouse", NodeType::HostMember);
         let mut old = named(3, "Old server", NodeType::HostMember);
         old.dormant = true;
+        let outpost = named(4, "Eastern outpost", NodeType::HostMember);
         let hour = SignedDuration::from_hours(1);
         let now = Timestamp::now();
         let node = |node: &NodeSummary, route, by: &NodeSummary, ago: i32| Node {
             node: node.clone(),
             mesh_address: format!("fd6d:6573:6800::{}", &node.node_id[60..]),
             route,
+            relays: Vec::new(),
             last_connected_at: Some(now - hour * ago),
             last_heard_at: Some(now - hour * ago),
             admitted_by: by.clone(),
@@ -456,6 +479,24 @@ impl StubMesh {
             over_tailnet,
             left_out,
             node(&old, Route::None, &clinic, 24 * 45),
+            Node {
+                relays: vec![clinic.clone()],
+                ..node(&outpost, Route::Relayed, &clinic, 0)
+            },
+        ];
+        so.relayed = vec![
+            RelayedPair {
+                nodes: [clinic.clone(), central.clone()],
+                usage: PathUse::InUse,
+                rate: 2_900_000,
+                carried: 1_800_000_000,
+            },
+            RelayedPair {
+                nodes: [outpost, central.clone()],
+                usage: PathUse::Backup,
+                rate: 0,
+                carried: 12_000_000,
+            },
         ];
         so.removals = vec![Removal {
             node: old,
@@ -568,6 +609,7 @@ impl StubMesh {
                     canopy_nodes: Some(Vec::new()),
                     former_secrets: Some(so.former_secrets),
                     secret_changed_at: Some(so.secret_changed_at),
+                    relaying: Some(so.relaying()),
                 })
             }
             "/mesh/nodes/list" => {
@@ -590,6 +632,12 @@ impl StubMesh {
                     addresses,
                 })
             }
+            "/mesh/relaying/set" => {
+                let params: RelayingParams = read_params(params)?;
+                params.check()?;
+                to_answer(params)
+            }
+            "/mesh/relaying/list" => to_answer(so.relayed()),
             "/mesh/invites/list" => to_answer(&so.invites),
             "/mesh/invites/issue" => {
                 let params: IssueInviteParams = read_params(params)?;
@@ -724,7 +772,10 @@ impl StubMesh {
                 if !left && !matches!(so.standing, Standing::Unreadable { .. }) {
                     return Err(OiError::invalid("nothing here is damaged"));
                 }
-                let told = so.nodes.iter().filter(|n| n.route == Route::Direct);
+                let told = so
+                    .nodes
+                    .iter()
+                    .filter(|n| matches!(n.route, Route::Direct | Route::Relayed));
                 let told = told.map(|n| n.node.clone()).collect();
                 let previous_node_id = left.then(|| so.itself().node_id);
                 so.begin(self.next());

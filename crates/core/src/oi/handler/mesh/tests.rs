@@ -4,7 +4,10 @@ use rusqlite::types::ValueRef;
 use seedling_protocol::{
     error::ErrorCode,
     events::{EventReceiver, OiEvent},
-    mesh::{IssuedInvite, JoinResult, MeshState, Node, Review, StatusResult},
+    mesh::{
+        IssuedInvite, JoinResult, MeshState, Node, PathUse, RelaySettings, RelayedPair, Review,
+        StatusResult,
+    },
 };
 use serde_json::json;
 
@@ -18,11 +21,13 @@ use super::*;
 const LOG: &str = "/mesh/connections/list";
 
 /// Every method that waits on the mesh process.
-const THROUGH_IT: [&str; 25] = [
+const THROUGH_IT: [&str; 27] = [
     "/mesh/nodes/list",
     "/mesh/describe",
     "/mesh/names",
     "/mesh/nodes/addresses",
+    "/mesh/relaying/set",
+    "/mesh/relaying/list",
     "/mesh/invites/issue",
     "/mesh/invites/list",
     "/mesh/invites/cancel",
@@ -195,6 +200,79 @@ fn what_the_runtime_keeps_is_shown_once_set() {
     let given = json!({ "node": peer.mesh_name, "addresses": ["192.0.2.9"] });
     oi.call("/mesh/nodes/addresses", given).unwrap();
     assert_eq!(nodes()[0].addresses, ["192.0.2.9"]);
+}
+
+// spec: MSHM#setting-how-the-host-relays
+// spec: EVT#mesh-events
+// spec: MPRC#direction
+#[test]
+fn how_the_host_relays_is_set_a_member_at_a_time() {
+    let oi = TestOi::with_mesh();
+    let mut events = oi.state.event_tx.subscribe();
+    let held = || status(&oi).relaying.unwrap().settings;
+    let relays = |enabled, limit| RelaySettings { enabled, limit };
+    assert_eq!(held(), relays(true, None), "as a host does at first");
+    for (given, after) in [
+        (
+            json!({ "limit": 10_000_000 }),
+            relays(true, Some(10_000_000)),
+        ),
+        (json!({ "enabled": false }), relays(false, Some(10_000_000))),
+        (json!({ "enabled": true }), relays(true, Some(10_000_000))),
+        (json!({ "limit": null }), relays(true, None)),
+        (
+            json!({ "enabled": false, "limit": 1 }),
+            relays(false, Some(1)),
+        ),
+    ] {
+        let result = oi.call("/mesh/relaying/set", given).unwrap();
+        assert_eq!(result, json!({}));
+        assert_eq!(held(), after);
+        assert_eq!(told(&oi).relaying, after);
+        let (shown, event) = next(&oi, &mut events, "MeshRelayingChanged");
+        assert_eq!(shown["enabled"], after.enabled);
+        // It's there though it is null.
+        assert_eq!(shown.get("limit"), Some(&json!(after.limit)));
+        let OiEvent::Mesh(event) = event else {
+            unreachable!("only the mesh's are looked for");
+        };
+        assert_eq!(event.actor.unwrap().id.as_deref(), Some("test-suite"));
+    }
+    for wrong in [
+        json!({}),
+        Value::Null,
+        json!({ "limit": 0 }),
+        json!({ "limit": -5 }),
+        json!({ "enabled": true, "limit": 0 }),
+        json!({ "enabled": null }),
+    ] {
+        let refused = code(oi.call("/mesh/relaying/set", wrong));
+        assert_eq!(refused, "requirements_invalid");
+    }
+    assert_eq!(held(), relays(false, Some(1)));
+
+    // A mesh process that takes the place of another is told it again.
+    oi.call("/mesh/process/replace", Value::Null).unwrap();
+    assert_eq!(held(), relays(false, Some(1)));
+}
+
+// spec: MSHM#listing-what-is-relayed
+#[test]
+fn what_is_relayed_is_listed_while_the_host_relays() {
+    let oi = TestOi::with_mesh();
+    let pairs = || -> Vec<RelayedPair> {
+        serde_json::from_value(oi.call("/mesh/relaying/list", Value::Null).unwrap()).unwrap()
+    };
+    assert!(pairs().is_empty());
+    oi.call("/mesh/join", json!({ "ticket": TICKET })).unwrap();
+    let relayed = pairs();
+    let uses: Vec<_> = relayed.iter().map(|pair| pair.usage).collect();
+    assert_eq!(uses, [PathUse::InUse, PathUse::Backup]);
+    let rate = status(&oi).relaying.unwrap().rate;
+    assert_eq!(rate, relayed.iter().map(|pair| pair.rate).sum::<u64>());
+    oi.call("/mesh/relaying/set", json!({ "enabled": false }))
+        .unwrap();
+    assert!(pairs().is_empty());
 }
 
 // spec: MSHM#removing-a-node

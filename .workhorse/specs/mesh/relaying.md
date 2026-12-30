@@ -32,6 +32,13 @@ An operator, or the holder of a device, MAY turn relaying off on their own node.
 A device node MUST NOT relay over a mobile data connection unless its holder has turned that on.
 
 Each node MAY limit the rate at which it relays, and MUST enforce its own limit.
+The limit MUST count the [relayed packets](wire.md#relayed-packets) that the node passes on, each of them once, and MUST NOT count the node's own traffic to its peers.
+A node at its limit MUST share it evenly between the pairs of nodes that have something to send through it, and MUST give what one pair leaves unused to the others.
+
+> [!NOTE]
+> One large transfer then cannot starve a facility's sync.
+> A relay cannot see what it carries, so it has nothing but the pair to share by.
+> A pair that holds a path only as a backup sends next to nothing, and so takes nothing from the others.
 
 ### Relay activity
 
@@ -57,7 +64,7 @@ A [Canopy node](joining.md#canopy-nodes) MUST give itself a relay cost of 10.
 
 A node MUST count a relay's cost as no lower than the default for its kind of node, whatever that relay says.
 A direct path has no relays, so its cost before measurement is 0.
-A node MUST prefer the path of lowest cost.
+A node MUST use the path of lowest cost, as far as the margin for [changing paths](#changing-paths) allows.
 Between two host nodes, a path on which either end sends by one of its [excluded interfaces](process.md#excluded-interfaces), to an address that no operator of either end [gave](connections.md#finding-peers), MUST cost more than every other path, whatever their relay costs and measured quality.
 The two ends of a connection MUST agree on which paths it uses.
 
@@ -70,10 +77,19 @@ The two ends of a connection MUST agree on which paths it uses.
 
 ### Measured quality
 
-A node MUST measure the delay and loss of each path it holds open, and MUST raise the path's cost gradually as they worsen.
+A node MUST measure the round-trip delay of each path it holds open, and the proportion of the packets sent over it that are lost.
+It MUST add to the path's cost 1 for each 200 ms of that delay and 1 for each 2% of those packets, in proportion.
+It MUST measure each [hop](wire.md#hop) it has in the same way, for the costs it [tells its peers](wire.md#routes).
+For a path that it does not hold open, a node MUST go by the costs it has been told.
+Every node MUST work these out in the same way, since the costs that several nodes measured are added together.
+A node MUST smooth what it measures, so that a single sample out of keeping with the others does not change a path's cost.
 
 > [!NOTE]
 > A direct link that is barely working can then lose to a good relay.
+> A direct path that loses 2% of its packets therefore costs what a clean path through one host does, which is near where the relayed path starts to carry more.
+> What a relay drops for being over its limit is lost between one hop and the next, so only the ends of the path can measure it.
+> The delays of a path's hops add up to about the delay of the whole path, and so do small losses, so a path that is open can be compared with one that is not.
+> Smoothing also keeps a node from telling its peers of a change that the next sample takes back.
 
 ### Sharing paths
 
@@ -82,10 +98,22 @@ It MUST NOT spread traffic over a path that has a device node as a relay.
 
 ### Changing paths
 
-While its traffic to a peer uses one path, a node MUST hold the next best path open as a backup where one exists.
+While a node's connection with a peer carries an app's connection to a [service](services.md) over one path, the node MUST hold the next best path open as a backup where one exists.
+It MUST open the backup as soon as the app's connection begins, without waiting for the path in use to fail.
+It MUST NOT open a backup for anything else that the two nodes send each other, and MUST close one once there has been no app's connection for 5 minutes.
 A node MUST notice that a path in use has stopped working, and MUST move the connections on it to the backup without closing them.
 It SHOULD do so within one second.
-A node MUST go on trying a direct path that has failed, and MUST move connections back to it once it works and is again the path of lowest cost.
+A node MUST go on trying a direct path that has failed, and MUST move connections back to it once it works and costs less than the path in use by the margin below.
+Where it can reach the peer directly and the peer cannot [add a direct path](wire.md#connections-over-several-paths) to the connection, the node MUST instead open a direct connection to that peer, and both ends MUST then begin on that connection everything they begin afterwards.
+What is already open MUST go on through the relays until it ends.
+
+A node MUST move its traffic from a path that works only to one that costs less by a margin.
+The margin is of the node's own choosing, and MUST be wide enough that two paths of nearly equal cost do not trade places as what is measured changes.
+The margin MUST NOT hold back a move off a path that has stopped working.
 
 > [!NOTE]
 > An app sees a pause, not a dropped connection.
+> Two hosts with no app connected keep [one path](connections.md#open-connections) to each other, and look for another when it fails.
+> An app that connects just then waits for the new path, and what the hosts had to tell each other goes on over it.
+> The margin is each node's own because the node that [opened the connection](wire.md#connections-over-several-paths) chooses the paths for both ends, so no two nodes have to arrive at the same answer.
+> A connection that an app holds open for a long time, such as one to a database, therefore stays on the relays until the app ends it, which is accepted because the alternative is cutting it.

@@ -7,6 +7,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::SocketAddr,
+    ops::RangeInclusive,
     path::Path,
     sync::Mutex,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -40,7 +41,7 @@ use tokio::sync::watch;
 use tracing::error;
 use zeroize::Zeroizing;
 
-use crate::forms;
+use crate::{forms, relaying::Pair};
 
 mod migrate;
 
@@ -293,6 +294,49 @@ impl Store {
         self.execute(change, params![node, link.port, link.protocol.to_string()])
     }
 
+    /// Add to how much has been carried for each pair in each step of time, and
+    /// forget every step but these.
+    // spec: MPRC#relayed-amounts
+    pub fn add_relayed(
+        &self,
+        amounts: &BTreeMap<(SystemTime, Pair), u64>,
+        keep: &RangeInclusive<SystemTime>,
+    ) -> Result<()> {
+        self.write(|transaction| {
+            transaction.execute(
+                "DELETE FROM relayed_amount WHERE from_ms NOT BETWEEN ?1 AND ?2",
+                [millis(*keep.start())?, millis(*keep.end())?],
+            )?;
+            for ((from, [one, other]), bytes) in amounts {
+                transaction.execute(
+                    "INSERT INTO relayed_amount (from_ms, one, other, bytes)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT (from_ms, one, other) DO UPDATE SET
+                         bytes = bytes + excluded.bytes",
+                    params![
+                        millis(*from)?,
+                        &one.as_bytes()[..],
+                        &other.as_bytes()[..],
+                        number(*bytes)?,
+                    ],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// How much was carried for each pair in the steps within a time.
+    pub fn relayed(&self, within: &RangeInclusive<SystemTime>) -> Result<BTreeMap<Pair, u64>> {
+        let connection = self.connection.lock().unwrap();
+        let query = "SELECT one, other, sum(bytes) FROM relayed_amount
+             WHERE from_ms BETWEEN ?1 AND ?2 GROUP BY one, other";
+        let within = [millis(*within.start())?, millis(*within.end())?];
+        rows(&connection, query, within, |row| {
+            let (one, other, bytes): (Vec<u8>, Vec<u8>, _) = row.try_into()?;
+            Ok(([node_id(&one)?, node_id(&other)?], unsigned(bytes)?))
+        })
+    }
+
     /// Whether the host has left a mesh, and the runtime has yet to hear of it.
     // spec: MJN#leaving
     pub fn left_untold(&self) -> Result<bool> {
@@ -377,6 +421,7 @@ impl Unlocked {
                  DELETE FROM heard;
                  DELETE FROM contact;
                  DELETE FROM learned_address;
+                 DELETE FROM relayed_amount;
                  DELETE FROM invite;",
             )?,
             Change::Identities(identities) => {

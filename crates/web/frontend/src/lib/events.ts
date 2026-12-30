@@ -82,6 +82,7 @@ export const EVENT_KINDS = {
     "MeshDescriptionChanged",
     "MeshNamesChanged",
     "MeshPeerAddressesChanged",
+    "MeshRelayingChanged",
     "MeshSecretRotated",
     "MeshFormerSecretsEnded",
     "MeshPrimaryIdentityChanged",

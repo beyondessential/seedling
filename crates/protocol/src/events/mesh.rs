@@ -9,7 +9,7 @@ use strum::VariantNames;
 use crate::{
     actor::Actor,
     mesh::{
-        NodeType, Reason,
+        NodeType, Reason, RelaySettings,
         services::{Access, Protocol},
     },
     names::ServiceRef,
@@ -82,6 +82,8 @@ pub enum MeshChange {
         node_id: String,
         addresses: Vec<String>,
     },
+    #[serde(rename = "MeshRelayingChanged")]
+    RelayingChanged(RelaySettings),
     #[serde(rename = "MeshSecretRotated")]
     SecretRotated,
     #[serde(rename = "MeshFormerSecretsEnded")]

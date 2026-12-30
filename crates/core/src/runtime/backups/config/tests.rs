@@ -255,7 +255,8 @@ fn the_hosts_own_configuration_is_under_host() {
                  UPDATE restart_settings SET threshold = 9;
                  INSERT INTO canopy_dns_settings (singleton, enabled, addresses, updated_at)
                     VALUES (1, 1, '[\"203.0.113.7\",\"2001:db8::7\"]', '2026-12-01T00:00:00Z');
-                 UPDATE mesh_settings SET description = 'Clinic', names = '[\"clinic.example\"]';
+                 UPDATE mesh_settings SET description = 'Clinic', names = '[\"clinic.example\"]',
+                    relays = 0, relay_limit = 10000000;
                  INSERT INTO mesh_peer_addresses (node_id, addresses) VALUES ('n1', '[\"203.0.113.9\"]');
                  INSERT INTO site_service_endpoints
                     (site_service, service_port, protocol, remote_host, remote_port, node_id)
@@ -309,6 +310,7 @@ fn the_hosts_own_configuration_is_under_host() {
             "description": "Clinic",
             "names": ["clinic.example"],
             "peer_addresses": {"n1": ["203.0.113.9"]},
+            "relaying": {"enabled": false, "limit": 10_000_000},
             "exposed_services": [{
                 "name": "sync",
                 "port": 8080,

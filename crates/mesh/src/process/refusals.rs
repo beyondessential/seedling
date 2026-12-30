@@ -30,6 +30,10 @@ pub(super) fn of_store(error: StoreError) -> OiError {
     OiError::internal(format!("the state of the mesh could not be saved: {error}"))
 }
 
+pub(super) fn of_reading(error: StoreError) -> OiError {
+    OiError::internal(format!("the state of the mesh could not be read: {error}"))
+}
+
 // spec: MSHM#listing-connections
 pub(super) fn of_log(error: LogError) -> OiError {
     OiError::internal(format!("the connection log cannot be used: {error}"))

@@ -9,7 +9,8 @@ use seedling_protocol::{
         AddIdentityParams, AddressesParams, CancelInviteParams, Choices, DescribeParams,
         DismissParams, EndFormerResult, IdentityRef, Invite, IssueInviteParams, IssuedInvite,
         JoinOutcome, JoinParams, JoinResult, LeaveResult, NamesParams, Node, NodeType, Reason,
-        Removal, RemovalParams, RemoveParams, Review, StatusResult, TicketText,
+        RelayedPair, RelayingParams, Removal, RemovalParams, RemoveParams, Review, StatusResult,
+        TicketText,
     },
 };
 use serde::Serialize;
@@ -52,6 +53,11 @@ pub(super) enum MeshCommand {
     Names {
         /// None to announce no names
         names: Vec<String>,
+    },
+    /// Show how this server relays traffic between other nodes, and for whom
+    Relaying {
+        #[command(subcommand)]
+        command: Option<RelayingCommand>,
     },
     /// Create a ticket that another server joins with, written alone to
     /// standard output
@@ -164,6 +170,36 @@ pub(super) struct RemoveArgs {
 }
 
 #[derive(Subcommand)]
+pub(super) enum RelayingCommand {
+    /// Relay for nodes that cannot reach each other directly
+    On,
+    /// Stop relaying, which cuts off nodes with no other way to each other
+    Off {
+        /// Stop; without it, nothing is changed
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Set the most to relay, for every pair of nodes together
+    #[command(group(ArgGroup::new("most").required(true).args(["limit", "clear"])))]
+    Limit {
+        #[arg(value_name = "Mbit/s", value_parser = megabits)]
+        limit: Option<u64>,
+        /// Have no limit
+        #[arg(long)]
+        clear: bool,
+    },
+}
+
+/// Read a rate in Mbit/s, as bits per second.
+fn megabits(text: &str) -> Result<u64, String> {
+    let bits = text.parse::<f64>().map_err(|e| e.to_string())? * 1e6;
+    match bits.round() {
+        bits if (1.0..1e18).contains(&bits) => Ok(bits as u64),
+        _ => Err("give a rate above 0".into()),
+    }
+}
+
+#[derive(Subcommand)]
 pub(super) enum InvitesCommand {
     List,
     /// Cancel an invite, so that its ticket lets nobody in
@@ -248,6 +284,7 @@ pub(super) async fn dispatch(client: &OiClient, command: MeshCommand) -> Result<
             .await
         }
         MeshCommand::Names { names } => send(client, "/mesh/names", NamesParams { names }).await,
+        MeshCommand::Relaying { command } => relaying(client, command).await,
         MeshCommand::Invite {
             member,
             addresses,
@@ -335,6 +372,48 @@ pub(super) async fn dispatch(client: &OiClient, command: MeshCommand) -> Result<
             let version = now["version"].as_str().unwrap_or(UNDETERMINED);
             println!("The mesh process is running version {}", one_line(version));
             Ok(())
+        }
+    }
+}
+
+// spec: CLI#mesh
+async fn relaying(client: &OiClient, command: Option<RelayingCommand>) -> Result<(), String> {
+    let out = &mut io::stdout();
+    let pairs = async || -> Result<Vec<RelayedPair>, String> {
+        request(client, "/mesh/relaying/list", json!({})).await
+    };
+    let set = async |params: RelayingParams| send(client, "/mesh/relaying/set", params).await;
+    match command {
+        None => {
+            let status = status(client).await?;
+            let Some(relaying) = status.relaying else {
+                let problem = status.problem.as_deref().unwrap_or(UNDETERMINED);
+                return Err(one_line(problem));
+            };
+            shown(show::relaying(&relaying, &pairs().await?, out))
+        }
+        Some(RelayingCommand::On) => {
+            set(RelayingParams {
+                enabled: Some(true),
+                limit: None,
+            })
+            .await
+        }
+        Some(RelayingCommand::Off { yes }) => {
+            shown(show::cut_off(&pairs().await?, out))?;
+            needs_yes(yes, "This server would no longer relay for other nodes.");
+            set(RelayingParams {
+                enabled: Some(false),
+                limit: None,
+            })
+            .await
+        }
+        Some(RelayingCommand::Limit { limit, .. }) => {
+            set(RelayingParams {
+                enabled: None,
+                limit: Some(limit),
+            })
+            .await
         }
     }
 }

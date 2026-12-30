@@ -24,6 +24,7 @@ pub(super) async fn answer(
         "/mesh/describe" => mesh.describe(params, actor).await,
         "/mesh/names" => mesh.announce(params, actor).await,
         "/mesh/nodes/addresses" => mesh.set_addresses(params, actor).await,
+        "/mesh/relaying/set" => mesh.relay(params, actor).await,
         "/mesh/process/replace" => mesh.replace(actor).await,
         "/mesh/services/list" => mesh.services().await,
         "/mesh/services/expose" => mesh.expose(params, actor).await,
@@ -31,6 +32,7 @@ pub(super) async fn answer(
         "/mesh/services/unexpose" => mesh.unexpose(params, actor).await,
         // spec: MSHM#refusals
         "/mesh/nodes/list"
+        | "/mesh/relaying/list"
         | "/mesh/invites/issue"
         | "/mesh/invites/list"
         | "/mesh/invites/cancel"

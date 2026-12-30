@@ -1478,6 +1478,56 @@ it. It stops when the mesh process does. An upgrade leaves the old mesh process
 running, and the daemon replaces it when an operator asks, or when it cannot direct the
 old one.
 
+### Paths through relays
+
+A node that cannot reach a peer directly reaches it through one or more other nodes,
+as many as it needs. Each node that relays tells its neighbours, over a stream of their
+connection, which other nodes it can reach and at what cost, and the node that starts a
+path names every relay on it. It tries the best path it knows one to two seconds after it
+begins trying the peer's addresses, takes whichever works first, and on a refusal tries the
+next best. While a peer is reached through relays, the search for a direct address goes
+on. Once a direct connection opens, everything new begins on it, and the relayed
+connection closes when nothing on it is in use.
+
+Each connection has one path. Where the direct path of a connection fails, the
+connection ends with whatever an app had open on it, and the app's next connection
+goes through a relay. Backup paths, which would keep an open connection going, wait
+for a fix in the QUIC library.
+
+```mermaid
+flowchart LR
+  a["Node A"] -->|"QUIC, UDP 6374"| r["Relay"]
+  r -->|"QUIC, UDP 6374"| b["Node B"]
+  a -.->|"QUIC inside, end to end"| b
+```
+
+The connection between the two ends is an ordinary mesh connection, with the same keys
+and checks as a direct one. Each of its packets crosses each hop whole, as a QUIC
+datagram on the direct connection between those two neighbours, and never through a
+further relay. A relay passes it on unchanged and cannot read it, nor tell which service
+it is for. A relay drops what it cannot send on in time or within its limit, which the
+ends see as a slow network.
+
+A path's cost is the sum of the relay costs of the relays on it, together with what the
+delay and loss measured on its hops add, which is 1 for each 200 ms of round trip and 1
+for each 2% of packets lost, in proportion. A direct path costs only what is measured
+on it.
+
+| Node | Relay cost |
+| --- | --- |
+| Server (host node) | 1 |
+| Phone or laptop (device node) | 100 |
+| Canopy node | 10 |
+
+A node takes the path of lowest cost. A direct path that loses 2% of its packets costs
+what a clean path through one server does, a device relays only where no path of
+servers costs less, and a server nearby is chosen before Canopy.
+
+A relayed packet is a QUIC packet of up to 1,200 bytes with a few bytes ahead of it,
+inside a datagram of the hop's own connection. Each hop on a path therefore needs a UDP payload
+of at least 1,247 bytes, which is an MTU of 1,275 over IPv4 or 1,295 over IPv6. A node
+whose link to the next one cannot carry that refuses the path.
+
 ## Host service interactions
 
 ### avahi-daemon

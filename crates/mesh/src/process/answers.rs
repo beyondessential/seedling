@@ -1,6 +1,10 @@
 //! The mesh management methods, as this host's node answers them.
 
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 use grove::{
     address::Place,
@@ -21,8 +25,8 @@ use seedling_protocol::{
         AddIdentityParams, AddressesParams, Admitted, AnnouncedAddress, CancelInviteParams,
         Choices, DescribeParams, DismissParams, EndFormerResult, Identity, IdentityRef, Invite,
         IssueInviteParams, IssuedInvite, JoinOutcome, JoinParams, JoinResult, LeaveResult,
-        MeshState, NamesParams, NodeSummary, RemovalParams, RemoveParams, Removed, Review, Route,
-        StatusResult, TicketText,
+        MeshState, NamesParams, NodeSummary, PathUse, RelayedPair, Relaying, RelayingParams,
+        RemovalParams, RemoveParams, Removed, Review, Route, StatusResult, TicketText,
         services::{ConnectionsParams, OfferedParams, OfferedService},
     },
 };
@@ -34,8 +38,8 @@ use tracing::warn;
 use super::{
     Live, Process, State,
     refusals::{
-        busy, cannot_listen, of_change, of_invite, of_join, of_log, of_node, of_review, of_store,
-        unreadable_ticket,
+        busy, cannot_listen, of_change, of_invite, of_join, of_log, of_node, of_reading, of_review,
+        of_store, unreadable_ticket,
     },
 };
 use crate::{
@@ -121,6 +125,8 @@ impl Process {
             "/mesh/describe" => to_answer(self.check_description(read_params(params)?)?),
             "/mesh/names" => to_answer(self.check_names(read_params(params)?)?),
             "/mesh/nodes/addresses" => to_answer(self.check_addresses(read_params(params)?)?),
+            "/mesh/relaying/set" => to_answer(self.check_relaying(read_params(params)?)?),
+            "/mesh/relaying/list" => to_answer(self.relayed()?),
             "/mesh/invites/issue" => to_answer(self.issue(read_params(params)?, asked_by)?),
             "/mesh/invites/list" => to_answer(self.invites()?),
             "/mesh/invites/cancel" => {
@@ -322,9 +328,7 @@ impl Process {
             Some(current) => live.store.store.secret_held_since(*current),
             None => Ok(None),
         };
-        let changed_at = changed_at.map_err(|error| {
-            OiError::internal(format!("the state of the mesh could not be read: {error}"))
-        })?;
+        let changed_at = changed_at.map_err(of_reading)?;
         let behind = match former {
             0 => Vec::new(),
             _ => node.nodes_behind(),
@@ -377,6 +381,10 @@ impl Process {
             ),
             former_secrets: Some(former),
             secret_changed_at: changed_at.map(forms::timestamp),
+            relaying: Some(Relaying {
+                settings: told.relaying,
+                rate: node.relaying_rate(),
+            }),
         })
     }
 
@@ -387,14 +395,20 @@ impl Process {
         let told = self.told().unwrap_or_default();
         let peers = node.peers().into_iter().map(|peer| {
             let id = peer.node.to_string();
+            let (route, relays) = match peer.route {
+                grove::node::Route::Direct => (Route::Direct, Vec::new()),
+                grove::node::Route::Relayed(relays) => (Route::Relayed, relays),
+                grove::node::Route::Idle => (Route::Idle, Vec::new()),
+                grove::node::Route::None => (Route::None, Vec::new()),
+            };
             seedling_protocol::mesh::Node {
                 node: summary(node, peer.node),
                 mesh_address: grove::address::mesh_address(peer.node).to_string(),
-                route: match peer.route {
-                    grove::node::Route::Direct => Route::Direct,
-                    grove::node::Route::Idle => Route::Idle,
-                    grove::node::Route::None => Route::None,
-                },
+                route,
+                relays: relays
+                    .into_iter()
+                    .map(|relay| summary(node, relay))
+                    .collect(),
                 last_connected_at: peer.last_connected.map(forms::timestamp),
                 last_heard_at: peer.last_heard.map(forms::timestamp),
                 admitted_by: summary(node, peer.admitted_by),
@@ -484,6 +498,35 @@ impl Process {
             node: node.to_string(),
             addresses,
         })
+    }
+
+    /// See whether the host can be made to relay like this. The runtime keeps
+    /// it, and then tells it.
+    // spec: MSHM#setting-how-the-host-relays
+    fn check_relaying(&self, params: RelayingParams) -> Answer<RelayingParams> {
+        let _changing = self.change()?;
+        params.check()?;
+        Ok(params)
+    }
+
+    // spec: MSHM#listing-what-is-relayed
+    fn relayed(&self) -> Answer<Vec<RelayedPair>> {
+        let live = self.live()?;
+        let node = &live.node;
+        let now = SystemTime::now();
+        live.relayed.count(node.take_relayed(), now);
+        let carried = live.relayed.over_a_day(&live.store.store, now);
+        let carried = carried.map_err(of_reading)?;
+        let pairs = node.relayed().into_iter().map(|pair| RelayedPair {
+            nodes: pair.nodes.map(|of| summary(node, of)),
+            usage: match pair.usage {
+                grove::node::PathUse::InUse => PathUse::InUse,
+                grove::node::PathUse::Backup => PathUse::Backup,
+            },
+            rate: pair.rate,
+            carried: carried.get(&pair.nodes).copied().unwrap_or_default(),
+        });
+        Ok(pairs.collect())
     }
 
     // spec: MSHM#issuing-an-invite
@@ -635,7 +678,7 @@ impl Process {
         live: &Arc<Live>,
         asked_by: &Asker,
     ) -> Answer<LeaveResult> {
-        let Live { store, node } = &**live;
+        let Live { store, node, .. } = &**live;
         let primary = node.identities()[0];
         // Nothing is known of them once the host has left.
         let peers: Vec<_> = node

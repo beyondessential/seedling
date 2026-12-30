@@ -33,7 +33,8 @@ Key commands:
 | `seedling-ctl infra status` | The state, version, image and instances of the proxy, resolver, NAT64, daemon, web interface and mesh process |
 | `seedling-ctl infra logs <proxy\|resolver\|daemon\|web\|mesh>` | Stream infrastructure logs, those of the daemon, the web interface and the mesh process included |
 | `seedling-ctl mesh status` | This host's place in its mesh, or why the mesh process cannot say |
-| `seedling-ctl mesh nodes` | The other nodes, with how each is reached and when it was last heard from |
+| `seedling-ctl mesh nodes` | The other nodes, with how each is reached, through which relays, and when it was last heard from |
+| `seedling-ctl mesh relaying` | Whether this host relays for others, its rate and limit, and each pair it is relaying for |
 | `seedling-ctl mesh services list` | The services this host exposes, who can use each, and any whose target is missing |
 | `seedling-ctl mesh services offered <node>` | What a peer lets this host use, asked of the peer now |
 | `seedling-ctl mesh connections list` | Connections to services over the mesh, refused ones included, with why |
@@ -62,6 +63,32 @@ it, and the socket the daemon directs it through.
 | `mesh_port_blocked` | The firewalls between the two hosts, for UDP 6374. A listing with `tcpdump -n udp port 6374` on each host shows which way the packets are lost |
 | `mesh_connection_excluded` | The mesh port on the route meant for the mesh, since the connection runs over the tailnet or another interface the mesh does not use by itself. The fault names the address. `ip route get <address>` shows the interface, and `tailscale status --json` lists the host's own tailnet addresses under `Self.TailscaleIPs` |
 | A peer that is `unreachable` with no fault | `mesh nodes`, which says whether some of its addresses are left out for leading over the tailnet. `ip route get <address>` on the host shows which way each goes. Then whether any address of the peer answers at all. A ticket that has expired and a node that has been removed get no answer either |
+
+#### Which way a node is reached
+
+`seedling-ctl mesh nodes` shows each node as `connected` for a direct connection,
+`connected through` the relays in order from this host, `idle` where the last
+connection was closed for being out of use, or `unreachable`.
+
+`seedling-ctl mesh relaying` shows whether this host relays, its rate now against
+its limit where it has one, and each pair of nodes it is relaying for with the
+amount over the last 24 hours. A rate held at the limit means the pairs through it
+are slowed by it.
+
+A path that does not open is refused by a node on it, and the node that asked is
+told which node and why. The node that asked logs it at debug level as "a path was
+refused", with the refusing node in `by`, then tries the next best path, and asks
+again for the refused one after 30 seconds or once a route it depends on changes. To
+see it, set `SEEDLING_LOG=info,grove=debug` for `seedling-mesh.service` with
+`systemctl edit`. The refusals are:
+
+| Refusal | Look at |
+|---|---|
+| `DoesNotRelay` | `mesh relaying` on that node, whose relaying is off |
+| `NextUnreachable` | Whether that node reaches the next one directly, as for a peer that is `unreachable` |
+| `NotTrusted` | `mesh nodes` on that node, for the next node or either end. A node just admitted is trusted once the admission reaches it |
+| `HopTooSmall` | A link between that node and a neighbour on the path, on either side of it, carries less than 1,247 bytes of UDP payload (an MTU of 1,275 over IPv4 or 1,295 over IPv6, as through some VPNs), or had not shown within four seconds of the hop opening that it can |
+| `TooManyPaths` | That node is relaying for as many paths as it can |
 
 #### A link that does not work
 
