@@ -446,6 +446,15 @@ It MUST show each connection still open as open, each that was lost as lost, and
 It MUST let the operator search the log by node, service and time, and [export](../interface/mesh.md#connection-log-export) everything the search finds.
 While the log cannot be read, the view MUST say so in place of the list.
 
+### Finding services
+
+While the host is not in a [mesh of one](../mesh/joining.md#mesh-of-one), the Mesh page MUST lead to a view, at the path `/mesh/services`, that [finds services](../interface/mesh.md#finding-services) across the mesh.
+The view MUST list each service found with its node, name, port, protocol and tags.
+It MUST begin with every service that the host nodes offer this host, and MUST let the operator narrow the list by name, tags and protocol, and include device nodes.
+It MUST show above the list, for as long as there are any, the nodes that could not be asked, marking those that are [dormant](../mesh/trust.md#dormant-node).
+Where it names no node there for want of room, it MUST show how many there are and let the operator list them, each with its mesh name.
+Where nothing is found and some nodes could not be asked, the view MUST NOT say that no node has such a service.
+
 ### Links to a peer's service
 
 Where the operator adds an endpoint to a site service, the console MUST let them choose a host node of the mesh in place of giving a remote host.
