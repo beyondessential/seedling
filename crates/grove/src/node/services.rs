@@ -753,7 +753,7 @@ impl Connection {
 
 /// How many packets too large for a datagram are on their way at once over a
 /// connection, each on a stream of its own.
-const LARGE_PACKETS: usize = 64;
+pub(super) const LARGE_PACKETS: usize = 64;
 
 pub(super) struct LargePackets(Arc<Semaphore>);
 

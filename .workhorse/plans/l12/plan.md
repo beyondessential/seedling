@@ -221,11 +221,11 @@ Each section leaves the workspace passing `cargo clippy`, `cargo fmt`, grove's a
 
 ### Limits
 
-- [ ] `node/limits.rs`: `Limits` in `Config`, defaulting to today's figures, and used by `transport_config`, the services and `relaying.rs`. Connections and handshakes under way get a cap each, and no one peer may take every connection
-- [ ] Refuse limits that leave no room for the paths a neighbour may have, as the node starts
-- [ ] Start each connection with a stranger's allowance, and raise it in `Connection::trust`
-- [ ] `node/streams.rs`: read a summary to 8,200 bytes at most, and only so many streams of each kind at once
-- [ ] Tests: the most a stranger can have waiting, an admission by ticket within the smaller allowance, a peer whose streams go past the limit for a kind and are all read in the end, and a long summary
+- [x] `node/limits.rs`: `Limits` in `Config`, defaulting to today's figures, and used by `transport_config`, the services and `relaying.rs`. Connections and handshakes under way get a cap each, and no one peer may take every connection
+- [x] Refuse limits that leave no room for the paths a neighbour may have, as the node starts
+- [x] Start each connection with a stranger's allowance, and raise it in `Connection::trust`
+- [x] `node/streams.rs`: read a summary to 8,200 bytes at most, and only so many streams of each kind at once
+- [x] Tests: the most a stranger can have waiting, an admission by ticket within the smaller allowance, a peer whose streams go past the limit for a kind and are all read in the end, and a long summary
 
 ### Several nodes on one port
 

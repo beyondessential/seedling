@@ -32,11 +32,11 @@ Automated scenarios for this card, from How it is tested in the plan.
 
 ## Limits
 
-- [ ] A stranger holding the secret can have no more than a few MiB waiting on a connection until it is trusted
-- [ ] An admission by ticket fits within what a stranger is allowed
-- [ ] A peer whose streams go past the limit for their kind has them all read in the end
-- [ ] A held-statements summary that is too long is taken as one that can't be read, without being read to its end (verifies spec: MWIR)
-- [ ] Limits that leave no room for the paths a neighbour may have are refused
+- [x] A stranger holding the secret can have no more than a few MiB waiting on a connection until it is trusted
+- [x] An admission by ticket fits within what a stranger is allowed
+- [x] A peer whose streams go past the limit for their kind has them all read in the end
+- [x] A held-statements summary that is too long is taken as one that can't be read, without being read to its end (verifies spec: MWIR)
+- [x] Limits that leave no room for the paths a neighbour may have are refused
 
 ## Connection IDs
 

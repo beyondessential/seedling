@@ -133,6 +133,11 @@ fn client_tls() -> rustls::ClientConfig {
 
 const ACCEPTOR: &str = "10.0.0.1:6374";
 const OPENER: &str = "10.0.0.2:6374";
+const ALLOWANCE: Allowance = Allowance {
+    streams: VarInt::from_u32(100),
+    stream_waiting: VarInt::from_u32(1 << 20),
+    waiting: VarInt::from_u32(1 << 24),
+};
 const STRANGER: &str = "10.0.0.9:9";
 
 fn address(text: &str) -> SocketAddr {
@@ -141,7 +146,8 @@ fn address(text: &str) -> SocketAddr {
 
 /// A node that takes every connection and says what it was opened under.
 fn acceptor(network: &Network, secrets: &[&StealthSecret]) -> Arc<Transport> {
-    let transport = Arc::new(Transport::new(network.socket(address(ACCEPTOR)), true).unwrap());
+    let transport =
+        Arc::new(Transport::new(network.socket(address(ACCEPTOR)), true, ALLOWANCE).unwrap());
     transport.accept_secrets(secrets.iter().copied().cloned().collect());
     let taking = transport.clone();
     tokio::spawn(async move {
@@ -164,7 +170,7 @@ fn acceptor(network: &Network, secrets: &[&StealthSecret]) -> Arc<Transport> {
 }
 
 fn opener(network: &Network) -> Transport {
-    Transport::new(network.socket(address(OPENER)), true).unwrap()
+    Transport::new(network.socket(address(OPENER)), true, ALLOWANCE).unwrap()
 }
 
 /// Open a connection and learn which secret the acceptor took it to be under.

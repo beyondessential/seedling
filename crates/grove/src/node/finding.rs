@@ -311,6 +311,24 @@ impl Changing {
         (needless, again)
     }
 
+    /// The connection to do without where one more with the same peer makes too
+    /// many, which is never the one that was just opened.
+    fn least_wanted(&self, opened: &Connection, most: usize) -> Option<Connection> {
+        let others: Vec<_> = self
+            .connections
+            .values()
+            .filter(|other| other.peer() == opened.peer() && !other.is_closed())
+            .filter(|other| other.number() != opened.number())
+            .collect();
+        let past = others.len() >= most;
+        let order = |other: &&&Connection| {
+            let unused = other.carries().load(Ordering::Relaxed) == 0;
+            (unused, self.is_excluded(other), place_in_order(other))
+        };
+        let last = past.then(|| others.iter().max_by_key(order))?;
+        last.copied().cloned()
+    }
+
     /// Begin the search again for each node with an address that was left out
     /// for an interface that is excluded no longer. Containers that come and go
     /// change what is excluded all the time, so every other search goes on as it
@@ -339,6 +357,16 @@ impl Changing {
 }
 
 impl Inner {
+    /// Keep any one peer from having too many of this node's connections.
+    pub(super) fn close_past_limit(&self, opened: &Connection) {
+        let most = self.limits.connections_each;
+        let last = self.changing.lock().unwrap().least_wanted(opened, most);
+        if let Some(last) = last {
+            debug!(peer = %last.peer(), "closed one of too many connections");
+            last.close();
+        }
+    }
+
     /// Have whatever depends on who is within reach look again.
     pub(super) fn stir(&self) {
         self.stirred.send_replace(());

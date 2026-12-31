@@ -10,7 +10,7 @@ use std::{
 use noq::{RecvStream, SendStream, VarInt};
 use tokio::{
     io::BufReader,
-    sync::mpsc,
+    sync::{Semaphore, SemaphorePermit, mpsc},
     time::{Instant, timeout, timeout_at},
 };
 use tracing::{debug, error, warn};
@@ -22,7 +22,7 @@ use super::{
         Asks, Buckets, Holdings, Named, Summary, decode_buckets, decode_named, encode_buckets,
         is_lacking,
     },
-    services,
+    services::{self, LARGE_PACKETS},
 };
 use crate::{
     book::{Set, ToPass},
@@ -36,10 +36,10 @@ use crate::{
 
 // spec: MWIR#streams
 pub(super) mod kind {
-    pub(super) const COUNTER_REFUSAL: u64 = 1;
-    pub(super) const STATEMENTS: u64 = 2;
+    pub(in super::super) const COUNTER_REFUSAL: u64 = 1;
+    pub(in super::super) const STATEMENTS: u64 = 2;
     pub(super) const RETIRED_SECRETS: u64 = 3;
-    pub(super) const HELD_STATEMENTS: u64 = 4;
+    pub(in super::super) const HELD_STATEMENTS: u64 = 4;
     pub(super) const ADMISSION: u64 = 5;
     pub(in super::super) const TCP: u64 = 6;
     pub(in super::super) const UDP: u64 = 7;
@@ -59,6 +59,16 @@ const MAX_SIGNERS: usize = 10_000;
 
 // spec: MWIR#what-is-sent
 const MAX_COMPARED: usize = 16_777_216;
+
+/// How long a summary is at the most, which is one with the hashes of every
+/// bucket of both sets.
+// spec: MWIR#held-statements
+const MAX_SUMMARY: usize = 8_200;
+
+/// How many streams of one kind of the node's own to read at once on each
+/// connection. The formats have a use for two or three of any, and the rest wait
+/// for one of these to end.
+const READ_AT_ONCE: usize = 4;
 
 /// How long to wait for the other end to say what it holds, before sending it
 /// everything.
@@ -291,6 +301,37 @@ pub(super) async fn hand_over(connection: &Connection, statements: &[Signed]) ->
     }
 }
 
+/// Lets only so many streams of each kind be read at once on one connection,
+/// where reading one holds what has been read of it.
+struct Turns {
+    own: [Semaphore; 5],
+    large_packets: Semaphore,
+}
+
+impl Turns {
+    fn new() -> Self {
+        Self {
+            own: std::array::from_fn(|_| Semaphore::new(READ_AT_ONCE)),
+            large_packets: Semaphore::new(LARGE_PACKETS),
+        }
+    }
+
+    /// Wait for a stream's turn, and give what has to be held while it is read.
+    /// Any other kind is limited along with what it is a stream of.
+    async fn wait_for(&self, kind: Option<u64>) -> Option<SemaphorePermit<'_>> {
+        let turns = match kind? {
+            kind::COUNTER_REFUSAL => &self.own[0],
+            kind::STATEMENTS => &self.own[1],
+            kind::RETIRED_SECRETS => &self.own[2],
+            kind::HELD_STATEMENTS => &self.own[3],
+            kind::ROUTES => &self.own[4],
+            kind::LARGE_PACKET => &self.large_packets,
+            _ => return None,
+        };
+        turns.acquire().await.ok()
+    }
+}
+
 /// What to pass on over one connection once the two ends have compared.
 struct Wanted {
     listed: Buckets,
@@ -510,14 +551,15 @@ impl Inner {
     }
 
     pub(super) async fn receive_streams(self: &Arc<Self>, connection: &Connection) {
+        let turns = Arc::new(Turns::new());
         let mut streams = tokio::task::JoinSet::new();
         loop {
             tokio::select! {
                 stream = connection.quic().accept_uni() => {
                     let Ok(stream) = stream else { break };
-                    let inner = self.clone();
+                    let (inner, turns) = (self.clone(), turns.clone());
                     let connection = connection.clone();
-                    streams.spawn(async move { inner.receive(&connection, stream).await });
+                    streams.spawn(async move { inner.receive(&connection, stream, &turns).await });
                 }
                 // spec: MWIR#streams
                 stream = connection.quic().accept_bi() => {
@@ -567,7 +609,7 @@ impl Inner {
         }
     }
 
-    async fn receive(self: Arc<Self>, connection: &Connection, stream: RecvStream) {
+    async fn receive(self: Arc<Self>, connection: &Connection, stream: RecvStream, turns: &Turns) {
         let (kind, mut stream) = match read_kind(stream).await {
             Ok(begun) => begun,
             Err(error) => {
@@ -575,6 +617,7 @@ impl Inner {
                 return;
             }
         };
+        let _turn = turns.wait_for(kind).await;
         match kind {
             Some(kind::COUNTER_REFUSAL) => {
                 let refusal = cbor::read_item(&mut stream, MAX_MESSAGE).await;
@@ -623,13 +666,17 @@ impl Inner {
     // spec: MWIR#held-statements
     async fn receive_held(&self, connection: &Connection, mut stream: Reader) {
         let mut left = MAX_COMPARED;
-        let mut next = async || {
-            let item = cbor::read_item(&mut stream, left).await.ok().flatten();
+        let mut next = async |most: usize| {
+            if left == 0 {
+                return None;
+            }
+            let item = cbor::read_item(&mut stream, most.min(left)).await;
+            let item = item.ok().flatten();
             // Whatever follows something that can't be read can't be either.
             left = item.as_ref().map_or(0, |item| left - item.len());
             item
         };
-        let summary = Summary::decode(&next().await.unwrap_or_default());
+        let summary = Summary::decode(&next(MAX_SUMMARY).await.unwrap_or_default());
         if summary.asks == Asks::Admissions {
             connection.compare(|compared| compared.asked_alone = true);
             return refuse(stream);
@@ -639,9 +686,9 @@ impl Inner {
             return refuse(stream);
         }
         connection.compare(|compared| compared.summary = Some(Arc::new(summary)));
-        let listed = Arc::new(decode_buckets(next().await.as_deref()));
+        let listed = Arc::new(decode_buckets(next(MAX_COMPARED).await.as_deref()));
         connection.compare(|compared| compared.listed = Some(listed));
-        let named = Arc::new(decode_named(next().await.as_deref()));
+        let named = Arc::new(decode_named(next(MAX_COMPARED).await.as_deref()));
         connection.compare(|compared| compared.named = Some(named));
         refuse(stream);
     }

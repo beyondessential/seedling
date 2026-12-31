@@ -577,6 +577,7 @@ async fn an_interface_is_left_out_again_when_that_could_not_be_announced() {
             routes: Arc::new(Table::default()),
             finds_hosts: false,
             relaying: RelaySettings::default(),
+            limits: Limits::default(),
         },
         Accepted::default(),
     )

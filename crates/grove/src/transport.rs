@@ -22,6 +22,7 @@ use tokio::sync::{Mutex, mpsc};
 
 use crate::{
     id::NodeId,
+    node::Allowance,
     secret::{OPENING_ID, StealthSecret},
 };
 
@@ -79,17 +80,6 @@ const MAX_WAITING: usize = 1024;
 const KEEP_ALIVE: Duration = Duration::from_secs(10);
 const IDLE: Duration = Duration::from_secs(30);
 
-/// How many streams a peer may have open at once in each direction. Each
-/// connection to a service takes one, and a DNS query is a connection for two
-/// minutes. So does each path through this node.
-const MAX_STREAMS: VarInt = VarInt::from_u32(4096);
-
-/// How much may wait to be read, on one stream and on all of a connection's. It
-/// is what a peer can have a node hold for targets that have stalled, and has to
-/// leave room for the connection's other streams to go on.
-const MAX_STREAM_WAITING: VarInt = VarInt::from_u32(1 << 20);
-const MAX_WAITING_BYTES: VarInt = VarInt::from_u32(256 << 20);
-
 /// How much of what goes in datagrams waits to be sent. What waits longer than
 /// this holds only makes a path through relays look slower than it is, so the
 /// oldest is dropped.
@@ -98,7 +88,7 @@ const DATAGRAMS_WAITING: usize = 128 << 10;
 /// Beacons received and not looked at yet.
 const MAX_BEACONS: usize = 64;
 
-fn transport_config(reports: bool) -> Arc<TransportConfig> {
+fn transport_config(reports: bool, allowance: Allowance) -> Arc<TransportConfig> {
     // A relayed packet takes nearly all that the smallest link can carry, so
     // coming within a few bytes of the most is not enough.
     let mut discovery = MtuDiscoveryConfig::default();
@@ -114,10 +104,10 @@ fn transport_config(reports: bool) -> Arc<TransportConfig> {
         .datagram_send_buffer_size(DATAGRAMS_WAITING)
         .keep_alive_interval(Some(KEEP_ALIVE))
         // spec: MSVC#traffic
-        .max_concurrent_bidi_streams(MAX_STREAMS)
-        .max_concurrent_uni_streams(MAX_STREAMS)
-        .stream_receive_window(MAX_STREAM_WAITING)
-        .receive_window(MAX_WAITING_BYTES)
+        .max_concurrent_bidi_streams(allowance.streams)
+        .max_concurrent_uni_streams(allowance.streams)
+        .stream_receive_window(allowance.stream_waiting)
+        .receive_window(allowance.waiting)
         .max_idle_timeout(Some(
             IdleTimeout::try_from(IDLE).expect("within what QUIC can carry"),
         ))
@@ -141,8 +131,13 @@ pub(crate) struct Transport {
 
 impl Transport {
     /// `reports` is whether to tell others the addresses they are seen at, and
-    /// to be told.
-    pub(crate) fn new(socket: Box<dyn AsyncUdpSocket>, reports: bool) -> io::Result<Self> {
+    /// to be told. `allowance` is what the other end of a connection may have
+    /// until it is [allowed more](allow).
+    pub(crate) fn new(
+        socket: Box<dyn AsyncUdpSocket>,
+        reports: bool,
+        allowance: Allowance,
+    ) -> io::Result<Self> {
         let is_ipv6 = socket.local_addr()?.is_ipv6();
         let sender = Mutex::new(socket.create_sender());
         let (arrived, beacons) = mpsc::channel(MAX_BEACONS);
@@ -176,8 +171,8 @@ impl Transport {
         Ok(Self {
             endpoint,
             door,
-            config: transport_config(reports),
-            relayed_config: transport_config(false),
+            config: transport_config(reports, allowance),
+            relayed_config: transport_config(false, allowance),
             relayed,
             is_ipv6,
             beacons: Mutex::new(beacons),
@@ -286,6 +281,13 @@ impl Transport {
     pub(crate) async fn wait_idle(&self) {
         self.endpoint.wait_idle().await;
     }
+}
+
+/// Let the other end of an open connection have more.
+pub(crate) fn allow(connection: &noq::Connection, allowance: Allowance) {
+    connection.set_receive_window(allowance.waiting);
+    connection.set_max_concurrent_uni_streams(allowance.streams);
+    connection.set_max_concurrent_bi_streams(allowance.streams);
 }
 
 /// Why a connection is closed.

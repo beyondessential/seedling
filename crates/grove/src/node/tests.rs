@@ -20,6 +20,7 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 mod excluding;
 mod finding;
 mod joining;
+mod limits;
 mod lists;
 mod relaying;
 mod saving;
@@ -83,6 +84,7 @@ struct Setup {
     networks: Vec<LocalAddress>,
     finds_hosts: bool,
     relaying: RelaySettings,
+    limits: Limits,
     names: Vec<NamedPort>,
     resolver: Arc<dyn Resolver>,
     excluded: Excluded,
@@ -293,6 +295,7 @@ impl Mesh {
             networks: vec![],
             finds_hosts: false,
             relaying: RelaySettings::default(),
+            limits: Limits::default(),
             names: vec![],
             resolver: Arc::new(SystemResolver),
             excluded: Excluded::default(),
@@ -322,6 +325,7 @@ impl Mesh {
                 routes: setup.routes,
                 finds_hosts: setup.finds_hosts,
                 relaying: setup.relaying,
+                limits: setup.limits,
             },
             setup.accepted,
         )
@@ -1252,6 +1256,7 @@ async fn two_nodes_connect_over_udp() {
                 routes: Arc::new(AnyRoute),
                 finds_hosts: false,
                 relaying: RelaySettings::default(),
+                limits: Limits::default(),
             },
         )
         .unwrap()

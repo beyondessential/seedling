@@ -56,13 +56,6 @@ const ROOM_CHECK: Duration = Duration::from_millis(20);
 // spec: MWIR#paths-through-relays
 const PASSED_OVER: Duration = Duration::from_secs(30);
 
-/// How many paths to relay at once, for each neighbour and altogether. Each
-/// takes one of the streams a neighbour can have open, and most of those are for
-/// connections to services.
-// spec: MWIR#paths-through-relays
-const MAX_EACH: usize = 512;
-const MAX_PATHS: usize = 4096;
-
 /// How long the other end of a path has to hear that the connection over it has
 /// closed, before the path does.
 const LINGER: Duration = Duration::from_secs(3);
@@ -485,8 +478,8 @@ struct Counted {
 impl Counted {
     fn new(inner: &Arc<Inner>, by: NodeId) -> Option<Self> {
         let through = &mut inner.relaying.state.lock().unwrap().through;
-        if through.values().sum::<usize>() >= MAX_PATHS
-            || through.get(&by).is_some_and(|count| *count >= MAX_EACH)
+        if through.values().sum::<usize>() >= inner.limits.paths
+            || through.get(&by).copied().unwrap_or(0) >= inner.limits.paths_each
         {
             return None;
         }

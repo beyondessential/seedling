@@ -17,7 +17,7 @@ use tokio::{
 use tracing::{debug, error, warn};
 
 use super::{
-    Changing, Event, Inner,
+    Allowance, Changing, Event, Inner,
     held::{Asks, Buckets, Ends, Named, Summary},
     relaying::{Onwards, PathEnd},
     services::{LargePackets, Packets},
@@ -33,7 +33,7 @@ use crate::{
     secret::SecretId,
     state::{ReachedAddress, StateError},
     statement::{Content, Signed, Statement},
-    transport::{Arrival, Closing, is_relayed},
+    transport::{Arrival, Closing, allow, is_relayed},
     trust::{NodeType, Standing},
 };
 
@@ -47,11 +47,9 @@ const REFUSAL_LIMIT: Duration = Duration::from_secs(30);
 /// the closing of the connection takes that away.
 const READING_LIMIT: Duration = Duration::from_secs(1);
 
-/// How long to wait for admissions of a node that isn't trusted, and of how many
-/// at once.
+/// How long to wait for admissions of a node that isn't trusted.
 // spec: MWIR#untrusted-nodes
 pub(super) const ADMISSIONS_LIMIT: Duration = Duration::from_secs(30);
-const MAX_STRANGERS: usize = 64;
 
 /// How a connection stands with the other end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +98,8 @@ struct Shared {
     /// The mesh key statement it presented.
     presented: Signed,
     secret: SecretId,
+    /// What the other end may have once it is trusted.
+    allowance: Allowance,
     /// Where the other end was when the connection opened.
     first_address: SocketAddr,
     /// The path through relays that it goes over, where it does.
@@ -254,6 +254,9 @@ impl Connection {
 
     pub(super) fn trust(&self, peer_type: NodeType) {
         self.0.peer_type.send_if_modified(|now| {
+            if now.is_none() {
+                allow(&self.0.quic, self.0.allowance);
+            }
             let changed = *now != Some(peer_type);
             *now = Some(peer_type);
             changed
@@ -358,6 +361,8 @@ impl fmt::Debug for Connection {
 pub(super) enum Failure {
     #[snafu(display("nothing answered"))]
     NoAnswer,
+    #[snafu(display("this node has as many connections as it may"))]
+    NoRoom,
     #[snafu(display("the connection was lost: {source}"))]
     Lost { source: ConnectionError },
     #[snafu(display("the other end's certificate was refused: {source}"))]
@@ -414,8 +419,17 @@ impl Inner {
         Handshake::new(self.accepted.clone(), credentials, node)
     }
 
-    /// Take a connection that another node opens, as `local`.
+    /// Take a connection that another node opens, as `local`. Where this node
+    /// has as many as it may, there is no answer, and whoever it is tries again.
     pub(super) async fn accept(&self, arrival: Arrival, local: NodeId) -> Result<Shaken, Failure> {
+        let Ok(_under_way) = self.handshakes.try_acquire() else {
+            arrival.ignore();
+            return Err(Failure::NoRoom);
+        };
+        if self.changing.lock().unwrap().connections.len() >= self.limits.connections {
+            arrival.ignore();
+            return Err(Failure::NoRoom);
+        }
         let (handshake, id) = (self.handshake(local, None), arrival.secret().id());
         let connecting = arrival
             .accept(handshake.server())
@@ -496,6 +510,7 @@ impl Inner {
                 statement: shaken.shown.statement,
             },
             secret: shaken.secret,
+            allowance: self.limits.for_peers(),
             first_address: shaken.address,
             path: shaken.path,
             opened: Instant::now(),
@@ -538,7 +553,7 @@ impl Inner {
             Standing::Unknown => {
                 let changing = self.changing.lock().unwrap();
                 let strangers = changing.connections.values();
-                if strangers.filter(|other| !other.is_trusted()).count() >= MAX_STRANGERS {
+                if strangers.filter(|other| !other.is_trusted()).count() >= self.limits.strangers {
                     return refuse();
                 }
             }
@@ -546,6 +561,7 @@ impl Inner {
 
         let opened = Opened(Some(connection.clone()));
         self.carry(&connection);
+        self.close_past_limit(&connection);
         match timeout(ADMISSIONS_LIMIT, connection.trusted()).await {
             Ok(true) => {
                 self.met(&connection);

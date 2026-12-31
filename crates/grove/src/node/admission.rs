@@ -1021,7 +1021,7 @@ const MISPOKE: &str = "it did not answer as a node of a mesh does";
 impl From<Failure> for JoinError {
     fn from(failure: Failure) -> Self {
         match failure {
-            Failure::NoAnswer => Self::NoAnswer {
+            Failure::NoAnswer | Failure::NoRoom => Self::NoAnswer {
                 sought: Sought::default(),
             },
             Failure::Lost { .. } | Failure::CounterBehind { .. } => Self::cut_off(),

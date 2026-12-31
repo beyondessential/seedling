@@ -29,7 +29,10 @@ use std::{
 use grove::{
     address::Excluded,
     key::{IdentityKey, generate_identity_seed},
-    node::{Announces, AnyRoute, Config, Event, Node, Offer, RelaySettings, SystemResolver, begin},
+    node::{
+        Announces, AnyRoute, Config, Event, Limits, Node, Offer, RelaySettings, SystemResolver,
+        begin,
+    },
     state::{Asker, MemoryState},
     ticket::Ticket,
     trust::NodeType,
@@ -56,6 +59,7 @@ impl Machine {
             routes: Arc::new(AnyRoute),
             finds_hosts: true,
             relaying: RelaySettings::default(),
+            limits: Limits::default(),
         };
         Ok(Node::start_on(self.socket.try_clone()?, config)?)
     }

@@ -39,6 +39,7 @@ use crate::{
     trust::{NodeType, Standing},
 };
 
+pub(crate) use self::limits::Allowance;
 use self::{
     admission::Joining, beacons::Called, dial::ConnectError, finding::Silences,
     lookup::ROUTES_ASKED, relaying::Relaying, services::Services,
@@ -54,6 +55,7 @@ pub use self::{
     connection::{Connection, End},
     finding::Unanswered,
     invites::{InviteError, Offer},
+    limits::{Limits, LimitsError},
     lookup::{AnyRoute, Looking, Resolver, Routes, Routing, SystemResolver},
     relaying::{PathUse, RelaySettings, RelayedPair},
     searching::{Search, Searched},
@@ -74,6 +76,7 @@ mod excluding;
 mod finding;
 mod held;
 mod invites;
+mod limits;
 mod lookup;
 mod relaying;
 mod routes;
@@ -119,6 +122,7 @@ pub struct Config {
     pub finds_hosts: bool,
     /// How it relays for others, until it's [told otherwise](Node::set_relaying).
     pub relaying: RelaySettings,
+    pub limits: Limits,
 }
 
 /// What a node says of itself to the others.
@@ -153,6 +157,8 @@ pub enum NodeError {
     CounterSpent { source: CounterSpent },
     #[snafu(display("{source}"), context(false))]
     State { source: StateError },
+    #[snafu(display("{source}"), context(false))]
+    Limits { source: LimitsError },
     #[snafu(display("the socket could not be used: {source}"))]
     Socket { source: io::Error },
     #[snafu(display("only a host signer rotates or ends a stealth secret"))]
@@ -218,6 +224,10 @@ struct Changing {
 
 struct Inner {
     accepted: Accepted,
+    limits: Limits,
+    /// Has room for as many handshakes as may be under way at once with nodes
+    /// that open a connection.
+    handshakes: Semaphore,
     transport: Transport,
     resolver: Arc<dyn Resolver>,
     changing: Mutex<Changing>,
@@ -289,6 +299,8 @@ impl Node {
         config: Config,
         accepted: Accepted,
     ) -> Result<(Self, Events), NodeError> {
+        let limits = config.limits;
+        limits.check()?;
         let book = Book::open(Saved::load(&*config.state)?)?;
         let mut keys: Vec<_> = config.identities.into_iter().map(Arc::new).collect();
         let identities = book
@@ -304,7 +316,10 @@ impl Node {
         let (events, receiver) = mpsc::channel(EVENTS);
         let inner = Arc::new(Inner {
             accepted,
-            transport: Transport::new(socket, is_host).context(SocketSnafu)?,
+            transport: Transport::new(socket, is_host, limits.for_strangers())
+                .context(SocketSnafu)?,
+            limits,
+            handshakes: Semaphore::new(limits.handshakes.min(Semaphore::MAX_PERMITS)),
             connections_so_far: AtomicU64::new(0),
             revision: watch::Sender::new(book.revision()),
             changing: Mutex::new(Changing {
