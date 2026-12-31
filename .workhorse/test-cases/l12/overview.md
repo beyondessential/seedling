@@ -19,9 +19,9 @@ Automated scenarios for this card, from How it is tested in the plan.
 
 ## First packets
 
-- [ ] The secret mark and the node tag match vectors made by another implementation (verifies spec: MWIR)
-- [ ] Rubbish costs no trial decryption, however many secrets are accepted, and a real connection ID on rubbish costs one
-- [ ] Only a 20-byte connection ID opens a connection (verifies spec: MWIR)
+- [x] The secret mark and the node tag match vectors made by another implementation (verifies spec: MWIR)
+- [x] Rubbish costs no trial decryption, however many secrets are accepted, and a real connection ID on rubbish costs one
+- [x] Only a 20-byte connection ID opens a connection (verifies spec: MWIR)
 
 ## State and saving
 

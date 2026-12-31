@@ -211,13 +211,13 @@ Each section leaves the workspace passing `cargo clippy`, `cargo fmt`, grove's a
 
 ### First packets
 
-- [ ] `secret.rs`: the secret mark, with its AES key made ready when a secret is accepted, and the node tag cut to 8 bytes. Every opener's ID carries the mark, so `Transport::connect` always chooses the ID
-- [ ] Test vectors for both, from an implementation that isn't `aws-lc-rs`
-- [ ] `transport/initial.rs`: decode only a 20-byte ID
-- [ ] `transport/door.rs`: check in the order set out above, comparing every mark in one pass
-- [ ] Count trial decryptions in tests: none for rubbish, and one for a real ID on rubbish, however many secrets are accepted
-- [ ] `fuzzing.rs`: have the first packet target also try input under a mark that matches, since random bytes would otherwise never get past it
-- [ ] `docs/threat-model.md`, in T10 and where it covers someone holding the stealth secret: the mark, and what putting a recorded ID on rubbish costs a node
+- [x] `secret.rs`: the secret mark, with its AES key made ready when a secret is accepted, and the node tag cut to 8 bytes. Every opener's ID carries the mark, so `Transport::connect` always chooses the ID
+- [x] Test vectors for both, from an implementation that isn't `aws-lc-rs`
+- [x] `transport/initial.rs`: decode only a 20-byte ID
+- [x] `transport/door.rs`: check in the order set out above, comparing every mark in one pass
+- [x] Count trial decryptions in tests: none for rubbish, and one for a real ID on rubbish, however many secrets are accepted
+- [x] `fuzzing.rs`: have the first packet target also try input under a mark that matches, since random bytes would otherwise never get past it
+- [x] `docs/threat-model.md`, in T10 and where it covers someone holding the stealth secret: the mark, and what putting a recorded ID on rubbish costs a node
 
 ### Limits
 

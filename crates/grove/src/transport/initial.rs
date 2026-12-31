@@ -8,12 +8,12 @@ use winnow::{
 };
 
 use super::{QUIC_VERSION, session::suite};
-use crate::secret::StealthSecret;
+use crate::secret::{OPENING_ID, StealthSecret};
 
 /// The packet that opens a connection, as far as it can be read without a
 /// secret.
 pub(super) struct Packet<'a> {
-    pub(super) connection_id: &'a [u8],
+    pub(super) connection_id: &'a [u8; OPENING_ID],
     /// Up to the packet number, whose length is protected.
     header_len: usize,
     /// The header, packet number and payload, without what follows them in the
@@ -23,7 +23,6 @@ pub(super) struct Packet<'a> {
 
 /// The longest a connection ID is in version 1.
 const MAX_CONNECTION_ID: usize = 20;
-const MIN_CONNECTION_ID: usize = 8;
 const MIN_DATAGRAM: usize = 1200;
 const SAMPLE_OFFSET: usize = 4;
 const SAMPLE_LEN: usize = 16;
@@ -67,10 +66,7 @@ impl<'a> Packet<'a> {
             .verify(|version| *version == QUIC_VERSION)
             .parse_next(&mut input)
             .ok()?;
-        let chosen = connection_id(&mut input).ok()?;
-        if chosen.len() < MIN_CONNECTION_ID {
-            return None;
-        }
+        let chosen = connection_id(&mut input).ok()?.try_into().ok()?;
         connection_id(&mut input).ok()?;
         prefixed(&mut input).ok()?;
         let protected = prefixed(&mut input).ok()?;

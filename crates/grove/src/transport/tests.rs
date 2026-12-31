@@ -1,4 +1,7 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 
 use rustls::{
     DigitallySignedStruct, DistinguishedName, SignatureScheme,
@@ -286,6 +289,14 @@ async fn a_stranger_gets_no_answer() {
             "a short connection ID",
             ordinary_first_packet(1, &[9; 7], 1200),
         ),
+        (
+            "the mark of the secret on ordinary QUIC",
+            ordinary_first_packet(1, &secret.connection_id_for(None), 1200),
+        ),
+        (
+            "a connection ID cut short",
+            ordinary_first_packet(1, &secret.connection_id_for(None)[..19], 1200),
+        ),
         ("no connection ID", ordinary_first_packet(1, &[], 1200)),
         ("nothing", vec![]),
         ("one byte", vec![0x40]),
@@ -382,4 +393,35 @@ async fn the_first_packets_are_unreadable_without_the_secret() {
                 .any(|window| window == ALPN)
         );
     }
+}
+
+// spec: MWIR#first-packets
+#[tokio::test(start_paused = true)]
+async fn only_a_packet_with_the_mark_of_a_secret_is_decrypted() {
+    let network = Network::new();
+    let secret = StealthSecret::generate();
+    let others: Vec<_> = (0..300).map(|_| StealthSecret::generate()).collect();
+    let accepted: Vec<_> = others.iter().chain([&secret]).collect();
+    let acceptor = acceptor(&network, &accepted);
+    let decrypted = || acceptor.door.decrypted.swap(0, Ordering::Relaxed);
+
+    let first = recording(&network, &secret).await.remove(0).bytes;
+    decrypted();
+    network.send(from_stranger(first.clone()));
+    settle().await;
+    assert_eq!(decrypted(), 1);
+
+    // Someone who has recorded an opening can put its connection ID on anything.
+    let recorded: [u8; OPENING_ID] = first[6..][..OPENING_ID].try_into().unwrap();
+    network.send(from_stranger(ordinary_first_packet(1, &recorded, 1200)));
+    settle().await;
+    assert_eq!(decrypted(), 1);
+
+    let mut altered = recorded;
+    altered[0] ^= 1;
+    for id in [altered, [9; OPENING_ID]] {
+        network.send(from_stranger(ordinary_first_packet(1, &id, 1200)));
+    }
+    settle().await;
+    assert_eq!(decrypted(), 0);
 }

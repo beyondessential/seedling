@@ -1,3 +1,5 @@
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Mutex, RwLock},
@@ -10,7 +12,7 @@ use noq::{
 use noq_proto::transport_parameters::TransportParameters;
 
 use super::{MAX_WAITING, initial, session::initial_keys};
-use crate::secret::StealthSecret;
+use crate::secret::{SecretMark, StealthSecret};
 
 /// What a node lets in: the secrets it accepts, and which of them each
 /// connection now being opened is under.
@@ -19,26 +21,46 @@ use crate::secret::StealthSecret;
 /// socket works out the secret beforehand and leaves it here.
 #[derive(Default)]
 pub(super) struct Door {
-    accepted: RwLock<Vec<StealthSecret>>,
+    accepted: RwLock<Vec<Accepted>>,
     opening: Mutex<Recent>,
+    /// How many times a packet has been decrypted to see what it is under.
+    #[cfg(test)]
+    pub(super) decrypted: AtomicUsize,
+}
+
+struct Accepted {
+    secret: StealthSecret,
+    mark: SecretMark,
 }
 
 impl Door {
     pub(super) fn accept(&self, secrets: Vec<StealthSecret>) {
-        *self.accepted.write().unwrap() = secrets;
+        let accepted = secrets.into_iter().map(|secret| Accepted {
+            mark: secret.secret_mark(),
+            secret,
+        });
+        let accepted = accepted.collect();
+        *self.accepted.write().unwrap() = accepted;
     }
 
     /// Note what a datagram opens, if it opens a connection.
+    ///
+    /// Whatever anyone sends comes through here, so what costs least is looked
+    /// at first. Only a packet with the mark of a secret is worth decrypting.
     // spec: MWIR#first-packets
     pub(super) fn inspect(&self, datagram: &[u8]) {
         let Some(packet) = initial::Packet::decode(datagram) else {
             return;
         };
         let accepted = self.accepted.read().unwrap();
-        if let Some(secret) = accepted
+        let mut marked = accepted
             .iter()
-            .find(|secret| packet.authenticates_under(secret))
-        {
+            .filter(|accepted| accepted.mark.is_on(packet.connection_id));
+        if let Some(Accepted { secret, .. }) = marked.find(|accepted| {
+            #[cfg(test)]
+            self.decrypted.fetch_add(1, Ordering::Relaxed);
+            packet.authenticates_under(&accepted.secret)
+        }) {
             self.opening
                 .lock()
                 .unwrap()

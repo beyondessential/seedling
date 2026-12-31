@@ -160,6 +160,15 @@ first packet of a connection can also send it again and be answered, which
 shows that the node is still there; a later packet sent again after its
 connection has ended gets no answer.
 
+A node may accept a great many stealth secrets, so what a stranger sends must
+not cost it a decryption for each. The connection ID of a first packet carries
+a short mark made from the secret, which is cheap to check and looks random to
+anyone without it, and only a packet with the mark of a secret the node accepts
+is decrypted ([MWIR#first-packets](../.workhorse/specs/mesh/wire.md#first-packets)).
+Someone who recorded a first packet can put its connection ID on
+rubbish, and each such packet then costs the node one decryption, however many
+secrets it accepts.
+
 A **network attacker between two nodes** must not be able to read or change
 what they send, now or once they have a quantum computer. Both ends prove a
 post-quantum identity key, exchange keys with X25519MLKEM768 or refuse the
@@ -348,8 +357,9 @@ server, so it is expected to leak in time, and rotation is what answers a leak
 [MCON#rotation](../.workhorse/specs/mesh/connections.md#rotation)). Someone who holds it,
 and is not a node of the mesh, can:
 
-- tell which mesh a connection belongs to from its first packets, and read what
-  they hold, which names neither a node nor the mesh;
+- tell which mesh a connection belongs to from its first packets, whose
+  connection ID carries a mark made from the secret, and read what they hold,
+  which names neither a node nor the mesh;
 - learn a node's node ID, and see its mesh key and public
   identity key, by connecting to it, because the node that is called shows its
   certificate first ([MWIR#handshake-checks](../.workhorse/specs/mesh/wire.md#handshake-checks));

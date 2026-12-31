@@ -20,7 +20,10 @@ use noq::{
 };
 use tokio::sync::{Mutex, mpsc};
 
-use crate::{id::NodeId, secret::StealthSecret};
+use crate::{
+    id::NodeId,
+    secret::{OPENING_ID, StealthSecret},
+};
 
 use self::{
     congestion::Pacing,
@@ -49,9 +52,21 @@ const QUIC_VERSION: u32 = 1;
 
 #[cfg(fuzzing)]
 pub(crate) fn inspect_first_packet(datagram: &[u8]) {
+    let secret = StealthSecret::from_bytes([3; 32]);
+    let mark = secret.secret_mark();
     let door = Door::default();
-    door.accept(vec![StealthSecret::from_bytes([3; 32])]);
+    door.accept(vec![secret]);
     door.inspect(datagram);
+    // No fuzzer would come upon a mark, and nothing past it is reached without.
+    if let Some((random, rest)) = datagram.split_first_chunk() {
+        let mut marked = vec![0xc0 | random[0] & 0x0f];
+        marked.extend(QUIC_VERSION.to_be_bytes());
+        marked.push(crate::secret::OPENING_ID as u8);
+        marked.extend(mark.connection_id(*random, [0; 8]));
+        marked.extend(rest);
+        marked.resize(marked.len().max(1200), 0);
+        door.inspect(&marked);
+    }
 }
 
 /// Connections that have authenticated their first packet and not been taken up
@@ -222,11 +237,9 @@ impl Transport {
         config
             .version(QUIC_VERSION)
             .transport_config(self.config_for(address))
-            .token_store(Arc::new(NoneTokenStore));
-        if let Some(node) = node {
+            .token_store(Arc::new(NoneTokenStore))
             // spec: MWIR#first-packets
-            config.initial_dst_cid_provider(Arc::new(move || secret.connection_id_for(node)));
-        }
+            .initial_dst_cid_provider(Arc::new(move || secret.connection_id_for(node)));
         // rustls wants a name and doesn't send it.
         self.endpoint.connect_with(config, address, "mesh")
     }
@@ -317,8 +330,9 @@ impl Arrival {
     /// Whether the opener chose `node` as the one to reach.
     // spec: MWIR#first-packets
     pub(crate) fn is_for(&self, node: NodeId) -> bool {
-        self.secret
-            .connection_id_is_for(&self.incoming.orig_dst_cid(), node)
+        let id = self.incoming.orig_dst_cid();
+        let id = <&[u8; OPENING_ID]>::try_from(&*id);
+        id.is_ok_and(|id| self.secret.connection_id_is_for(id, node))
     }
 
     pub(crate) fn accept(self, tls: rustls::ServerConfig) -> Result<Connecting, ConnectionError> {
