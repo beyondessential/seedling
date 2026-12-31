@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     address::MESH_PORT,
-    state::{Contact, ReachedAddress, State, StateError},
+    state::{Contact, ReachedAddress},
 };
 
 const LAN: u32 = 2;
@@ -555,42 +555,6 @@ async fn an_interface_that_comes_and_goes_hurries_nobody_left_out_for_another() 
     assert!((1..60).contains(&busy), "it was tried in {busy} minutes");
 }
 
-/// A state that can be made to refuse to save anything.
-struct Failing {
-    saved: Mutex<Saved>,
-    fails: AtomicBool,
-}
-
-impl Failing {
-    fn new(saved: Saved) -> Self {
-        Self {
-            saved: Mutex::new(saved),
-            fails: AtomicBool::new(false),
-        }
-    }
-
-    fn fails(&self, fails: bool) {
-        self.fails.store(fails, Ordering::Relaxed);
-    }
-}
-
-impl State for Failing {
-    fn load(&self) -> Result<Saved, StateError> {
-        Ok(self.saved.lock().unwrap().clone())
-    }
-
-    fn save(&self, changes: &[Change]) -> Result<(), StateError> {
-        if self.fails.load(Ordering::Relaxed) {
-            return Err(StateError::save("no space left"));
-        }
-        let mut saved = self.saved.lock().unwrap();
-        for change in changes {
-            saved.apply(change);
-        }
-        Ok(())
-    }
-}
-
 // spec: MPRC#excluded-interfaces
 // spec: MWIR#announcements
 #[tokio::test(start_paused = true)]
@@ -626,19 +590,19 @@ async fn an_interface_is_left_out_again_when_that_could_not_be_announced() {
     let announced = || node.announced(id(1)).unwrap();
     assert_eq!(announced().addresses, both);
 
-    state.fails(true);
+    state.fails_to_save(true);
     node.exclude(without_tailnet()).unwrap_err();
     assert_eq!(announced().addresses, both);
     // It is left out all the same.
     node.connect(Some(id(2)), &[tailnet(2)]).await.unwrap_err();
     assert_eq!(mesh.sent_to(tailnet(2)), 0);
 
-    state.fails(false);
+    state.fails_to_save(false);
     node.exclude(without_tailnet()).unwrap();
     assert_eq!(announced().addresses, [address(1)]);
 
     // Once that is announced, there is nothing more to save.
-    state.fails(true);
+    state.fails_to_save(true);
     let number = announced().number;
     node.exclude(without_tailnet()).unwrap();
     assert_eq!(announced().number, number);

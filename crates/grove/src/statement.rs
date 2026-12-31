@@ -1,6 +1,6 @@
 //! What a node says over the signature of its identity key.
 
-use std::{fmt, net::SocketAddr, sync::Arc};
+use std::{fmt, net::SocketAddr, ops::Deref, sync::Arc};
 
 use aws_lc_rs::digest;
 use minicbor::Decoder;
@@ -250,52 +250,16 @@ pub enum Content {
     Unknown,
 }
 
-/// A statement whose signature has been checked.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Statement {
-    encoded: Arc<[u8]>,
+/// What a statement comes to, without the bytes that show it to others.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Facts {
     id: StatementId,
     signer: NodeId,
     content: Content,
     limited: bool,
 }
 
-/// Leaves out the encoded statement, which for a stealth secret holds the
-/// secret itself.
-impl fmt::Debug for Statement {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Statement")
-            .field("id", &self.id)
-            .field("signer", &self.signer)
-            .field("content", &self.content)
-            .field("limited", &self.limited)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Statement {
-    pub fn sign(identity: &IdentityKey, content: Content) -> Self {
-        let body = encode_body(identity.node_id(), &content);
-        Self {
-            encoded: sign_body(identity, &body).into(),
-            id: statement_id(&body),
-            signer: identity.node_id(),
-            content,
-            limited: false,
-        }
-    }
-
-    pub fn verify(encoded: &[u8], key: &PublicKey) -> Result<Self, Invalid> {
-        Unverified::decode(encoded)?.verify(key)
-    }
-
-    /// The bytes that were received or first written, which are the ones to
-    /// pass on.
-    // spec: MWIR#signed-statements
-    pub fn encoded(&self) -> &[u8] {
-        &self.encoded
-    }
-
+impl Facts {
     // spec: MWIR#statement-id
     pub fn id(&self) -> StatementId {
         self.id
@@ -324,6 +288,85 @@ impl Statement {
     /// Whether nodes decide from it whom they trust.
     pub(crate) fn is_membership(&self) -> bool {
         matches!(self.content, Content::Membership(_))
+    }
+
+    /// What a statement says of who belongs to the mesh, if it is to be acted
+    /// on.
+    // spec: MWIR#unknown-fields
+    pub(crate) fn membership(&self) -> Option<&Membership> {
+        match self.understood()? {
+            Content::Membership(said) => Some(said),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn announcement_number(&self) -> Option<AnnouncementNumber> {
+        match &self.content {
+            Content::Announcement(said) => Some(said.number),
+            _ => None,
+        }
+    }
+
+    /// Whether other statements can be judged by this one, so that it goes
+    /// ahead of them.
+    // spec: MWIR#statement-streams
+    // spec: MWIR#secret-endings
+    pub(crate) fn goes_first(&self) -> bool {
+        self.is_membership() || matches!(self.content, Content::SecretEnding(_))
+    }
+}
+
+/// A statement whose signature has been checked.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Statement {
+    encoded: Arc<[u8]>,
+    facts: Arc<Facts>,
+}
+
+/// Leaves out the encoded statement, which for a stealth secret holds the
+/// secret itself.
+impl fmt::Debug for Statement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Statement").field(&self.facts).finish()
+    }
+}
+
+impl Deref for Statement {
+    type Target = Facts;
+
+    fn deref(&self) -> &Facts {
+        &self.facts
+    }
+}
+
+impl Statement {
+    pub fn sign(identity: &IdentityKey, content: Content) -> Self {
+        let body = encode_body(identity.node_id(), &content);
+        Self {
+            encoded: sign_body(identity, &body).into(),
+            facts: Arc::new(Facts {
+                id: statement_id(&body),
+                signer: identity.node_id(),
+                content,
+                limited: false,
+            }),
+        }
+    }
+
+    pub fn verify(encoded: &[u8], key: &PublicKey) -> Result<Self, Invalid> {
+        Unverified::decode(encoded)?.verify(key)
+    }
+
+    /// The bytes that were received or first written, which are the ones to
+    /// pass on.
+    // spec: MWIR#signed-statements
+    pub fn encoded(&self) -> &[u8] {
+        &self.encoded
+    }
+
+    /// What it comes to, to keep without the rest.
+    pub fn facts(&self) -> &Arc<Facts> {
+        &self.facts
     }
 }
 
@@ -448,10 +491,12 @@ impl<'a> Unverified<'a> {
             || matches!(content, Content::Membership(_)) && self.fields.names_limited()?;
         Ok(Statement {
             encoded: self.encoded.into(),
-            id: statement_id(self.body),
-            signer: self.signer,
-            content,
-            limited,
+            facts: Arc::new(Facts {
+                id: statement_id(self.body),
+                signer: self.signer,
+                content,
+                limited,
+            }),
         })
     }
 }

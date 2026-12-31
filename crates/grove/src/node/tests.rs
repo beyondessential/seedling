@@ -7,8 +7,9 @@ use crate::{
     address::Place,
     cbor,
     handshake::Handshake,
+    id::StatementId,
     key::Algorithm,
-    state::{Change, Heard, MemoryState, Saved},
+    state::{Change, Heard, MemoryState, Wanted},
     statement::{Membership, Reason, encode_passed, sign_body},
     testing::{Fate, Network, admission, admits, id, identity},
     trust::Choices,
@@ -91,12 +92,62 @@ struct Setup {
 impl Setup {
     /// Have the state hold what this does, for a node that is to know it.
     fn knowing(self, changes: impl IntoIterator<Item = Change>) -> Self {
-        let mut saved = self.state.snapshot();
+        let mut saved: Saved = self.state.snapshot();
         for change in changes {
             saved.apply(&change);
         }
         let state = Arc::new(MemoryState::new(saved));
         Self { state, ..self }
+    }
+}
+
+/// State that can be made to fail.
+#[derive(Default)]
+struct Failing {
+    state: MemoryState,
+    saving: AtomicBool,
+    reading: AtomicBool,
+    /// Statements that are to be found gone.
+    dropped: Mutex<Vec<StatementId>>,
+}
+
+impl Failing {
+    fn new(saved: Saved) -> Self {
+        Self {
+            state: MemoryState::new(saved),
+            ..Self::default()
+        }
+    }
+
+    fn fails_to_save(&self, fails: bool) {
+        self.saving.store(fails, Ordering::Relaxed);
+    }
+
+    fn fails_to_read(&self, fails: bool) {
+        self.reading.store(fails, Ordering::Relaxed);
+    }
+}
+
+impl State for Failing {
+    fn load(&self, take: &mut dyn FnMut(Change)) -> Result<(), StateError> {
+        self.state.load(take)
+    }
+
+    fn signed(&self, wanted: &[Wanted]) -> Result<Vec<Option<Signed>>, StateError> {
+        if self.reading.load(Ordering::Relaxed) {
+            return Err(StateError::load("the disk is gone"));
+        }
+        let dropped = self.dropped.lock().unwrap();
+        let read = self.state.signed(wanted)?.into_iter();
+        let is_kept = |signed: &Signed| !dropped.contains(&signed.id());
+        Ok(read.map(|read| read.filter(is_kept)).collect())
+    }
+
+    fn save(&self, changes: &[Change]) -> Result<(), StateError> {
+        if self.saving.load(Ordering::Relaxed) {
+            return Err(StateError::save("no space left"));
+        }
+        self.state.save(changes)
     }
 }
 
@@ -180,6 +231,13 @@ impl Running {
         self.node
             .remove(id(seed), &choices, &Asker::NOBODY, |_| true)
             .unwrap();
+    }
+
+    /// Have its state be one that can be made to fail, with all that was in it.
+    fn made_to_fail(&self) -> Arc<Failing> {
+        let failing = Arc::new(Failing::new(self.state.snapshot()));
+        self.node.inner.changing.lock().unwrap().state = failing.clone();
+        failing
     }
 
     /// Have it hold a statement as though a peer had passed it on.
@@ -434,8 +492,8 @@ fn only_weaker() -> Accepted {
 /// The algorithm of the mesh key that a peer last presented.
 fn presented_by(node: &Running, peer: NodeId) -> Algorithm {
     let changing = node.node.inner.changing.lock().unwrap();
-    let (_, signed) = changing.book.highest_seen(peer).unwrap();
-    match signed.statement.unlimited() {
+    let (_, seen) = changing.book.highest_seen(peer).unwrap();
+    match seen.unlimited() {
         Content::MeshKey(said) => said.key.algorithm(),
         _ => unreachable!(),
     }

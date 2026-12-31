@@ -6,19 +6,20 @@ use tokio::time::timeout;
 
 use crate::{
     address::Description,
+    book::ToPass,
     cbor::{self, Encoding, Writer},
     fields::Fields,
     id::NodeId,
     secret::StealthSecret,
     state::HeldSecret,
-    statement::{Admission, Content, Environment, Invalid, Signed},
+    statement::{Admission, Content, Environment, Facts, Invalid, Signed},
     trust::NodeType,
 };
 
 use super::{
     super::{
-        Changing,
-        streams::{Passed, Reader, Signers},
+        Changing, Inner,
+        streams::{Passed, READ_TOGETHER, Reader, Signers},
     },
     SILENCE,
 };
@@ -316,7 +317,13 @@ pub(super) struct Grant {
     pub(super) statements: Vec<Signed>,
 }
 
-impl Grant {
+/// A grant that is to be given, with its statements still in storage.
+pub(super) struct Giving {
+    pub(super) secret: Option<HeldSecret>,
+    statements: Vec<ToPass>,
+}
+
+impl Giving {
     /// What `peer` is to be given, with this node's own admission of it at the
     /// front if there is one.
     // spec: MWIR#admission-grants
@@ -324,23 +331,29 @@ impl Grant {
         let book = &changing.book;
         // spec: MTRU#passing-on-statements
         let mut statements = book.passing_between(0, u64::MAX, None);
-        statements.retain(|signed| signed.statement.is_membership());
-        statements.sort_by_key(|signed| !admits(signed, book.primary(), peer));
+        statements.retain(|held| held.is_membership());
+        statements.sort_by_key(|held| !admits(held, book.primary(), peer));
         Self { secret, statements }
     }
 
-    pub(super) async fn write(&self, passed: &mut Passed) -> io::Result<()> {
+    pub(super) async fn write(&self, inner: &Inner, passed: &mut Passed) -> io::Result<()> {
         let secret = self.secret.as_ref();
         let head = Head(secret.map(|held| (held.number, held.secret.clone())));
         passed.write_raw(&head.encode()).await?;
-        let signed_secret = secret.and_then(|held| held.signed.as_ref());
-        for signed in self.statements.iter().chain(signed_secret) {
+        for some in self.statements.chunks(READ_TOGETHER) {
+            for signed in &inner.read(some).map_err(io::Error::other)? {
+                passed.write(signed).await?;
+            }
+        }
+        if let Some(signed) = secret.and_then(|held| held.signed.as_ref()) {
             passed.write(signed).await?;
         }
         passed.finish();
         Ok(())
     }
+}
 
+impl Grant {
     /// Read a grant, or nothing where there is any reason not to act on it.
     /// `admitting` gives the two nodes of which the first has to begin by
     /// admitting the second.
@@ -359,7 +372,9 @@ impl Grant {
         while let Some(signed) = timeout(SILENCE, signers.next(stream)).await.ok()?.ok()? {
             if statements.is_empty()
                 && let Some([by, of]) = admitting
-                && !signed.as_ref().is_some_and(|signed| admits(signed, by, of))
+                && !signed
+                    .as_ref()
+                    .is_some_and(|signed| admits(&signed.statement, by, of))
             {
                 return None;
             }
@@ -380,20 +395,17 @@ impl Grant {
 
     /// What the first statement admits a node as.
     pub(super) fn admits_as(&self, node: NodeId) -> Option<NodeType> {
-        admission_of(self.statements.first()?, node).map(|said| said.node_type)
+        admission_of(&self.statements.first()?.statement, node).map(|said| said.node_type)
     }
 }
 
-fn admission_of(signed: &Signed, node: NodeId) -> Option<Admission> {
-    match signed.statement.understood()? {
-        Content::Membership(said) => said.admits.iter().find(|said| said.node == node).copied(),
-        _ => None,
-    }
+fn admission_of(statement: &Facts, node: NodeId) -> Option<Admission> {
+    let mut admits = statement.membership()?.admits.iter();
+    admits.find(|said| said.node == node).copied()
 }
 
-fn admits(signed: &Signed, by: NodeId, of: NodeId) -> bool {
-    signed.statement.signer() == by
-        && admission_of(signed, of).is_some_and(|said| said.node_type.host)
+fn admits(statement: &Facts, by: NodeId, of: NodeId) -> bool {
+    statement.signer() == by && admission_of(statement, of).is_some_and(|said| said.node_type.host)
 }
 
 #[cfg(test)]

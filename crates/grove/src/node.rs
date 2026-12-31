@@ -30,7 +30,7 @@ use crate::{
     id::NodeId,
     key::{Accepted, IdentityKey, MeshKey},
     secret::{SecretId, StealthSecret},
-    state::{Asker, HeldSecret, State, StateError},
+    state::{Asker, HeldSecret, Saved, State, StateError},
     statement::{
         Announcement, AnnouncementNumber, Content, MeshKeyStatement, SecretEnding, SecretStatement,
         Signed, Statement,
@@ -289,7 +289,7 @@ impl Node {
         config: Config,
         accepted: Accepted,
     ) -> Result<(Self, Events), NodeError> {
-        let book = Book::open(config.state.load()?)?;
+        let book = Book::open(Saved::load(&*config.state)?)?;
         let mut keys: Vec<_> = config.identities.into_iter().map(Arc::new).collect();
         let identities = book
             .identities()

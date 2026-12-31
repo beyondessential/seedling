@@ -25,7 +25,7 @@ use super::{
 };
 use crate::{
     address::{MESH_PORT, canonical},
-    book::{ConnectionNumber, Proposal},
+    book::{ConnectionNumber, Proposal, ToPass},
     certificate::Shown,
     handshake::{Handshake, Refused},
     id::NodeId,
@@ -519,8 +519,15 @@ impl Inner {
                     let book = &self.changing.lock().unwrap().book;
                     let removals = book.view().removed(peer).iter();
                     removals
-                        .filter_map(|removed| book.signed(removed.statement).cloned())
+                        .filter_map(|removed| book.statement(removed.statement))
                         .collect::<Vec<_>>()
+                };
+                let removals = match self.read(&removals) {
+                    Ok(removals) => removals,
+                    Err(error) => {
+                        connection.close_as(Closing::Refused);
+                        return Err(error.into());
+                    }
                 };
                 if streams::hand_over(&connection, &removals).await {
                     let _ = timeout(READING_LIMIT, connection.closed()).await;
@@ -557,10 +564,24 @@ impl Inner {
             let book = &self.changing.lock().unwrap().book;
             book.highest_seen(peer)
                 .filter(|(highest, _)| shaken.shown.mesh_key.counter < *highest)
-                .map(|(_, signed)| signed.statement.clone())
+                .map(|(_, seen)| ToPass::from(seen))
         };
         let Some(highest) = highest else {
             return Ok(());
+        };
+        let read = self.read(&[highest]).and_then(|read| {
+            // It has made way for a higher one, which the peer's next attempt
+            // is measured by.
+            read.into_iter()
+                .next()
+                .ok_or_else(|| StateError::load("a mesh key statement has just been replaced"))
+        });
+        let highest = match read {
+            Ok(highest) => highest.statement,
+            Err(error) => {
+                shaken.quic.close(Closing::Refused.code(), b"");
+                return Err(error.into());
+            }
         };
         self.refuse_counter(&shaken.quic, shaken.local, &highest)
             .await;
@@ -606,7 +627,8 @@ impl Inner {
                 .identity(local)
                 .and_then(|identity| Statement::verify(statement, identity.public()).ok())
         };
-        let Some(Content::MeshKey(said)) = handed.as_ref().and_then(Statement::understood) else {
+        let Some(Content::MeshKey(said)) = handed.as_ref().and_then(|handed| handed.understood())
+        else {
             return false;
         };
         if let Err(error) = self.overtaken(local, said.counter).await {

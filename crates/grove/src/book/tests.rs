@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     cbor,
     key::IdentityKey,
+    state::MemoryState,
     statement::{AnnouncementNumber, SecretEnding, SecretStatement, Statement, sign_body},
     testing::{admission, admits, id, identity},
 };
@@ -101,6 +102,11 @@ struct Kept {
     book: Book,
 }
 
+/// The book that is made of this when a node starts.
+fn opened(saved: &Saved) -> Result<Book, StateError> {
+    Book::open(Saved::load(&MemoryState::new(saved.clone()))?)
+}
+
 impl Deref for Kept {
     type Target = Book;
 
@@ -117,7 +123,7 @@ impl DerefMut for Kept {
 
 fn book() -> Kept {
     let saved = saved(2);
-    let book = Book::open(saved.clone()).unwrap();
+    let book = opened(&saved).unwrap();
     Kept { saved, book }
 }
 
@@ -136,7 +142,7 @@ impl Kept {
     /// What is made of all this when the node next starts.
     fn again(&self) -> Self {
         let saved = self.saved.clone();
-        let book = Book::open(saved.clone()).unwrap();
+        let book = opened(&saved).unwrap();
         Self { saved, book }
     }
 
@@ -181,10 +187,10 @@ impl Book {
     }
 
     /// What is passed on besides membership statements.
-    fn passing(&self, to: ConnectionNumber) -> Vec<Signed> {
+    fn passing(&self, to: ConnectionNumber) -> Vec<StatementId> {
         let mut passing = self.passing_between(0, u64::MAX, Some(to));
-        passing.retain(|signed| !signed.statement.is_membership());
-        passing
+        passing.retain(|held| !held.is_membership());
+        passing.iter().map(|held| held.id()).collect()
     }
 }
 
@@ -291,7 +297,7 @@ fn a_limited_announcement_is_passed_on_and_not_acted_on() {
         let limited = limited_announcement(&one, sequence);
         assert!(book.hear_one(limited.clone()));
         for book in [&book, &book.again()] {
-            assert_eq!(book.passing(0), std::slice::from_ref(&limited));
+            assert_eq!(book.passing(0), [limited.id()]);
             assert_eq!(book.announced(one.node_id()).unwrap().number.sequence, 1);
         }
     }
@@ -344,12 +350,12 @@ fn state_that_makes_no_sense_is_an_error() {
     let misplaced = || admission(100, 1, NodeType::HOST_SIGNER);
     let node = id(1);
     let mut announced = saved(1);
-    let held = HeldAnnouncement::after(None, misplaced());
+    let held = HeldAnnouncement::after(None, misplaced(), Older::None);
     announced.announcements.insert(node, held);
     let mut seen = saved(1);
     seen.seen.insert(node, misplaced());
     for unreadable in [Saved::default(), announced, seen] {
-        assert!(Book::open(unreadable).is_err());
+        assert!(opened(&unreadable).is_err());
     }
 }
 
@@ -397,6 +403,7 @@ fn only_so_many_statements_of_a_secret_are_kept_to_pass_on() {
     assert_eq!(book.saved.limited_secrets.len(), MAX_LIMITED_SECRETS);
 
     let kept = &limited[limited.len() - MAX_LIMITED_SECRETS..];
+    let kept: Vec<_> = kept.iter().map(Signed::id).collect();
     for book in [&book, &book.again()] {
         assert_eq!(book.passing(0), kept);
     }
@@ -425,15 +432,15 @@ fn an_ending_is_kept_while_it_can_be_of_use() {
     }
     let kept = book.passing(0);
     assert_eq!(kept.len(), MAX_ENDINGS + 1);
-    assert_eq!(kept[0], needed, "whatever its age");
+    assert_eq!(kept[0], needed.id(), "whatever its age");
     let oldest = ending(&one, &[4]).id();
-    assert_eq!(kept[1].id(), oldest, "the oldest of the rest go");
+    assert_eq!(kept[1], oldest, "the oldest of the rest go");
 
     let retired = book.retire(&book.ended());
     assert!(book.take(retired));
     assert_eq!(numbers(&book), [(1, 201)]);
     assert!(
-        book.passing(0).contains(&needed),
+        book.passing(0).contains(&needed.id()),
         "others may not have it yet"
     );
 }

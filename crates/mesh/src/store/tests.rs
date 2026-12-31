@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use grove::{
     key::IdentityKey,
-    state::{Asker, Happening, MemoryState},
+    state::{Asker, Happening, MemoryState, Saved},
     statement::{Admission, Content, Membership, SecretStatement},
 };
 use seedling_core::runtime::secrets::key_file::generate;
@@ -60,6 +60,15 @@ fn invite(seed: u8, held_for: Option<NodeId>) -> Invite {
     }
 }
 
+fn announced(of: u8, older: Older) -> Change {
+    let signed = admission(of);
+    Change::Announcement { signed, older }
+}
+
+fn loaded(store: &Unlocked) -> Saved {
+    Saved::load(store).unwrap()
+}
+
 /// Changes of every kind, some of which undo or replace others.
 fn everything() -> Vec<Change> {
     let held = secret(u64::MAX, [7; 32]);
@@ -90,10 +99,10 @@ fn everything() -> Vec<Change> {
         Change::Retired(secret(3, [9; 32]).secret.id()),
         Change::LimitedSecrets(vec![held.signed.clone().unwrap()]),
         Change::LimitedSecrets(vec![held.signed.unwrap(), admission(3)]),
-        Change::Announcement(Box::new(HeldAnnouncement {
-            newest: admission(3),
-            understood: Some(admission(4)),
-        })),
+        announced(9, Older::Kept),
+        announced(4, Older::None),
+        announced(3, Older::Replaced),
+        announced(5, Older::Kept),
         Change::Statement(admission(3)),
         Change::Statement(admission(4)),
         Change::Statement(admission(5)),
@@ -194,17 +203,74 @@ fn all_that_is_saved_is_there_again_after_a_restart() {
     for change in changes {
         store.save(&[change]).unwrap();
     }
-    assert_same(store.load().unwrap(), memory.snapshot());
+    assert_same(loaded(&store), memory.snapshot());
     drop(store);
     let again = files.open();
-    assert_same(again.load().unwrap(), memory.snapshot());
+    assert_same(loaded(&again), memory.snapshot());
     assert!(again.store.has_identity().unwrap());
 
     // spec: MJN#leaving
     for state in [&memory as &dyn State, &again] {
         state.save(&[Change::Cleared]).unwrap();
     }
-    assert_same(again.load().unwrap(), memory.snapshot());
+    assert_same(loaded(&again), memory.snapshot());
+}
+
+#[test]
+fn a_statement_is_read_back_by_its_id() {
+    let wanted = |signed: &Signed, kind| Wanted {
+        id: signed.id(),
+        signer: signed.statement.signer(),
+        kind,
+    };
+    let changes = everything();
+    let signed_of = |of: u8, is_kind: &dyn Fn(&Change) -> Option<Signed>| {
+        let mut found = changes.iter().rev().filter_map(is_kind);
+        found.find(|signed| signed.id() == admission(of).id())
+    };
+    let seen = signed_of(8, &|change| match change {
+        Change::Seen(signed) => Some(signed.clone()),
+        _ => None,
+    });
+    let announced = |of| {
+        signed_of(of, &|change| match change {
+            Change::Announcement { signed, .. } => Some(signed.clone()),
+            _ => None,
+        })
+    };
+    let other = |of| {
+        signed_of(of, &|change| match change {
+            Change::Statement(signed) => Some(signed.clone()),
+            _ => None,
+        })
+    };
+    let (seen, newest, replaced) = (seen.unwrap(), announced(5).unwrap(), announced(3).unwrap());
+    let (held, dropped) = (other(4).unwrap(), other(3).unwrap());
+    let asked = [
+        wanted(&held, Kind::Other),
+        wanted(&dropped, Kind::Other),
+        wanted(&newest, Kind::Announcement),
+        wanted(&replaced, Kind::Announcement),
+        wanted(&seen, Kind::MeshKey),
+        wanted(&held, Kind::MeshKey),
+    ];
+    let given = [Some(held), None, Some(newest), None, Some(seen), None];
+
+    let files = Files::new();
+    let memory = MemoryState::default();
+    let store = files.open();
+    for state in [&memory as &dyn State, &store] {
+        state.save(&changes).unwrap();
+        assert_eq!(state.signed(&asked).unwrap(), given);
+    }
+
+    let connection = store.store.connection.lock().unwrap();
+    connection
+        .execute("UPDATE statement SET signed_ciphertext = x'00'", [])
+        .unwrap();
+    drop(connection);
+    store.signed(&asked[..1]).unwrap_err();
+    assert_eq!(store.signed(&asked[2..]).unwrap(), given[2..]);
 }
 
 // spec: MPRC#mesh-directory-contents
@@ -212,12 +278,12 @@ fn all_that_is_saved_is_there_again_after_a_restart() {
 fn a_change_that_cannot_be_saved_leaves_everything_as_it_was() {
     let store = Files::new().open();
     store.save(&everything()).unwrap();
-    let before = store.load().unwrap();
+    let before = loaded(&store);
     let too_late = Change::Ran(Duration::MAX);
     store
         .save(&[Change::Dismissed(id(6)), too_late])
         .unwrap_err();
-    assert!(store.load().unwrap() == before);
+    assert!(loaded(&store) == before);
 }
 
 // spec: MPRC#mesh-directory-contents
@@ -244,7 +310,10 @@ fn nothing_secret_is_written_plain() {
 
     let other = Store::open(&files.dir.path().join("mesh.db")).unwrap();
     let other = Unlocked::new(other, &generate().unwrap()).unwrap();
-    assert!(other.load().is_err(), "read under another key");
+    assert!(
+        Saved::<Signed>::load(&other).is_err(),
+        "read under another key"
+    );
 }
 
 // spec: MPRC#reports

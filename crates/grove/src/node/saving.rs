@@ -1,10 +1,11 @@
-//! How a node changes what it holds: what changes is saved first, and seen by
-//! nothing until it is.
+//! How a node changes what it holds, and reads back what it doesn't keep in
+//! memory. What changes is saved first, and seen by nothing until it is.
 
-use super::Changing;
+use super::{Changing, Inner};
 use crate::{
-    book::{Judging, Proposal},
-    state::StateError,
+    book::{Judging, Proposal, ToPass},
+    state::{StateError, Wanted},
+    statement::Signed,
 };
 
 impl Changing {
@@ -47,5 +48,34 @@ impl Changing {
             let judging = judging(changing)?;
             Ok((changing.book.judge(changing.primary(), judging), ()))
         })
+    }
+}
+
+impl Inner {
+    /// The whole of each of these statements that is still kept. It takes as
+    /// long as the storage does, and holds nothing else up meanwhile.
+    pub(super) fn read(&self, statements: &[ToPass]) -> Result<Vec<Signed>, StateError> {
+        let stored = statements.iter().filter(|held| held.whole.is_none());
+        let wanted: Vec<_> = stored.map(|held| Wanted::from(&**held)).collect();
+        let read = match wanted.is_empty() {
+            true => Vec::new(),
+            false => {
+                let state = self.changing.lock().unwrap().state.clone();
+                state.signed(&wanted)?
+            }
+        };
+        let answers_all = read.len() == wanted.len();
+        let is_wanted = |(read, wanted): (&Option<Signed>, &Wanted)| {
+            read.as_ref().is_none_or(|signed| signed.id() == wanted.id)
+        };
+        if !answers_all || !read.iter().zip(&wanted).all(is_wanted) {
+            return Err(StateError::load("other statements than those asked for"));
+        }
+        let mut read = read.into_iter();
+        let whole = statements.iter().map(|held| match &held.whole {
+            Some(signed) => Some(signed.clone()),
+            None => read.next().flatten(),
+        });
+        Ok(whole.flatten().collect())
     }
 }

@@ -13,7 +13,7 @@ use tokio::{
     sync::mpsc,
     time::{Instant, timeout, timeout_at},
 };
-use tracing::{debug, warn};
+use tracing::{debug, error, warn};
 
 use super::{
     End, Inner,
@@ -25,7 +25,7 @@ use super::{
     services,
 };
 use crate::{
-    book::Set,
+    book::{Set, ToPass},
     cbor,
     id::NodeId,
     key::{PublicKey, Usage},
@@ -73,6 +73,14 @@ const RECEIVING_LIMIT: Duration = Duration::from_secs(30);
 /// How many statements to take in together, so that they cost one write to disk
 /// between them.
 const BATCH: usize = 256;
+
+/// How many statements to read from storage together, to be sent.
+pub(super) const READ_TOGETHER: usize = 32;
+
+/// How long to wait before trying again to read statements from storage,
+/// doubling with each failure up to the longest.
+const READ_AGAIN: Duration = Duration::from_secs(1);
+const READ_AGAIN_AT_MOST: Duration = Duration::from_secs(5 * 60);
 
 /// What a stream is refused with. The other end can make nothing of it.
 const UNREAD: VarInt = VarInt::from_u32(0);
@@ -325,24 +333,22 @@ impl Inner {
         let wanted = self
             .compare(connection, &holdings, &mut passed, &mut showed_admissions)
             .await?;
-        let pass = |signed: &Signed| wanted.members || Set::of(signed, ends) == Set::Main;
+        let pass = |held: &ToPass| wanted.members || Set::of(held, ends) == Set::Main;
         let lacking = {
             let book = &self.changing.lock().unwrap().book;
             let mut lacking = book.passing_between(0, sent, Some(connection.number()));
-            lacking.retain(|signed| {
-                let set = Set::of(signed, ends);
-                pass(signed) && is_lacking(set, signed.id(), &wanted.listed, &wanted.named)
+            lacking.retain(|held| {
+                let set = Set::of(held, ends);
+                pass(held) && is_lacking(set, held.id(), &wanted.listed, &wanted.named)
             });
             lacking
         };
-        for signed in &lacking {
-            passed.write(signed).await?;
-        }
+        self.pass(&lacking, &mut passed).await?;
         drop(lacking);
 
         let mut told = BTreeSet::new();
         loop {
-            let (revision, passing, retired, is_signer) = {
+            let (revision, mut passing, retired, is_signer) = {
                 let changing = self.changing.lock().unwrap();
                 let book = &changing.book;
                 (
@@ -352,9 +358,8 @@ impl Inner {
                     changing.own_type().is_some_and(|own| own.signer),
                 )
             };
-            for signed in passing.iter().filter(|signed| pass(signed)) {
-                passed.write(signed).await?;
-            }
+            passing.retain(pass);
+            self.pass(&passing, &mut passed).await?;
             sent = revision;
 
             // spec: MWIR#retired-secrets
@@ -408,8 +413,26 @@ impl Inner {
             let book = &self.changing.lock().unwrap().book;
             book.admissions_of(connection.local())
         };
-        for signed in &admissions {
-            passed.write(signed).await?;
+        self.pass(&admissions, passed).await
+    }
+
+    /// Send these statements, reading each only as there is room for it. One
+    /// that has been dropped meanwhile is passed over, and one that can't be
+    /// read has nothing sent past it until it can.
+    async fn pass(&self, statements: &[ToPass], passed: &mut Passed) -> io::Result<()> {
+        for some in statements.chunks(READ_TOGETHER) {
+            let mut wait = READ_AGAIN;
+            let read = loop {
+                match self.read(some) {
+                    Ok(read) => break read,
+                    Err(error) => error!("could not read what to pass on to a peer: {error}"),
+                }
+                tokio::time::sleep(wait).await;
+                wait = READ_AGAIN_AT_MOST.min(wait * 2);
+            };
+            for signed in &read {
+                passed.write(signed).await?;
+            }
         }
         Ok(())
     }

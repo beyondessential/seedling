@@ -11,7 +11,7 @@ use snafu::{OptionExt, Snafu, ensure};
 use tokio::time::timeout;
 use tracing::{debug, error};
 
-use self::wire::{Answer, Grant, Request, Side, read_map};
+use self::wire::{Answer, Giving, Grant, Request, Side, read_map};
 use super::{
     ChangeError, Changing, Inner, Node, NodeError,
     connection::{End, Failure, Shaken},
@@ -613,9 +613,9 @@ impl Inner {
                 true => None,
                 false => changing.own_secret(both_have_others),
             };
-            (agreed, Grant::to(&changing, peer, secret))
+            (agreed, Giving::to(&changing, peer, secret))
         };
-        let sent = write_grant(&grant, &mut send).await;
+        let sent = self.write_grant(&grant, &mut send).await;
         sent.ok_or_else(JoinError::cut_off)?;
         let given = Grant::read(&mut receive, Some([peer, redeeming.local])).await;
         let given = given.ok_or_else(JoinError::cut_off)?;
@@ -732,13 +732,22 @@ impl Inner {
         };
         self.judged();
         self.secrets_changed();
-        let sent = write_grant(&grant, &mut send).await.is_some();
+        let sent = self.write_grant(&grant, &mut send).await.is_some();
         let closed = candidate.closed().await;
         candidate.close(Closing::Again);
         if sent && closed == Some(End::Again) {
             self.come_back(peer, candidate);
         }
         Ok(())
+    }
+
+    /// Send a grant, or give up where the other end stops taking it in or it
+    /// can't be read.
+    async fn write_grant(&self, grant: &Giving, send: &mut Passed) -> Option<()> {
+        let written = timeout(SILENCE, grant.write(self, send)).await.ok()?;
+        written
+            .inspect_err(|error| debug!("a grant could not be given: {error}"))
+            .ok()
     }
 
     /// Forget an invite once the node it admitted has come in under the mesh's
@@ -807,13 +816,13 @@ impl Changing {
         ours: &Side,
         request: &Request,
         given: &Grant,
-    ) -> Result<Grant, Failure> {
+    ) -> Result<Giving, Failure> {
         let secret = self.save_with(|changing| {
             let (judging, secret) = changing.letting_in(candidate, invite, ours, request, given)?;
             let judged = changing.book.judge(changing.primary(), judging);
             Ok::<_, Failure>((judged, secret))
         })?;
-        Ok(Grant::to(self, candidate.peer(), Some(secret)))
+        Ok(Giving::to(self, candidate.peer(), Some(secret)))
     }
 
     /// What admits the node that presented a ticket, and the stealth secret that
@@ -934,7 +943,7 @@ impl Changing {
     // spec: MWIR#admission-grants
     fn taken_from_issuer(
         &self,
-        sent: &Grant,
+        sent: &Giving,
         given: &Grant,
         peer: NodeId,
         theirs: &Side,
@@ -1008,11 +1017,6 @@ fn ensure_or(holds: bool, refusal: Refusal) -> Result<(), Refusal> {
 }
 
 const MISPOKE: &str = "it did not answer as a node of a mesh does";
-
-/// Send a grant, or give up where the other end stops taking it in.
-async fn write_grant(grant: &Grant, send: &mut Passed) -> Option<()> {
-    timeout(SILENCE, grant.write(send)).await.ok()?.ok()
-}
 
 impl From<Failure> for JoinError {
     fn from(failure: Failure) -> Self {
