@@ -175,8 +175,8 @@ impl Inner {
         self.judged();
     }
 
-    /// Go on from it however it was come upon, a change of this node's own that
-    /// found the other had saved first among the ways.
+    /// Go on from it however it was come upon, which can be by a change of this
+    /// node's own.
     pub(super) async fn follow_others(self: Arc<Self>) {
         let others_saved = self.changing.lock().unwrap().others_saved.clone();
         loop {
