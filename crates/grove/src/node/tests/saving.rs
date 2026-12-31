@@ -97,7 +97,11 @@ async fn a_counter_cannot_be_refused_while_its_statement_cannot_be_read() {
     let two = mesh.node(2);
     let before = two.state.snapshot();
     drop(two.reach(&one).await.unwrap());
-    two.node.inner.renew_mesh_keys().unwrap();
+    // Further on than being started once from the snapshot can bring it.
+    let passed = two.counter() + 65_536;
+    while two.counter() <= passed {
+        two.node.inner.renew_mesh_keys().unwrap();
+    }
     drop(two.reach(&one).await.unwrap());
     settle().await;
     drop(two);
