@@ -28,21 +28,28 @@ Nothing has shipped, so no old form has to be read and no migration has to conve
 
 - [ ] `statement.rs`: judge each admission by itself, act on every removal, and take a limited statement that lacks required fields as of an unknown kind
 - [ ] Field 2 of a statement: what it is about, its number, and whether devices need it
-- [ ] `book.rs`: the limits by signer and by order, for unknown kinds, disregarded secrets, spent endings and strangers' membership statements. A statement that isn't kept isn't passed on
-- [ ] Hold a statement whose key is of an unknown algorithm, with the key as bytes. Record a signer's key before reading the statement beside it (`Signers::read`)
-- [ ] Keep and pass on what is signed by a node whose admission can't be read, and let an operator remove such a node
-- [ ] Taking over copies the fields of an admission that the host doesn't know
+- [ ] `book.rs`: the limits by order, for unknown kinds, disregarded secrets, spent endings and strangers' membership statements, all with one class of signer. The one for spent endings also applies when a secret is retired. A statement that isn't kept isn't passed on, apart from an ending just acted on
+- [ ] A statement is at most 1,000,000 bytes, checked on reading. `taking_over` and a revocation sign several where one isn't enough, saved together, with the removal last
+- [ ] Hold a statement whose key is of an unknown algorithm, with the key as bytes and the number of an announcement as its number. `Signed` is only made by checking a signature today, and the store keeps announcements in a table of their own
+- [ ] Record a signer's key before reading the statement beside it (`Signers::read`), and pass over keys longer than 4,096 bytes
+- [ ] An announcement with a negative key counts as the latest and as heard from, if it doesn't already
+- [ ] Unread nodes: `View` gives them with their type number and who admitted them. Keep their latest announcement, count them before a former secret goes out of use (`outdated`, `nodes_behind`), list them as `unread`, and let an operator remove one. `reason` is optional where the type isn't known
+- [ ] A removal keeps the fields the host doesn't know, up to 1,024 bytes, when a host takes over or an operator confirms
 - [ ] `Set::of`: the member set needs at least one admission, and takes in announcements and unknown kinds that say so
 - [ ] `hear_refusal`: act on the counter alone
 
 ### Streams, connections and beacons
 
-- [ ] Stream error codes 0, 1 and 2, with 0 alone to a node that isn't trusted
+- [ ] Stream error codes 0, 1 and 2
+- [ ] A UDP connection stays open when something follows the answer on its stream (`UdpTraffic::receive`)
 - [ ] Unknown items of arrays are passed over, with the exceptions MWIR lists
-- [ ] Close code 4 and the three TLS alerts, shown as `incompatible` in the node list, the web interface and the CLI. A ticket with a higher number says that the host has to be upgraded
+- [ ] The TLS alerts. rustls sends `access_denied` where `present` gives no certificate and for every refusal in `take`. `present` can give the node's first certificate, and `take` an error other than `InvalidCertificate`, and rustls then sends `handshake_failure`. An alert can also end a connection that has already opened, which `End::of` takes for a lost one
+- [ ] Close code 4, also for a mesh key that isn't of the strongest algorithm
+- [ ] `incompatible` and `unread` in the node list, the web interface and the CLI. `/mesh/join` says that the versions don't work together, or that this host has to be upgraded
+- [ ] The text of `mesh_port_blocked` names a version as a cause
 - [ ] Beacons of 46 to 1,200 bytes are read, and the answer stays at 46
 - [ ] A relay no longer looks at the first byte of a packet, and the end of a path still does
-- [ ] Ports are more than 16 bits in requests and answers. One above 65,535 is answered with 1, left out of what a peer offers, and refused as an endpoint
+- [ ] Ports are more than 16 bits in requests and answers. One above 65,535 is answered with 1, left out of what a peer offers and of a search, and refused as an endpoint. The connection log records it: `TurnedAway`, `Subject` and `LoggedConnection` hold 16 bits, and the column needs no migration
 
 ### Tests
 
@@ -51,6 +58,8 @@ Nothing has shipped, so no old form has to be read and no migration has to conve
 - [ ] A path request reaching the far end with a field the relay doesn't know, and an unknown use through a relay and at the end
 - [ ] Two nodes that hold the same statements send nothing, checked by counting what is sent and not by what arrives
 - [ ] Four connected nodes, given more statements of an unknown kind than they keep, stop passing them on and keep the same ones, renewed statements included
+- [ ] A statement near the limit in length still reaches a third node, with its signer's key beside it
+- [ ] Each cause of a mismatch gives its alert, and another node at the address doesn't
 - [ ] A signer revoked in a statement that also has a limited admission isn't trusted
 - [ ] A node handed its own statement with a mesh key of an unknown algorithm raises its counter
 - [ ] The fuzz targets in `fuzzing.rs` read the new forms

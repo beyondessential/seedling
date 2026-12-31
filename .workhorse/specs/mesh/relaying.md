@@ -93,6 +93,8 @@ It MUST NOT spread traffic over a path that has a device node as a relay.
 
 ### Changing paths
 
+This section applies to a connection on which both ends offer [several paths](wire.md#connections-over-several-paths), and to any other only as far as one path allows.
+
 While a node's connection with a peer carries an app's connection to a [service](services.md) over one path, the node MUST hold the next best path open as a backup where one exists.
 It MUST open the backup as soon as the app's connection begins, without waiting for the path in use to fail.
 It MUST NOT open a backup for anything else that the two nodes send each other, and MUST close one once there has been no app's connection for 5 minutes.

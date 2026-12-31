@@ -124,6 +124,7 @@ A node MUST take a map that has a field it does not know with a negative key as 
 | an [admission request](#admission-request), or a host in one | refuses with reason 6 |
 
 A node MUST keep a signed statement that has such a field, whether in its body or in an admission or a removal, and MUST pass it on, wherever it would otherwise.
+Where this table has a node answer or refuse, the node MUST do so whatever else the map has or lacks.
 A field that changes what the rest of a map means, or that a node must not act without, MUST be given a negative key.
 
 > [!NOTE]
@@ -161,7 +162,8 @@ It MUST put each statement in the [set](#held-statements) in which this version 
 
 What a node supports beyond this version of the spec, it MUST say in a new field of its [mesh key statement](#mesh-key-statements).
 A node MUST take what a mesh key statement says of that as true of the connection it was presented on, and of no other.
-A node MUST NOT work out what the other end supports from anything else that it sends or leaves out, other than from what the two agree in the handshake, and from an answer or a code that says so.
+A node MUST NOT work out what the other end supports from anything else that it sends or leaves out, other than from what the two agree in the handshake, from a field that is there to say it, and from an answer or a code that says so.
+A node MAY also say in a new field of its [announcements](#announcements) what it supports, for nodes that it has no connection with, and MUST then say only what every process that runs it supports.
 
 > [!NOTE]
 > Both ends hold the other's mesh key statement before either sends anything else, and a node signs a new one each time it starts.
@@ -577,13 +579,29 @@ An end MUST ignore a further certificate, and a server name, that the other send
 
 A node MUST abandon a handshake that has not finished after 30 seconds.
 A revision of this protocol that a node of the current revision cannot interoperate with MUST use a different ALPN identifier.
-A node whose handshake the other end aborts with the TLS alert `no_application_protocol`, `handshake_failure` or `protocol_version` MUST take the two to run [versions that do not work together](#closing-connections).
 
 > [!NOTE]
 > Resuming a session would let a node connect without proving again that it holds its mesh key.
 >
 > The ALPN identifier covers what follows the handshake.
 > The [first packets](#first-packets), what is derived from a stealth secret, and [beacons](#beacon-datagrams) come before it, so another form of any of those has to be tried beside this one.
+
+### Versions that do not work together
+
+An end MUST abort a handshake with the TLS alert `no_application_protocol`, `handshake_failure` or `protocol_version` for these reasons, and MUST NOT use any of the three for another:
+
+- the two have no ALPN identifier, key exchange or mesh key algorithm in common;
+- the other end's identity key, or the mesh key in its statement, is of an algorithm the node does not know or accept;
+- the other end's mesh key statement has a field with a negative key that the node does not know.
+
+A node has met a version that does not work with its own where it aborts for one of these reasons, where it receives one of these alerts, even after its own handshake has finished, and where a connection is closed with [code 4](#closing-connections) by either end.
+A node that was trying to reach a given node MUST take the two to run versions that do not work together where that is the last it met of that node and it could open no connection with it at any address.
+It MUST take it so no longer once the two have a connection open.
+The runtime MUST [show its operator](../interface/mesh.md#listing-nodes) while it does.
+A node MUST NOT conclude anything of the kind from the refusal of a [hop connection](#hop-connections).
+
+> [!NOTE]
+> The alerts can come before the other end has shown who it is, and another node may have the peer's address by now, so one of them alone says nothing certain of the peer.
 
 ### Address reports
 
@@ -625,7 +643,7 @@ Once the handshake has finished, and before it sends anything else on the connec
 When only the counter fails, the node MUST send a [counter refusal](#counter-refusals) before it closes the connection, and MUST still act on a counter refusal that it receives there itself.
 When only trust fails, the node MUST go on as [untrusted nodes](#untrusted-nodes) sets out.
 When anything else fails, the node MUST close the connection without sending anything on it.
-A node MUST close a connection it refuses with the [refusal code](#closing-connections), whatever the cause.
+A node MUST close a connection it refuses with the [refusal code](#closing-connections), whatever the cause, except that it MUST use code 4 where a mesh key is not of the strongest algorithm.
 
 > [!NOTE]
 > The end that is refused can have seen its own checks pass, and learns of the refusal as the connection closes.
@@ -686,11 +704,9 @@ A node that refuses or resets a stream MUST do so with one of these application 
 | 2 | the node cannot decode what came on it, or it lacks a field it has to have |
 
 A node MUST take a code it does not know as 0.
-A node MUST use code 0 towards a node that it does not trust.
 
 > [!NOTE]
 > Without the codes, a node could not tell a peer that is too old for what it asked from one that failed, and would go on trying.
-> A stranger is not told, since the answers would show which version the node runs.
 
 ### Statement streams
 
@@ -815,11 +831,10 @@ A node MUST close a connection with one of these application error codes and an 
 | 1 | it refuses the other end | takes itself to have been refused |
 | 2 | the connection is [out of use](connections.md#open-connections) | takes the node to be within reach, and opens no connection to it until it has a use for one |
 | 3 | the node is stopping, is moving load, or has finished an [admission](#admission-grants) | connects again where it still has a use for a connection, at once after an admission and otherwise at a moment drawn at random within 5 seconds |
-| 4 | it does not work with the version of the protocol that the other end runs | takes the two to run versions that do not work together, and tries again as it would after failing to connect |
+| 4 | it does not work with the version of the protocol that the other end runs | takes the two to run [versions that do not work together](#versions-that-do-not-work-together), and tries again as it would after failing to connect |
 
 A node MUST close every connection with code 3 when it stops.
 A node MUST ignore a reason that comes with a code.
-Where a node takes itself and a peer to run versions that do not work together, the runtime MUST [show its operator](../interface/mesh.md#listing-nodes) so.
 A node MUST take any other code, and a connection that ends without a code or times out, as a connection lost.
 
 > [!NOTE]
@@ -1031,7 +1046,8 @@ A node MUST refuse the rest of a stream that it cannot decode, on which one map 
 
 A node opens a path by opening a stream of kind 10 to the first relay on it, and each relay opens one to the node after it.
 Where both nodes of a hop support [hop connections](#hop-connections), its stream MUST be on one, which the node opening the stream MUST open first where the two have none.
-Otherwise the stream MUST be on another connection between the two that has a direct path.
+Otherwise, and where a hop connection cannot be opened, the stream MUST be on another connection between the two that has a direct path.
+A node MUST take a request for a path on a connection of either sort.
 After the kind, it MUST send a request, which is a CBOR map with these fields:
 
 | key | field | type |
@@ -1062,14 +1078,14 @@ The receiver MUST answer on the same stream with a CBOR map with these fields:
 | 6 | the request has a field with a negative key that the node does not know |
 
 A relay MUST answer 0 only once the node after it has.
-A relay that is given an answer MUST pass back the bytes it received, whatever the result.
+A relay that is given an answer MUST pass back the bytes it received, whatever is in it, and MUST take the path to be open only where it can decode the answer and the result is 0.
 It MUST answer 2 where it cannot connect to the next node, or loses its hop to that node before the answer comes.
 The node the path starts at MUST reset its stream where it has no answer after 10 seconds, and a relay MUST NOT set a limit of its own on the wait.
 A node MUST answer 3 to a request that names any node twice, or that does not name it after the node the path starts at.
-A node MUST reset the stream where a request or an answer is one it cannot decode or lacks a field it has to have, or where anything on the stream is not CBOR in deterministic encoding or is longer than 65,536 bytes, and MUST take a stream reset before it is answered, and a result it does not know, as 2.
+A node MUST reset the stream where a request is one it cannot decode or lacks a field it has to have, where the answer is so at the node that the path starts at, or where anything on the stream is not CBOR in deterministic encoding or is longer than 65,536 bytes, and MUST take a stream reset before it is answered, and a result it does not know, as 2.
 
 A node whose request is refused or times out MUST pass over that path and ask for the next best one it knows of.
-It MUST ask again for a path it has passed over only once a route it depends on has changed, or after at least 30 seconds.
+It MUST ask again for a path it has passed over only once a route it depends on has changed, after at least 30 seconds, or without a field that the answer was a result 6 to.
 
 Once the path is open, the node it starts at MUST send a change of use on the stream each time the use of the path changes, which is a CBOR map with the new use in field 2, as in the request.
 A node MUST leave the use as it was where that map has no field 2.
@@ -1093,11 +1109,11 @@ A relay MUST close a path when its relaying is turned off, when it loses the hop
 ### Hop connections
 
 A node MUST open a hop connection directly, and where it already has a direct path to the other node, MUST open it to the address that path goes to.
-The opener MUST mark a hop connection by offering the ALPN identifier `bes.grove/1 hop` on it, and MUST NOT offer multipath on it.
+The opener MUST mark a hop connection by offering on it, as its only ALPN identifier, `bes.grove/1 hop`, and MUST NOT offer multipath on it.
 A node MUST take every connection without that identifier to be an ordinary one, whether or not multipath is offered on it.
 
 A node that supports hop connections MUST offer multipath on every ordinary connection, and one that does not support them MUST NOT offer it on any.
-A node MUST open a hop connection only to a node that has offered multipath on an ordinary connection between the two.
+A node MUST open a hop connection only to a node that has offered multipath on an ordinary connection between the two that is open.
 In everything else that this spec requires of the opening of a connection, a hop connection MUST be as any other.
 A node MUST NOT send routes on a hop connection, or carry an app's connection to a [service](services.md) over one.
 Either end MAY open streams of kind 10 on it, whichever of them opened the connection.
