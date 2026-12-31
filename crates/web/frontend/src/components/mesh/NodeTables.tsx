@@ -65,7 +65,7 @@ function LeftOut({ node, onAddresses }: { node: MeshNode; onAddresses: (n: MeshN
       <PlainActionButton
         safety="write"
         size="small"
-        sx={{ ml: -0.625 }}
+        sx={{ ml: -0.625, whiteSpace: "nowrap" }}
         aria-label={`Add address for ${nameOf(node)}…`}
         onClick={() => onAddresses(node)}
       >
