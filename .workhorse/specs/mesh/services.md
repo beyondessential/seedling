@@ -87,7 +87,7 @@ An exposing node MUST likewise close every connection from a node that it stops 
 An operator [adds a peer's service as an endpoint](../runtime/site-resources.md#mesh-endpoints) of a site service, and [maps](../runtime/site-resources.md#external-mappings) an app's external service to that site service.
 An app MUST reach the mesh only through such a mapping.
 The runtime MUST refuse to add a peer's [built-in service](#built-in-services) as an endpoint.
-A host node MUST NOT open a connection to a peer's service other than for a link or a [built-in service](#built-in-services).
+A host node other than a [Canopy node](joining.md#canopy-nodes) MUST NOT open a connection to a peer's service other than for a link or a [built-in service](#built-in-services).
 
 > [!NOTE]
 > An app that uses a service on another host is therefore written as if the service were anywhere else.
@@ -165,7 +165,8 @@ Seedling's built-in services are:
 | [Canopy calls](../runtime/canopy.md#canopy-through-the-mesh) | a host with no route to Canopy of its own reaching it through its peers |
 
 A host node in a mesh MUST expose journal copies, and a [Canopy node](joining.md#canopy-nodes) MUST instead expose Canopy calls and no other service.
-A host node MUST use those of its peers without an operator linking them.
+A host node other than a Canopy node MUST use those of its peers without an operator linking them.
+A node that tells a host node, a Canopy node included, which services it [offers](#discovery) MUST include its built-in services.
 A host node MUST refuse a built-in service to every device node.
 Built-in services MUST be recorded in the [connection log](#connection-log) as every other service is.
 An operator MAY turn each one off on their own host, which stops the host both exposing it and using its peers'.

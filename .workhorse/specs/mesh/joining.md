@@ -184,7 +184,7 @@ A Canopy node MUST appear to its peers as one node, however many of Canopy's pro
 
 A Canopy node MUST accept mesh connections from the internet, and MUST [announce](connections.md#finding-peers) a DNS name at which it does.
 Canopy MUST NOT relay from one mesh to another, nor tell the nodes of one that it is in another.
-A Canopy node MUST NOT use a [service](services.md) of another node.
+A Canopy node MAY [find](services.md#discovery) and use its peers' [services](services.md), built-in ones included, wherever their [access](services.md#access) allows it as a host node.
 It MUST NOT [rotate or end](connections.md#rotation) a stealth secret, nor [remove](trust.md#removing-a-node) a node other than to [take over](trust.md#taking-over) from a signer or to confirm another host's removal.
 
 A Canopy node MUST give its environment, as an identifier that Canopy never gives to another, in every [membership statement](trust.md#membership-statement) it signs.

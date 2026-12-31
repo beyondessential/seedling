@@ -100,6 +100,7 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 
 - [ ] An app reaches a service on another host through a site service, with nothing in the app naming the mesh (verifies spec: MSVC)
 - [ ] A container cannot reach a mesh address without a link, and a built-in service can be neither linked nor reached from a container (verifies spec: MSVC)
+- [ ] A Canopy node finds and uses a host's built-in services and those open to every host node, and is neither told of nor let into one whose access leaves it out (verifies spec: MSVC, MJN)
 - [ ] A device cannot use a built-in service, nor another device's service, directly or through a relay (verifies spec: MSVC)
 - [ ] A site service with a link among its endpoints can't be exposed, and an exposed one can't be given a link (verifies spec: MSVC)
 - [ ] A client is refused at once when the service at the far end is down (verifies spec: MSVC)
