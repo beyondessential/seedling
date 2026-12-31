@@ -937,7 +937,7 @@ Two nodes that have several connections with each other, hop connections aside, 
 
 A node MUST compare the sums in full where they are longer than 64 bits.
 
-They MUST close each of the others once it is no longer [in use](connections.md#open-connections).
+The two nodes MUST close each of the others once it is no longer [in use](connections.md#open-connections).
 A node MUST NOT take a connection to have stopped working because the counters on it are lower.
 
 A node that waits for the answer to a [connection request](#connection-requests) or a [service query](#service-queries) MUST give up that stream and begin again on the first of its connections with the other node, once the other node has presented a higher counter on that one than on the one it waits on.
