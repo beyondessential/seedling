@@ -118,14 +118,16 @@ A console MUST start in the `read` safety mode.
 A console reloaded in the same browser tab MAY resume an elevation that has not expired.
 
 A control that changes host state MUST require at least the `write` mode.
-A control that removes, revokes, stops, cancels or clears something MUST require the `dangerous` mode, with two exceptions.
+A control that removes, revokes, stops, cancels or clears something MUST require the `dangerous` mode, with three exceptions.
 A control that clears [faults](../overview.md#fault) MUST require the `write` mode.
+A control that takes away an address given for a [host node](#a-host-nodes-addresses) MUST require the `write` mode.
 A control that rotates an app's seed MUST require the `dangerous` mode.
 Closing a shell the console itself opened, which stops it, MUST be available in every safety mode.
 A control that requires a mode above the console's current one MUST be disabled, and SHOULD show the mode it requires.
 
 > [!NOTE]
 > Clearing a fault removes only its record, and a fault whose condition still holds is filed again.
+> Taking away an address given for a node closes no connection, and the address can be given again.
 
 Elevating to `dangerous` MUST require the operator's confirmation.
 An elevation to `write` or `dangerous` MUST revert to `read` no later than ten minutes after it began, and the console SHOULD show the time remaining.
