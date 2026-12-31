@@ -394,8 +394,8 @@ Without it, the CLI MUST send no request that changes anything, and MUST report 
 ## Mesh
 
 `mesh status` MUST show the [mesh status](mesh.md#status), and `mesh nodes` MUST [list the nodes](mesh.md#listing-nodes) of the mesh, each with its description, mesh name, node type, route, the relays it is reached through and the node that admitted it, showing an `idle` node with when it was last connected and not as out of reach, marking those admitted by a revoked signer and those that are [dormant](../mesh/trust.md#dormant-node), with when each was last heard from.
-`mesh nodes` MUST also mark a node that the host has an [excluded connection](../mesh/process.md#excluded-connection) with, and one that is not reached directly while the host [leaves out addresses](mesh.md#listing-nodes) it holds for it.
-For a node not reached directly for that reason, `mesh nodes` MUST show the command that would give it an address.
+`mesh nodes` MUST also mark a node that has addresses the host [leaves out](mesh.md#listing-nodes), saying that they lead over a network the mesh does not use by itself, and MUST show each of those addresses.
+For such a node, `mesh nodes` MUST show the command that would give it an address and keep those it already has.
 `mesh removals` MUST [list the removals](mesh.md#listing-removals) the host holds, each with its state and signers, and for one awaiting an operator the options that would start from its signer's choices.
 
 `mesh relaying` MUST show [how the host relays](mesh.md#status), with its rate now and its limit where it has one, and [each pair of nodes](mesh.md#listing-what-is-relayed) it is relaying for.

@@ -32,10 +32,6 @@ The interface through which the runtime directs the mesh process.
 
 One of the host's network interfaces that the runtime has told the mesh process the mesh does not use by itself.
 
-### Excluded connection
-
-A connection between two [host nodes](overview.md#host-node-and-device-node) whose traffic a host sends straight to the other by an excluded interface, at an address that no operator of that host gave for the other, nor gave a DNS name for that it was found from.
-
 ## Mesh directory contents
 
 The mesh directory MUST be the directory `mesh` in the [data directory](../runtime/actuation.md#data-directory), and MUST be closed to every user but the one the daemon runs as.
@@ -149,21 +145,7 @@ It MUST leave excluded interfaces out when it [tries a peer's addresses](connect
 It MUST accept a connection that arrives on an excluded interface as it would on any other.
 
 When the excluded interfaces change, the mesh process MUST go by the new ones without restarting.
-It MUST keep an open connection that comes to run over an excluded interface, whether the interfaces or the routes changed, for as long as the connection works.
-
-While a host has an [excluded connection](#excluded-connection) with a peer, it MUST go on looking for a path to that peer that uses no excluded interface.
-The mesh process MUST move the connection to such a path without closing it, as [changing paths](relaying.md#changing-paths) sets out.
-The runtime MUST hold a [`mesh_connection_excluded`](../runtime/faults.md#mesh-faults) fault for each peer the host has an excluded connection with.
-The mesh process MUST determine whether a connection is an excluded one each time:
-
-- a path to the peer is opened;
-- the connection's traffic moves to another path;
-- the excluded interfaces change;
-- the addresses an operator has given for the peer change.
-
-Where an operator gave a DNS name for the peer that has led nowhere since it was given, the mesh process MUST take the connection as one at an address the operator gave, for the first 5 minutes from the first time the name could not be looked up.
-The mesh process MUST judge the connection without that name after those 5 minutes.
-The mesh process MUST keep a connection already judged excluded as an excluded one during those 5 minutes.
+It MUST keep the connections it has open, and MUST use one that runs over an excluded interface as it does any other.
 
 > [!NOTE]
 > A beacon on a pod network would reach the host's own containers, and an address there means nothing to another host.
@@ -174,13 +156,12 @@ The mesh process MUST keep a connection already judged excluded as an excluded o
 >
 > A VPN that an operator set up as the route between two sites is that route, so the mesh uses it as it does any other network.
 >
-> Cutting a connection an app is using, to move it off the administrators' network, would trade a working link for a tidy one, and where the tailnet is the only route it would cut the two hosts off altogether.
-> A route can move a connection onto an excluded interface at some other moment, and the connection is kept either way, so nothing turns on finding it as it happens.
-> What the operator acts on is the fault: the mesh port may be blocked on the route meant for it, a route may have failed, or the tailnet may be the route they want, which they say by giving the peer that address.
-> Each host goes by what its own operators gave, so two hosts that both exclude the interface are each given the other's address.
-> DNS is often slower to come up than the network after a host starts, and a fault for a connection the operator asked for would send them after nothing.
+> A host opens a connection over the tailnet by itself only where it could not tell the route.
+> One that runs there otherwise was opened by the other host, or its route changed while it was open.
+> Each of them works, and where the tailnet is the only route, cutting one would cut the two hosts off from each other.
+> Once it closes, the host's next attempt leaves the address out again.
 >
-> A person's laptop can reach a server over the tailnet wherever it happens to be, which says nothing about a site's firewall and gives an operator nothing to act on.
+> Two hosts whose only route is the tailnet need the address given on one of them, since the other accepts the connection.
 
 ### Reports
 

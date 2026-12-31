@@ -117,10 +117,12 @@ A node MUST make a new announcement when what it announces changes, and whenever
 An operator MAY give a host further addresses for a peer.
 Wherever an operator gives an address, whether for a peer or for their own host to announce, they MAY give a DNS name instead.
 A node MUST look a DNS name up afresh each time it tries the peer, and MUST treat what it finds as any other address.
+It MUST NOT try more than 8 of the addresses that one name leads to, whether an operator gave the name or a peer announced it, and MUST NOT count towards the 8 those that it [could not itself announce](wire.md#announcements).
 
 > [!NOTE]
 > A central server whose public address changes would otherwise be lost to every facility that knew only the old one, since none could reach it to be told the new.
 > The names are given ahead of time and announced, so nothing has to be done at each facility when the address changes.
+> Whoever answers for a name in DNS chooses how many addresses it leads to, so the limit holds for every name.
 > The weekly announcement is how nodes that never connect to one another know that each is [still there](trust.md#nodes-not-heard-from).
 
 To reach a peer, a node MUST try, at the same time, every address it holds for that peer from any of these, together with any [beacon](#beacons) answered on its local network.
@@ -130,7 +132,6 @@ A node that is trying to reach host nodes and is connected to none MUST also try
 Whichever addresses it is trying, a host MUST leave out each one that its routes, as they stand when it tries, would have it send to by an [excluded interface](process.md#excluded-interfaces), whether it holds the address itself or found it from a DNS name.
 It MUST NOT leave out an address that an operator gave it for a peer, or that it found from a DNS name an operator gave it for one.
 A host MUST try an address whose route it cannot determine.
-It MUST then judge whether the connection it opens there is an [excluded connection](process.md#excluded-connection), as [excluded interfaces](process.md#excluded-interfaces) sets out for any other.
 
 > [!NOTE]
 > A server that replaces another is a new node, and often has the old one's address or name.
@@ -139,7 +140,7 @@ It MUST then judge whether the connection it opens there is an [excluded connect
 > A tailnet can carry traffic for a whole site's network, so a peer's ordinary local address can lead over the tailnet as well as its tailnet one does.
 > Only the route tells.
 >
-> Leaving out an address for want of its route could cut a host off from its whole mesh over one failed query, and the judging of the open connection still catches a path that runs over an excluded interface.
+> Leaving out an address for want of its route could cut a host off from its whole mesh over one failed query.
 
 Finding peers MUST go on working without DNS and without DHCP, over link-local addresses where a node has no others.
 
@@ -151,13 +152,15 @@ A host MUST tell each trusted host node it has a direct connection with the addr
 
 A host MUST announce each address it learns in these ways that is not already its own, with the [mesh port](#mesh-port), and MUST mark it in the announcement as learned.
 It MUST stop announcing a learned address once 24 hours have passed in which no node it was connected to saw it there.
-It MUST NOT learn an address from a peer over a connection that runs over an [excluded interface](process.md#excluded-interfaces).
+It MUST NOT learn an address from a peer over a connection that runs over an [excluded interface](process.md#excluded-interfaces), going by its routes as they stand when the peer tells it the address.
+It MUST NOT learn one over a connection whose route it cannot determine.
 It MUST hold at most 8 learned addresses, and MUST discard first those it was told of longest ago.
 
 > [!NOTE]
 > A learned address is of use only where the site forwards the mesh port to the host, as it might for a central server, and is otherwise one more hint that leads nowhere.
 > The port a peer sees is not announced, because address translation can give each connection a different one.
 > A [Canopy node](joining.md#canopy-nodes) tells a host its public address as any other peer does.
+> Where the route is unknown, not learning an address costs one hint, while not trying one could cost the connection.
 > A host that has no peers yet cannot learn its address, so its operator adds it to the first [ticket](joining.md#invites).
 
 ### Beacons
