@@ -110,19 +110,26 @@ describe("FindServices", () => {
   it("counts many, and lists them with their mesh names", async () => {
     show({ not_asked: [old, node("bare", { description: null, dormant: true }), ...phones] });
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("5 nodes could not be asked.");
-    expect(alert.textContent).not.toContain("mesh.internal");
-    fireEvent.click(screen.getByRole("button", { name: "Show" }));
-    const listed = within(alert).getAllByRole("listitem");
-    expect(listed.map((one) => one.textContent)).toEqual([
+    expect(alert.textContent).toBe("5 nodes could not be asked.");
+    expect(screen.queryByRole("list")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show the nodes that could not be asked" }));
+    const list = screen.getByRole("list", { name: "Nodes that could not be asked" });
+    expect(list.closest('[role="alert"]')).toBeNull();
+    expect(screen.getByRole("alert")).toBe(alert);
+    expect(alert.textContent).toBe("5 nodes could not be asked.");
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((one) => one.textContent),
+    ).toEqual([
       "The old (dormant)old.mesh.internal",
       "bare.mesh.internal (dormant)",
       "The aa.mesh.internal",
       "The bb.mesh.internal",
       "The cc.mesh.internal",
     ]);
-    fireEvent.click(screen.getByRole("button", { name: "Hide" }));
-    expect(within(alert).queryAllByRole("listitem")).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Hide the nodes that could not be asked" }));
+    expect(screen.queryAllByRole("listitem")).toEqual([]);
   });
 
   it.each([

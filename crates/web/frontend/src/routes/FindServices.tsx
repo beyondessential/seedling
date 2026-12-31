@@ -64,22 +64,27 @@ function NotAsked({ nodes }: { nodes: MeshNodeSummary[] }) {
       </Alert>
     );
   }
+  // Only the sentence is live, or opening the list would read out every node.
   return (
     <Alert
       severity="warning"
+      role="presentation"
       sx={{ mb: 2, "& .MuiAlert-message": { flexGrow: 1 } }}
       action={
         <Button
           color="inherit"
           size="small"
           aria-expanded={open}
+          aria-label={`${open ? "Hide" : "Show"} the nodes that could not be asked`}
           onClick={() => setOpen((was) => !was)}
         >
           {open ? "Hide" : "Show"}
         </Button>
       }
     >
-      <strong>{nodes.length} nodes</strong> could not be asked.
+      <span role="alert">
+        <strong>{nodes.length} nodes</strong> could not be asked.
+      </span>
       {open && (
         <Box
           component="ul"
