@@ -158,10 +158,13 @@ It MUST ask the device nodes it trusts only where whoever makes the search has i
 A search by a device node MUST ask the host nodes on its [list](trust.md#hosts-a-device-trusts), and no device node.
 A search MUST leave out [Canopy nodes](joining.md#canopy-nodes).
 A node MUST ask [host nodes](overview.md#host-node-and-device-node) before it asks device nodes.
+It MUST ask the device nodes only once every host node has answered or counts as one that [could not be asked](#nodes-that-could-not-be-asked).
+Whoever makes a search MAY end it at any point, and the node MUST ask nothing more for it then.
 A search MUST include [dormant](trust.md#dormant-node) nodes as it does others.
 
 > [!NOTE]
 > Hosts keep paths open to one another, so asking them wakes nothing, while asking a device means opening a connection to it.
+> A search that finds what it wants among the hosts can end there, and wakes no phone.
 > Whether a node is a signer does not decide the order, because a signer can be a phone and a member can be a server.
 > A device cannot use another device's services, so it has nothing to ask one.
 > A Canopy node exposes only a [built-in service](#built-in-services), which hosts use without searching for it, and a site with no route to Canopy would otherwise be told of it on every search.
@@ -174,7 +177,7 @@ A host MUST also take a host node as one it cannot ask, without waiting, while i
 
 What a search reports MUST name each node that could not be asked, and MUST NOT present one as having no such service.
 It MUST say whether the search included device nodes.
-A node MUST make each peer's answer available as it arrives, without waiting for the others.
+A node MUST give each peer's answer to whoever makes the search as it arrives, without waiting for the others.
 
 > [!NOTE]
 > One server that is switched off would otherwise hold up every search for as long as a node is given to answer.

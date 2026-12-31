@@ -460,7 +460,7 @@ The result is an object with these members.
 | `devices` | boolean | whether the search included device nodes |
 
 The server MUST leave out of `services` every service whose name is [reserved](../runtime/identity.md#reserved-names).
-The server MUST answer the request where some or all of the nodes could not be asked.
+The server MUST answer the request once every node that the search asks has answered or counts as one that could not be asked, and MUST NOT refuse it because some or all of them could not be.
 The server MUST refuse the request with `requirements_invalid` where `name` or a tag breaks the [name rules](../language/overview.md#names), or there are more than 16 tags.
 A client MUST show the names and tags as the words of the node that offers the service, and MUST show the nodes in `not_asked` wherever it shows what was found.
 
