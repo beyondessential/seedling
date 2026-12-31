@@ -111,19 +111,24 @@ A node MUST take a map that has a field it does not know with a negative key as 
 
 | map | what the node does |
 | --- | --- |
-| a [signed statement](#signed-statements), or an admission or a removal in one | disregards the whole statement, but still keeps it and passes it on wherever it would otherwise |
+| an admission in a [membership statement](#membership-statements) | disregards that admission alone |
+| a removal in one | acts on the removal all the same |
+| a membership statement itself | disregards every admission in it, and acts on its removals |
+| any other [signed statement](#signed-statements) | disregards it |
 | a [request to connect](#connection-requests) to a service | answers with result 4 |
 | a service in the answer to a [query](#service-queries) | leaves out that service alone |
 | a [route](#routes) | takes the sender to have no route to the node it leads to |
 | a [request for a path](#paths-through-relays) | answers with result 6 |
 | an [admission request](#admission-request), or a host in one | refuses with reason 6 |
 
+A node MUST keep a signed statement that has such a field, whether in its body or in an admission or a removal, and MUST pass it on, wherever it would otherwise.
 A field that changes what the rest of a map means, or that a node must not act without, MUST be given a negative key.
 
 > [!NOTE]
 > Statements last for years, and nodes of different versions talk to each other, so a map is read by nodes older and newer than the one that wrote it.
 > A field that only adds something can be missed safely, while one that limits what the map says cannot.
 > An older node cannot act on a statement so limited, and still has to carry it to newer ones.
+> It acts on a removal whatever limits it, since the statement that removes a stolen signer also admits the nodes that are kept, and a limit on one of those would otherwise leave the signer trusted.
 > Where there is an answer to give, it says that this is why, so that the node that asked can tell it from a failure and ask in another way.
 
 ## Signed statements
@@ -165,18 +170,56 @@ A node MUST disregard a signed statement when any of these holds:
 A host with [several identities](identity.md#several-identities) MUST sign its mesh key statements, its announcements and the [departure](trust.md#departure) of an identity with the key of the identity that the statement is about, and every other statement with the key of its primary identity.
 
 A node that passes on a signed statement MUST pass on the bytes it received.
+Where this spec limits how many statements a node keeps, the node MUST NOT pass on one that the limit has it not keep.
+
+> [!NOTE]
+> Each of those limits goes by what the statements are, and never by when they came, so nodes that are given the same ones keep the same ones.
+> Otherwise a statement that one node had let go of would be new to it each time a peer sent it back, and a few nodes could go on passing the same statements round without end.
 
 > [!NOTE]
 > A statement gives only the node ID of its signer, and the public key to check it with travels [beside it](#statement-streams).
 
 ### Unknown kinds
 
-A node MUST disregard a signed statement of a kind it does not know, and MUST keep it and pass it on wherever it would a [membership statement](trust.md#membership-statement) by the same signer.
-A node MUST keep at most 64 statements of a kind it does not know, and MUST discard first those it has held longest.
+A node MUST take each of these for a statement of a kind it does not know:
+
+- one whose kind is not in the table above;
+- one that has a field with a negative key that the node does not know, and that lacks a field its kind requires or has one of the wrong type or length;
+- one that it cannot check because the public key beside it is of an algorithm the node does not know, where the key is at most 4,096 bytes long and has the node ID that the statement gives for its signer.
+
+A node MUST disregard such a statement, and MUST keep it and pass it on wherever it would a [membership statement](trust.md#membership-statement) by the same signer, within the limits below.
+
+A statement of a kind that is not in the table above MAY have field 2, which is a CBOR map that says how to hold it:
+
+| key | field | type |
+| --- | --- | --- |
+| 1 | what the statement is about, left out where its signer has only one of the kind to say | byte string |
+| 2 | its number, where it takes the place of any that its signer made earlier about the same thing | array of two unsigned integers |
+| 3 | 1 where a device node need not hold it | unsigned integer |
+
+An [announcement](#announcements) MAY have the same field, and a node MUST go by only the third of these in one.
+A node MUST take a field 2 that it cannot decode as left out.
+
+Of the statements of one such kind by one signer about the same thing that have a number, a node MUST keep only the one with the higher number, compared as those of announcements are, or whose statement ID sorts first byte by byte where the numbers are equal.
+A node MUST NOT go by the number in a statement that it cannot check.
+
+A node MUST keep at most 1,024 statements of kinds it does not know by each signer that it trusts, and at most 64 by all other signers together.
+It MUST NOT keep one longer than 16,384 bytes.
+Where there are more, it MUST keep those that come first in the order of these values, byte by byte:
+
+| statement | value |
+| --- | --- |
+| one whose number the node goes by | the SHA-256 digest of the node ID of its signer, its kind in deterministic encoding, and what it is about, joined |
+| any other | its statement ID |
 
 > [!NOTE]
 > Kinds are added as the mesh gains what it does not have yet, and a node of an older version lies between two newer ones often enough that dropping what it cannot read would strand them.
-> The limit is there because a node cannot judge what it cannot read.
+> The limits are there because a node cannot judge what it cannot read.
+> A signer with more than 1,024 things to say can say several in one statement, or say them in new fields of a kind that every node knows.
+>
+> The value for a statement with a number stays the same as later ones take its place.
+> If it changed each time, a statement could be let go of and an earlier one taken back.
+> A number that cannot be checked could have been made up by whoever passed the statement on, to push out the real one.
 
 ### Mesh key statements
 
@@ -217,7 +260,7 @@ A statement of a new stealth secret, made on a [rotation](connections.md#rotatio
 
 The stealth secret a mesh begins with has the number 0, and has no statement unless the mesh [joins another](joining.md#stealth-secrets-of-two-meshes).
 
-A node MUST keep at most 16 statements of a stealth secret that it has [disregarded](#unknown-fields) for a field it does not know, and MUST discard first those it has held longest.
+A node MUST keep at most 16 statements of a stealth secret that it has [disregarded](#unknown-fields) for a field it does not know, which are those with the highest numbers and, where numbers are equal, those whose statement IDs sort first byte by byte.
 
 > [!NOTE]
 > A node keeps these only to carry to newer nodes, and nothing replaces them as each announcement replaces the one before it.
@@ -314,9 +357,12 @@ The node types are:
 
 A membership statement MUST NOT admit or remove the same node twice, admit a node that it removes, or admit the node that signs it.
 A [departure](trust.md#departure) MUST remove the node that signs it, and MUST NOT admit or remove any other.
+A node MUST act on a statement that breaks one of these rules as it would on any other.
 
 A node MUST disregard an admission of a type it does not know, and MUST still act on the rest of the statement.
 A node MUST act on a removal whatever type it gives.
+Where a node disregards an admission only for its type, or for a [field](#unknown-fields) that it does not know, and would otherwise go by it, the node MUST keep and pass on what the admitted node signs as it would were that node trusted, and MUST NOT act on any of it.
+It MUST take that node for one it trusts wherever a limit on what it keeps depends on who the signer is.
 A node MUST take a removed signer as revoked where the removal does not say that it is retired.
 
 Where the admissions that [count](trust.md#trusted-nodes) for a node in one step give it several types, the node MUST take it for a signer if any of them does.
@@ -324,6 +370,8 @@ A node that [takes over](trust.md#taking-over) from a signer MUST go by the type
 
 > [!NOTE]
 > The removal of a phone can reach a host before any admission of it, and the host then has only the removal to tell it from a server, whose removal its own operator would have to confirm.
+>
+> A node of a type that came later would otherwise have its announcements stop at every older host, and the nodes beyond would take it to have gone.
 
 ### Secret endings
 
@@ -334,18 +382,19 @@ A statement that [ends former stealth secrets](connections.md#rotation) MUST hav
 | 4 | the [secret IDs](#secret-id) of the secrets it ends | array of byte strings |
 
 A node MUST disregard a secret ending signed by a node it does not trust as a host signer.
-A node MUST keep one and pass it on while it holds any secret the ending names, and MAY discard it once it holds none.
+A node MUST keep one and pass it on while it holds any secret the ending names.
+Of those that name none it holds, it MUST keep at most 16, which are those whose statement IDs sort first byte by byte.
 A node MUST send secret endings on a [statement stream](#statement-streams) ahead of other kinds, as it does membership statements.
 
 ### Kept membership statements
 
 A node MUST keep a membership statement that [passing on statements](trust.md#passing-on-statements) has it keep whether or not it trusts the signer, and MUST judge afresh which of those it keeps [count](trust.md#trusted-nodes) each time it gains one.
-A node MUST keep at most 1,024 membership statements from signers that it would not trust even if nothing were removed, and MUST discard first those it has held longest.
+A node MUST keep at most 1,024 membership statements from signers that it would not trust even if nothing were removed, which are those whose statement IDs sort first byte by byte.
 
 > [!NOTE]
 > The admission that makes a signer trusted can arrive after the statements that signer has made.
 > Without a limit, any node of the mesh could pass on as many statements by made-up signers as it liked.
-> One that is discarded is sent again by the next peer that holds it.
+> One that is not kept is sent again by the next peer that holds it.
 
 ## Keys derived from a stealth secret
 
@@ -564,6 +613,7 @@ Nodes MUST send one another signed statements, other than those in certificates 
 A node MUST open one statement stream to each node it trusts once its [connection checks](#connection-checks) have passed, whether or not it has a statement to send.
 After its kind, a statement stream MUST hold any number of CBOR arrays in deterministic encoding, each of the signer's public identity key and then a signed statement.
 The key MUST be a byte string the first time a signer appears on the stream, and null each time after.
+A node MUST go by the key for the rest of the stream, whether or not it can decode the statement beside it or knows the key's algorithm.
 
 A node MUST NOT send a membership statement on the stream until it has the other end's third item of [held statements](#held-statements), or has itself listed no bucket, or 30 seconds have passed since it opened the stream.
 Until then it MUST NOT send any other statement on the stream either.
@@ -588,7 +638,13 @@ A node MUST refuse the rest of a stream that it cannot decode, on which one arra
 
 Once its [connection checks](#connection-checks) have passed, a node MUST compare with each node it trusts the statements that each holds to pass on, so that each sends the other only what it lacks.
 The statements compared are its membership statements, [stealth secret statements](#stealth-secret-statements), [secret endings](#secret-endings), statements of [unknown kinds](#unknown-kinds), and the latest announcement it holds by each node.
-They are taken in two sets: the member set, which is the membership statements that remove no node and admit only device members, neither end of the connection among them, and the main set, which is every other.
+They are taken in two sets, and the member set is made of:
+
+- each membership statement that removes no node and admits at least one, all of them with the [node type](#membership-statements) 4 and neither end of the connection among them;
+- each announcement, and each statement of a kind that is not in [this spec's table](#signed-statements), whose field 2 says that a [device node need not hold it](#unknown-kinds), unless either end of the connection signed it.
+
+The main set is every other.
+A node MUST put a statement in its set by what the statement says, including what the node disregards, and in the main set where it cannot read what decides it.
 
 A statement is in the bucket numbered by the first byte of its statement ID, from 0 to 255.
 The hash of a bucket is the first 16 bytes of the SHA-256 digest of the statement IDs in it, in ascending order and joined, which for an empty bucket is that of no bytes.
@@ -633,7 +689,8 @@ It MUST refuse the rest of a stream that is longer than 16,777,216 bytes.
 > An ML-DSA signature is over 3 KB, and a mesh of many devices holds hundreds of admissions and announcements, so sending everything on each connection would take a poor link minutes.
 > Two nodes that hold the same exchange at most about 8 KB each way, however large the mesh.
 > Where they differ, each lists only the buckets that differ, so the cost follows the difference.
-> A device need not keep the admissions of other device members, so the two sets are compared apart, and a device and a host that agree on the rest find nothing to list.
+> A device need not keep the admissions of other device members, or their announcements where those say so, so the two sets are compared apart, and a device and a host that agree on the rest find nothing to list.
+> Two nodes of different versions have to put each statement in the same set, or they would send it again on every connection.
 
 ### Retired secrets
 
@@ -653,9 +710,11 @@ A counter refusal MUST be on the only stream that the refusing node opens on the
 After the stream's kind, it MUST hold the mesh key statement with the highest counter that the refusing node has seen from the other end, and nothing more.
 The refusing node MUST close the connection once the other end has received the refusal, or 30 seconds after sending it.
 A node MUST disregard a refusal longer than 65,536 bytes.
+A node that is handed a statement of kind 1 that its own identity key signed MUST act on the counter in it, whatever else the statement has or lacks.
 
 > [!NOTE]
 > The node that is refused acts on this as [counters](identity.md#counters) sets out.
+> A node restored to an older version can be handed a statement it made under a newer one, about a mesh key of an algorithm it does not know.
 
 ### Closing connections
 

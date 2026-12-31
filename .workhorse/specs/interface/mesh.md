@@ -27,7 +27,7 @@ A node summary is an object with these members, which every object below that de
 | `node_id` | string | the node's node ID |
 | `mesh_name` | string | the node's mesh name |
 | `description` | string or null | the node's own [description](../mesh/addresses.md#descriptions), `null` where it has none or the host does not know it |
-| `node_type` | string or null | the node's type, `null` where the host holds no admission of it |
+| `node_type` | string or null | the node's type, `null` where the host holds no admission of it or does not know the type that one gives |
 | `dormant` | boolean | whether the node is [dormant](../mesh/trust.md#dormant-node) |
 
 ## Refusals
@@ -37,6 +37,7 @@ While the mesh process [cannot read its keys or state](../mesh/process.md#unread
 The server MUST refuse with `mesh_refused` a request for what the [node type](../mesh/overview.md#node-types) of the host's [primary identity](../mesh/identity.md#primary-identity) does not allow.
 Wherever this spec speaks of a host signer or a host member, it is by the primary identity's type.
 It MUST refuse with `not_found` a node, removal, invite or identity that the host does not hold.
+For [reviewing](#reviewing-a-removal) and [making](#removing-a-node) a removal, the host also holds each node that it does not trust only because it [cannot read the admission](../mesh/wire.md#membership-statements) of that node.
 While the host is [leaving its mesh](../mesh/joining.md#leaving), it MUST refuse with `mesh_refused` every request that would change anything but the host's description.
 
 ## Status
@@ -251,7 +252,7 @@ The result is an object with these members:
 | --- | --- | --- |
 | `review` | string | a value that stands for the choices made and what this result shows |
 | `node` | object | a node summary of the node to be removed |
-| `admitted` | array | each node the host trusts that the signer [let in, however many admissions deep](../mesh/trust.md#revoking-a-signer), other than the host's own identities, as a node summary that also has `admitted_by`, a node summary, and `kept`, a boolean |
+| `admitted` | array | each node the host trusts that the signer [let in, however many admissions deep](../mesh/trust.md#revoking-a-signer), other than the host's own identities, and each whose admission by the signer the host [cannot read](../mesh/wire.md#membership-statements), as a node summary that also has `admitted_by`, a node summary, `kept`, a boolean, and `readable`, which is false for the latter |
 | `removed` | array | each device node that the signer removed, or that a signer in `admitted` which is not kept did, as a node summary that also has `removed_by`, a node summary, `undone`, a boolean, and `trusted_after`, whether the host would trust it afterwards |
 
 Both arrays MUST be empty unless `reason` is `revoked`.
@@ -259,6 +260,7 @@ The server MUST refuse the request with `requirements_invalid` where:
 
 - `node` is one of the host's own identities, or a node that the host has already removed or that has [departed](../mesh/trust.md#departure);
 - `reason` is missing for a signer, or is given for a member;
+- `keep` names a node with `readable` false;
 - `keep` or `undo` names a node that the result would not hold, or is given without `revoked` as the reason.
 
 > [!NOTE]

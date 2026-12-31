@@ -65,9 +65,11 @@ When a node stops trusting a peer, it MUST close every connection it has with th
 An operator of a host, or the holder of a device signer, asks for a node to be removed, and their own node signs the removal.
 A removal is for good.
 A person whose device was removed by mistake joins again with a new identity.
+A node MUST also be able to remove a node that it does not trust only because it [cannot read the admission](wire.md#membership-statements) of that node.
 
 > [!NOTE]
 > Losing a phone is common and urgent, so any signer can remove a device member, and every node that hears of it goes by it at once.
+> A server that has not been upgraded may be the only one at hand when a device of a type it does not know is stolen.
 > A device signer can be removed only by a host signer, so two phones cannot remove each other and leave the others to guess which one was stolen.
 
 ### Retired and revoked signers
@@ -87,7 +89,7 @@ The removal of a [member](overview.md#signer-and-member) carries no such choice.
 
 A host takes over from a signer by signing a membership statement that:
 
-- admits each node that the signer admitted, with the same type;
+- admits each node that the signer admitted, with the same type and with each field of that admission that the host does not know;
 - removes each device node that the signer removed.
 
 It MUST leave out each admission and each removal that did not count for it, and the admission of each node that it does not trust.
@@ -109,6 +111,7 @@ Before an operator revokes a signer, or confirms doing so, the runtime MUST show
 - each device node that the signer removed.
 
 It MUST let them choose, all at once or one by one, which of those nodes to keep and which of those removals to undo.
+The runtime MUST also show them each node whose admission by the signer the host [cannot read](wire.md#membership-statements), and MUST NOT let them keep one.
 The statement that revokes the signer MUST admit each node they keep that would otherwise stop being trusted, remove each that they do not, and remove each device node whose removal they do not undo.
 Where a node they do not keep is itself a signer, it MUST be revoked in the same way and in the same statement.
 
