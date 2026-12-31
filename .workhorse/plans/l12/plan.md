@@ -104,7 +104,7 @@ This card fixes it for every node:
 - **The program may give the port a maker of connection IDs,** which makes them, at one fixed length, and says of any ID whether it is this process's, another's, or nobody's. Without one they are 8 random bytes, as now.
 - **Three answers, and not two,** so that rubbish isn't passed around between processes.
 - **A packet for another process is handed to the program whole,** with the address it came from, the address it came to and its congestion mark. The port also takes in packets that another process hands over, as if they had come from the socket.
-- **Handshake packets count as well as those of open connections,** since after the first reply the opener uses the ID it was given. Only a packet that opens a connection has an ID the opener chose, and that goes to the door.
+- **Handshake packets count as well as those of open connections,** since after the first reply the opener uses the ID it was given. Only a packet that opens a connection has an ID the opener chose, and that goes to the door. An opening can take more than one packet before the first reply, so whatever shares an address out between processes has to send them all to the same one. The documentation for a maker says so.
 - **It is checked for each datagram.** One read from the socket can hold several, and two from the same address can be for different processes.
 - The documentation for a maker repeats MWIR's rule: nothing in an ID may let someone without the stealth secret recognise the node or the mesh. A process's mark has to be encrypted.
 - Draining the mesh process onto a newer version needs this too, along with a port that has stopped reading its socket and lives on what it is handed.
@@ -184,7 +184,7 @@ Each section leaves the workspace passing `cargo clippy`, `cargo fmt`, grove's a
 
 ### Before starting
 
-- [ ] Take in R10's latest specs, with Update on the card. It has since changed joining, relaying and services
+- [x] Take in R10's latest specs, with Update on the card
 - [ ] Run the checks on the branch as it stands, and fix anything already failing
 - [ ] Write the scenarios under How it is tested into this card's test cases, to tick as tests come to cover them
 
