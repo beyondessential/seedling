@@ -161,7 +161,6 @@ A node MUST ask [host nodes](overview.md#host-node-and-device-node) before it as
 It MUST ask the device nodes only once every host node has answered or counts as one that [could not be asked](#nodes-that-could-not-be-asked).
 Whoever makes a search MAY end it at any point, and the node MUST ask nothing more for it then.
 A node MUST ask all the host nodes of a search at the same time, and likewise all the device nodes.
-A search MUST include [dormant](trust.md#dormant-node) nodes as it does others.
 
 > [!NOTE]
 > Hosts keep paths open to one another, so asking them wakes nothing, while asking a device means opening a connection to it.
@@ -175,6 +174,7 @@ A search MUST include [dormant](trust.md#dormant-node) nodes as it does others.
 
 A node that a search was to ask could not be asked where it has not given a usable answer within 10 seconds of the search beginning to ask it, the time taken to reach it included.
 A host MUST also take a host node as one it cannot ask, without waiting, while it has no path to that node and is already [trying to reach it](connections.md#open-connections).
+A search that includes device nodes MUST take each [dormant](trust.md#dormant-node) one as a node it cannot ask, without trying to reach it.
 
 What a search reports MUST name each node that could not be asked, and MUST NOT present one as having no such service.
 It MUST say whether the search included device nodes.
@@ -183,6 +183,7 @@ A node MUST give each peer's answer to whoever makes the search as it arrives, w
 > [!NOTE]
 > One server that is switched off would otherwise hold up every search for as long as a node is given to answer.
 > Asking is nearly all waiting, so a search of thousands of devices takes no longer than one of a few.
+> Nobody has heard from a dormant device for 30 days, and it stays trusted for a year, so trying them would mostly be trying phones that were lost or replaced.
 
 ## Built-in services
 
