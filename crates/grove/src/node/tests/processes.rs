@@ -372,6 +372,32 @@ async fn renewing_mesh_keys_saves_nothing_for_an_identity_given_up_meanwhile() {
 
 // spec: MIDN#several-identities
 #[tokio::test(start_paused = true)]
+async fn a_counter_handed_for_an_identity_given_up_meanwhile_is_not_raised() {
+    let mesh = Mesh::new(&[HOST_SIGNER]);
+    let [first, second] = two_processes(&mesh);
+    first.node.admit_own(identity(5), &Asker::NOBODY).unwrap();
+    second.node.look_again().unwrap();
+    second.node.admit_own(identity(5), &Asker::NOBODY).unwrap();
+    let content = Content::MeshKey(MeshKeyStatement {
+        counter: second.state.snapshot().counters[&id(5)] + 1,
+        key: MeshKey::generate(Algorithm::EcdsaP384).public,
+        mesh_algorithms: vec![],
+        identity_algorithms: vec![],
+    });
+    let higher = Statement::sign(&identity(5), content);
+    first
+        .node
+        .give_up(id(5), false, &Asker::NOBODY)
+        .await
+        .unwrap();
+
+    let inner = &second.node.inner;
+    assert!(inner.hear_refusal(id(5), higher.encoded()).await);
+    assert!(!second.state.snapshot().counters.contains_key(&id(5)));
+}
+
+// spec: MIDN#several-identities
+#[tokio::test(start_paused = true)]
 async fn a_process_with_no_key_for_any_identity_of_the_node_is_closed() {
     let mesh = Mesh::new(&[HOST_SIGNER]);
     let state = mesh.setup(2).state;

@@ -728,7 +728,16 @@ impl Inner {
     /// Give every identity new mesh keys.
     fn renew_mesh_keys(&self) -> Result<(), NodeError> {
         let mut changing = self.changing.lock().unwrap();
-        for identity in changing.identities.clone() {
+        let nodes: Vec<_> = changing
+            .identities
+            .iter()
+            .map(|key| key.node_id())
+            .collect();
+        for node in nodes {
+            // Catching up in an earlier turn may have dropped it.
+            let Some(identity) = changing.identity(node).cloned() else {
+                continue;
+            };
             self.renew(&mut changing, &identity, None)?;
         }
         self.announce(&mut changing)
@@ -747,10 +756,12 @@ impl Inner {
         overtaken_by: Option<u64>,
     ) -> Result<bool, NodeError> {
         let node = identity.node_id();
+        // One being redeemed a ticket for isn't the node's yet.
+        let was_own = changing.identity(node).is_some();
         let raised = changing.save_with(|changing| {
-            // Another process may have given it up, which was caught up with
-            // since the identity was had.
-            let is_given_up = changing.identity(node).is_none();
+            // A refused save catches up, and may find that another process has
+            // given it up.
+            let is_given_up = was_own && changing.identity(node).is_none();
             if is_given_up || overtaken_by.is_some_and(|by| by <= changing.book.counter(node)) {
                 return Ok((Proposal::default(), None));
             }
@@ -813,12 +824,16 @@ impl Inner {
     async fn overtaken(&self, node: NodeId, counter: u64) -> Result<(), NodeError> {
         let times = {
             let mut changing = self.changing.lock().unwrap();
-            let Some(identity) = changing.identity(node).cloned() else {
+            if changing.identity(node).is_none() {
                 return Ok(());
-            };
+            }
             // Another process of this node may have raised it. Where that can't
             // be found out, the peer hands the statement over again later.
             changing.catch_up()?;
+            // It may have given the identity up, too.
+            let Some(identity) = changing.identity(node).cloned() else {
+                return Ok(());
+            };
             if !self.renew(&mut changing, &identity, Some(counter))? {
                 return Ok(());
             }
