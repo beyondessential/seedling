@@ -740,7 +740,10 @@ impl Inner {
     ) -> Result<bool, NodeError> {
         let node = identity.node_id();
         let raised = changing.save_with(|changing| {
-            if overtaken_by.is_some_and(|by| by <= changing.book.counter(node)) {
+            // Another process may have given it up, which was caught up with
+            // since the identity was had.
+            let is_given_up = changing.identity(node).is_none();
+            if is_given_up || overtaken_by.is_some_and(|by| by <= changing.book.counter(node)) {
                 return Ok((Proposal::default(), None));
             }
             let (proposal, counter) = changing.book.raise_counter(node, overtaken_by)?;
