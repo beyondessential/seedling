@@ -251,7 +251,7 @@ A kind that a later version adds MUST NOT use field 2 for anything else, and a l
 Of the statements of one such kind by one signer about the same thing that have a number, a node MUST keep only the one with the higher number, compared as those of announcements are, or whose statement ID sorts first byte by byte where the numbers are equal.
 A node MUST take the [number of an announcement](#announcements) that it takes for a statement of a kind it does not know as if it were in field 2.
 
-A node MUST keep at most 1,024 statements of kinds it does not know by each signer that it would trust if nothing were removed and it had heard from every device, and at most 64 by all other signers together.
+A node MUST keep at most 1,024 statements of kinds it does not know by each signer that it would trust, or that would be an [unread node](trust.md#unread-node) to it, if nothing were removed and it had heard from every device, and at most 64 by all other signers together.
 It MUST NOT keep one longer than 65,536 bytes.
 Where there are more, it MUST keep those that come first in the order of these values, byte by byte:
 
@@ -354,7 +354,7 @@ A description MUST be at most 64 bytes, MUST NOT be empty, and MUST NOT hold a c
 A node MUST take a description that breaks this rule as absent, and MUST still act on the rest of the announcement.
 
 The first part of an announcement's number MUST be the counter of the node's newest mesh key statement, and the second MUST be higher than in any earlier announcement with the same first part.
-Of two announcements, the higher is the one whose first part is higher, or whose second part is where the first parts are equal.
+Of two announcements, the higher is the one whose first part is higher, or whose second part is where the first parts are equal, or whose statement ID sorts first byte by byte where both are.
 Where a node disregards an announcement only for a [field](#unknown-fields) that it does not know, it MUST still take it as the latest by that node, for what it keeps, compares and passes on and for when it last [heard from](trust.md#nodes-not-heard-from) the node.
 It MUST then go on acting on the last announcement by that node that it could act on.
 
@@ -412,15 +412,16 @@ A node MUST act on a statement that breaks one of these rules as it would on any
 
 A node MUST disregard an admission of a type it does not know, and MUST still act on the rest of the statement.
 A node MUST act on a removal whatever type it gives.
-A node cannot read an admission where it disregards it only for its type, or for a [field](#unknown-fields) that it does not know in the admission or in the body of the statement.
+A node cannot read an admission where it disregards it only for its type, or for a [field](#unknown-fields) that it does not know in the admission or in the body of the statement, or only because of a removal beside it that it cannot read.
 Another node is an [unread node](trust.md#unread-node) to it where it does not trust that node, where neither that node nor a signer it trusts has removed that node, and where one of these has admitted it:
 
-- a signer that the node trusts, by an admission it cannot read;
+- a signer whose admissions count for the node, by an admission it cannot read;
 - another unread node, by any admission.
 
 A node MUST keep the latest announcement by each unread node and pass it on, and MUST act on it only to work out when a [former stealth secret](connections.md#rotation) is out of use.
 
 Where a host removes a node because another node has, whether by [taking over](trust.md#taking-over) or as its [operator confirms](trust.md#removing-a-host-node), its removal MUST have each field of the other that the host does not know, unless those come to more than 1,024 bytes.
+Where the other node has removed it more than once with different such fields, the host MUST sign a removal with each, in a statement of its own.
 A node MUST take a removed signer as revoked where the removal does not say that it is retired.
 
 Where the admissions that [count](trust.md#trusted-nodes) for a node in one step give it several types, the node MUST take it for a signer if any of them does.
@@ -442,20 +443,23 @@ A statement that [ends former stealth secrets](connections.md#rotation) MUST hav
 | --- | --- | --- |
 | 4 | the [secret IDs](#secret-id) of the secrets it ends | array of byte strings |
 
-A node MUST disregard a secret ending signed by a node it does not trust as a host signer.
-A node MUST keep one and pass it on while it holds any secret the ending names.
+A node MUST disregard a secret ending signed by a node that it does not trust as a host signer when the ending reaches it, and MUST NOT keep it.
+A node MUST keep any other and pass it on while it holds any secret the ending names.
 A node that stops accepting a secret because of an ending MUST pass that ending on, whether or not it is to keep it, and MUST NOT accept that secret again.
-Of those by host signers it trusts that name no secret it holds, it MUST keep at most 256, which are those whose statement IDs sort first byte by byte.
+Of those that name no secret it holds, it MUST keep at most 256, which are those whose statement IDs sort first byte by byte.
 A node MUST send secret endings on a [statement stream](#statement-streams) ahead of other kinds, as it does membership statements.
 
 ### Kept membership statements
 
 A node MUST keep a membership statement that [passing on statements](trust.md#passing-on-statements) has it keep whether or not it trusts the signer, and MUST judge afresh which of those it keeps [count](trust.md#trusted-nodes) each time it gains one.
-A node MUST keep at most 1,024 membership statements from signers that it would not trust even if nothing were removed and it had heard from every device, which are those whose statement IDs sort first byte by byte.
+A node MUST keep at most 1,024 membership statements from signers that it would not trust, and that would not be [unread nodes](trust.md#unread-node) to it, even if nothing were removed and it had heard from every device, which are those whose statement IDs sort first byte by byte.
+A node MUST keep at most 64 by each node that it would take only for a device member if nothing were removed and it had heard from every device, which are those that remove their own signer, and then those whose statement IDs sort first byte by byte.
+A node MUST NOT keep one longer than 65,536 bytes that either of these limits counts.
 
 > [!NOTE]
 > The admission that makes a signer trusted can arrive after the statements that signer has made.
 > Without a limit, any node of the mesh could pass on as many statements by made-up signers as it liked.
+> A device member has nothing to say in one but that it has left, and a stolen phone could otherwise fill the disk of every host.
 > One that is not kept is sent again by the next peer that holds it.
 
 ## Keys derived from a stealth secret
@@ -741,7 +745,8 @@ A node MUST refuse the rest of a stream that is not CBOR in deterministic encodi
 ### Held statements
 
 Once its [connection checks](#connection-checks) have passed, a node MUST compare with each node it trusts the statements that each holds to pass on, so that each sends the other only what it lacks.
-The statements compared are its membership statements, [stealth secret statements](#stealth-secret-statements), [secret endings](#secret-endings), statements of [unknown kinds](#unknown-kinds), and the latest announcement it holds by each node.
+The statements compared are its membership statements, [stealth secret statements](#stealth-secret-statements), [secret endings](#secret-endings), statements of [unknown kinds](#unknown-kinds), and the latest announcement by each node that it trusts or that is an [unread node](trust.md#unread-node) to it.
+A node MUST NOT pass on an announcement by any other node.
 They are taken in two sets, and the member set is made of:
 
 - each membership statement that removes no node and admits at least one, all of them with the [node type](#membership-statements) 4 and neither end of the connection among them;

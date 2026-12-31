@@ -248,7 +248,7 @@ Where the host left out addresses in the ticket because of an excluded interface
 | `node` | string | yes | the node to remove |
 | `reason` | string | for a signer only | `retired` or `revoked`, as the signer is [one or the other](../mesh/trust.md#retired-and-revoked-signers) |
 | `keep` | array of string | no | the nodes, from `admitted`, that are to stay trusted |
-| `undo` | array of string | no | the device nodes, from `removed`, that are not to stay removed |
+| `undo` | array of string | no | the nodes, from `removed`, that are not to stay removed |
 
 The result is an object with these members:
 
@@ -257,10 +257,10 @@ The result is an object with these members:
 | `review` | string | a value that stands for the choices made and what this result shows |
 | `node` | object | a node summary of the node to be removed |
 | `admitted` | array | each node the host trusts that the signer [let in, however many admissions deep](../mesh/trust.md#revoking-a-signer), other than the host's own identities, as a node summary that also has `admitted_by`, a node summary, and `kept`, a boolean |
-| `unread` | array | a node summary of each [unread node](../mesh/trust.md#revoking-a-signer) that would stop being one |
-| `removed` | array | each device node that the signer removed, or that a signer in `admitted` which is not kept did, as a node summary that also has `removed_by`, a node summary, `undone`, a boolean, and `trusted_after`, whether the host would trust it afterwards |
+| `unread` | array | a node summary of each [unread node](../mesh/trust.md#retired-and-revoked-signers) that would stop being one |
+| `removed` | array | each node that the signer removed, other than one that the host knows to be a host node, or that a signer in `admitted` which is not kept did, as a node summary that also has `removed_by`, a node summary, `undone`, a boolean, and `trusted_after`, whether the host would trust it afterwards |
 
-`admitted`, `unread` and `removed` MUST be empty unless `reason` is `revoked`.
+`admitted` and `removed` MUST be empty unless `reason` is `revoked`, and `unread` MUST be empty where the node is a member.
 The removal of a signer of a type that the host does not know, made without a `reason`, counts as [revoking](../mesh/wire.md#membership-statements) it.
 The server MUST refuse the request with `requirements_invalid` where:
 

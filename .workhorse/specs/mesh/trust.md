@@ -26,7 +26,7 @@ A node that has signed its own removal.
 
 ### Dormant node
 
-A trusted node that has not been [heard from](#nodes-not-heard-from) for 30 days.
+A trusted node, or an [unread](#unread-node) one, that has not been [heard from](#nodes-not-heard-from) for 30 days.
 
 ### Unread node
 
@@ -85,6 +85,9 @@ The person removing a signer MUST choose whether the signer is retired or revoke
 
 The removal of a [member](overview.md#signer-and-member) carries no such choice.
 
+Before an operator removes a signer, either way, the runtime MUST show them each [unread node](#unread-node) that would stop being one, and MUST say that such a node stays in the mesh only where another host can take it over, or lets it in again.
+The statement that removes the signer MUST NOT remove one of those.
+
 > [!NOTE]
 > A replaced phone or a rebuilt server is retired, and nobody it let in notices.
 > A stolen one is revoked.
@@ -94,9 +97,9 @@ The removal of a [member](overview.md#signer-and-member) carries no such choice.
 A host takes over from a signer by signing a membership statement that:
 
 - admits each node that the signer admitted, with the same type;
-- removes each device node that the signer removed.
+- removes each node that the signer removed, other than one that the host knows to be a host node.
 
-It MUST leave out each admission and each removal that did not count for it, and the admission of each node that it does not trust.
+It MUST leave out each admission and each removal that it knows not to have counted for it, and the admission of each node that it does not trust.
 Where that would come to more than [one statement can hold](wire.md#signed-statements), the host MUST sign as many as it needs.
 
 A host that removes a signer as retired MUST take over from it in the same statement, or in ones that it signs and passes on ahead of it where one is not enough.
@@ -114,13 +117,11 @@ It MUST do so before it goes by that statement.
 Before an operator revokes a signer, or confirms doing so, the runtime MUST show them:
 
 - each node that the signer admitted, or that was admitted by one it had admitted, however many admissions deep;
-- each device node that the signer removed.
+- each node that the signer removed, other than one that the host knows to be a host node.
 
 It MUST let them choose, all at once or one by one, which of those nodes to keep and which of those removals to undo.
-The runtime MUST also show them each [unread node](#unread-node) that would stop being one, and MUST say that such a node can come back only where another host lets it in again.
-The statement MUST NOT remove one of those.
-The statement that revokes the signer MUST admit each node they keep that would otherwise stop being trusted, remove each that they do not, and remove each device node whose removal they do not undo.
-Where a node they do not keep is itself a signer, it MUST be revoked in the same way and in the same statement.
+The statement that revokes the signer MUST admit each node they keep that would otherwise stop being trusted, remove each that they do not, and remove each node whose removal they do not undo.
+Where a node they do not keep is itself a signer, it MUST be revoked in the same way and at the same time.
 
 A node MUST go on showing which of the nodes it trusts were admitted by a signer it has revoked, including those it first hears of later.
 
