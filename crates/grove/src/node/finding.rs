@@ -596,7 +596,7 @@ impl Inner {
         }
         // A task of its own, so that one that is dropped takes nothing with it.
         let inner = self.clone();
-        tokio::spawn(async move {
+        self.spawn(async move {
             tokio::time::sleep(GATHERED_FOR).await;
             inner.note_gathered();
         });

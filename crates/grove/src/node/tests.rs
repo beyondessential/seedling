@@ -119,6 +119,8 @@ struct Failing {
     reading: AtomicBool,
     /// Statements that are to be found gone.
     dropped: Mutex<Vec<StatementId>>,
+    /// How many saves have said something of how a node was last reached.
+    contacts: AtomicUsize,
 }
 
 impl Failing {
@@ -163,6 +165,10 @@ impl State for Failing {
     fn save(&self, changes: &[Change], after: Option<Revision>) -> Result<Revision, SaveError> {
         if self.saving.load(Ordering::Relaxed) {
             return Err(StateError::save("no space left").into());
+        }
+        let is_contact = |change: &Change| matches!(change, Change::Contact { .. });
+        if changes.iter().any(is_contact) {
+            self.contacts.fetch_add(1, Ordering::Relaxed);
         }
         self.state.save(changes, after)
     }
