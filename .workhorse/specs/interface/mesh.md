@@ -75,6 +75,7 @@ Each entry is a node summary that also has these members.
 | `route` | string | `direct` while a connection with the node is open that has a direct [path](../mesh/relaying.md#path) in use, `relayed` while one is open that has not, `idle` while none is because the last was closed for being [out of use](../mesh/connections.md#open-connections) and the host has not failed to reach the node since, otherwise `none` |
 | `relays` | array | a node summary of each relay on the path of lowest cost in use, in order from the host, empty unless `route` is `relayed` |
 | `addresses_left_out` | array | for a host node that the host has no direct connection with, an object for each address that the host [leaves out](../mesh/connections.md#finding-peers) when it tries the node, because of an [excluded interface](../mesh/process.md#excluded-interfaces), those found from a DNS name included and those the server would [refuse](#shared-forms) left off, and empty for any other node. Each has `address`, a string, and `network`, the [network](../mesh/process.md#excluded-interfaces) of that interface, which is `tailscale` or `containers` |
+| `incompatible` | boolean | whether the host's last try to connect to the node, or its last connection with it, ended because the two run [versions that do not work together](../mesh/wire.md#closing-connections) |
 | `last_connected_at` | string or null | when a connection with the node was last open, `null` where none has been |
 | `last_heard_at` | string or null | when the host last [heard from](../mesh/trust.md#nodes-not-heard-from) the node, `null` where it has received no announcement by it |
 | `admitted_by` | object | a node summary of the node whose [admission](../mesh/trust.md#admission) of it the host goes by, which is the host's own where that is one |
@@ -225,6 +226,7 @@ Where `outcome` is `unconfirmed`, a client MUST show its operator the other host
 A client MUST show the operator the nodes in `removed`.
 It MUST refuse a ticket it [cannot read](../mesh/wire.md#tickets), or that names one of the host's own identities, with `requirements_invalid`.
 It MUST refuse the request with `mesh_refused` where the other host or this one [refuses the join](../mesh/wire.md#admission-request), and `message` MUST say which host refused and why.
+Where a ticket begins as a [ticket](../mesh/wire.md#tickets) does but with a higher number, or the other host refuses because this one has to run a later version first, `message` MUST say that this host has to be upgraded before it can join.
 A host member that trusts any other node MUST refuse to join a host unless the two already trust each other.
 It MUST refuse the request with `mesh_unreachable` where no address in the ticket answers, or the exchange is cut off.
 The `message` of a `mesh_unreachable` refusal MUST name the addresses tried and the port and protocol a firewall has to allow, and MUST say that a ticket which has expired or been used or cancelled gets no answer either.
@@ -439,6 +441,7 @@ The server MUST refuse the request with `not_found` where the host exposes no su
 
 `/mesh/services/offered` takes `node`, and asks that node which [services it offers](../mesh/services.md#discovery) this host.
 The result is an array with an object for each, ordered by name, that has `name`, `port`, `protocol` and `tags` as an [exposed service object](#exposed-service-objects) does.
+The server MUST leave out the node's [built-in services](../mesh/services.md#built-in-services).
 The server MUST refuse the request with `mesh_unreachable` where the node has not answered after 10 seconds.
 A client MUST show the names and tags as that node's own words.
 
@@ -461,7 +464,7 @@ The result is an object with these members.
 | `not_asked` | array | a node summary of each node that [could not be asked](../mesh/services.md#nodes-that-could-not-be-asked) or whose services are left out, ordered by node ID |
 | `devices` | boolean | whether the search included device nodes |
 
-The server MUST leave out of `services` every service whose name is [reserved](../runtime/identity.md#reserved-names).
+The server MUST leave out of `services` every service whose name is [reserved](../runtime/identity.md#reserved-names), and every other [built-in service](../mesh/services.md#built-in-services).
 The server MUST answer the request once every node that the search asks has answered or counts as one that could not be asked, and MUST NOT refuse it because some or all of them could not be.
 Where the services found are too many for one answer, the server MUST include those of the nodes with the fewest first, and MUST give each node whose services are left out in `not_asked`.
 The server MUST refuse the request with `requirements_invalid` where `name` or a tag breaks the [name rules](../language/overview.md#names), or there are more than 16 tags.

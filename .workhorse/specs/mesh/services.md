@@ -200,6 +200,12 @@ Built-in services MUST be recorded in the [connection log](#connection-log) as e
 An operator MAY turn each one off on their own host, which stops the host both exposing it and using its peers'.
 
 The names of built-in services begin with `seedling-`, which is a [reserved name](../runtime/identity.md#reserved-names).
+The port of a built-in service MUST be from 65,536 to 4,294,967,295, and that of any other service MUST NOT be above 65,535.
+A node MUST take a peer's service at a port above 65,535 to be built in, whether or not it knows the service.
+
+> [!NOTE]
+> A built-in service that comes with a later version then never needs a port that an operator has already used.
+> A host that does not know the service still has no way to let an app link to it, since no app can name such a port.
 
 ### Journal copies
 

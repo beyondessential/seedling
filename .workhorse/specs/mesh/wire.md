@@ -14,6 +14,7 @@ Applies to the bytes that [mesh nodes](overview.md#node) exchange: how keys and 
 | signature scheme | the 16-bit number by which TLS 1.3 names a signature algorithm, as defined in [RFC 9846](https://www.rfc-editor.org/rfc/rfc9846) and registered with IANA |
 | X.509 certificate, extension | the certificate structure, and the parts it can be extended with, as defined in [RFC 5280](https://www.rfc-editor.org/rfc/rfc5280) |
 | ALPN identifier | an application protocol name negotiated in the TLS handshake, as defined in [RFC 7301](https://www.rfc-editor.org/rfc/rfc7301) |
+| TLS alert | the message by which one end of a TLS handshake tells the other why it aborts it, as defined in [RFC 9846](https://www.rfc-editor.org/rfc/rfc9846) |
 | CBOR | the binary data format defined in [RFC 8949](https://www.rfc-editor.org/rfc/rfc8949) |
 | deterministic encoding | the one encoding of a CBOR value that [RFC 8949](https://www.rfc-editor.org/rfc/rfc8949) section 4.2.1 allows |
 | HKDF-SHA256 | the key derivation function defined in [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869), used with SHA-256 |
@@ -171,6 +172,10 @@ A signed statement MUST be a CBOR array of two byte strings in deterministic enc
 The body MUST itself be a CBOR map in deterministic encoding.
 Arrays, maps and tags MUST NOT be nested more than 16 deep in either.
 The signature MUST be made by the signer's identity key over the ASCII text `bes.grove/1 statement`, a zero byte and the body, in that order.
+
+> [!NOTE]
+> That text names the form of a signed statement, and stays the same when a revision of the protocol takes another [ALPN identifier](#connection-opening).
+> Statements outlive connections, and an older node has to be able to check those of a newer one.
 
 Every body MUST have these fields:
 
@@ -538,7 +543,8 @@ A node that receives a node certificate MUST take from it only the public key an
 
 In the TLS handshake:
 
-- both ends MUST offer the ALPN identifier `bes.grove/1`, and MUST abort the handshake if the other does not;
+- the opener MUST offer the ALPN identifier of each revision of this protocol that it supports, which is `bes.grove/1` for this one, or for a [hop connection](#hop-connections) the one that marks it and no other;
+- the acceptor MUST choose the newest that it supports too, MUST ignore those it does not know, and MUST abort the handshake where it supports none;
 - both ends MUST present a [node certificate](#node-certificates), with no other certificate beside it;
 - both ends MUST name, as the signature schemes they accept, exactly the algorithms their mesh key statement accepts for mesh keys;
 - the acceptor MUST present a node certificate of the identity it [answers as](#first-packets), and the opener one of its primary identity, or of the identity to be admitted where the connection is for an [admission](#admission);
@@ -546,21 +552,29 @@ In the TLS handshake:
 - the opener MUST NOT send a server name;
 - neither end MUST resume an earlier session, nor send or accept early data.
 
+An end MUST ignore a further certificate, and a server name, that the other sends all the same.
+
 A node MUST abandon a handshake that has not finished after 30 seconds.
 A revision of this protocol that a node of the current revision cannot interoperate with MUST use a different ALPN identifier.
+A node whose handshake the other end aborts with the TLS alert `no_application_protocol`, `handshake_failure` or `protocol_version` MUST take the two to run [versions that do not work together](#closing-connections).
 
 > [!NOTE]
 > Resuming a session would let a node connect without proving again that it holds its mesh key.
+>
+> The ALPN identifier covers what follows the handshake.
+> The [first packets](#first-packets), what is derived from a stealth secret, and [beacons](#beacon-datagrams) come before it, so another form of any of those has to be tried beside this one.
 
 ### Address reports
 
 A host node MUST offer, in its transport parameters, both to send and to receive address discovery reports, and a device node MUST offer neither.
+It MUST offer them with the transport parameter given [above](#borrowed-terms), whatever others it offers them with as well.
 A node MAY send a report before its [connection checks](#connection-checks) have passed.
 A host node MUST act on a report only on a connection with a node it trusts as a host node, only once the connection checks have passed, and only where the report is of a path that goes through no [relay](relaying.md#relay), does not run over an [excluded interface](process.md#excluded-interfaces), and has a route that the host can determine.
 It MUST disregard every other report.
 
 > [!NOTE]
 > A report tells the other end only its own address.
+> The transport parameter is that of a draft, and nodes that know no other would stop learning their addresses if it were given up when the extension is published with another.
 > Acting on a report from a node that is not trusted would let it have the host announce an address of its choosing.
 
 ### Handshake checks
@@ -779,8 +793,11 @@ A node MUST close a connection with one of these application error codes and an 
 | 1 | it refuses the other end | takes itself to have been refused |
 | 2 | the connection is [out of use](connections.md#open-connections) | takes the node to be within reach, and opens no connection to it until it has a use for one |
 | 3 | the node is stopping, is moving load, or has finished an [admission](#admission-grants) | connects again where it still has a use for a connection, at once after an admission and otherwise at a moment drawn at random within 5 seconds |
+| 4 | it does not work with the version of the protocol that the other end runs | takes the two to run versions that do not work together, and tries again as it would after failing to connect |
 
 A node MUST close every connection with code 3 when it stops.
+A node MUST ignore a reason that comes with a code.
+Where a node takes itself and a peer to run versions that do not work together, the runtime MUST [show its operator](../interface/mesh.md#listing-nodes) so.
 A node MUST take any other code, and a connection that ends without a code or times out, as a connection lost.
 
 > [!NOTE]
@@ -833,6 +850,7 @@ A node MUST reset the stream where a request or an answer is one it cannot decod
 
 > [!NOTE]
 > The exposing node knows who is asking from the connection the stream is in, so the request does not say.
+> A port above 65,535 is that of a [built-in service](services.md#built-in-services), so a node that has none there answers 1 as for any other.
 
 ### TCP connections
 
@@ -990,7 +1008,8 @@ A node MUST refuse the rest of a stream that it cannot decode, on which one map 
 ### Paths through relays
 
 A node opens a path by opening a stream of kind 10 to the first relay on it, and each relay opens one to the node after it.
-Each of these streams MUST be on a [hop connection](#hop-connections), which the node opening the stream MUST open first where the two nodes have none.
+Where both nodes of a hop support [hop connections](#hop-connections), its stream MUST be on one, which the node opening the stream MUST open first where the two have none.
+Otherwise the stream MUST be on another connection between the two that has a direct path.
 After the kind, it MUST send a request, which is a CBOR map with these fields:
 
 | key | field | type |
@@ -1052,8 +1071,11 @@ A relay MUST close a path when its relaying is turned off, when it loses the hop
 ### Hop connections
 
 A node MUST open a hop connection directly, and where it already has a direct path to the other node, MUST open it to the address that path goes to.
-The opener of a hop connection MUST NOT offer multipath on it, and MUST offer multipath on every other connection.
-A node MUST take a connection on which the opener did not offer multipath to be a hop connection.
+The opener MUST mark a hop connection by offering the ALPN identifier `bes.grove/1 hop` on it, and MUST NOT offer multipath on it.
+A node MUST take every connection without that identifier to be an ordinary one, whether or not multipath is offered on it.
+
+A node that supports hop connections MUST offer multipath on every ordinary connection, and one that does not support them MUST NOT offer it on any.
+A node MUST open a hop connection only to a node that has offered multipath on an ordinary connection between the two.
 In everything else that this spec requires of the opening of a connection, a hop connection MUST be as any other.
 A node MUST NOT send routes on a hop connection, or carry an app's connection to a [service](services.md) over one.
 Either end MAY open streams of kind 10 on it, whichever of them opened the connection.
@@ -1063,10 +1085,11 @@ Either end MAY open streams of kind 10 on it, whichever of them opened the conne
 > A path through relays carries smaller packets than a hop does, so a connection that has one can be left with no room for a packet of 1,200 bytes on its way between two other nodes.
 > With one path and no other, a hop connection also cannot send a relayed packet through a further relay.
 > A node behind address translation can be reached at the address of a path it is already using, so either end can open a hop connection.
+> Nodes with one path to a connection and nodes with several are found in the same mesh, and each relays for the other on whichever connection both have.
 
 ### Relayed packets
 
-A packet between the two ends of a path MUST be carried over each hop as one QUIC datagram of [kind 3](#service-datagrams) on the hop connection that has the path's stream, which holds, in order:
+A packet between the two ends of a path MUST be carried over each hop as one QUIC datagram of [kind 3](#service-datagrams) on the connection that has the path's stream, which holds, in order:
 
 1. its kind;
 2. the path's number on that hop, which is the stream ID of the path's stream there, a CBOR unsigned integer;
@@ -1086,7 +1109,9 @@ A relay MUST drop what it cannot send on in time, or within its own [limit](rela
 ### Connections over several paths
 
 A connection through relays MUST be an ordinary mesh connection, with everything this spec requires of one, whose packets travel as [relayed packets](#relayed-packets).
-Both ends of a connection other than a [hop connection](#hop-connections) MUST offer multipath, and MUST allow each other at least 8 paths at a time.
+Where both ends of a connection offer [multipath](#hop-connections), they MUST allow each other at least 8 paths at a time.
+A connection on which either does not has the one path it was opened with, and where that goes through relays, each end MUST go on trying to open a new connection to the other directly.
+The rest of this section applies to such a connection only as far as one path allows.
 
 The opener of a connection MUST choose which of its paths are in use and which are backups, and MUST give each path the status that says so.
 The acceptor MUST give each path the status that the opener last gave it, and MUST send only on paths that are in use while any of them works.
