@@ -320,7 +320,9 @@ impl Wanted {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Query<'a> {
     name: Option<&'a str>,
-    tags: Vec<&'a str>,
+    /// Each once, however often it was asked for, so that a service is soon
+    /// done with.
+    tags: BTreeSet<&'a str>,
     protocol: Option<u64>,
 }
 
@@ -657,13 +659,22 @@ mod tests {
         for (wanted, written) in [
             (Wanted::default(), "a0"),
             (named, "a10163776562"),
-            (tagged, "a102826674616d616e7563616263"),
+            (tagged, "a10282636162636674616d616e75"),
             (over_udp, "a10311"),
             (all, "a301637765620281636162630306"),
         ] {
             assert_eq!(hex::encode(wanted.query().encode()), written);
             assert_eq!(Query::decode(&hex(written)), Some(wanted.query()));
         }
+        let repeated = Wanted {
+            tags: vec![name("abc"), name("abc")],
+            ..Wanted::default()
+        };
+        assert_eq!(hex::encode(repeated.query().encode()), "a1028163616263");
+        assert_eq!(
+            Query::decode(&hex("a102826361626363616263")),
+            Query::decode(&hex("a1028163616263")),
+        );
         for (ignored, why) in [
             ("a10063616263", "a key that isn't known"),
             ("a1636162630a", "a key that isn't a number"),
