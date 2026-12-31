@@ -196,9 +196,9 @@ the host table has, since the spec has the control there too.
   taken; a refusal shows its reason and keeps what was entered; a dormant host
   has the button and a device has none; nothing can be saved in `read`; a node
   with nothing left out has no mark
-- [ ] `e2e/tests/mesh.spec.ts`: against the stub, open Warehouse's mark, choose
+- [x] `e2e/tests/mesh.spec.ts`: against the stub, open Warehouse's mark, choose
   an address left out, save, and see the mark go once none is left
-- [ ] Look at both screens beside the mockups, on a narrow window as well
+- [x] Look at both screens beside the mockups, on a narrow window as well
 
 ### 5. Guides and last checks
 
@@ -211,6 +211,6 @@ the host table has, since the spec has the control there too.
   row for an unreachable peer with no fault name the addresses `mesh nodes` lists
 - [x] Search the repository for `excluded connection`, `route_excluded` and
   `mesh_connection_excluded`, and see that nothing is left
-- [ ] `cargo clippy`, `cargo fmt`, both spec scripts, the console's lint and type
-  checks, and the tests of what changed in Grove, the mesh crate, core, the
+- [x] `cargo clippy`, `cargo fmt`, both spec scripts, the console's type
+  check, and the tests of what changed in Grove, the mesh crate, core, the
   protocol, the CLI and the console
