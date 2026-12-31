@@ -16,6 +16,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [x] Link to the wire formats spec from the identity and connections specs, once #F11 has merged and the file is on this branch
 - [x] The crypto provider back in the protocol crate, before R10's first pull request (#K11)
 - [ ] Mesh messages that are arrays used as structs become maps, before the first release
+- [ ] Trust in a device that nobody has heard from for a year ends, before the first release
 - [ ] BES's own private enterprise number, as soon as Félix has registered it, out of order if need be
 - [x] Membership, and joining by ticket (#L11)
 - [x] Named migrations for the mesh state database, before another card changes it (#A12)
@@ -32,7 +33,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [ ] Follow-ups: taking over hostnames and IP addresses, and research into replacing the mesh process with no connection dropped
 - [ ] Optional: try the finished mesh through a FortiGate, if we get one
 
-**The first release comes part way through.** Félix's plan, from 1 January 2027: the private enterprise number is expected in the week after, and once its card has merged here, along with the card that turns the messages using arrays as structs into maps, what R10's branch holds goes to `main` and is released. Canopy's cards start then, and the rest of this list goes on after it, landing through later pull requests of R10's. From that release on there are nodes in use, so:
+**The first release comes part way through.** Félix's plan, from 1 January 2027: the private enterprise number is expected in the week after, and once its card has merged here, along with the two marked above as coming before the first release, what R10's branch holds goes to `main` and is released. Canopy's cards start then, and the rest of this list goes on after it, landing through later pull requests of R10's. From that release on there are nodes in use, so:
 
 - A change to the wire formats has to work with nodes that don't have it, or say what happens with them. A message with fields is a map with numbered keys, and an array is only for a list or a plain pair, as Félix decided on 1 January 2027. MWIR leaves room for changes: unknown fields, items, kinds and results each have a rule, and a new field in the mesh key statement can tell a peer in the handshake what a node supports. Nothing should be worked out from what a peer leaves out, unless the first release leaves it out too and means the same by it.
 - `mesh.db` and `connections.db` hold real meshes, so a change to either is a migration.
@@ -331,7 +332,7 @@ What this costs: a server cut off for over 30 days while the secret was rotated 
 
 Weekly announcements are the evidence that a node is there. Each is about 3.5 KB, nearly all of it the signature, so a thousand devices come to about 3.5 MB a week for each node that keeps them all.
 
-#L11 builds dormancy, the change to when a former secret ends, and ending one at once. The year limit matters once devices exist, and belongs to the phones and laptops card.
+#L11 builds dormancy, the change to when a former secret ends, and ending one at once. The year limit matters only once devices exist, but it has a card of its own that comes before the first release. A server without it goes on trusting a lost phone and passes on the announcement that phone brings, and every other server then trusts the phone again. The harm would need a server still on that release more than a year after devices arrive.
 
 ### Common workflows
 
