@@ -119,6 +119,7 @@ A node MUST take a map that has a field it does not know with a negative key as 
 | a service in the answer to a [query](#service-queries) | leaves out that service alone |
 | a [route](#routes) | takes the sender to have no route to the node it leads to |
 | a [request for a path](#paths-through-relays) | answers with result 6 |
+| a [change of use](#paths-through-relays) | leaves the use as it was |
 | an [admission request](#admission-request), or a host in one | refuses with reason 6 |
 
 A node MUST keep a signed statement that has such a field, whether in its body or in an admission or a removal, and MUST pass it on, wherever it would otherwise.
@@ -130,6 +131,39 @@ A field that changes what the rest of a map means, or that a node must not act w
 > An older node cannot act on a statement so limited, and still has to carry it to newer ones.
 > It acts on a removal whatever limits it, since the statement that removes a stolen signer also admits the nodes that are kept, and a limit on one of those would otherwise leave the signer trusted.
 > Where there is an answer to give, it says that this is why, so that the node that asked can tell it from a failure and ask in another way.
+
+## Unknown items
+
+A node MUST pass over an item of an array that it cannot read or that is of a form it does not know, and MUST act on the others, other than in these arrays:
+
+| array | what the node does |
+| --- | --- |
+| the removals of a [membership statement](#membership-statements) | disregards every admission in the statement as well, and acts on the other removals |
+| the [routes](#routes) of a change, or the relays of one | takes the sender to have no route to the node that route leads to, where it can read which that is |
+| the nodes that a change of [routes](#routes) says are gone | takes the change as one it cannot decode |
+| the nodes of a [request for a path](#paths-through-relays) | takes the request as one it cannot decode |
+| the hosts or the environments of an [admission request](#admission-request) | refuses with reason 6 |
+| the hosts or the environments of the answer to one | gives the admission up |
+
+An item that lacks a field or a part it has to have, or has one of the wrong type, is one that the node cannot read.
+An array that holds one of each of several different things, such as an address and its port, is not one of such items, and is read whole or not at all except where this spec says otherwise.
+
+> [!NOTE]
+> A later form of address, or a tag with something new in it, then costs an older node that one item and not everything sent with it.
+> In the arrays of the table, a missing item would have the node trust, use or join something that it should not.
+
+## Later versions
+
+A later version of this protocol MUST NOT change the type or the meaning of a field, nor give a number in any table of this spec another meaning, and MUST use a new key or number instead.
+
+What a node supports beyond this version of the spec, it MUST say in a new field of its [mesh key statement](#mesh-key-statements).
+A node MUST take what a mesh key statement says of that as true of the connection it was presented on, and of no other.
+A node MUST NOT work out what the other end supports from anything else that it sends or leaves out, other than from what the two agree in the handshake, and from an answer or a code that says so.
+
+> [!NOTE]
+> Both ends hold the other's mesh key statement before either sends anything else, and a node signs a new one each time it starts.
+> Several processes can run one node, and while one takes over from another they can be of different versions.
+> A mesh key statement without the field is that of a node of an earlier version.
 
 ## Signed statements
 
@@ -606,12 +640,29 @@ Every stream a node opens MUST begin with the kind of the stream, a CBOR unsigne
 | 11 | unidirectional | [routes](#routes) |
 
 A node MUST refuse a stream of a kind it does not know, and MUST NOT close the connection for it.
+Where this spec has nothing more follow on a stream, a node MUST ignore anything that does, and MUST act on what came before it.
+
+A node that refuses or resets a stream MUST do so with one of these application error codes:
+
+| code | why |
+| --- | --- |
+| 0 | any other reason |
+| 1 | the stream is of a kind the node does not know |
+| 2 | the node cannot decode what came on it, or it lacks a field it has to have |
+
+A node MUST take a code it does not know as 0.
+A node MUST use code 0 towards a node that it does not trust.
+
+> [!NOTE]
+> Without the codes, a node could not tell a peer that is too old for what it asked from one that failed, and would go on trying.
+> A stranger is not told, since the answers would show which version the node runs.
 
 ### Statement streams
 
 Nodes MUST send one another signed statements, other than those in certificates and counter refusals, on statement streams.
 A node MUST open one statement stream to each node it trusts once its [connection checks](#connection-checks) have passed, whether or not it has a statement to send.
 After its kind, a statement stream MUST hold any number of CBOR arrays in deterministic encoding, each of the signer's public identity key and then a signed statement.
+A node MUST ignore what an array holds after those two.
 The key MUST be a byte string the first time a signer appears on the stream, and null each time after.
 A node MUST go by the key for the rest of the stream, whether or not it can decode the statement beside it or knows the key's algorithm.
 
@@ -625,7 +676,8 @@ Whenever a node has several statements to send on the stream, it MUST send membe
 A node MAY open a further statement stream for statements it has to know the other end has received, such as a [departure](trust.md#departure), and MUST then send those alone on it and finish it.
 
 A node MUST judge each statement by itself, and MUST go on reading the stream after one it disregards.
-A node MUST refuse the rest of a stream that it cannot decode, on which one array is longer than 1,048,576 bytes, or on which more than 10,000 signers have appeared.
+A node MUST pass over anything on the stream that is not such an array.
+A node MUST refuse the rest of a stream that is not CBOR in deterministic encoding, on which one item is longer than 1,048,576 bytes, or on which more than 10,000 signers have appeared.
 
 > [!NOTE]
 > The opening of the stream tells the other end that its connection was not refused.
@@ -681,7 +733,9 @@ What a node would send the other end is its main set, and its member set as well
 Of what it would send, a node MUST send first on its [statement stream](#statement-streams) only the statements in the buckets it listed, less those that the other end's third item names.
 Where the other end asks with 1, the node MUST leave out every statement of the member set for as long as the connection is open.
 
-A node MUST take a summary that it cannot decode, that lacks a field it has to have, or that asks with a value the node does not know, as one that asks with 2 and matches no bucket.
+A node MUST read a summary of up to 65,536 bytes.
+It MUST take a summary that asks with a value it does not know as one that asks with 2 where it has the hashes of both sets, and with 1 where it has those of the main set alone.
+It MUST take any other summary that asks with such a value, and one that is longer, that it cannot decode or that lacks a field it has to have, as one that asks with 2 and matches no bucket.
 It MUST take a list of buckets that it cannot decode as one that lists them all, and a third item that it cannot decode as one that names nothing.
 It MUST refuse the rest of a stream that is longer than 16,777,216 bytes.
 
@@ -773,6 +827,7 @@ A client's node that stops waiting for the answer, because its client has gone a
 An exposing node whose stream is reset before it has answered MUST stop trying the target, and MUST reset a connection the target has accepted.
 A client's node MUST take a result it does not know as 3, and likewise a stream that the exposing node refuses or resets before it has answered.
 It MUST take a service's name that breaks the [name rules](../language/overview.md#names) as left out.
+It MUST reset the stream where the answer gives a compression format that its request did not.
 It MUST NOT send anything more on the stream before it has the answer.
 A node MUST reset the stream where a request or an answer is one it cannot decode, lacks a field it has to have, or is longer than 65,536 bytes.
 
@@ -859,7 +914,7 @@ The map MAY have these entries:
 | 3 | the service's protocol number | unsigned integer |
 
 The peer MUST leave out of its answer each service that does not meet every entry it knows.
-It MUST reset the stream where it cannot decode the query, or where an entry it knows has another type.
+It MUST reset the stream with [code 2](#streams) where it cannot decode the query, or where an entry it knows has another type.
 It MUST answer with a CBOR array holding, for each service that the asking node can use, a map with these fields:
 
 | key | field | type |
@@ -871,7 +926,8 @@ It MUST answer with a CBOR array holding, for each service that the asking node 
 
 The peer MUST then finish the stream.
 
-The asking node MUST leave out of what it reports a service that lacks a name, a port or a protocol number, one whose name or a tag of which breaks the rules for [exposed services](services.md#exposed-services), and one that does not meet what the query asked for.
+The asking node MUST leave out of what it reports a service that lacks a name, a port or a protocol number, one with a protocol number it does not know, one whose name breaks the rules for [exposed services](services.md#exposed-services), and one that does not meet what the query asked for.
+It MUST leave out of a service's tags each that breaks those rules, and all after the first 16 that do not.
 It MUST take a peer that answered more widely than it asked to have answered, and MUST NOT report it as one it could not ask.
 A node MUST refuse the rest of a query longer than 65,536 bytes, and of an answer longer than 1,048,576 bytes.
 
@@ -921,7 +977,7 @@ What a path through the sender costs the receiver is the hop between them, the s
 
 A node MUST forget the routes a node has sent once it has no connection with that node, unless the last was closed for being [out of use](connections.md#open-connections).
 It MUST keep them then until that node opens another stream of routes, which takes the place of every one before it, or until it fails to reach that node.
-A node MUST refuse the rest of a stream that it cannot decode, on which a route lacks a field it has to have, on which one map is longer than 1,048,576 bytes, or whose routes come to more than 16,777,216 bytes together, and MUST then forget the routes it had from it.
+A node MUST refuse the rest of a stream that it cannot decode, on which one map is longer than 1,048,576 bytes, or whose routes come to more than 16,777,216 bytes together, and MUST then forget the routes it had from it.
 
 > [!NOTE]
 > A route to a node that has just joined can arrive before the admission of that node does, and would not be sent again.
@@ -969,19 +1025,23 @@ A relay that is given an answer MUST pass back the bytes it received, whatever t
 It MUST answer 2 where it cannot connect to the next node, or loses its hop to that node before the answer comes.
 The node the path starts at MUST reset its stream where it has no answer after 10 seconds, and a relay MUST NOT set a limit of its own on the wait.
 A node MUST answer 3 to a request that names any node twice, or that does not name it after the node the path starts at.
-A node MUST reset the stream where a request, an answer or a change of use is one it cannot decode, lacks a field it has to have, or is longer than 65,536 bytes, and MUST take a stream reset before it is answered, and a result it does not know, as 2.
+A node MUST reset the stream where a request or an answer is one it cannot decode or lacks a field it has to have, or where anything on the stream is not CBOR in deterministic encoding or is longer than 65,536 bytes, and MUST take a stream reset before it is answered, and a result it does not know, as 2.
 
 A node whose request is refused or times out MUST pass over that path and ask for the next best one it knows of.
 It MUST ask again for a path it has passed over only once a route it depends on has changed, or after at least 30 seconds.
 
 Once the path is open, the node it starts at MUST send a change of use on the stream each time the use of the path changes, which is a CBOR map with the new use in field 2, as in the request.
-Each relay MUST pass on the bytes of a change of use that it received.
+A node MUST leave the use as it was where that map has no field 2.
+Each relay MUST pass on, in both directions, the bytes of every map that comes on the stream once the path is open, whatever is in it.
+The two ends of the path MUST ignore one that they make nothing of.
 Any node on the path MAY close it, by finishing or resetting its streams of the path.
 A relay that sees one of its two streams end MUST end the other.
 A relay MUST close a path when its relaying is turned off, when it loses the hop on either side, and when it stops trusting the next node or a node at either end.
 
 > [!NOTE]
 > Bytes passed on as they came keep what a relay of an older version does not know, so two newer nodes can use it through that relay.
+> In the direction of the node the path starts at, no map follows the answer in this version of the protocol.
+> A later relay could say there that it is about to stop.
 >
 > With the whole path in the request, the node at the other end can show an operator each relay that it is [reached through](../interface/mesh.md#listing-nodes).
 > Relays that each timed the wait would give up in order from the first, before one further along could say what was wrong.
@@ -1014,7 +1074,9 @@ A packet between the two ends of a path MUST be carried over each hop as one QUI
 
 A relay MUST pass on the packet unchanged.
 A node MUST carry a packet over a hop alone, and never through a further relay.
-A node MUST drop a packet whose number is not that of a path open on that hop, one too large for the next hop, and one whose first byte has the QUIC bit clear.
+A relay MUST NOT look at what is in the packet.
+A node MUST drop a packet whose number is not that of a path open on that hop, and one too large for the next hop.
+The node at the end of the path MUST drop one whose first byte has the QUIC bit clear.
 A relay MUST drop what it cannot send on in time, or within its own [limit](relaying.md#relaying), and MUST NOT tell either end that it has.
 
 > [!NOTE]
@@ -1125,9 +1187,11 @@ Where it refuses, the answer MUST also have the key 6, an unsigned integer that 
 | 3 | the acceptor holds a [removal](joining.md#admission) of the opener by a node it trusts, or the opener has [departed](trust.md#departed-node) |
 | 4 | another node of the mesh has the opener's [mesh address](addresses.md#mesh-addresses) |
 | 5 | the acceptor is itself joining another host, or is leaving its mesh |
-| 6 | the request, or a host in it, has a field with a negative key that the acceptor does not know |
+| 6 | the request, or a host in it, has a field with a negative key, or an item, that the acceptor does not know |
+| 7 | the acceptor can admit the opener only once the opener runs a later version |
 
 An end MUST take a value it does not know, in this table or as the first field, as a refusal with no reason given.
+It MUST take an answer that accepts with a node type it does not know as a refusal for the reason 7.
 
 Two meshes are of different environments where each end gives at least one, and the two do not give the same ones.
 An end trusts no other node, for what follows, where it gives no host node and no device node.
@@ -1172,13 +1236,13 @@ Both ends MUST then close the connection with the [code to connect again](#closi
 
 ## Beacon datagrams
 
-A [beacon](connections.md#beacons), and the answer to one, MUST each be a datagram of 46 bytes made of these parts, in this order:
+A [beacon](connections.md#beacons), and the answer to one, MUST each be a datagram of these parts, in this order, which a node of this version MUST make 46 bytes long:
 
 | part | length in bytes | value |
 | --- | --- | --- |
 | first byte | 1 | drawn at random, with the [QUIC bit](#borrowed-terms) then cleared |
 | nonce | 12 | drawn at random |
-| sealed part | 33 | the contents below, sealed with AES-256-GCM under the [beacon key](#keys-derived-from-a-stealth-secret), with that nonce and with the first byte as the associated data |
+| sealed part | 33 for a node of this version | the contents below, sealed with AES-256-GCM under the [beacon key](#keys-derived-from-a-stealth-secret), with that nonce and with the first byte as the associated data |
 
 The contents are:
 
@@ -1206,11 +1270,13 @@ It MUST start again when the node's network changes.
 A node that [answers a beacon](connections.md#beacons) MUST do so from the mesh port, to the address and port it came from, and under the stealth secret it was sealed with.
 A node MUST drop, without answering, a datagram with the QUIC bit clear when any of these holds:
 
-- it is not 46 bytes long, or its sealed part does not authenticate under a stealth secret of the node's mesh that it accepts;
+- it is shorter than 46 bytes or longer than 1,200, or its sealed part does not authenticate under a stealth secret of the node's mesh that it accepts;
 - its kind is one the node does not know;
 - it came from outside the local network it arrived on;
 - it is a beacon the node sent itself;
 - it is an answer whose value is not that of a beacon the node sent in the last 10 seconds.
+
+A node MUST ignore whatever a sealed part holds after the contents it knows, and MUST NOT make its answer any longer for it.
 
 A node that receives an answer to its beacon MUST open a connection to the address and port the answer came from, under the same stealth secret and with [no given node in mind](#first-packets), unless it already has a connection open to that address.
 
