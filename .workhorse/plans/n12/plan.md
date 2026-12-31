@@ -5,16 +5,24 @@ judging of open connections out first, then the limits, then the console.
 
 ## What the Mesh page's mark says
 
-R10 settled on 31 December 2026 that the mark names no network: "its addresses
-lead over a network the mesh doesn't use by itself", with the button "Add
-address…". The dialog's text is "This server tries these for Facility C
-whatever route they take", and the heading over the addresses left out is "Left
-out, as the mesh doesn't use their network by itself". Both mockups on R10's
-branch read this way, with their layout and controls unchanged.
+Félix decided on 31 December 2026 that the mark, and everything else an operator
+reads, names the network. This takes the place of R10's earlier wording, "a
+network the mesh doesn't use by itself", which covered every case and told the
+operator nothing. R10's mockups still have it.
 
-The reason is that the mesh process treats every excluded interface alike, the
-containers' included, so the node list has no member saying which one an address
-leads by, and an operator reads it from the addresses themselves.
+There are only two such networks, so there is no third wording:
+
+| network | mark | heading in the dialog |
+| --- | --- | --- |
+| Tailscale | not tried over Tailscale | Not tried, as they go over Tailscale |
+| the server's own containers | address clashes with this server's containers | Not tried, as they lead to this server's own containers |
+
+The dialog has no Add beside an address of the second kind, since giving it would
+reach a container and never the peer.
+
+The runtime tells the mesh process the container networks and the tailnet
+addresses apart, and each entry of `addresses_left_out` has the `network` it leads
+over.
 
 ## What the guides add
 
@@ -159,13 +167,12 @@ Tests:
   entered in every refusal of an address or name, the one for this host's own
   excluded address included
 - [x] `crates/protocol/src/mesh.rs` and `process/answers.rs`: make
-  `addresses_left_out` a list of strings in the form `addresses` has, less those
-  that check would refuse
+  `addresses_left_out` a list of objects, each an `address` in the form
+  `addresses` has and its `network`, less those that check would refuse
 - [x] `crates/core/src/runtime/mesh/stub.rs`: give Warehouse two addresses left
   out, and take off whichever have since been given
-- [x] `crates/ctl/src/mesh/show.rs`: say that the addresses lead over a network
-  the mesh does not use by itself, list them, and show the command with those
-  already given kept in it
+- [x] `crates/ctl/src/mesh/show.rs`: list the addresses under the network they
+  lead over, and show the command with those already given kept in it
 - [x] Tests: in Grove, the list for a host left out, for one reached through
   relays and for one connected directly; in the mesh process, a link-local
   address left off and each refusal naming its text; in the CLI, the addresses
@@ -177,7 +184,7 @@ Built to R10's mockups Mesh tailnet marks and Mesh peer addresses. The table of
 nodes not heard from in 30 days has no Addresses button drawn, and takes the one
 the host table has, since the spec has the control there too.
 
-- [x] `lib/types.ts`: add `addresses_left_out: string[]` to `MeshNode`
+- [x] `lib/types.ts`: add `addresses_left_out` to `MeshNode`
 - [x] Move the address field of `InviteDialog.tsx`, with its `Legend`, its
   fieldset style and the splitting of what is typed, into
   `components/mesh/addresses.tsx`, and use it from there in the New ticket dialog

@@ -32,3 +32,4 @@
 - [x] A dormant host has the control and a device has none
 - [x] Nothing can be set in `read`
 - [x] The mark is on a host with addresses left out alone, and goes once none is left
+- [x] The mark and the dialog name Tailscale or the server's own containers, and an address of the containers' has no Add (verifies spec: UI)
