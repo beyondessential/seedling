@@ -178,14 +178,13 @@ While a host is [enrolled](../runtime/canopy.md#enrolled) in Canopy, the runtime
 ### Canopy nodes
 
 Canopy MUST run a [Canopy node](#canopy-node) for each [environment](#borrowed-terms) that has an enrolled host, each with an [identity key](identity.md#identity-keys) of its own and beginning in a mesh of its own.
-A Canopy node is a [host signer](overview.md#node-types), and its operator is an administrator of Canopy.
-What is required of a host node is required of it too, except as this area sets out for Canopy nodes.
+A Canopy node is an ordinary [host signer](overview.md#node-types), and its operator is an administrator of Canopy.
+What this area requires of a host signer is required of it too, and every other node MUST treat it as it does any other host signer.
 A Canopy node MUST appear to its peers as one node, however many of Canopy's processes serve it.
 
 A Canopy node MUST accept mesh connections from the internet, and MUST [announce](connections.md#finding-peers) a DNS name at which it does.
 Canopy MUST NOT relay from one mesh to another, nor tell the nodes of one that it is in another.
-A Canopy node MAY [find](services.md#discovery) and use its peers' [services](services.md), built-in ones included, wherever their [access](services.md#access) allows it as a host node.
-It MUST NOT [rotate or end](connections.md#rotation) a stealth secret, nor [remove](trust.md#removing-a-node) a node other than to [take over](trust.md#taking-over) from a signer or to confirm another host's removal.
+Canopy MUST give its node a [relay cost](relaying.md#path-choice) of 10.
 
 A Canopy node MUST give its environment, as an identifier that Canopy never gives to another, in every [membership statement](trust.md#membership-statement) it signs.
 Canopy MUST keep an environment's identifier the same for as long as the environment exists, including where its Canopy node is replaced.
@@ -198,7 +197,8 @@ While a host trusts Canopy nodes of more than one environment, the runtime MUST 
 > Two meshes can still come to be of different environments where they were joined before either was connected to Canopy, or while some of their hosts were out of reach.
 > A mesh works without Canopy between the nodes that can reach one another.
 > With it, every node that can reach the internet can reach every other through the Canopy node, which [relays](relaying.md) without being able to read what it carries.
-> To the mesh it is one more host signer, which its hosts can remove as they can any other.
+> To the mesh it is one more host signer, which can do whatever any other can, and which its hosts can remove as they can any other.
+> Canopy is reached over the internet, so the relay cost has a server closer by chosen before it.
 
 ### Bringing hosts together
 
@@ -210,13 +210,12 @@ The runtime MUST redeem a ticket from Canopy without asking an operator anything
 Where that is refused because the host's mesh is of another environment, the runtime MUST hold a [`mesh_environments_mixed`](../runtime/faults.md#mesh-faults) fault.
 The runtime MUST NOT redeem a ticket from Canopy while its host has removed a Canopy node, until an operator asks it to.
 
-The Canopy node MUST NOT admit a node while it holds a [removal](trust.md#removal) of that node by a node it trusts, whether or not the removal has been confirmed.
 Canopy refuses a node ID from a host that has reported another, until an administrator of Canopy allows it.
 
 > [!NOTE]
 > The host always opens the connection, so nothing has to be able to reach the host from outside.
 > Hosts that already had a mesh bring the whole of it with them, so two meshes of one environment become one.
-> A server that has been removed cannot make a new identity and have itself admitted again.
+> A signer [refuses](#admission) a node that a node it trusts has removed, so a server that has been removed is not brought back by its next ticket, nor can it make a new identity and have itself admitted again.
 > Every host joins as a host signer so that any of them can admit another while Canopy cannot be reached.
 
 ### Meshes that lose their hosts

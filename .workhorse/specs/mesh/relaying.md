@@ -60,8 +60,7 @@ The default relay costs are:
 | host node | 1 |
 | device node | 100 |
 
-A [Canopy node](joining.md#canopy-nodes) MUST give itself a relay cost of 10.
-
+A node MAY give itself a higher relay cost than the default for its kind of node.
 A node MUST count a relay's cost as no lower than the default for its kind of node, whatever that relay says.
 A direct path has no relays, so its cost before measurement is 0.
 A node MUST use the path of lowest cost, as far as the margin for [changing paths](#changing-paths) allows.
@@ -70,7 +69,6 @@ The two ends of a connection MUST agree on which paths it uses.
 
 > [!NOTE]
 > A device is chosen only where no path of servers exists, short of a hundred of them.
-> Canopy is reached over the internet, so a server closer by is chosen before it.
 > A route over the host's tailnet that nobody asked for carries traffic only while there is no other, and gives way even to a relayed one.
 > One that an operator gave the address for is compared as any other path is.
 > A tailnet can itself carry traffic by way of a distant relay of its own, and the [delay](#measured-quality) that adds counts against the path.
