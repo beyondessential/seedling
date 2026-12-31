@@ -366,7 +366,7 @@ Félix raised on 26 December 2026 that Canopy won't want a process for each mesh
 
 **What needs no change to the wire formats:**
 
-- **Several processes as one node.** Each has an address of its own, and the node's DNS name leads to all of them. A host already tries every address a name leads to at once and keeps the first that answers. Hosts try at most 8 addresses for a name, so a Canopy node can have at most 8 processes, and a site has to let its hosts reach all of them.
+- **Several processes as one node.** Each has an address of its own, and the node's DNS name leads to all of them. A host already tries every address a name leads to at once and keeps the first that answers. A site has to let its hosts reach all of them. Hosts try at most 8 addresses for a name, IPv4 and IPv6 together, so one name covers 8 processes with one address each, or 4 with both. A node can announce up to 8 names, so more processes would need a second name, shared by every mesh as the first is.
 - **A home for each mesh.** The processes share the meshes out by hash, with no leader, as Félix asked on 31 December 2026. A mesh's home answers at once, and the others answer only an opener that is still trying about 3 seconds later. All of a mesh's peers are then normally at one process, so relaying between them stays inside it. After a failover, two peers can be at different processes, and aren't relayed to each other until both are back at the home. A work card of its own lifts that, by having grove hand relayed packets to the program, which carries them between its processes. Until it is built, a site that can reach only some of Canopy's addresses can go without relaying.
 - **State shared through storage.** The processes share the node's identity, its counter and its lists. A save worked out from out-of-date state is refused and worked out again, so no counter or announcement number is used twice, and whichever process gets there first does the periodic work.
 - **Connection IDs that say which process issued them.** Only the node that issued a connection ID reads it, so a process can put an encrypted mark of its own in those it issues, and a packet that reaches the wrong process is passed to the right one. This is for processes that share an address, as in a drain on a Seedling or behind a load balancer.
@@ -377,7 +377,7 @@ Félix raised on 26 December 2026 that Canopy won't want a process for each mesh
 - A process that a peer hands a higher counter looks in the shared state first. If the shared counter is at least as high, it signs under that one. Only if the shared counter is lower was the node overtaken, and then it raises the counter as now.
 - Two machines cloned from one another don't share storage, so they still overtake each other and are still noticed.
 
-One DNS name serves every mesh. A name for each would let whoever watches DNS lookups tell meshes apart.
+The same DNS name serves every mesh. A name for each would let whoever watches DNS lookups tell meshes apart.
 
 Grove has one node to a socket today, and keeps the node's whole state in memory. A work card of its own lets many nodes share one port, and Canopy's node depends on it. The same card builds what several processes need to run as one node. Whether Canopy starts with one process or several is for its own card, since other nodes can't tell.
 
