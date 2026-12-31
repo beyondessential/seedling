@@ -343,11 +343,12 @@ fn kept(directory: &TempDir) -> Vec<(String, Vec<u8>)> {
     let entries = std::fs::read_dir(directory.path().join("mesh")).unwrap();
     let files = entries.map(|entry| {
         let entry = entry.unwrap();
-        let name = entry.file_name().into_string().unwrap();
-        (name, std::fs::read(entry.path()).unwrap())
+        (entry.file_name().into_string().unwrap(), entry.path())
     });
+    // What SQLite puts beside a database can go before it is read.
     let mut files: Vec<_> = files
         .filter(|(name, _)| !name.starts_with("mesh.db-") && !name.starts_with("connections.db"))
+        .map(|(name, path)| (name, std::fs::read(path).unwrap()))
         .collect();
     files.sort();
     files
