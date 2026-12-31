@@ -156,6 +156,7 @@ A name or tag matches only one that is the same.
 A search by a host node MUST ask every host node it trusts, other than its own host's [identities](identity.md#several-identities).
 It MUST ask the device nodes it trusts only where whoever makes the search has it include them.
 A search by a device node MUST ask the host nodes on its [list](trust.md#hosts-a-device-trusts), and no device node.
+A search MUST leave out [Canopy nodes](joining.md#canopy-nodes).
 A node MUST ask [host nodes](overview.md#host-node-and-device-node) before it asks device nodes.
 A search MUST include [dormant](trust.md#dormant-node) nodes as it does others.
 
@@ -163,6 +164,7 @@ A search MUST include [dormant](trust.md#dormant-node) nodes as it does others.
 > Hosts keep paths open to one another, so asking them wakes nothing, while asking a device means opening a connection to it.
 > Whether a node is a signer does not decide the order, because a signer can be a phone and a member can be a server.
 > A device cannot use another device's services, so it has nothing to ask one.
+> A Canopy node exposes only a [built-in service](#built-in-services), which hosts use without searching for it, and a site with no route to Canopy would otherwise be told of it on every search.
 > An app's connection never waits on discovery, since a link names its node.
 
 ### Nodes that could not be asked
