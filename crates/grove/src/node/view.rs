@@ -8,7 +8,7 @@ use std::{
 
 use super::Node;
 use crate::{
-    address::{Description, MeshName},
+    address::{Description, MeshName, Place, canonical},
     id::NodeId,
     state::LearnedAddress,
     statement::{Environment, Reason},
@@ -153,10 +153,14 @@ impl Node {
                     admitted_by_revoked: book.statements().admitters(node).any(is_revoked),
                     left_out: match changing.left_out.get(&node) {
                         Some(left_out) if node_type.host && !direct => {
-                            // One given since is tried from then on.
+                            // One given since is tried from then on, but at
+                            // no other port than it was given with.
+                            let given = changing.given.get(&node).into_iter().flatten();
+                            let given: BTreeSet<_> = given.collect();
                             let left_out = left_out.keys().copied();
-                            let left_out = left_out.filter(|at| !changing.is_given(node, *at));
-                            left_out.collect()
+                            left_out
+                                .filter(|at| !given.contains(&Place::Address(canonical(*at))))
+                                .collect()
                         }
                         _ => Vec::new(),
                     },

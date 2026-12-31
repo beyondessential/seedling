@@ -79,7 +79,7 @@ impl Changing {
     /// Whether an operator gave an address for a node. The port makes no
     /// difference, since the route is the same.
     // spec: MCON#finding-peers
-    pub(super) fn is_given(&self, node: NodeId, address: SocketAddr) -> bool {
+    fn is_given(&self, node: NodeId, address: SocketAddr) -> bool {
         let ip = address.ip().to_canonical();
         let mut given = self.given.get(&node).into_iter().flatten();
         given.any(|place| match place {

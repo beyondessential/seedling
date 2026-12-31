@@ -192,6 +192,28 @@ async fn an_address_by_an_excluded_interface_is_tried_only_once_it_is_given() {
     assert_eq!(one.peer().left_out, []);
 }
 
+// spec: MSHM#listing-nodes
+#[tokio::test(start_paused = true)]
+async fn an_address_is_left_out_until_it_is_given_with_its_port() {
+    let mesh = Mesh::on_tailnet();
+    let forwarded = SocketAddr::new(tailnet(2).ip(), 7000);
+    let known = [reached(2, forwarded, false)];
+    let one = mesh.start(mesh.finder(1).knowing(known).keeping_off());
+    minutes(10).await;
+    assert_eq!(one.peer().left_out, [forwarded]);
+
+    one.gives(2, &[Place::Address(tailnet(2))]);
+    minutes(10).await;
+    assert_eq!(mesh.sent_to(forwarded), 0);
+    assert_eq!(one.peer().left_out, [forwarded]);
+
+    one.gives(2, &[Place::Address(forwarded)]);
+    assert_eq!(one.peer().left_out, []);
+    minutes(10).await;
+    assert!(mesh.sent_to(forwarded) > 0);
+    assert_eq!(one.peer().left_out, []);
+}
+
 // spec: MCON#finding-peers
 #[tokio::test(start_paused = true)]
 async fn a_name_that_leads_by_an_excluded_interface_goes_by_who_gave_it() {
