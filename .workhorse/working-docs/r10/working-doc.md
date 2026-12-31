@@ -374,7 +374,7 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 - A device signer with no server in reach distrusts a stolen phone, and the entry spreads once it next meets a peer.
 - A device signer's entry against a host node is ignored everywhere.
 - A device can't connect to another device's service, directly or through a relay.
-- An app can't reach a mesh address, or one of Seedling's own services, without a link.
+- An app can't reach a mesh address without a link, and can't reach one of Seedling's own services at all.
 - A device can't use one of Seedling's own services.
 - A transfer over the mesh carries on through an upgrade of Seedling.
 - A live transfer moves to a relay within about a second of the direct link failing, and back again when it returns.

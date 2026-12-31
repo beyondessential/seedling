@@ -86,11 +86,15 @@ An exposing node MUST likewise close every connection from a node that it stops 
 
 An operator [adds a peer's service as an endpoint](../runtime/site-resources.md#mesh-endpoints) of a site service, and [maps](../runtime/site-resources.md#external-mappings) an app's external service to that site service.
 An app MUST reach the mesh only through such a mapping.
+The runtime MUST refuse to add a peer's [built-in service](#built-in-services) as an endpoint.
 A host node MUST NOT open a connection to a peer's service other than for a link or a [built-in service](#built-in-services).
 
 > [!NOTE]
 > An app that uses a service on another host is therefore written as if the service were anywhere else.
 > A container cannot reach a mesh address by knowing it, as [mesh addresses](../runtime/infrastructure.md#mesh-addresses) sets out.
+>
+> A peer lets this host use its built-in services because the host is a server of the mesh, and cannot tell an app's connection from the runtime's own.
+> A link to one would let an app read other hosts' journals, or call Canopy, as if it were the host.
 
 When a peer refuses a link's connection because it exposes no such service to the host, the runtime MUST hold a [`site_service_endpoint_refused`](../runtime/faults.md#ingress-and-service-faults) fault for the site service.
 While it holds the fault, the runtime MUST ask the peer which services it [offers](#discovery) at least every 5 minutes while it can reach it, and MUST take the link to be refused no longer once the peer offers the service or accepts a connection to it.
