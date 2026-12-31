@@ -155,7 +155,7 @@ A name or tag matches only one that is the same.
 
 A search by a host node MUST ask every host node it trusts, and MUST ask the device nodes it trusts only where whoever makes the search has it include them.
 A search by a device node MUST ask the host nodes on its [list](trust.md#hosts-a-device-trusts), and no device node.
-Where a search includes device nodes, the node MUST ask the host nodes before it asks them.
+A node MUST ask [host nodes](overview.md#host-node-and-device-node) before it asks device nodes.
 A search MUST include [dormant](trust.md#dormant-node) nodes as it does others.
 
 > [!NOTE]
