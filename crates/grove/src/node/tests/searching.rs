@@ -1,5 +1,7 @@
 //! Searching a mesh for services.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use tokio::time::Instant;
 
 use super::{
@@ -9,7 +11,7 @@ use super::{
 };
 use crate::{
     service::{Access, Exposed, Protocol, Wanted},
-    state::Contact,
+    state::{Contact, Saved, State, StateError},
     testing::Link,
 };
 
@@ -214,6 +216,83 @@ async fn devices_are_asked_only_after_every_host_and_only_where_included() {
     );
     assert!(next(&mut search, began).await.is_none());
     assert_eq!(mesh.sent_to(address(5)), 0, "a dormant device is not tried");
+}
+
+/// State that counts the writes that say something of a node's contact.
+#[derive(Debug)]
+struct Counting {
+    state: MemoryState,
+    contacts: AtomicUsize,
+}
+
+impl State for Counting {
+    fn load(&self) -> Result<Saved, StateError> {
+        self.state.load()
+    }
+
+    fn save(&self, changes: &[Change]) -> Result<(), StateError> {
+        if changes
+            .iter()
+            .any(|change| matches!(change, Change::Contact { .. }))
+        {
+            self.contacts.fetch_add(1, Ordering::Relaxed);
+        }
+        self.state.save(changes)
+    }
+}
+
+// spec: MWIR#routes
+#[tokio::test(start_paused = true)]
+async fn devices_that_are_not_reached_together_are_noted_in_one_write() {
+    let mut types = vec![HOST_SIGNER];
+    types.resize(9, DEVICE_MEMBER);
+    let mesh = Mesh::new(&types);
+    let idle: Vec<_> = (2..=9)
+        .map(|seed| {
+            let Change::Contact { node, contact } = reached(seed, address(seed), false) else {
+                unreachable!()
+            };
+            let contact = Contact {
+                idle: true,
+                ..contact
+            };
+            Change::Contact { node, contact }
+        })
+        .collect();
+    let setup = mesh.finder(1).knowing(idle);
+    let state = Arc::new(Counting {
+        state: MemoryState::new(setup.state.snapshot()),
+        contacts: AtomicUsize::new(0),
+    });
+    let (node, _events) = Node::start_accepting(
+        mesh.network.socket(address(1)),
+        Config {
+            identities: vec![identity(1)],
+            announces: Announces {
+                addresses: vec![address(1)],
+                ..Announces::default()
+            },
+            state: state.clone(),
+            resolver: setup.resolver,
+            networks: setup.networks,
+            excluded: setup.excluded,
+            routes: setup.routes,
+            finds_hosts: setup.finds_hosts,
+            relaying: setup.relaying,
+        },
+        setup.accepted,
+    )
+    .unwrap();
+
+    let mut search = node.search(Wanted::default(), true);
+    while search.next().await.is_some() {}
+    minutes(1).await;
+
+    let saved = state.state.snapshot();
+    for seed in 2..=9 {
+        assert!(!saved.contacts[&id(seed)].idle, "{seed} is still idle");
+    }
+    assert_eq!(state.contacts.load(Ordering::Relaxed), 1);
 }
 
 // spec: MSVC#searches

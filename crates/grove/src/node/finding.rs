@@ -51,6 +51,10 @@ const AGAIN_WITHIN: Duration = Duration::from_secs(5);
 /// was on its way over either has arrived.
 const BOTH_FOR: Duration = Duration::from_secs(30);
 
+/// How long to gather the nodes that could not be reached, so that those of
+/// attempts that fail together are noted at once.
+const GATHERED_FOR: Duration = Duration::from_millis(100);
+
 /// How long a silence is remembered for once nothing more is tried there.
 const SILENCE_KEPT: Duration = Duration::from_secs(2 * 60 * 60);
 
@@ -565,19 +569,46 @@ impl Inner {
     }
 
     /// Note that a node could not be reached when there was a use for it, so that
-    /// it is no longer taken to be within reach.
+    /// it is no longer taken to be within reach. It is noted a moment later,
+    /// along with any others.
     // spec: MWIR#routes
-    pub(super) fn note_unreached(&self, node: NodeId) {
+    pub(super) fn note_unreached(self: &Arc<Self>, node: NodeId) {
+        let is_first = {
+            let mut unreached = self.unreached.lock().unwrap();
+            let is_first = unreached.is_empty();
+            unreached.insert(node);
+            is_first
+        };
+        if !is_first {
+            return;
+        }
+        // A task of its own, so that one that is dropped takes nothing with it.
+        let inner = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(GATHERED_FOR).await;
+            inner.note_gathered();
+        });
+    }
+
+    // spec: MWIR#routes
+    fn note_gathered(&self) {
+        let mut nodes = std::mem::take(&mut *self.unreached.lock().unwrap());
         let noted = {
             let changing = &mut *self.changing.lock().unwrap();
-            if changing.connected().contains(&node) || changing.book.has_left() {
+            let connected = changing.connected();
+            nodes.retain(|node| !connected.contains(node));
+            if nodes.is_empty() || changing.book.has_left() {
                 return;
             }
-            self.relaying.table(|table| table.unreached(node));
-            changing.book.note_unreached(node)
+            self.relaying.table(|table| {
+                for node in &nodes {
+                    table.unreached(*node);
+                }
+            });
+            changing.book.note_unreached(nodes)
         };
         if let Err(error) = noted {
-            error!("could not remember that a node was out of reach: {error}");
+            error!("could not remember which nodes were out of reach: {error}");
         }
         self.stir();
     }
