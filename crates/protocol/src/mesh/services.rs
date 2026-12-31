@@ -134,6 +134,37 @@ pub struct OfferedService {
     pub tags: Vec<String>,
 }
 
+// spec: MSHM#finding-services
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FindParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<Protocol>,
+    /// Whether to ask device nodes as well as host nodes.
+    #[serde(default)]
+    pub devices: bool,
+}
+
+// spec: MSHM#finding-services
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundService {
+    pub node: NodeSummary,
+    #[serde(flatten)]
+    pub service: OfferedService,
+}
+
+// spec: MSHM#finding-services
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FindResult {
+    pub services: Vec<FoundService>,
+    /// The nodes that could have such services all the same.
+    pub not_asked: Vec<NodeSummary>,
+    pub devices: bool,
+}
+
 // spec: MSHM#listing-connections
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

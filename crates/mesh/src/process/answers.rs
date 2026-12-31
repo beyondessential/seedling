@@ -56,7 +56,7 @@ const TO_BE_ALONE: Duration = Duration::from_secs(1);
 // spec: MSHM#services-a-peer-offers
 const TO_OFFER: Duration = Duration::from_secs(10);
 
-type Answer<T = Value> = Result<T, OiError>;
+pub(super) type Answer<T = Value> = Result<T, OiError>;
 
 /// Read parameters that hold a ticket. What's wrong with them isn't quoted, as
 /// it may be the ticket.
@@ -120,6 +120,7 @@ impl Process {
                 to_answer(self.log.list(node, asked).await.map_err(of_log)?)
             }
             "/mesh/services/offered" => to_answer(self.offered(read_params(params)?).await?),
+            "/mesh/services/find" => to_answer(self.find(read_params(params)?).await?),
             "/mesh/status" => to_answer(self.status()?),
             "/mesh/nodes/list" => to_answer(self.nodes()?),
             "/mesh/describe" => to_answer(self.check_description(read_params(params)?)?),
@@ -207,7 +208,7 @@ impl Process {
 
     /// The node that is running, without which most requests have no answer.
     // spec: MSHM#refusals
-    fn live(&self) -> Answer<Arc<Live>> {
+    pub(super) fn live(&self) -> Answer<Arc<Live>> {
         let problem = match self.state() {
             State::Running(live) => return Ok(live),
             State::Waiting => "the mesh process is starting".into(),
@@ -289,13 +290,7 @@ impl Process {
             ));
         };
         offered.sort();
-        let offered = offered.into_iter().map(|service| OfferedService {
-            name: service.name.to_string(),
-            port: service.port,
-            protocol: forms::protocol_name(service.protocol),
-            tags: service.tags.iter().map(ToString::to_string).collect(),
-        });
-        Ok(offered.collect())
+        Ok(offered.iter().map(forms::offered).collect())
     }
 
     // spec: MSHM#status

@@ -136,12 +136,19 @@ pub fn check_site_ingress_name(name: &SiteIngressName) -> Result<(), ReservedNam
     Ok(())
 }
 
+/// Whether an exposed service is one of those that Seedling itself exposes, by
+/// the name it has.
+// spec: IDN#reserved-names
+pub fn is_reserved_exposed_service(name: &str) -> bool {
+    name.starts_with(RESERVED_EXPOSED_SERVICE_PREFIX)
+}
+
 /// Reject a name for an exposed service that the daemon claims.
 ///
 /// Creation only, for the same reason as above.
 // spec: IDN#reserved-names
 pub fn check_exposed_service_name(name: &str) -> Result<(), ReservedName> {
-    if name.starts_with(RESERVED_EXPOSED_SERVICE_PREFIX) {
+    if is_reserved_exposed_service(name) {
         return Err(ReservedName {
             name: name.to_owned(),
             reason: format!(

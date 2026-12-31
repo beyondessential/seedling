@@ -22,8 +22,9 @@ use seedling_protocol::{
         Relaying, RelayingParams, Removal, RemovalParams, RemovalState, RemoveParams, Removed,
         Review, Route, StatusResult, TicketText,
         services::{
-            ConnectionState, ConnectionsParams, ConnectionsResult, Direction, LoggedConnection,
-            OfferedParams, OfferedService, Protocol, RefusedFor,
+            ConnectionState, ConnectionsParams, ConnectionsResult, Direction, FindParams,
+            FindResult, FoundService, LoggedConnection, OfferedParams, OfferedService, Protocol,
+            RefusedFor,
         },
     },
 };
@@ -211,6 +212,43 @@ impl Pretence {
             .iter()
             .find(|n| n.node.node_id == named || n.node.mesh_name == named)
             .ok_or_else(|| OiError::not_found("this server holds no such node"))
+    }
+
+    fn find(&self, wanted: &FindParams) -> FindResult {
+        let is_wanted = |service: &&OfferedService| {
+            wanted
+                .name
+                .as_ref()
+                .is_none_or(|name| *name == service.name)
+                && wanted.protocol.is_none_or(|of| of == service.protocol)
+                && wanted.tags.iter().all(|tag| service.tags.contains(tag))
+        };
+        let is_host = |node: &NodeSummary| {
+            matches!(
+                node.node_type,
+                Some(NodeType::HostSigner | NodeType::HostMember)
+            )
+        };
+        let asked = self.nodes.iter();
+        let mut asked: Vec<_> = asked
+            .filter(|node| wanted.devices || is_host(&node.node))
+            .collect();
+        asked.sort_by(|a, b| a.node.node_id.cmp(&b.node.node_id));
+        let (away, reached): (Vec<_>, Vec<_>) = asked
+            .into_iter()
+            .partition(|node| node.route == Route::None);
+        let services = reached.into_iter().flat_map(|node| {
+            let offers = self.offers.iter().filter(is_wanted);
+            offers.map(|service| FoundService {
+                node: node.node.clone(),
+                service: service.clone(),
+            })
+        });
+        FindResult {
+            services: services.collect(),
+            not_asked: away.into_iter().map(|node| node.node.clone()).collect(),
+            devices: wanted.devices,
+        }
     }
 
     /// Which node each of these is, whether by its ID or its name.
@@ -804,6 +842,7 @@ impl StubMesh {
                     _ => to_answer(&so.offers),
                 }
             }
+            "/mesh/services/find" => to_answer(so.find(&read_params(params)?)),
             "/mesh/connections/list" | CONNECTIONS_UNMARKED | CONNECTIONS_MARK
                 if so.conditions.log_failed.is_some() =>
             {

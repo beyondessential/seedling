@@ -5,7 +5,7 @@ use seedling_core::runtime::mesh::control::{
     CONNECTIONS_UNMARKED, RESOLVE, Resolved, ToldResult, Unmarked,
 };
 use seedling_protocol::mesh::services::{
-    ConnectionState, ConnectionsResult, LoggedConnection, OfferedService, RefusedFor,
+    ConnectionState, ConnectionsResult, FindResult, LoggedConnection, OfferedService, RefusedFor,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -386,6 +386,73 @@ async fn a_peer_says_what_it_offers() {
     assert_eq!(owned, [false, true, false, false]);
     let known: Vec<_> = resolved.iter().map(|of| of.problem.is_none()).collect();
     assert_eq!(known, [true, true, false, false]);
+}
+
+// spec: MSHM#finding-services
+#[tokio::test]
+async fn services_are_found_across_the_mesh() {
+    let Some((one, two)) = joined().await else {
+        return;
+    };
+    let mut over_udp = exposed("time", 123, "192.0.2.1:123");
+    over_udp["protocol"] = json!("udp");
+    over_udp["tags"] = json!([]);
+    let services = json!([
+        exposed("web", 443, "192.0.2.1:443"),
+        exposed("seedling-journal", 90, "192.0.2.1:90"),
+        exposed("data", 5432, "192.0.2.1:1"),
+        over_udp,
+    ]);
+    one.told(services, json!([])).await;
+    let find = async |asked: Value| -> FindResult { two.ask("/mesh/services/find", asked).await };
+    let names = |found: &FindResult| -> Vec<String> {
+        let services = found.services.iter();
+        services.map(|found| found.service.name.clone()).collect()
+    };
+
+    // The two connect afresh once they have joined.
+    let route = async |two: &Host| two.nodes().await[0].route;
+    two.until("the hosts are connected", async |two| {
+        route(two).await == mesh::Route::Direct
+    })
+    .await;
+    let found = find(json!({})).await;
+    assert!(found.not_asked.is_empty() && !found.devices);
+    assert_eq!(names(&found), ["data", "time", "web"]);
+    assert_eq!(found.services[0].node.node_id, one.id().await);
+    assert_eq!(found.services[0].service.port, 5432);
+    for (asked, finds) in [
+        (json!({"name": "web"}), &["web"][..]),
+        (json!({"tags": ["postgres"]}), &["data", "web"]),
+        (json!({"protocol": "udp"}), &["time"]),
+        (json!({"tags": ["postgres"], "protocol": "udp"}), &[]),
+        (json!({"name": "seedling-journal"}), &[]),
+    ] {
+        assert_eq!(names(&find(asked.clone()).await), finds, "{asked}");
+    }
+    assert!(find(json!({"devices": true})).await.devices);
+
+    let many = vec!["tag"; 17];
+    for wrong in [
+        json!({"name": "no"}),
+        json!({"tags": ["two words"]}),
+        json!({"tags": many}),
+        json!({"protocol": "sctp"}),
+    ] {
+        let refused = two.refuses("/mesh/services/find", wrong.clone()).await;
+        assert_eq!(refused, ErrorCode::RequirementsInvalid, "{wrong}");
+    }
+
+    let away = one.id().await;
+    one.process.stop().await;
+    two.until("the other host is known to be away", async |two| {
+        route(two).await == mesh::Route::None
+    })
+    .await;
+    let found = find(json!({})).await;
+    assert!(found.services.is_empty());
+    assert_eq!(found.not_asked.len(), 1);
+    assert_eq!(found.not_asked[0].node_id, away);
 }
 
 // spec: MJN#leaving
