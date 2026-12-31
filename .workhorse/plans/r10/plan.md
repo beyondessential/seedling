@@ -389,6 +389,8 @@ Félix raised on 26 December 2026 that Canopy won't want a process for each mesh
 
 **The newest counters say which connection to use.** A server that is killed closes nothing, and its peers hold its old connection for up to 30 seconds. #P12 has two nodes with several connections begin everything on the one with the highest counters, ahead of a direct path, and has a request with no answer yet made again there. A process that takes a node over starts it, which raises the counter, so the same goes for a failover and for the new process of a drain. A lower counter never closes a connection, since the other processes' connections are still good.
 
+**A process being replaced has to be able to ask its peers for a second connection.** A host behind address translation opens its own connections, and opens another to a host only once it has no direct one. So it would stay with the old process until that stops, and lose the app connections and relayed paths it had there. #Q12's review of the wire formats proposed a new kind of stream for it, to go in the first release. It goes in the card for joining through Canopy instead, since the release with that card is the one every host needs to join Canopy's node by itself. A host still on an earlier release refuses the stream, and is cut off when the old process stops, as it would be today.
+
 The same DNS name serves every mesh. A name for each would let whoever watches DNS lookups tell meshes apart.
 
 #L12 built all of this in grove, and a Seedling is a port with one node on it. Whether Canopy starts with one process or several is for its own card, since other nodes can't tell.
