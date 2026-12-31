@@ -91,7 +91,8 @@ impl Port {
     /// its own. Nothing here answers for it, but this says when somebody who
     /// opens a connection has had no answer from any address for `patience`, so
     /// that the program can [start](Self::add) the node here. That takes over
-    /// from this.
+    /// from this, which ends even where the start then fails, so the program is
+    /// then to stand by again.
     ///
     /// An opener with no answer sends its first packet again after about 1, 3
     /// and 7 seconds. With a patience a little under 3 seconds, it has an answer
