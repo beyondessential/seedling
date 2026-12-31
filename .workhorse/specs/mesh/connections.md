@@ -117,7 +117,7 @@ A node MUST make a new announcement when what it announces changes, and whenever
 An operator MAY give a host further addresses for a peer.
 Wherever an operator gives an address, whether for a peer or for their own host to announce, they MAY give a DNS name instead.
 A node MUST look a DNS name up afresh each time it tries the peer, and MUST treat what it finds as any other address.
-It MUST NOT try more than 8 of the addresses that one name leads to, whether an operator gave the name or a peer announced it, and MUST NOT count towards the 8 those that it [could not itself announce](wire.md#announcements).
+It MUST NOT try more than 8 of the addresses that any one name leads to, wherever it has the name from, and MUST NOT count towards the 8 those that it [could not itself announce](wire.md#announcements).
 
 > [!NOTE]
 > A central server whose public address changes would otherwise be lost to every facility that knew only the old one, since none could reach it to be told the new.
