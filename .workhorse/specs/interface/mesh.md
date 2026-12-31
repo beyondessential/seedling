@@ -37,7 +37,7 @@ While the mesh process [cannot read its keys or state](../mesh/process.md#unread
 The server MUST refuse with `mesh_refused` a request for what the [node type](../mesh/overview.md#node-types) of the host's [primary identity](../mesh/identity.md#primary-identity) does not allow.
 Wherever this spec speaks of a host signer or a host member, it is by the primary identity's type.
 It MUST refuse with `not_found` a node, removal, invite or identity that the host does not hold.
-For [reviewing](#reviewing-a-removal) and [making](#removing-a-node) a removal, the host also holds each node that it does not trust only because it [cannot read the admission](../mesh/wire.md#membership-statements) of that node.
+For [reviewing](#reviewing-a-removal) and [making](#removing-a-node) a removal, the host also holds each [unread node](../mesh/trust.md#unread-node).
 While the host is [leaving its mesh](../mesh/joining.md#leaving), it MUST refuse with `mesh_refused` every request that would change anything but the host's description.
 
 ## Status
@@ -66,11 +66,12 @@ The result MUST NOT carry a stealth secret or a key.
 
 ## Listing nodes
 
-`/mesh/nodes/list` takes no parameters and returns an array of every node the host trusts other than its own identities, ordered by node ID.
+`/mesh/nodes/list` takes no parameters and returns an array of every node the host trusts other than its own identities, and every [unread node](../mesh/trust.md#unread-node), ordered by node ID.
 Each entry is a node summary that also has these members.
 
 | member | type | meaning |
 | --- | --- | --- |
+| `unread` | boolean | whether it is an unread node, which the host does not trust and does not connect to |
 | `mesh_address` | string | the node's [mesh address](../mesh/addresses.md#mesh-address) |
 | `route` | string | `direct` while a connection with the node is open that has a direct [path](../mesh/relaying.md#path) in use, `relayed` while one is open that has not, `idle` while none is because the last was closed for being [out of use](../mesh/connections.md#open-connections) and the host has not failed to reach the node since, otherwise `none` |
 | `relays` | array | a node summary of each relay on the path of lowest cost in use, in order from the host, empty unless `route` is `relayed` |
@@ -254,15 +255,16 @@ The result is an object with these members:
 | --- | --- | --- |
 | `review` | string | a value that stands for the choices made and what this result shows |
 | `node` | object | a node summary of the node to be removed |
-| `admitted` | array | each node the host trusts that the signer [let in, however many admissions deep](../mesh/trust.md#revoking-a-signer), other than the host's own identities, and each whose admission by the signer the host [cannot read](../mesh/wire.md#membership-statements), as a node summary that also has `admitted_by`, a node summary, `kept`, a boolean, and `readable`, which is false for the latter |
+| `admitted` | array | each node the host trusts that the signer [let in, however many admissions deep](../mesh/trust.md#revoking-a-signer), other than the host's own identities, as a node summary that also has `admitted_by`, a node summary, and `kept`, a boolean |
+| `unread` | array | a node summary of each [unread node](../mesh/trust.md#revoking-a-signer) that would stop being one |
 | `removed` | array | each device node that the signer removed, or that a signer in `admitted` which is not kept did, as a node summary that also has `removed_by`, a node summary, `undone`, a boolean, and `trusted_after`, whether the host would trust it afterwards |
 
-Both arrays MUST be empty unless `reason` is `revoked`.
+`admitted`, `unread` and `removed` MUST be empty unless `reason` is `revoked`.
+The removal of a signer of a type that the host does not know, made without a `reason`, counts as [revoking](../mesh/wire.md#membership-statements) it.
 The server MUST refuse the request with `requirements_invalid` where:
 
 - `node` is one of the host's own identities, or a node that the host has already removed or that has [departed](../mesh/trust.md#departure);
-- `reason` is missing for a signer, or is given for a member;
-- `keep` names a node with `readable` false;
+- `reason` is missing for a signer, or is given for a member, unless the host does not know the node's type;
 - `keep` or `undo` names a node that the result would not hold, or is given without `revoked` as the reason.
 
 > [!NOTE]
@@ -281,7 +283,7 @@ The server MUST refuse the request with `requirements_invalid` where:
 The result is `{}`.
 The server MUST refuse the request with `requirements_invalid`, changing nothing, where the review would refuse the same choices, or would now show anything different.
 Where the review would show something different, `message` MUST say that the removal has to be reviewed again.
-Everything the request asks for MUST be in one [membership statement](../mesh/trust.md#membership-statement).
+Everything the request asks for MUST be in one [membership statement](../mesh/trust.md#membership-statement), or in as few as can hold it, of which the one that removes the node MUST be passed on last.
 
 > [!NOTE]
 > A statement can arrive between the operator looking and deciding, and what it did would otherwise be settled without ever having been shown.

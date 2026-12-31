@@ -28,6 +28,10 @@ A node that has signed its own removal.
 
 A trusted node that has not been [heard from](#nodes-not-heard-from) for 30 days.
 
+### Unread node
+
+A node that another does not trust, and would if it could [read every admission](wire.md#membership-statements) it holds.
+
 ### Followed host
 
 The [host signer](overview.md#node-type) whose removals of host nodes a [device node](overview.md#host-node-and-device-node) goes by.
@@ -65,7 +69,7 @@ When a node stops trusting a peer, it MUST close every connection it has with th
 An operator of a host, or the holder of a device signer, asks for a node to be removed, and their own node signs the removal.
 A removal is for good.
 A person whose device was removed by mistake joins again with a new identity.
-A node MUST also be able to remove a node that it does not trust only because it [cannot read the admission](wire.md#membership-statements) of that node.
+A node MUST also be able to remove an [unread node](#unread-node).
 
 > [!NOTE]
 > Losing a phone is common and urgent, so any signer can remove a device member, and every node that hears of it goes by it at once.
@@ -89,16 +93,18 @@ The removal of a [member](overview.md#signer-and-member) carries no such choice.
 
 A host takes over from a signer by signing a membership statement that:
 
-- admits each node that the signer admitted, with the same type and with each field of that admission that the host does not know;
+- admits each node that the signer admitted, with the same type;
 - removes each device node that the signer removed.
 
 It MUST leave out each admission and each removal that did not count for it, and the admission of each node that it does not trust.
+Where that would come to more than [one statement can hold](wire.md#signed-statements), the host MUST sign as many as it needs.
 
-A host that removes a signer as retired MUST take over from it in the same statement.
+A host that removes a signer as retired MUST take over from it in the same statement, or in ones that it signs and passes on ahead of it where one is not enough.
 Every other host MUST take over from a signer, without anyone asking, when a statement naming that signer has it stop trusting the signer, and that statement either retires the signer or is the signer's own [departure](#departure).
 It MUST do so before it goes by that statement.
 
 > [!NOTE]
+> A field of an admission that the host does not know is not carried over, since the host cannot put its own name to what it cannot read.
 > Each host takes over what it knew of, so what one had not yet heard is kept by another that had.
 > A host that lost its latest statements to a restored snapshot takes over again once they come back to it from a peer.
 > A signer that is not itself named by any removal, and only lost whoever had admitted it, is taken over with the rest of what that one did.
@@ -111,7 +117,8 @@ Before an operator revokes a signer, or confirms doing so, the runtime MUST show
 - each device node that the signer removed.
 
 It MUST let them choose, all at once or one by one, which of those nodes to keep and which of those removals to undo.
-The runtime MUST also show them each node whose admission by the signer the host [cannot read](wire.md#membership-statements), and MUST NOT let them keep one.
+The runtime MUST also show them each [unread node](#unread-node) that would stop being one, and MUST say that such a node can come back only where another host lets it in again.
+The statement MUST NOT remove one of those.
 The statement that revokes the signer MUST admit each node they keep that would otherwise stop being trusted, remove each that they do not, and remove each device node whose removal they do not undo.
 Where a node they do not keep is itself a signer, it MUST be revoked in the same way and in the same statement.
 
@@ -201,10 +208,10 @@ The runtime MUST emit an [event](../interface/events.md) when its node stops tru
 
 ## Passing on statements
 
-Nodes MUST pass membership statements on to the peers they connect with, so that each reaches every node there is any route to, whichever node made it and whether or not that node can still be reached.
+Nodes MUST pass the membership statements they keep on to the peers they connect with, so that each reaches every node there is any route to, whichever node made it and whether or not that node can still be reached.
 A node MUST accept a statement by its signature, whichever peer passes it on and however long ago it was made.
 
-A host node MUST keep every membership statement it holds.
+A host node MUST keep every membership statement it holds, within the [limit](wire.md#kept-membership-statements) on those by signers it would not trust.
 A device node MUST keep each one that admits or removes a host node or a signer, and each that removes any node it keeps a record of, and MAY discard the others.
 A node MUST keep the admission of itself and of each signer that its own admission depends on, and MUST present them to a peer that does not hold them.
 

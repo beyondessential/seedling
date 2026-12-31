@@ -92,7 +92,7 @@ A node MUST take a new secret only from a statement by a host signer that it tru
 
 A node MUST connect under the current secret, and MUST also try each former secret it accepts where a peer does not answer.
 A node MUST tell its peers which is the latest secret it holds, by its number and its [secret ID](wire.md#secret-id), and nodes MUST pass this on with its [addresses](#finding-peers).
-A signer MUST stop accepting a former secret, without an operator asking, once every node it trusts, other than those that are [dormant](trust.md#dormant-node), is known to hold a later one.
+A signer MUST stop accepting a former secret, without an operator asking, once every node it trusts, and every [unread node](trust.md#unread-node), other than those that are [dormant](trust.md#dormant-node), is known to hold a later one.
 The signer MUST then tell the members it connects to, and they MUST stop accepting it too.
 The runtime MUST show the operator which nodes are not known to hold the current secret.
 
