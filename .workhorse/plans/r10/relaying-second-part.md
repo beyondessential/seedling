@@ -12,11 +12,13 @@ If the release also has upstream pull request 936, the wrapper in grove's `trans
 
 ## Nodes from before and after this work
 
-R10's first release goes out before this work, so meshes will have nodes from both sides of it. MWIR as it stands would break them: it has a node take any connection whose opener did not offer multipath to be a hop connection, which carries no routes or services, and #G12 offers multipath on none. Change MWIR first, so that:
+R10's first release goes out before this work, so meshes will have nodes from both sides of it. #Q12 changed MWIR to allow for that, and R10 agreed to how it does:
 
-- The opener of a hop connection says that it is one, by something of its own on the connection. This work chooses what. A new field in the mesh key statement would do for saying that a node has this work, since older nodes ignore a field they don't know and both ends see the statement in the handshake. A connection without multipath from a node that says so is then a hop connection.
-- A connection without multipath and without that is an ordinary one that has a single path, as all of #G12's are.
-- A node opens a hop connection only to a peer that offers multipath. With any other, relayed packets go on the connection the two already have, as #G12 does it. Two that have no connection yet open an ordinary one first, which tells each what the other offers.
+- The opener of a hop connection marks it with an ALPN identifier of its own, `bes.grove/1 hop`, so both ends know what it is before anything else is sent. Every other connection is an ordinary one, whether or not multipath is offered on it.
+- A node with this work offers multipath on every ordinary connection, and one without it offers it on none. That is how each learns what the other can do, and no field in the mesh key statement is needed.
+- A node opens a hop connection only to a peer that offered multipath on an ordinary connection between the two. With any other, relayed packets go on the connection they already have, as #G12 does it.
+
+Go by the ordinary connection that is open now, since a peer can come back on an older release. A hop connection that such a peer refuses for its identifier says nothing of the peer: relayed packets go on the ordinary connection, and the peer isn't shown as `incompatible`.
 
 A pair with an older node in it then goes on as #G12 left it, and its connections can't move until both are upgraded. An older relay still serves a newer pair in full: #G12's relays accept a path asked for as a backup and pass on a change of its use (`relay_path` and `next_use` in `crates/grove/src/node/relaying.rs`). So the first release needs nothing added for this.
 
@@ -60,7 +62,7 @@ The other connection kept all of its room, and 50 of 50 packets of 1,209 bytes a
 ### Turning multipath on
 
 - [ ] Take the `noq` release that fixes 904, once R10 says there is one, and run the upstream case against it. Unless it fixes 807 too, say beside the transport configuration that ACK frequency stays off and why
-- [ ] `transport.rs`: offer multipath with 8 paths. `node/relaying/hop.rs`: open hop connections without it and marked as such, to the address of the direct path and only to a peer that offers multipath, and have `hop_with` use them, or the ordinary connection with any other peer. Close one that has had no path for a while
+- [ ] `transport.rs`: offer multipath with 8 paths. `node/relaying/hop.rs`: open hop connections without it and with the `bes.grove/1 hop` identifier, to the address of the direct path and only to a peer that offers multipath, and have `hop_with` use them, or the ordinary connection with any other peer. Close one that has had no path for a while
 - [ ] Check that a connection holding a relayed backup still relays for others, at 1,252 bytes for each link
 
 ### Backups and moving
