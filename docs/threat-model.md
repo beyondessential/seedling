@@ -634,7 +634,8 @@ each service, and says who can use it.
   to every device too where they include them. The console sends none of these, and
   narrows the list itself.
 - **Finding a service proves nothing about it.** A node can give its services any name or
-  tag it likes, so one that is tagged as a Tamanu server is only claiming to be one. The console and the CLI show each with the node that offers it
+  tag it likes, so one that is tagged as a Tamanu server is only claiming to be one. The
+  console and the CLI show each with the node that offers it
   ([MSVC#exposed-services](../.workhorse/specs/mesh/services.md#exposed-services)).
 - **A node cannot spoil a search for the others.** One that is silent, answers nonsense or
   offers far too many services is named as not asked, and what the others offer is still
