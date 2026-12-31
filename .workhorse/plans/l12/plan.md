@@ -118,9 +118,9 @@ Félix decided on 31 December 2026 that this card builds this in grove, and aske
 
 **What it costs:**
 
-- Two peers on different processes can't be relayed to each other until they are both at the home. That lasts for as long as a failover does.
-- A site whose firewall lets out only some of Canopy's addresses can be left on a process that isn't the home, and cut off from relaying for good. Sites have to allow all of them.
-- #N12 is settling how many addresses a DNS name may resolve to, with 8 proposed. That would be the most processes a Canopy node could have.
+- **Two peers on different processes aren't relayed to each other** until both are at the home, which for a failover lasts as long as the failover does. Canopy could instead carry the traffic between its own processes, which R10's plan has it do, so this isn't for good. It needs an onward end that the program carries, since a relay joins two hops that would be in different processes, and whatever carries it has to arrive within the 200 ms a relayed packet waits before both ends take it for lost. Not this card's, and recorded as work of its own.
+- **A site whose firewall lets out only some of Canopy's addresses** can be left on a process that isn't the home, and goes without relaying until that carrying is built. Sites have to allow all of them.
+- Félix settled on #N12 that a DNS name may resolve to 8 addresses, so a Canopy node can have at most 8 processes.
 
 ### Keeping the state in step
 
@@ -129,9 +129,9 @@ Two processes can still run one node for a while, in a deploy or a failover, so 
 - **A save says which revision of the state it was worked out from.** If another process has saved since, storage refuses it. Grove takes up what changed, works its own change out again, and saves that. A counter or an announcement number can then never be used twice, and nothing is reported twice.
 - **Whichever process gets there first does the periodic work.** The other finds it done.
 - **The program tells a node to look again** when storage has changed, and the node reads what is new since its revision, or everything where storage can't say. A removal must reach every process that has the node running, so Canopy has to pass these on promptly.
-- **Each process has a mesh key of its own,** signed under the counter they share, so no private mesh key goes into storage. Peers refuse only a lower counter, so they accept both. This rests on a Question to R10, since MIDN has a node raise its counter each time it signs.
-- **Starting raises the counter, as now.** Any other process running the node signs its own key again under the new one.
-- **A refused counter is looked up in storage first.** If storage already holds one as high, another process of the same node raised it, and this one only has to catch up. If not, another machine really has the identity, and it is dealt with as now.
+- **Each process has a mesh key of its own,** signed under the counter they share, so no private mesh key goes into storage. Peers refuse only a lower counter, so they accept both. R10 agreed this on 31 December 2026, and this card has made the edits it asked for, to Counters and Shared identities in MIDN and to Mesh key statements in MWIR.
+- **Starting raises the counter, as now,** and so does replacing a mesh key. The node's other processes then sign their own keys afresh under it. A raise has to reach them quickly, since until it does, a peer that has seen the higher counter refuses them.
+- **A refused counter is read from storage first.** If storage already holds one as high, another process of the same node raised it, and this one only signs afresh under it. If it holds a lower one, another machine really has the identity, and it is dealt with as now. If it can't be read, the process raises nothing, reports nothing, and tries again.
 - **The time a node has been running** is the longest that any process has saved, and never goes back.
 
 With one process no save is ever refused, so a Seedling behaves as before. Draining the mesh process can rely on the same rules.
@@ -152,10 +152,6 @@ Félix's direction, 31 December 2026: a design with no I/O in it, so that synchr
 
 This comes first in the build, since reading statements as needed and the revisions both sit on it.
 
-## Still to settle
-
-- [ ] R10's answer on several mesh keys under one counter. Until then, the build assumes yes. If it is no, the processes share one private mesh key through storage, sealed as the stealth secrets are
-
 ## How it is tested
 
 - Two nodes in different meshes on one port, over the in-memory network: each reached under its own secret, and neither showing any sign of the other
@@ -168,4 +164,5 @@ This comes first in the build, since reading statements as needed and the revisi
 - Two processes saving at once, where the second works its change out again
 - A process standing by, which stays silent while the home answers and takes over when it doesn't
 - An identity that really is on another machine, which is still reported
+- A counter refusal whose counter storage already holds, which signs afresh and raises nothing, and one where storage can't be read, which raises nothing and reports nothing
 - Every test there is now, unchanged, since a port with one node has to behave as before
