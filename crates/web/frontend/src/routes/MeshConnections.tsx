@@ -16,9 +16,8 @@ import {
   Typography,
 } from "@mui/material";
 import { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
 import { IconActionButton, OutlinedActionButton } from "../components/ActionButton";
-import { mono, secondary } from "../components/mesh/nodes";
+import { mono, secondary, SubpageTitle } from "../components/mesh/nodes";
 import { OiErrorAlert } from "../components/OiErrorAlert";
 import { useConnections } from "../hooks/useConnections";
 import { useOiQuery, type OiQueryError } from "../hooks/useOi";
@@ -244,20 +243,7 @@ export default function MeshConnections() {
   return (
     <Box sx={{ p: 3, maxWidth: 1100, mx: "auto" }}>
       <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", mb: 2, gap: 1 }}>
-        <Typography variant="h5" sx={{ flexGrow: 1 }}>
-          <Box
-            component={Link}
-            to="/mesh"
-            sx={{
-              color: "primary.main",
-              textDecoration: "none",
-              "&:hover": { textDecoration: "underline" },
-            }}
-          >
-            Mesh
-          </Box>
-          {" / Connection log"}
-        </Typography>
+        <SubpageTitle>Connection log</SubpageTitle>
         <IconActionButton safety="read" tooltip="Refresh" onClick={reload} disabled={loading}>
           <RefreshIcon />
         </IconActionButton>

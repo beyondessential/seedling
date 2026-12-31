@@ -20,6 +20,14 @@ export function ConnectionLogButton() {
   );
 }
 
+function FindServicesButton() {
+  return (
+    <Button component={Link} to="/mesh/services" variant="outlined" size="small">
+      Find services
+    </Button>
+  );
+}
+
 function accessOf({ access, nodes }: MeshExposedService): string {
   if (access === "all") return "Every node";
   if (access === "hosts") return "Every server";
@@ -30,11 +38,14 @@ function accessOf({ access, nodes }: MeshExposedService): string {
 export function ExposedServices({
   services,
   nodes,
+  alone,
   onChanged,
 }: {
   /** `null` while they are not known. */
   services: MeshExposedService[] | null;
   nodes: MeshNode[];
+  /** Whether the host is in a mesh of one. */
+  alone: boolean;
   onChanged: () => void;
 }) {
   const [editing, setEditing] = useState<MeshExposedService | "new" | null>(null);
@@ -45,6 +56,7 @@ export function ExposedServices({
         title="Exposed services"
         action={
           <>
+            {!alone && <FindServicesButton />}
             <ConnectionLogButton />
             <OutlinedActionButton
               safety="write"

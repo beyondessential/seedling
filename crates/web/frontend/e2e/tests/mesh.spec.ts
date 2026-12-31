@@ -102,6 +102,26 @@ const joinStub = async (page: Page) => {
   await page.getByRole("button", { name: "Close" }).click();
 };
 
+// spec: UI#finding-services
+test("services are found across the mesh, with who could not be asked", async ({ page, stack }) => {
+  await page.goto(`${stack.baseUrl}/mesh`);
+  await enableWriteMode(page);
+  await expect(page.getByRole("heading", { name: "Mesh", exact: true })).toBeVisible();
+  await expect(page.getByText("This host")).toBeVisible();
+  await joinStub(page);
+  await page.getByRole("link", { name: "Find services" }).click();
+  await expect(page).toHaveURL(/\/mesh\/services$/);
+  const rows = page.getByRole("table", { name: "Services" }).getByRole("row");
+  // Two services on each of the three hosts that can be reached.
+  await expect(rows).toHaveCount(7);
+  await expect(page.getByRole("alert")).toContainText("Old server (dormant)");
+  await pick(page, "Tags", "tamanu");
+  await expect(rows).toHaveCount(4);
+  await expect(rows.nth(1)).toContainText("tamanu-sync");
+  await page.getByRole("checkbox", { name: "Include devices" }).check();
+  await expect(rows).toHaveCount(4);
+});
+
 // spec: UI#mesh
 test("a host relays for two nodes, under a limit the operator sets", async ({ page, stack }) => {
   await page.goto(`${stack.baseUrl}/mesh`);

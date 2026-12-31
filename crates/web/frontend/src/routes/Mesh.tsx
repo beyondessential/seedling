@@ -305,7 +305,12 @@ function Running({
         ) : (
           !!nodes.data?.length && <NodeTables nodes={nodes.data} onRemove={setRemoving} />
         )}
-        <ExposedServices services={services.data} nodes={nodes.data ?? []} onChanged={refresh} />
+        <ExposedServices
+          services={services.data}
+          nodes={nodes.data ?? []}
+          alone={status.alone}
+          onChanged={refresh}
+        />
         {!!invites.data?.length && <InvitesTable invites={invites.data} onChanged={refresh} />}
       </Stack>
 

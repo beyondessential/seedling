@@ -742,6 +742,19 @@ export interface MeshOfferedService {
   tags: string[];
 }
 
+/** An entry of `services` in `/mesh/services/find`. */
+export interface MeshFoundService extends MeshOfferedService {
+  node: MeshNodeSummary;
+}
+
+/** `/mesh/services/find`. */
+export interface MeshFound {
+  services: MeshFoundService[];
+  /** The nodes that could offer such services all the same. */
+  not_asked: MeshNodeSummary[];
+  devices: boolean;
+}
+
 export type MeshRefusal =
   | "not_offered"
   | "target_refused"

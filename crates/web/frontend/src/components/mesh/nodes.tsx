@@ -10,6 +10,7 @@ import {
   Typography,
 } from "@mui/material";
 import { Children, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 import type { MeshNodeSummary, MeshNodeType } from "../../lib/types";
 
 export const mono = { fontFamily: "monospace" };
@@ -50,6 +51,26 @@ export function listOf(nodes: MeshNodeSummary[]): string {
   const names = nodes.map(nameOf);
   const last = names.pop();
   return names.length > 0 ? `${names.join(", ")} and ${last}` : (last ?? "");
+}
+
+/** The title of a page under the Mesh page. */
+export function SubpageTitle({ children }: { children: string }) {
+  return (
+    <Typography variant="h5" sx={{ flexGrow: 1 }}>
+      <Box
+        component={Link}
+        to="/mesh"
+        sx={{
+          color: "primary.main",
+          textDecoration: "none",
+          "&:hover": { textDecoration: "underline" },
+        }}
+      >
+        Mesh
+      </Box>
+      {` / ${children}`}
+    </Typography>
+  );
 }
 
 /** A titled table with what can be done to all of it, whose last column holds
