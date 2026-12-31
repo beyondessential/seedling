@@ -30,7 +30,7 @@ use strum::VariantNames;
 /// the earlier form could not take, since members that one end doesn't know are
 /// ignored.
 // spec: MPRC#versions
-pub const REVISION: u32 = 3;
+pub const REVISION: u32 = 4;
 
 /// Whether this runtime can direct a mesh process of a revision.
 // spec: MPRC#versions
