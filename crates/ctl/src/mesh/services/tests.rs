@@ -172,3 +172,73 @@ fn services_are_shown_with_who_can_use_them() {
     assert!(shown.starts_with("In the node's own words"), "{shown}");
     assert!(!shown.contains('\u{1b}'), "{shown}");
 }
+
+// spec: CLI#mesh
+#[test]
+fn a_search_sends_what_is_given() {
+    for (args, expected) in [
+        ("find", json!({"devices": false})),
+        (
+            "find --name sync --tag a --tag b --protocol udp --devices",
+            json!({"name": "sync", "tags": ["a", "b"], "protocol": "udp", "devices": true}),
+        ),
+    ] {
+        let Some(ServicesCommand::Find(args)) = parse(args) else {
+            panic!("{args} does not parse");
+        };
+        assert_eq!(serde_json::to_value(find(args)).unwrap(), expected);
+    }
+    assert!(parse("find --protocol sctp").is_none());
+}
+
+// spec: CLI#mesh
+// spec: MSHM#finding-services
+#[test]
+fn whoever_could_not_be_asked_is_shown_whatever_was_found() {
+    let sync = FoundService {
+        node: node("central", None),
+        service: OfferedService {
+            name: "sync".into(),
+            port: 8080,
+            protocol: Protocol::Tcp,
+            tags: vec!["a\u{1b}[31m".into()],
+        },
+    };
+    let mut old = node("old", None);
+    old.dormant = true;
+    old.description = Some("Old\u{1b}[31m".into());
+    let shown = |services: &[&FoundService], not_asked: &[&NodeSummary], devices| {
+        let result = FindResult {
+            services: services.iter().copied().cloned().collect(),
+            not_asked: not_asked.iter().copied().cloned().collect(),
+            devices,
+        };
+        written(|out| found(&result, out))
+    };
+
+    let some = shown(&[&sync], &[&old], false);
+    assert!(some.starts_with("In each node's own words"), "{some}");
+    assert!(
+        some.contains("sync  8080/tcp  at The central (central.mesh.internal)\n"),
+        "{some}"
+    );
+    assert!(some.contains("could not be asked"), "{some}");
+    assert!(
+        some.contains("(old.mesh.internal), not heard from in 30 days"),
+        "{some}"
+    );
+    assert!(some.contains("--devices"), "{some}");
+    assert!(!some.contains('\u{1b}'), "{some}");
+
+    let nobody_silent = shown(&[], &[], true);
+    assert_eq!(
+        nobody_silent,
+        "No node that was asked offers such a service.\n"
+    );
+    let some_silent = shown(&[], &[&old], true);
+    assert!(
+        some_silent.starts_with("None of the nodes that answered"),
+        "{some_silent}"
+    );
+    assert!(some_silent.contains("old.mesh.internal"), "{some_silent}");
+}

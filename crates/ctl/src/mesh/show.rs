@@ -19,6 +19,14 @@ pub(super) fn name(node: &NodeSummary) -> String {
     one_line(&node.called())
 }
 
+/// What to say after a node that is dormant.
+pub(super) fn dormant(node: &NodeSummary) -> &'static str {
+    match node.dormant {
+        true => ", not heard from in 30 days",
+        false => "",
+    }
+}
+
 fn names(nodes: &[NodeSummary]) -> String {
     let names: Vec<_> = nodes.iter().map(name).collect();
     names.join(", ")
@@ -123,10 +131,7 @@ pub(super) fn nodes(nodes: &[Node], out: &mut impl Write) -> io::Result<()> {
             node_type(node.node.node_type)
         )?;
         let heard = node.last_heard_at.map_or_else(|| "never".to_owned(), time);
-        let dormant = match node.node.dormant {
-            true => ", not heard from in 30 days",
-            false => "",
-        };
+        let dormant = dormant(&node.node);
         writeln!(out, "    last heard from {heard}{dormant}")?;
         let revoked = match node.admitted_by_revoked {
             true => ", since lost or stolen",
