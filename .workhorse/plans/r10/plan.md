@@ -362,9 +362,10 @@ Félix raised on 26 December 2026 that Canopy won't want a process for each mesh
 - **A node that is stopping, or moving load, says that instead,** and the peer connects again at once. Canopy uses this to deploy and to move connections between processes. Without it, a peer notices only when the old connection times out, which is 30 seconds in grove.
 - **Connecting again has to be cheap.** The wire formats have each end list every trust statement it holds, at 16 bytes each, and send every announcement it holds, at about 3.5 KB each. With 20 servers and 1,000 devices, that is up to 320 KB and 3.5 MB to a phone each time it connects. #L11 settles how the two ends compare what they hold.
 
+- **A first packet shows which secret it is under,** to a node that holds the secret and nobody else. Its connection ID carries 4 bytes worked out from the secret and the random bytes before them, whether or not the opener has a given node in mind, and the node tag gives up 4 of its 12 bytes for them. One port serves every mesh, so rubbish has to be cheap to drop. A node tag alone can't do that, since a packet with no given node in mind looks the same as rubbish and has to be decrypted under every secret. #L12 measured that at 6.3 ms a packet for 300 meshes, so 1.5 Mbit/s of rubbish would keep a core busy, against 3.3 µs with the mark. #L12 makes the change.
+
 **What needs no change to the wire formats:**
 
-- **One port for every mesh.** The first packet is tried against each mesh's stealth secret. Where it is for a given node, which it nearly always is, that is one short hash for each mesh, and a packet that matches none is dropped.
 - **Several processes behind it.** Only the node that issued a connection ID reads it, so each Canopy process can put an encrypted mark of its own in those it issues, and a packet that reaches the wrong process is passed to the right one. First packets can go to any process, as long as the packets of one opening go to the same one.
 - **Several processes as one node.** They share the node's identity, its mesh key statement and its lists in Canopy's database, and only one of them at a time renews the statement or makes an announcement. Two that did so separately would look like a cloned server to the other nodes.
 - **Relaying between two nodes connected to different processes** is passed along inside Canopy.
