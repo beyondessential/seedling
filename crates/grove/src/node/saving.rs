@@ -109,6 +109,12 @@ impl Changing {
         if self.book.has_left() {
             return Ok(());
         }
+        if self.identity(self.book.primary()).is_none() {
+            self.book.abandon();
+            let why =
+                "another process has made an identity the primary one that this one has no key for";
+            return Err(StateError::load(why));
+        }
         let mut before = std::mem::take(&mut self.identities);
         for node in self.book.identities() {
             let at = before.iter().position(|key| key.node_id() == *node);
@@ -121,13 +127,6 @@ impl Changing {
         }
         for gone in before {
             self.credentials.remove(&gone.node_id());
-        }
-        let primary = self.identities.first().map(|key| key.node_id());
-        if primary != Some(self.book.primary()) {
-            self.book.abandon();
-            let why =
-                "another process has made an identity the primary one that this one has no key for";
-            return Err(StateError::load(why));
         }
         Ok(())
     }

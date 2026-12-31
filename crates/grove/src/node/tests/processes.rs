@@ -330,6 +330,23 @@ async fn a_process_goes_by_a_change_of_identity_that_it_has_the_key_for() {
     assert!(without.reach(&one).await.is_err());
 }
 
+// spec: MIDN#several-identities
+#[tokio::test(start_paused = true)]
+async fn a_process_with_no_key_for_any_identity_of_the_node_is_closed() {
+    let mesh = Mesh::new(&[HOST_SIGNER]);
+    let state = mesh.setup(2).state;
+    let [with, without] = [2, SECOND].map(|host| process(&mesh, host, &[2], &state));
+    with.node.admit_own(identity(5), &Asker::NOBODY).unwrap();
+    with.node.make_primary(id(5), &Asker::NOBODY).unwrap();
+    with.node
+        .give_up(id(2), false, &Asker::NOBODY)
+        .await
+        .unwrap();
+    without.node.look_again().unwrap_err();
+    assert!(without.node.rotate_secret(&Asker::NOBODY).is_err());
+    without.node.inner.transport.closed().await;
+}
+
 // spec: MCON#hiding
 #[tokio::test(start_paused = true)]
 async fn a_process_standing_by_is_silent_until_the_home_does_not_answer() {
