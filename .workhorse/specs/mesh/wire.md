@@ -101,10 +101,35 @@ A node MUST hold a mesh key of every algorithm it says it accepts for mesh keys.
 
 ML-DSA signatures MUST be made over the message itself, with an empty context string.
 
+## Unknown fields
+
+This section applies to every CBOR map that a node sends or signs, one within another included.
+The keys of a map MUST be integers.
+
+A node MUST ignore a field it does not know with a key of 0 or more, and MUST act on the rest of the map.
+A node MUST take a map that has a field it does not know with a negative key as one it cannot decode, other than those in this table:
+
+| map | what the node does |
+| --- | --- |
+| a [signed statement](#signed-statements), or an admission or a removal in one | disregards the whole statement, but still keeps it and passes it on wherever it would otherwise |
+| a [request to connect](#connection-requests) to a service | answers with result 4 |
+| a service in the answer to a [query](#service-queries) | leaves out that service alone |
+| a [route](#routes) | takes the sender to have no route to the node it leads to |
+| a [request for a path](#paths-through-relays) | answers with result 6 |
+| an [admission request](#admission-request), or a host in one | refuses with reason 6 |
+
+A field that changes what the rest of a map means, or that a node must not act without, MUST be given a negative key.
+
+> [!NOTE]
+> Statements last for years, and nodes of different versions talk to each other, so a map is read by nodes older and newer than the one that wrote it.
+> A field that only adds something can be missed safely, while one that limits what the map says cannot.
+> An older node cannot act on a statement so limited, and still has to carry it to newer ones.
+> Where there is an answer to give, it says that this is why, so that the node that asked can tell it from a failure and ask in another way.
+
 ## Signed statements
 
 A signed statement MUST be a CBOR array of two byte strings in deterministic encoding, the body and then the signature.
-The body MUST itself be a CBOR map in deterministic encoding, whose keys are integers.
+The body MUST itself be a CBOR map in deterministic encoding.
 Arrays, maps and tags MUST NOT be nested more than 16 deep in either.
 The signature MUST be made by the signer's identity key over the ASCII text `bes.grove/1 statement`, a zero byte and the body, in that order.
 
@@ -152,17 +177,6 @@ A node MUST keep at most 64 statements of a kind it does not know, and MUST disc
 > [!NOTE]
 > Kinds are added as the mesh gains what it does not have yet, and a node of an older version lies between two newer ones often enough that dropping what it cannot read would strand them.
 > The limit is there because a node cannot judge what it cannot read.
-
-### Unknown fields
-
-A node MUST accept a signed statement that has a field it does not know with a key of 0 or more, and MUST ignore the field.
-A node MUST disregard a signed statement that has a field it does not know with a negative key, but MUST still keep it and pass it on wherever it would otherwise.
-A field that changes what the rest of a statement means MUST be given a negative key.
-
-> [!NOTE]
-> Statements last for years and are read by nodes older and newer than the one that signed them.
-> A field that only adds something can be missed safely, while one that limits a statement cannot.
-> An older node cannot act on a statement so limited, and still has to carry it to newer ones.
 
 ### Mesh key statements
 
@@ -304,7 +318,6 @@ A [departure](trust.md#departure) MUST remove the node that signs it, and MUST N
 A node MUST disregard an admission of a type it does not know, and MUST still act on the rest of the statement.
 A node MUST act on a removal whatever type it gives.
 A node MUST take a removed signer as revoked where the removal does not say that it is retired.
-A node MUST apply the rules for [unknown fields](#unknown-fields) to an admission and to a removal as it does to the statement, and MUST disregard the whole statement where either has a field it does not know with a negative key.
 
 Where the admissions that [count](trust.md#trusted-nodes) for a node in one step give it several types, the node MUST take it for a signer if any of them does.
 A node that [takes over](trust.md#taking-over) from a signer MUST go by the type in a removal only where no admission it goes by gives the removed node a type.
@@ -602,7 +615,7 @@ The fields of a summary are:
 | 2 | both sets |
 
 A summary MUST leave out the hashes of the main set where the node asks with 0, and those of the member set where it asks with 0 or 1, and MUST otherwise have both.
-A node MUST ignore a field of a summary that it does not know, and the items after the first two of a list of buckets or of statement IDs.
+A node MUST ignore the items after the first two of a list of buckets or of statement IDs.
 A node MUST list no bucket of the member set where either end asks with 1.
 A node that asks with 0 MUST send the summary alone, and MUST open another stream for the comparison once its connection checks have passed.
 
@@ -666,7 +679,6 @@ A node MUST take any other code, and a connection that ends without a code or ti
 
 This section applies to the traffic of [mesh services](services.md) between the client's node, which opens a connection to a service, and the exposing node.
 Every CBOR value in it MUST be in deterministic encoding.
-A node MUST ignore a field of a map that it does not know, other than one with a negative key in a [connection request](#connection-requests).
 
 ### Connection requests
 
@@ -678,15 +690,12 @@ After the kind, it MUST send a request, which is a CBOR map with these fields:
 | 1 | the service's port | unsigned integer |
 | 2 | for TCP, the numbers of the [compression formats](#compressed-traffic) the client's node has, most preferred first, left out where it has none | array of unsigned integers |
 
-The exposing node MUST refuse a request that has a field it does not know with a negative key, by resetting the stream.
-A field that the exposing node must not miss MUST be given a negative key.
-
 The exposing node MUST answer on the same stream with a CBOR map with these fields:
 
 | key | field | type |
 | --- | --- | --- |
 | 1 | a result from the table below | unsigned integer |
-| 2 | the service's name, left out where the result is 1 | text string |
+| 2 | the service's name, left out where the result is 1 or 4 | text string |
 | 3 | for TCP, the number of the compression format that both directions use, left out where there is none | unsigned integer |
 
 | result | meaning |
@@ -695,8 +704,10 @@ The exposing node MUST answer on the same stream with a CBOR map with these fiel
 | 1 | the node exposes no service at that port and protocol that the client's node can use |
 | 2 | the target refused the connection |
 | 3 | the target could not be reached, or the service has no target |
+| 4 | the request has a field with a negative key that the exposing node does not know |
 
 The exposing node MUST answer 1 both where it has no such service and where the service's [access](services.md#access) leaves the client's node out or [node types](overview.md#node-types) do not allow it, and MUST NOT otherwise let the two be told apart.
+It MUST answer 4 whether or not it has the service.
 It MUST answer 0 to a request for a TCP connection only once the target has accepted a connection.
 It MUST finish the stream after any other answer.
 A client's node that stops waiting for the answer, because its client has gone away or the [time allowed](services.md#traffic) has passed, MUST reset the stream.
@@ -708,10 +719,6 @@ A node MUST reset the stream where a request or an answer is one it cannot decod
 
 > [!NOTE]
 > The exposing node knows who is asking from the connection the stream is in, so the request does not say.
-
-> [!NOTE]
-> Only a request can have a field that is not to be missed.
-> An answer needs none, since the request can say what the client's node is able to read.
 
 ### TCP connections
 
@@ -792,7 +799,7 @@ The map MAY have these entries:
 | 2 | tags, all of which the service has | array of text strings |
 | 3 | the service's protocol number | unsigned integer |
 
-The peer MUST ignore an entry of the map that it does not know, and MUST leave out of its answer each service that does not meet every entry it knows.
+The peer MUST leave out of its answer each service that does not meet every entry it knows.
 It MUST reset the stream where it cannot decode the query, or where an entry it knows has another type.
 It MUST answer with a CBOR array holding, for each service that the asking node can use, a map with these fields:
 
@@ -816,7 +823,6 @@ A node MUST refuse the rest of a query longer than 65,536 bytes, and of an answe
 
 This section applies to [relaying](relaying.md): how nodes learn what paths there are, how one is opened, and what is carried over it.
 Every CBOR value in it MUST be in deterministic encoding.
-A node MUST ignore a field of a map that it does not know, other than one with a negative key in a [request for a path](#paths-through-relays).
 
 A cost is an unsigned integer, in thousandths of the unit that [relay costs](relaying.md#relay-cost) are given in.
 What a hop costs is what its [measured quality](relaying.md#measured-quality) adds.
@@ -878,8 +884,6 @@ After the kind, it MUST send a request, which is a CBOR map with these fields:
 | 2 | the use of the path, which is 1 where it is in use, and 2 where it is a [backup](relaying.md#changing-paths) | unsigned integer |
 
 A node MUST take a use that it does not know as in use.
-A relay or the node at the other end MUST refuse a request that has a field it does not know with a negative key, by resetting the stream.
-A field that no node on the path must miss MUST be given a negative key.
 
 The receiver MUST take its own place on the path from where the request names it, and MUST send the node after it the bytes of the request that it received.
 It is the node at the other end where it is the last that the request names.
@@ -899,6 +903,7 @@ The receiver MUST answer on the same stream with a CBOR map with these fields:
 | 3 | the node does not trust the next one, or a node at either end of the path |
 | 4 | the hop to the next node cannot carry a packet of 1,200 bytes |
 | 5 | the node is relaying for as many paths as it can |
+| 6 | the request has a field with a negative key that the node does not know |
 
 A relay MUST answer 0 only once the node after it has.
 A relay that is given an answer MUST pass back the bytes it received, whatever the result.
@@ -1014,7 +1019,7 @@ The map MUST have these fields:
 The token MUST be 32 bytes drawn from a cryptographically secure random number generator.
 A ticket MUST carry at least one address or name, and MUST NOT carry an address or a name that a node may not [announce](#announcements).
 A node reading a ticket MUST ignore white space anywhere in it.
-It MUST refuse a ticket that begins with any other text, that it cannot decode, or that has a field it does not know with a negative key, and MUST ignore any other field it does not know.
+It MUST refuse a ticket that begins with any other text or that it cannot decode.
 
 > [!NOTE]
 > A terminal or a mail program can wrap a ticket over several lines.
@@ -1025,7 +1030,7 @@ A host [redeems a ticket](joining.md#admission) by opening a connection to the n
 On a connection under an invite's stealth secret, the two ends MUST NOT open any other stream but a [counter refusal](#counter-refusals).
 
 Everything on an admission stream after its kind MUST be in deterministic encoding.
-An end MUST refuse a map there that is longer than 1,048,576 bytes.
+An end MUST refuse a map there that it cannot decode or that is longer than 1,048,576 bytes.
 An end MUST give an admission up when 30 seconds pass with nothing arriving that it waits for.
 An end that gives an admission up, or that refuses what it receives, MUST change nothing about its own mesh.
 
@@ -1061,9 +1066,9 @@ Where it refuses, the answer MUST also have the key 6, an unsigned integer that 
 | 3 | the acceptor holds a [removal](joining.md#admission) of the opener by a node it trusts, or the opener has [departed](trust.md#departed-node) |
 | 4 | another node of the mesh has the opener's [mesh address](addresses.md#mesh-addresses) |
 | 5 | the acceptor is itself joining another host, or is leaving its mesh |
+| 6 | the request, or a host in it, has a field with a negative key that the acceptor does not know |
 
 An end MUST take a value it does not know, in this table or as the first field, as a refusal with no reason given.
-Both ends MUST treat a field they do not know as [unknown fields](#unknown-fields) sets out, and refuse the map where that section has a statement disregarded.
 
 Two meshes are of different environments where each end gives at least one, and the two do not give the same ones.
 An end trusts no other node, for what follows, where it gives no host node and no device node.
