@@ -27,3 +27,7 @@ Clean: no critical, 2 suggestions. The bugs and design lenses again, over the fi
 | --- | --- | --- |
 | A renewal can save a counter for an identity that another process has just given up | suggestion | fix, inside `renew` |
 | What follows from another process's save is worked through twice, since round 1's first fix | suggestion | fix |
+
+Fixed in b2d0aa67c, corrected by 45a180ab4, and in 42ce4b61f. The first fix for a renewal broke joining with a further identity, which makes mesh keys before the identity is the node's. The full suite caught that. Each fix was read again by someone other than the fixer, and the second one also closed a race that its finding had not mentioned.
+
+The loop ends here, on a round with no critical.
