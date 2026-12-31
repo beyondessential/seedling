@@ -498,6 +498,8 @@ Breaking a rule on purpose makes the matching check fail. `Secret-number-only.cf
 
 #Q12 suggested letting everything that a departed phone signed go on counting, and leaving servers as they are. This way covers a stolen server too, and leaves a departed signer's key able to remove devices but not to admit any. `.workhorse/working-docs/r10/prototypes/departures/` has the attack and the changed rules in Alloy. The other checks in `checks.als` still pass with those rules, and `Spreading.tla` has yet to be changed for them.
 
+**The secret goes with the server that rotated it (#Q12).** A node takes a new stealth secret only from a host signer it trusts, so a site that was offline refuses it once the server that signed it has left or been removed. It stays on the former secret, which every signer then goes on accepting. The same card has any host signer sign the current secret again once it no longer trusts the one that did. Until then, rotating again puts it right, and the console names the nodes that are behind. `Secret.tla` leaves out who signs a secret, so it doesn't show this.
+
 Not modelled: the year limit and dormancy, which each node judges alone, the check for two environments, and a signer giving a node the wrong type.
 
 ### Which tool for what
