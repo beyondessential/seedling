@@ -930,15 +930,26 @@ Once a connection has had no direct path for 30 seconds, the acceptor MUST go on
 
 Two nodes that have several connections with each other, hop connections aside, MUST begin everything on the same one, which is the first of them by these, in order:
 
-1. one that has a direct path, ahead of one that has none;
-2. one opened by the node whose node ID sorts first byte by byte;
-3. the one opened last.
+1. the one where the [counters](identity.md#counters) of the two mesh key statements presented on it add up to more;
+2. one that has a direct path, ahead of one that has none;
+3. one opened by the node whose node ID sorts first byte by byte;
+4. the one opened last.
+
+A node MUST compare the sums in full where they are longer than 64 bits.
 
 They MUST close each of the others once it is no longer [in use](connections.md#open-connections).
+A node MUST NOT take a connection to have stopped working because the counters on it are lower.
+
+A node that waits for the answer to a [connection request](#connection-requests) or a [service query](#service-queries) MUST give up that stream and begin again on the first of its connections with the other node, once the other node has presented a higher counter on that one than on the one it waits on.
 
 > [!NOTE]
 > What was sent on a path that has died is sent again only once the path is abandoned, so making it a backup is not enough.
 > Two ends that chose separately could each keep a path that the other had given up.
+> A node that is killed or loses power closes nothing, and its peers hold its old connections until they time out.
+> It raises its counter as it starts again, so what is begun with it goes on a connection it has opened since.
+> That comes ahead of a direct path, since the node may be back within reach only through relays while its old direct connection is still open.
+> Each end sees both counters, and both sums are the same at either end.
+> A lower counter is no sign that a connection is dead: a node raises its counter when it replaces its mesh key too, and one process of a node raises it for them all.
 > Two hosts that lose their direct path together can each open a connection through relays at the same moment, and both then have to keep the same one.
 > A host behind address translation opens its own connections, so the connections it can move back to a direct path are usually the ones it already has.
 
