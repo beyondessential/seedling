@@ -1,7 +1,7 @@
 //! What a node has to remember from one run to the next.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     net::SocketAddr,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime},
@@ -12,7 +12,7 @@ use snafu::Snafu;
 use crate::{
     id::{InviteId, NodeId, StatementId},
     secret::{SecretId, StealthSecret},
-    statement::{AnnouncementNumber, Content, LatestSecret, Reason, Signed},
+    statement::{AnnouncementNumber, Content, Facts, LatestSecret, Reason, Signed},
     ticket::Token,
     trust::NodeType,
 };
@@ -40,21 +40,105 @@ impl StateError {
     }
 }
 
+/// Why changes were not saved.
+#[derive(Debug, Snafu)]
+pub enum SaveError {
+    /// Another process of the node has saved since the revision that the
+    /// changes were worked out from.
+    #[snafu(display("another process of the node has saved since"))]
+    Outdated,
+    #[snafu(display("{source}"), context(false))]
+    Failed { source: StateError },
+}
+
+impl From<SaveError> for StateError {
+    fn from(error: SaveError) -> Self {
+        match error {
+            SaveError::Outdated => Self::save(error),
+            SaveError::Failed { source } => source,
+        }
+    }
+}
+
+/// Which save the state is as of. It differs after each, and is the state's own
+/// to number: a node only hands it back.
+pub type Revision = u64;
+
+/// What the state can say of what is new since a revision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Since {
+    /// Every change since then has been handed over, and leads to this revision.
+    /// It is the same one where nothing is new.
+    Upto(Revision),
+    /// It can't tell any longer, and everything has to be [loaded](State::load).
+    Unknown,
+}
+
 /// Where the program around a node keeps its state.
 ///
 /// It holds stealth secrets and the tokens of invites, which are to be kept as
 /// securely as the identity key.
+///
+/// The node does nothing else while it waits for any of these but
+/// [`signed`](Self::signed), so they have to be quick. They are called within a
+/// Tokio runtime, and block the thread they are on.
+///
+/// # Several processes
+///
+/// Several processes can run one node at once, at an address each, over state
+/// that they share. Each then has a node of its own, with the same identities.
+/// They need no leader, and don't have to know of each other:
+///
+/// - A node says with each [save](Self::save) which revision it worked the
+///   changes out from. Where another process has saved since, this has to refuse
+///   it, and the node then reads what is [new](Self::since) and works them out
+///   again. That has to hold between saves made at the same instant too.
+/// - A node reads what is new only then, once an hour, when a peer refuses its
+///   counter, and when it is told to [look again](crate::node::Node::look_again).
+///   The program has to see to the last of these soon after another process has
+///   saved, since a node goes on trusting whoever another process has removed
+///   until it does.
+///
+/// Where one process alone has the state, every revision can be the same.
 // spec: MCON#stealth-secrets
+// spec: MIDN#counters
 pub trait State: Send + Sync + 'static {
-    /// Everything saved so far, which is empty only for a node that has never
-    /// saved anything. State that is there and can't be read is an error.
-    fn load(&self) -> Result<Saved, StateError>;
+    /// Hand over everything saved so far, as changes that would lead there from
+    /// nothing, one at a time so that a node needn't hold all of it at once, and
+    /// say which revision that is.
+    /// There are none only for a node that has never saved anything. State that
+    /// is there and can't be read is an error, whatever was handed over before
+    /// it.
+    ///
+    /// Identities go ahead of their counters, and statements in the order they
+    /// were saved. An announcement with an older one kept beside it is two
+    /// changes, of which the second has the first [replaced](Older::Replaced).
+    /// What has [happened](Change::Happened) is left out.
+    fn load(&self, take: &mut dyn FnMut(Change)) -> Result<Revision, StateError>;
+
+    /// Hand over the changes saved since a revision, in the order they were
+    /// saved. As with [`load`](Self::load), an error counts for all of them.
+    ///
+    /// It may instead say that it can't tell, and has to where it isn't sure of
+    /// having every one.
+    fn since(&self, revision: Revision, take: &mut dyn FnMut(Change)) -> Result<Since, StateError>;
+
+    /// Read these statements, and give each in the place of what asked for it.
+    /// There is nothing in the place of one that isn't kept any longer, and any
+    /// other that can't be given is an error. The node doesn't wait for this to
+    /// do anything else.
+    fn signed(&self, wanted: &[Wanted]) -> Result<Vec<Option<Signed>>, StateError>;
 
     /// Save these changes together, so that all of them are still there after a
-    /// loss of power by the time this returns. Where that fails, what was there
-    /// before must be there still, with none of them.
+    /// loss of power by the time this returns, and say which revision they lead
+    /// to. Where that fails, what was there before must be there still, with
+    /// none of them.
+    ///
+    /// They were worked out from the state as of `after`, and are to be refused
+    /// as [outdated](SaveError::Outdated) where that isn't the latest. Nothing
+    /// there means to save them whatever was there before.
     // spec: MPRC#mesh-directory-contents
-    fn save(&self, changes: &[Change]) -> Result<(), StateError>;
+    fn save(&self, changes: &[Change], after: Option<Revision>) -> Result<Revision, SaveError>;
 }
 
 /// Whoever asked a node for a change, written as the program around the node
@@ -163,8 +247,12 @@ pub enum Change {
     /// The statements of stealth secrets that are only to be passed on, in
     /// place of any kept before.
     LimitedSecrets(Vec<Signed>),
-    /// The announcement to keep for a node, in place of any kept before.
-    Announcement(Box<HeldAnnouncement>),
+    /// The newest announcement by its signer, in place of the newest before,
+    /// and which older one is still kept beside it.
+    Announcement {
+        signed: Signed,
+        older: Older,
+    },
     /// Any other statement, to be kept until it is dropped.
     Statement(Signed),
     Dropped(StatementId),
@@ -220,12 +308,84 @@ impl HeldSecret {
 
 /// What is kept of what a node announces.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HeldAnnouncement {
-    pub newest: Signed,
+pub struct HeldAnnouncement<S = Signed> {
+    pub newest: S,
     /// The newest that can be acted on, where the newest is limited in a way
     /// not known here.
     // spec: MWIR#unknown-fields
-    pub understood: Option<Signed>,
+    pub understood: Option<S>,
+}
+
+/// Which older announcement is kept beside a node's newest, for having been the
+/// last that could be acted on.
+// spec: MWIR#unknown-fields
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Older {
+    None,
+    /// The one that was the newest until now.
+    Replaced,
+    /// The one that was kept beside that already, where there was one.
+    Kept,
+}
+
+/// Where a statement was saved, which is with others of its kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// As what was last [seen](Change::Seen) of its signer.
+    MeshKey,
+    /// As its signer's newest [announcement](Change::Announcement).
+    Announcement,
+    /// Among [the rest](Change::Statement).
+    Other,
+}
+
+/// A statement for a node to read back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Wanted {
+    pub id: StatementId,
+    pub signer: NodeId,
+    pub kind: Kind,
+}
+
+impl From<&Facts> for Wanted {
+    fn from(facts: &Facts) -> Self {
+        Self {
+            id: facts.id(),
+            signer: facts.signer(),
+            kind: match facts.unlimited() {
+                Content::MeshKey(_) => Kind::MeshKey,
+                Content::Announcement(_) => Kind::Announcement,
+                _ => Kind::Other,
+            },
+        }
+    }
+}
+
+/// What can be kept of a statement: the whole of it, or no more than what it
+/// comes to.
+pub trait Kept: Clone {
+    fn of(signed: &Signed) -> Self;
+    fn facts(&self) -> &Facts;
+}
+
+impl Kept for Signed {
+    fn of(signed: &Signed) -> Self {
+        signed.clone()
+    }
+
+    fn facts(&self) -> &Facts {
+        &self.statement
+    }
+}
+
+impl Kept for Arc<Facts> {
+    fn of(signed: &Signed) -> Self {
+        signed.statement.facts().clone()
+    }
+
+    fn facts(&self) -> &Facts {
+        self
+    }
 }
 
 /// When a node was last heard from.
@@ -300,20 +460,21 @@ pub struct LearnedAddress {
     pub clock: SystemTime,
 }
 
-/// Everything a node has saved.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Saved {
+/// Everything a node has saved, with statements kept as `S`. Those of stealth
+/// secrets are few, and kept whole.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Saved<S = Signed> {
     pub identities: Vec<NodeId>,
     pub counters: BTreeMap<NodeId, u64>,
-    pub seen: BTreeMap<NodeId, Signed>,
+    pub seen: BTreeMap<NodeId, S>,
     /// The current secret first, and then the former ones from the latest.
     pub secrets: Vec<HeldSecret>,
     pub retired: BTreeSet<SecretId>,
     pub limited_secrets: Vec<Signed>,
-    pub announcements: BTreeMap<NodeId, HeldAnnouncement>,
+    pub announcements: BTreeMap<NodeId, HeldAnnouncement<S>>,
     /// Every other statement, each with a number that is higher the later it
     /// was held.
-    pub statements: BTreeMap<StatementId, (u64, Signed)>,
+    pub statements: BTreeMap<StatementId, (u64, S)>,
     held_so_far: u64,
     pub dismissed: BTreeSet<NodeId>,
     pub heard: BTreeMap<NodeId, Heard>,
@@ -325,34 +486,68 @@ pub struct Saved {
     pub happened: Vec<(Happening, Asker)>,
 }
 
-impl HeldAnnouncement {
-    /// What to keep once `newest` replaces what is held.
+impl<S> Default for Saved<S> {
+    fn default() -> Self {
+        Self {
+            identities: Default::default(),
+            counters: Default::default(),
+            seen: Default::default(),
+            secrets: Default::default(),
+            retired: Default::default(),
+            limited_secrets: Default::default(),
+            announcements: Default::default(),
+            statements: Default::default(),
+            held_so_far: Default::default(),
+            dismissed: Default::default(),
+            heard: Default::default(),
+            ran: Default::default(),
+            contacts: Default::default(),
+            invites: Default::default(),
+            learned: Default::default(),
+            happened: Default::default(),
+        }
+    }
+}
+
+impl Older {
+    /// Which to keep once `newest` takes the place of what is held.
     // spec: MWIR#unknown-fields
-    pub(crate) fn after(held: Option<Self>, newest: Signed) -> Self {
-        let acts = |signed: &Signed| signed.statement.understood().is_some();
-        let understood = match acts(&newest) {
-            true => None,
-            false => held.and_then(|held| {
-                held.understood
-                    .or_else(|| acts(&held.newest).then_some(held.newest))
-            }),
-        };
+    pub(crate) fn beside(newest: &Facts, held: Option<&HeldAnnouncement<impl Kept>>) -> Self {
+        let acts = |facts: &Facts| facts.understood().is_some();
+        match held {
+            Some(held) if !acts(newest) => match held.understood {
+                Some(_) => Self::Kept,
+                None if acts(held.newest.facts()) => Self::Replaced,
+                None => Self::None,
+            },
+            _ => Self::None,
+        }
+    }
+}
+
+impl<S: Kept> HeldAnnouncement<S> {
+    /// What is held once `newest` has taken its place.
+    pub(crate) fn after(held: Option<Self>, newest: S, older: Older) -> Self {
+        let understood = held.and_then(|held| match older {
+            Older::None => None,
+            Older::Replaced => Some(held.newest),
+            Older::Kept => held.understood,
+        });
         Self { newest, understood }
     }
 
     pub(crate) fn number(&self) -> Option<AnnouncementNumber> {
-        announcement_number(&self.newest)
+        self.newest.facts().announcement_number()
     }
 }
 
-pub(crate) fn announcement_number(signed: &Signed) -> Option<AnnouncementNumber> {
-    match signed.statement.unlimited() {
-        Content::Announcement(said) => Some(said.number),
-        _ => None,
+impl<S: Kept> Saved<S> {
+    pub fn load(state: &dyn State) -> Result<Self, StateError> {
+        let mut saved = Self::default();
+        state.load(&mut |change| saved.apply(&change))?;
+        Ok(saved)
     }
-}
 
-impl Saved {
     pub fn apply(&mut self, change: &Change) {
         match change.clone() {
             Change::Cleared => {
@@ -372,7 +567,7 @@ impl Saved {
                 self.counters.insert(identity, counter);
             }
             Change::Seen(signed) => {
-                self.seen.insert(signed.statement.signer(), signed);
+                self.seen.insert(signed.statement.signer(), S::of(&signed));
             }
             Change::Secret(held) => {
                 self.secrets.retain(|other| other.secret != held.secret);
@@ -387,15 +582,17 @@ impl Saved {
                 self.retired.insert(id);
             }
             Change::LimitedSecrets(signed) => self.limited_secrets = signed,
-            Change::Announcement(held) => {
-                self.announcements
-                    .insert(held.newest.statement.signer(), *held);
+            Change::Announcement { signed, older } => {
+                let node = signed.statement.signer();
+                let before = self.announcements.remove(&node);
+                let held = HeldAnnouncement::after(before, S::of(&signed), older);
+                self.announcements.insert(node, held);
             }
             Change::Statement(signed) => {
                 self.held_so_far += 1;
                 self.statements
                     .entry(signed.statement.id())
-                    .or_insert((self.held_so_far, signed));
+                    .or_insert((self.held_so_far, S::of(&signed)));
             }
             Change::Dropped(id) => {
                 self.statements.remove(&id);
@@ -422,31 +619,142 @@ impl Saved {
     }
 }
 
-/// State that lasts as long as the program does.
+impl Saved {
+    /// What would lead here from nothing, less what has happened.
+    fn changes(&self) -> Vec<Change> {
+        if *self == Self::default() {
+            return Vec::new();
+        }
+        let mut changes = vec![
+            Change::Ran(self.ran),
+            Change::Identities(self.identities.clone()),
+            Change::LimitedSecrets(self.limited_secrets.clone()),
+            Change::Learned(self.learned.clone()),
+        ];
+        changes.extend(self.counters.iter().map(|(identity, counter)| {
+            let (identity, counter) = (*identity, *counter);
+            Change::Counter { identity, counter }
+        }));
+        changes.extend(self.seen.values().cloned().map(Change::Seen));
+        changes.extend(self.secrets.iter().cloned().map(Change::Secret));
+        changes.extend(self.retired.iter().copied().map(Change::Retired));
+        for HeldAnnouncement { newest, understood } in self.announcements.values() {
+            let mut older = Older::None;
+            if let Some(understood) = understood {
+                let signed = understood.clone();
+                changes.push(Change::Announcement { signed, older });
+                older = Older::Replaced;
+            }
+            let signed = newest.clone();
+            changes.push(Change::Announcement { signed, older });
+        }
+        let mut statements: Vec<_> = self.statements.values().collect();
+        statements.sort_by_key(|(number, _)| *number);
+        let statements = statements.into_iter().map(|(_, signed)| signed);
+        changes.extend(statements.cloned().map(Change::Statement));
+        changes.extend(self.dismissed.iter().copied().map(Change::Dismissed));
+        changes.extend(self.heard.iter().map(|(node, heard)| {
+            let (node, heard) = (*node, *heard);
+            Change::Heard { node, heard }
+        }));
+        changes.extend(self.contacts.iter().map(|(node, contact)| {
+            let (node, contact) = (*node, contact.clone());
+            Change::Contact { node, contact }
+        }));
+        changes.extend(self.invites.values().cloned().map(Change::Invite));
+        changes
+    }
+
+    fn signed(&self, wanted: &Wanted) -> Option<Signed> {
+        let kept = match wanted.kind {
+            Kind::MeshKey => self.seen.get(&wanted.signer),
+            Kind::Announcement => {
+                let held = self.announcements.get(&wanted.signer);
+                held.map(|held| &held.newest)
+            }
+            Kind::Other => self.statements.get(&wanted.id).map(|(_, signed)| signed),
+        };
+        kept.filter(|signed| signed.id() == wanted.id).cloned()
+    }
+}
+
+/// How many of the latest saves [`MemoryState`] can say the changes of.
+const KEPT: usize = 256;
+
+/// State that lasts as long as the program does, and that several nodes can
+/// share.
 #[derive(Debug, Default)]
-pub struct MemoryState(Mutex<Saved>);
+pub struct MemoryState(Mutex<InMemory>);
+
+#[derive(Debug, Default)]
+struct InMemory {
+    saved: Saved,
+    revision: Revision,
+    /// What each of the latest saves changed, up to the revision there is now.
+    latest: VecDeque<Vec<Change>>,
+}
 
 impl MemoryState {
     pub fn new(saved: Saved) -> Self {
-        Self(Mutex::new(saved))
+        Self(Mutex::new(InMemory {
+            saved,
+            ..InMemory::default()
+        }))
     }
 
     pub fn snapshot(&self) -> Saved {
-        self.0.lock().unwrap().clone()
+        self.0.lock().unwrap().saved.clone()
     }
 }
 
 impl State for MemoryState {
-    fn load(&self) -> Result<Saved, StateError> {
-        Ok(self.snapshot())
+    fn load(&self, take: &mut dyn FnMut(Change)) -> Result<Revision, StateError> {
+        let (saved, revision) = {
+            let memory = self.0.lock().unwrap();
+            (memory.saved.clone(), memory.revision)
+        };
+        saved.changes().into_iter().for_each(take);
+        Ok(revision)
     }
 
-    fn save(&self, changes: &[Change]) -> Result<(), StateError> {
-        let mut saved = self.0.lock().unwrap();
-        for change in changes {
-            saved.apply(change);
+    fn since(&self, revision: Revision, take: &mut dyn FnMut(Change)) -> Result<Since, StateError> {
+        let (new, now) = {
+            let memory = self.0.lock().unwrap();
+            let kept = memory.latest.len();
+            let first = (memory.revision.checked_sub(revision))
+                .and_then(|behind| usize::try_from(behind).ok())
+                .and_then(|behind| kept.checked_sub(behind));
+            let Some(first) = first else {
+                return Ok(Since::Unknown);
+            };
+            let new = memory.latest.range(first..).flatten().cloned();
+            (new.collect::<Vec<_>>(), memory.revision)
+        };
+        new.into_iter().for_each(take);
+        Ok(Since::Upto(now))
+    }
+
+    fn signed(&self, wanted: &[Wanted]) -> Result<Vec<Option<Signed>>, StateError> {
+        let saved = &self.0.lock().unwrap().saved;
+        Ok(wanted.iter().map(|wanted| saved.signed(wanted)).collect())
+    }
+
+    fn save(&self, changes: &[Change], after: Option<Revision>) -> Result<Revision, SaveError> {
+        let memory = &mut *self.0.lock().unwrap();
+        if after.is_some_and(|after| after != memory.revision) {
+            return Err(SaveError::Outdated);
         }
-        Ok(())
+        for change in changes {
+            memory.saved.apply(change);
+        }
+        let mut kept = changes.to_vec();
+        kept.retain(|change| !matches!(change, Change::Happened { .. }));
+        memory.latest.push_back(kept);
+        if memory.latest.len() > KEPT {
+            memory.latest.pop_front();
+        }
+        memory.revision += 1;
+        Ok(memory.revision)
     }
 }
 
@@ -486,7 +794,7 @@ mod tests {
                 held_for: None,
             }),
         ];
-        let mut saved = Saved::default();
+        let mut saved: Saved = Saved::default();
         for change in &changes {
             saved.apply(change);
         }
@@ -498,11 +806,87 @@ mod tests {
         assert!(format!("{saved:?}").contains("StealthSecret(..)"));
     }
 
+    // spec: MWIR#unknown-fields
+    #[test]
+    fn state_is_handed_over_as_changes_that_lead_back_to_it() {
+        let identity = IdentityKey::from_seed(&[1; 32]);
+        let node = identity.node_id();
+        let signed = |number| {
+            let secret = StealthSecret::from_bytes([number; 32]);
+            let number = number.into();
+            Signed::by(
+                &identity,
+                Content::Secret(SecretStatement { number, secret }),
+            )
+        };
+        let announced = |number, older| Change::Announcement {
+            signed: signed(number),
+            older,
+        };
+        let state = MemoryState::default();
+        state.load(&mut |change| panic!("{change:?}")).unwrap();
+        let changes = [
+            Change::Identities(vec![node]),
+            Change::Counter {
+                identity: node,
+                counter: 9,
+            },
+            Change::Seen(signed(1)),
+            Change::Secret(HeldSecret {
+                number: 7,
+                secret: StealthSecret::from_bytes([7; 32]),
+                signed: None,
+            }),
+            Change::Retired(SecretId::from_bytes([2; 16])),
+            Change::LimitedSecrets(vec![signed(2)]),
+            announced(3, Older::None),
+            announced(4, Older::Replaced),
+            announced(5, Older::Kept),
+            Change::Statement(signed(7)),
+            Change::Statement(signed(6)),
+            Change::Dismissed(node),
+            Change::Ran(Duration::from_secs(3)),
+        ];
+        for change in changes {
+            state.save(&[change], None).unwrap();
+            assert_eq!(Saved::load(&state).unwrap(), state.snapshot());
+        }
+        let held = &state.snapshot().announcements[&node];
+        assert_eq!(held.newest.id(), signed(5).id());
+        assert_eq!(held.understood.as_ref().unwrap().id(), signed(3).id());
+    }
+
+    // spec: MIDN#counters
+    #[test]
+    fn a_save_is_refused_where_another_came_first() {
+        let state = MemoryState::default();
+        let dismissed = |byte| Change::Dismissed(NodeId::from_bytes([byte; 32]));
+        let new_since = |revision| {
+            let mut new = Vec::new();
+            let since = state.since(revision, &mut |change| new.push(change));
+            (since.unwrap(), new)
+        };
+        let begun = state.load(&mut |_| {}).unwrap();
+        let first = state.save(&[dismissed(1)], Some(begun)).unwrap();
+        let refused = state.save(&[dismissed(2)], Some(begun));
+        assert!(matches!(refused, Err(SaveError::Outdated)));
+        assert_eq!(state.snapshot().dismissed.len(), 1);
+        assert_eq!(new_since(begun), (Since::Upto(first), vec![dismissed(1)]));
+        assert_eq!(new_since(first), (Since::Upto(first), vec![]));
+
+        let latest = (0..KEPT).fold(first, |after, _| {
+            state.save(&[dismissed(3)], Some(after)).unwrap()
+        });
+        assert_eq!(new_since(first).1.len(), KEPT);
+        assert_eq!(new_since(begun), (Since::Unknown, vec![]));
+        assert_eq!(new_since(latest + 1), (Since::Unknown, vec![]));
+    }
+
     // spec: MJN#leaving
     #[test]
     fn nothing_of_a_mesh_is_left_once_it_is_cleared() {
         let node = NodeId::from_bytes([1; 32]);
-        let mut saved = Saved::default();
+        let mut saved: Saved = Saved::default();
         for change in [
             Change::Identities(vec![node]),
             Change::Counter {

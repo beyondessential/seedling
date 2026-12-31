@@ -17,6 +17,7 @@ use tokio::{
 };
 use tracing::debug;
 
+pub(crate) use self::queue::Backlog;
 use self::queue::{Carrier, Pair};
 use super::{
     Changing, Connection, Event, Inner, Node,
@@ -55,13 +56,6 @@ const ROOM_CHECK: Duration = Duration::from_millis(20);
 /// How long to leave a path that was refused, unless its route changes.
 // spec: MWIR#paths-through-relays
 const PASSED_OVER: Duration = Duration::from_secs(30);
-
-/// How many paths to relay at once, for each neighbour and altogether. Each
-/// takes one of the streams a neighbour can have open, and most of those are for
-/// connections to services.
-// spec: MWIR#paths-through-relays
-const MAX_EACH: usize = 512;
-const MAX_PATHS: usize = 4096;
 
 /// How long the other end of a path has to hear that the connection over it has
 /// closed, before the path does.
@@ -145,9 +139,9 @@ pub(super) struct Relaying {
 pub(super) type Meddling = Box<dyn FnMut(Bytes) -> Bytes + Send>;
 
 impl Relaying {
-    pub(super) fn new(settings: RelaySettings) -> Self {
+    pub(super) fn new(settings: RelaySettings, backlog: Arc<Backlog>) -> Self {
         Self {
-            carrier: Carrier::new(settings.limit),
+            carrier: Carrier::new(settings.limit, backlog),
             state: Mutex::default(),
             settings: watch::Sender::new(settings),
             told: watch::Sender::new(()),
@@ -485,8 +479,8 @@ struct Counted {
 impl Counted {
     fn new(inner: &Arc<Inner>, by: NodeId) -> Option<Self> {
         let through = &mut inner.relaying.state.lock().unwrap().through;
-        if through.values().sum::<usize>() >= MAX_PATHS
-            || through.get(&by).is_some_and(|count| *count >= MAX_EACH)
+        if through.values().sum::<usize>() >= inner.limits.paths
+            || through.get(&by).copied().unwrap_or(0) >= inner.limits.paths_each
         {
             return None;
         }
@@ -729,7 +723,7 @@ impl Inner {
                     let (sender, receiver) = watch::channel(false);
                     hopping.insert(node, receiver.clone());
                     let inner = self.clone();
-                    tokio::spawn(async move {
+                    self.spawn(async move {
                         inner.open_hop_to(node).await;
                         let state = &mut inner.relaying.state.lock().unwrap();
                         state.hopping.remove(&node);

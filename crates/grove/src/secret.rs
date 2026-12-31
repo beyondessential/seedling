@@ -2,12 +2,23 @@
 
 use std::fmt;
 
-use aws_lc_rs::hkdf;
+use aws_lc_rs::{
+    cipher::{AES_128, EncryptingKey, UnboundCipherKey},
+    hkdf,
+};
 use noq::ConnectionId;
 use rand::Rng;
 use zeroize::ZeroizeOnDrop;
 
 use crate::id::NodeId;
+
+/// How long the connection ID is that opens a connection, and what it is made
+/// of.
+// spec: MWIR#first-packets
+pub(crate) const OPENING_ID: usize = RANDOM + MARK + NODE_TAG;
+const RANDOM: usize = 8;
+const MARK: usize = 4;
+const NODE_TAG: usize = 8;
 
 /// The key every node of a mesh shares, without which a node gives no sign of
 /// being there.
@@ -46,25 +57,41 @@ impl StealthSecret {
         ConnectionId::new(&self.derive::<20>(&[b"grove initial", chosen]))
     }
 
-    /// A connection ID that tells `node`, and nobody without the secret, that
-    /// the connection is for it.
+    /// A connection ID to open a connection with. It tells `node`, and nobody
+    /// without the secret, that the connection is for it.
     // spec: MWIR#first-packets
-    pub(crate) fn connection_id_for(&self, node: NodeId) -> ConnectionId {
-        let mut id = [0; 20];
-        let (random, tag) = id.split_at_mut(8);
-        rand::rng().fill_bytes(random);
-        tag.copy_from_slice(&self.node_tag(node, random));
-        ConnectionId::new(&id)
+    pub(crate) fn connection_id_for(&self, node: Option<NodeId>) -> ConnectionId {
+        let mut random = [0; RANDOM];
+        rand::rng().fill_bytes(&mut random);
+        let tag = match node {
+            Some(node) => self.node_tag(node, &random),
+            None => {
+                let mut tag = [0; NODE_TAG];
+                rand::rng().fill_bytes(&mut tag);
+                tag
+            }
+        };
+        ConnectionId::new(&self.secret_mark().connection_id(random, tag))
     }
 
     /// Whether `id` was made by [`Self::connection_id_for`] for `node`.
-    pub(crate) fn connection_id_is_for(&self, id: &[u8], node: NodeId) -> bool {
-        id.len() == 20 && self.node_tag(node, &id[..8]) == id[8..]
+    // spec: MWIR#first-packets
+    pub(crate) fn connection_id_is_for(&self, id: &[u8; OPENING_ID], node: NodeId) -> bool {
+        self.node_tag(node, &id[..RANDOM]) == id[RANDOM + MARK..]
     }
 
     // spec: MWIR#keys-derived-from-a-stealth-secret
-    fn node_tag(&self, node: NodeId, random: &[u8]) -> [u8; 12] {
+    fn node_tag(&self, node: NodeId, random: &[u8]) -> [u8; NODE_TAG] {
         self.derive(&[b"grove node", node.as_bytes(), random])
+    }
+
+    /// What makes the marks of this secret, which is dear to make and cheap to
+    /// use.
+    // spec: MWIR#keys-derived-from-a-stealth-secret
+    pub(crate) fn secret_mark(&self) -> SecretMark {
+        let key = self.derive::<16>(&[b"grove secret mark"]);
+        let key = UnboundCipherKey::new(&AES_128, &key).and_then(EncryptingKey::ecb);
+        SecretMark(key.expect("a key of the length that AES-128 takes"))
     }
 
     // spec: MWIR#keys-derived-from-a-stealth-secret
@@ -120,6 +147,40 @@ impl SecretId {
     }
 }
 
+/// Tells cheaply whether a connection is being opened under one stealth secret,
+/// for one that has many to tell apart.
+#[derive(Debug)]
+pub(crate) struct SecretMark(EncryptingKey);
+
+impl SecretMark {
+    // spec: MWIR#keys-derived-from-a-stealth-secret
+    fn over(&self, random: &[u8; RANDOM]) -> [u8; MARK] {
+        let mut block = [0; 16];
+        block[..RANDOM].copy_from_slice(random);
+        self.0
+            .encrypt(&mut block)
+            .expect("one whole block encrypts");
+        *block.first_chunk().expect("longer than a mark")
+    }
+
+    pub(crate) fn is_on(&self, id: &[u8; OPENING_ID]) -> bool {
+        let random = id.first_chunk().expect("longer than its start");
+        id[RANDOM..][..MARK] == self.over(random)
+    }
+
+    pub(crate) fn connection_id(
+        &self,
+        random: [u8; RANDOM],
+        tag: [u8; NODE_TAG],
+    ) -> [u8; OPENING_ID] {
+        let mut id = [0; OPENING_ID];
+        id[..RANDOM].copy_from_slice(&random);
+        id[RANDOM..][..MARK].copy_from_slice(&self.over(&random));
+        id[RANDOM + MARK..].copy_from_slice(&tag);
+        id
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,7 +194,8 @@ mod tests {
     }
 
     // The expected values come from an HKDF written over Python's hmac module,
-    // and the secret ID from `openssl kdf` as well.
+    // and the secret ID from `openssl kdf` as well. The mark is encrypted by
+    // `openssl enc`.
     // spec: MWIR#keys-derived-from-a-stealth-secret
     #[test]
     fn derived_values_match_those_of_another_implementation() {
@@ -148,23 +210,30 @@ mod tests {
         );
         let node = NodeId::from_bytes(std::array::from_fn(|i| 0x80 + i as u8));
         let random: [u8; 8] = std::array::from_fn(|i| 0x60 + i as u8);
-        assert_eq!(
-            hex(&secret().node_tag(node, &random)),
-            "f891a7708ee06933e0eecd8d"
-        );
+        assert_eq!(hex(&secret().node_tag(node, &random)), "f891a7708ee06933");
+        assert_eq!(hex(&secret().secret_mark().over(&random)), "9070f2b5");
     }
 
     // spec: MWIR#first-packets
     #[test]
     fn a_connection_id_is_for_one_node_under_one_secret() {
         let node = NodeId::from_bytes([1; 32]);
-        let id = secret().connection_id_for(node);
-        assert_eq!(id.len(), 20);
+        let other = StealthSecret::generate();
+        let made = |node| -> [u8; OPENING_ID] {
+            let id = secret().connection_id_for(node);
+            (*id).try_into().expect("20 bytes")
+        };
+        let id = made(Some(node));
+        assert!(secret().secret_mark().is_on(&id));
+        assert!(!other.secret_mark().is_on(&id));
         assert!(secret().connection_id_is_for(&id, node));
         assert!(!secret().connection_id_is_for(&id, NodeId::from_bytes([2; 32])));
-        assert!(!StealthSecret::generate().connection_id_is_for(&id, node));
-        assert!(!secret().connection_id_is_for(&id[..19], node));
-        assert_ne!(id, secret().connection_id_for(node));
+        assert!(!other.connection_id_is_for(&id, node));
+        assert_ne!(id, made(Some(node)));
+
+        let for_anyone = made(None);
+        assert!(secret().secret_mark().is_on(&for_anyone));
+        assert!(!secret().connection_id_is_for(&for_anyone, node));
     }
 
     // spec: MCON#stealth-secrets

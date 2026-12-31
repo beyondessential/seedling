@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use noq::{Connecting, ConnectionError, PathId};
+use noq::{ConnectionError, PathId};
 use snafu::Snafu;
 use tokio::{
     sync::watch,
@@ -17,7 +17,7 @@ use tokio::{
 use tracing::{debug, error, warn};
 
 use super::{
-    Event, Inner,
+    Allowance, Changing, Event, Inner,
     held::{Asks, Buckets, Ends, Named, Summary},
     relaying::{Onwards, PathEnd},
     services::{LargePackets, Packets},
@@ -25,7 +25,7 @@ use super::{
 };
 use crate::{
     address::{MESH_PORT, canonical},
-    book::{Book, ConnectionNumber},
+    book::{ConnectionNumber, Proposal, ToPass},
     certificate::Shown,
     handshake::{Handshake, Refused},
     id::NodeId,
@@ -33,7 +33,7 @@ use crate::{
     secret::SecretId,
     state::{ReachedAddress, StateError},
     statement::{Content, Signed, Statement},
-    transport::{Arrival, Closing, is_relayed},
+    transport::{Arrival, Closing, Connecting, allow, is_relayed},
     trust::{NodeType, Standing},
 };
 
@@ -47,11 +47,9 @@ const REFUSAL_LIMIT: Duration = Duration::from_secs(30);
 /// the closing of the connection takes that away.
 const READING_LIMIT: Duration = Duration::from_secs(1);
 
-/// How long to wait for admissions of a node that isn't trusted, and of how many
-/// at once.
+/// How long to wait for admissions of a node that isn't trusted.
 // spec: MWIR#untrusted-nodes
 pub(super) const ADMISSIONS_LIMIT: Duration = Duration::from_secs(30);
-const MAX_STRANGERS: usize = 64;
 
 /// How a connection stands with the other end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +98,8 @@ struct Shared {
     /// The mesh key statement it presented.
     presented: Signed,
     secret: SecretId,
+    /// What the other end may have once it is trusted.
+    allowance: Allowance,
     /// Where the other end was when the connection opened.
     first_address: SocketAddr,
     /// The path through relays that it goes over, where it does.
@@ -254,6 +254,9 @@ impl Connection {
 
     pub(super) fn trust(&self, peer_type: NodeType) {
         self.0.peer_type.send_if_modified(|now| {
+            if now.is_none() {
+                allow(&self.0.quic, self.0.allowance);
+            }
             let changed = *now != Some(peer_type);
             *now = Some(peer_type);
             changed
@@ -274,20 +277,24 @@ impl Connection {
     /// Take the counter that the other end presented as the highest seen from
     /// it, and say whether it is no lower than that.
     // spec: MIDN#counters
-    pub(super) fn accept_counter(&self, book: &mut Book) -> Result<bool, StateError> {
+    pub(super) fn accept_counter(&self, changing: &mut Changing) -> Result<bool, StateError> {
         let peer = self.0.peer;
         let shown = match self.0.presented.statement.unlimited() {
             Content::MeshKey(said) => said.counter,
             _ => 0,
         };
-        let highest = book.highest_seen(peer).map(|(highest, _)| highest);
-        if highest.is_some_and(|highest| shown < highest) {
-            return Ok(false);
-        }
-        if highest != Some(shown) {
-            book.note_seen(self.0.presented.clone())?;
-        }
-        Ok(true)
+        changing.save_with(|changing| {
+            let highest = changing.book.highest_seen(peer);
+            let highest = highest.map(|(highest, _)| highest);
+            let proposal = match highest == Some(shown) {
+                true => Proposal::default(),
+                false => changing.book.note_seen(self.0.presented.clone()),
+            };
+            Ok(match highest.is_some_and(|highest| shown < highest) {
+                true => (Proposal::default(), false),
+                false => (proposal, true),
+            })
+        })
     }
 
     pub(super) fn received(&self, reception: Reception) {
@@ -354,6 +361,8 @@ impl fmt::Debug for Connection {
 pub(super) enum Failure {
     #[snafu(display("nothing answered"))]
     NoAnswer,
+    #[snafu(display("this node has as many connections as it may"))]
+    NoRoom,
     #[snafu(display("the connection was lost: {source}"))]
     Lost { source: ConnectionError },
     #[snafu(display("the other end's certificate was refused: {source}"))]
@@ -404,14 +413,21 @@ pub(super) struct Shaken {
 impl Inner {
     /// What to show and ask of the other end of a connection.
     pub(super) fn handshake(&self, local: NodeId, node: Option<NodeId>) -> Arc<Handshake> {
-        let changing = self.changing.lock().unwrap();
-        let credentials = changing.credentials.get(&local).cloned();
-        let credentials = credentials.unwrap_or_default();
+        let credentials = self.shown(&mut self.changing.lock().unwrap(), local);
         Handshake::new(self.accepted.clone(), credentials, node)
     }
 
-    /// Take a connection that another node opens, as `local`.
+    /// Take a connection that another node opens, as `local`. Where this node
+    /// has as many as it may, there is no answer, and whoever it is tries again.
     pub(super) async fn accept(&self, arrival: Arrival, local: NodeId) -> Result<Shaken, Failure> {
+        let Ok(_under_way) = self.handshakes.try_acquire() else {
+            arrival.ignore();
+            return Err(Failure::NoRoom);
+        };
+        if self.changing.lock().unwrap().connections.len() >= self.limits.connections {
+            arrival.ignore();
+            return Err(Failure::NoRoom);
+        }
         let (handshake, id) = (self.handshake(local, None), arrival.secret().id());
         let connecting = arrival
             .accept(handshake.server())
@@ -492,6 +508,7 @@ impl Inner {
                 statement: shaken.shown.statement,
             },
             secret: shaken.secret,
+            allowance: self.limits.for_peers(),
             first_address: shaken.address,
             path: shaken.path,
             opened: Instant::now(),
@@ -515,8 +532,15 @@ impl Inner {
                     let book = &self.changing.lock().unwrap().book;
                     let removals = book.view().removed(peer).iter();
                     removals
-                        .filter_map(|removed| book.signed(removed.statement).cloned())
+                        .filter_map(|removed| book.statement(removed.statement))
                         .collect::<Vec<_>>()
+                };
+                let removals = match self.read(&removals) {
+                    Ok(removals) => removals,
+                    Err(error) => {
+                        connection.close_as(Closing::Refused);
+                        return Err(error.into());
+                    }
                 };
                 if streams::hand_over(&connection, &removals).await {
                     let _ = timeout(READING_LIMIT, connection.closed()).await;
@@ -527,7 +551,7 @@ impl Inner {
             Standing::Unknown => {
                 let changing = self.changing.lock().unwrap();
                 let strangers = changing.connections.values();
-                if strangers.filter(|other| !other.is_trusted()).count() >= MAX_STRANGERS {
+                if strangers.filter(|other| !other.is_trusted()).count() >= self.limits.strangers {
                     return refuse();
                 }
             }
@@ -535,6 +559,7 @@ impl Inner {
 
         let opened = Opened(Some(connection.clone()));
         self.carry(&connection);
+        self.close_past_limit(&connection);
         match timeout(ADMISSIONS_LIMIT, connection.trusted()).await {
             Ok(true) => {
                 self.met(&connection);
@@ -553,10 +578,24 @@ impl Inner {
             let book = &self.changing.lock().unwrap().book;
             book.highest_seen(peer)
                 .filter(|(highest, _)| shaken.shown.mesh_key.counter < *highest)
-                .map(|(_, signed)| signed.statement.clone())
+                .map(|(_, seen)| ToPass::from(seen))
         };
         let Some(highest) = highest else {
             return Ok(());
+        };
+        let read = self.read(&[highest]).and_then(|read| {
+            // It has made way for a higher one, which the peer's next attempt
+            // is measured by.
+            read.into_iter()
+                .next()
+                .ok_or_else(|| StateError::load("a mesh key statement has just been replaced"))
+        });
+        let highest = match read {
+            Ok(highest) => highest.statement,
+            Err(error) => {
+                shaken.quic.close(Closing::Refused.code(), b"");
+                return Err(error.into());
+            }
         };
         self.refuse_counter(&shaken.quic, shaken.local, &highest)
             .await;
@@ -602,7 +641,8 @@ impl Inner {
                 .identity(local)
                 .and_then(|identity| Statement::verify(statement, identity.public()).ok())
         };
-        let Some(Content::MeshKey(said)) = handed.as_ref().and_then(Statement::understood) else {
+        let Some(Content::MeshKey(said)) = handed.as_ref().and_then(|handed| handed.understood())
+        else {
             return false;
         };
         if let Err(error) = self.overtaken(local, said.counter).await {
@@ -682,7 +722,9 @@ impl Inner {
             changing.reached_by_relays.remove(&peer);
             match changing.book.has_left() {
                 true => Ok(()),
-                false => changing.book.note_met(peer, reached),
+                false => changing
+                    .save(|changing| changing.book.note_met(peer, reached))
+                    .map(drop),
             }
         };
         if let Err(error) = noted {
@@ -715,7 +757,8 @@ impl Inner {
                     changing.reached_by_relays.insert(peer);
                 }
                 if !changing.book.has_left()
-                    && let Err(error) = changing.book.note_apart(peer, idle)
+                    && let Err(error) =
+                        changing.save(|changing| changing.book.note_apart(peer, idle))
                 {
                     error!("could not remember when a node was last connected: {error}");
                 }
@@ -728,7 +771,7 @@ impl Inner {
     pub(super) async fn answer_everyone(self: Arc<Self>) {
         while let Some(arrival) = self.transport.next().await {
             let inner = self.clone();
-            tokio::spawn(async move {
+            self.spawn(async move {
                 let from = arrival.remote_address();
                 match inner.answer(arrival).await {
                     Ok(Some(connection)) => inner.tell(Event::Connected(connection)).await,
@@ -745,10 +788,7 @@ impl Inner {
             // spec: MWIR#first-packets
             // spec: MIDN#several-identities
             let local = changing
-                .book
                 .identities()
-                .iter()
-                .copied()
                 .find(|node| arrival.is_for(*node))
                 .unwrap_or_else(|| changing.primary().node_id());
             let mut invites = changing.book.invites();

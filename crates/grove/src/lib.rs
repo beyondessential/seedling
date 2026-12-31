@@ -3,6 +3,9 @@
 //!
 //! It knows nothing of the program around it, which gives it a socket, an
 //! identity key and somewhere to keep its state.
+//!
+//! A [node](node::Node) can have a UDP port to itself, or share a
+//! [port](port::Port) with nodes of other meshes.
 
 pub mod address;
 mod beacon;
@@ -14,6 +17,7 @@ mod handshake;
 pub mod id;
 pub mod key;
 pub mod node;
+pub mod port;
 mod relaying;
 pub mod secret;
 pub mod service;
@@ -28,4 +32,4 @@ pub mod fuzzing;
 mod testing;
 mod transport;
 
-pub use noq::AsyncUdpSocket;
+pub use noq::{AsyncUdpSocket, udp::EcnCodepoint};

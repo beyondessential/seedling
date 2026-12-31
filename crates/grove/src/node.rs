@@ -16,26 +16,26 @@ use rand::RngExt;
 use rustls::sign::CertifiedKey;
 use snafu::{OptionExt, ResultExt, Snafu, ensure};
 use tokio::{
-    sync::{Semaphore, mpsc, watch},
-    task::AbortHandle,
+    sync::{Notify, Semaphore, mpsc, watch},
     time::Instant,
 };
 use tracing::{debug, error};
 
 use crate::{
     address::{Description, Excluded, LocalAddress, NamedPort, Place, announceable},
-    book::{Book, BookError, ConnectionNumber, Judging, mesh_after, mesh_of_one},
+    book::{Book, ConnectionNumber, CounterSpent, Judging, Proposal, mesh_after, mesh_of_one},
     certificate,
     handshake::Credential,
     id::NodeId,
-    key::{Accepted, IdentityKey, MeshKey},
+    key::{Accepted, Algorithm, IdentityKey, MeshKey},
+    port::Port,
     secret::{SecretId, StealthSecret},
-    state::{Asker, HeldSecret, State, StateError},
+    state::{Asker, HeldSecret, Revision, Saved, State, StateError},
     statement::{
         Announcement, AnnouncementNumber, Content, MeshKeyStatement, SecretEnding, SecretStatement,
         Signed, Statement,
     },
-    transport::{Closing, Transport},
+    transport::{Closing, NoPlace, Transport},
     trust::{NodeType, Standing},
 };
 
@@ -54,6 +54,7 @@ pub use self::{
     connection::{Connection, End},
     finding::Unanswered,
     invites::{InviteError, Offer},
+    limits::{Limits, LimitsError},
     lookup::{AnyRoute, Looking, Resolver, Routes, Routing, SystemResolver},
     relaying::{PathUse, RelaySettings, RelayedPair},
     searching::{Search, Searched},
@@ -64,6 +65,7 @@ pub use self::{
     trusting::{ChangeError, Left},
     view::{About, HeldRemoval, Peer, RemovalState, Route},
 };
+pub(crate) use self::{limits::Allowance, relaying::Backlog};
 
 mod admission;
 mod beacons;
@@ -74,9 +76,11 @@ mod excluding;
 mod finding;
 mod held;
 mod invites;
+mod limits;
 mod lookup;
 mod relaying;
 mod routes;
+mod saving;
 mod searching;
 mod services;
 mod streams;
@@ -118,9 +122,15 @@ pub struct Config {
     pub finds_hosts: bool,
     /// How it relays for others, until it's [told otherwise](Node::set_relaying).
     pub relaying: RelaySettings,
+    pub limits: Limits,
 }
 
 /// What a node says of itself to the others.
+///
+/// It is the node's and not the process's. Where
+/// [several](crate::state::State#several-processes) run one node, each has to
+/// give every address and name that any of them is reached at, or they would go
+/// on replacing each other's announcements.
 // spec: MWIR#announcements
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Announces {
@@ -131,17 +141,21 @@ pub struct Announces {
     pub description: Option<Description>,
 }
 
-/// Begin a mesh of one with a host in it, in state that has none yet.
+/// Begin a mesh of one with a host in it, in state that has none yet. It is an
+/// error for another process to have begun one there meanwhile.
 // spec: MJN#meshes-of-one
 pub fn begin(state: &dyn State, node: NodeId) -> Result<(), StateError> {
-    state.save(&mesh_of_one(node))
+    let revision = state.load(&mut |_| {})?;
+    state.save(&mesh_of_one(node), Some(revision))?;
+    Ok(())
 }
 
 /// Begin a mesh of one in place of a node whose state or keys can't be read,
 /// saying that somebody asked for it.
 // spec: MPRC#unreadable-state
 pub fn begin_again(state: &dyn State, node: NodeId, asked_by: &Asker) -> Result<(), StateError> {
-    state.save(&mesh_after(None, node, asked_by))
+    state.save(&mesh_after(None, node, asked_by), None)?;
+    Ok(())
 }
 
 #[derive(Debug, Snafu)]
@@ -149,17 +163,32 @@ pub enum NodeError {
     #[snafu(display("the key of the identity {node} is missing"))]
     MissingKey { node: NodeId },
     #[snafu(display("{source}"), context(false))]
-    Book { source: BookError },
+    CounterSpent { source: CounterSpent },
     #[snafu(display("{source}"), context(false))]
     State { source: StateError },
+    #[snafu(display("{source}"), context(false))]
+    Limits { source: LimitsError },
     #[snafu(display("the socket could not be used: {source}"))]
     Socket { source: io::Error },
+    #[snafu(display("another node on the port has the identity {node}"))]
+    IdentityTaken { node: NodeId },
+    #[snafu(display("the port is closed"))]
+    PortClosed,
     #[snafu(display("only a host signer rotates or ends a stealth secret"))]
     NotHostSigner,
     #[snafu(display("the mesh has no stealth secret yet"))]
     NoSecret,
     #[snafu(display("the stealth secret has reached the highest number there is"))]
     SecretNumberSpent,
+}
+
+impl From<NoPlace> for NodeError {
+    fn from(error: NoPlace) -> Self {
+        match error {
+            NoPlace::Taken(node) => Self::IdentityTaken { node },
+            NoPlace::Closed => Self::PortClosed,
+        }
+    }
 }
 
 /// Something the program around a node may have to act on.
@@ -184,12 +213,57 @@ pub enum Event {
 /// them to be taken, and there are no more once it is closed.
 pub type Events = mpsc::Receiver<Event>;
 
+/// The mesh keys that this process has made for an identity.
+struct Credentials {
+    identity: Arc<IdentityKey>,
+    keys: Vec<(Algorithm, MeshKey)>,
+    /// What each was last signed under.
+    counter: u64,
+    shown: Vec<Credential>,
+}
+
+impl Credentials {
+    /// Sign for the same keys under another counter, which has to be saved.
+    // spec: MIDN#counters
+    // spec: MWIR#node-certificates
+    fn sign(&mut self, counter: u64, accepted: &Accepted) {
+        let identity = &self.identity;
+        let shown = self.keys.iter().map(|(algorithm, key)| {
+            let statement = Statement::sign(
+                identity,
+                Content::MeshKey(MeshKeyStatement {
+                    counter,
+                    key: key.public.clone(),
+                    mesh_algorithms: accepted.mesh.clone(),
+                    identity_algorithms: accepted.identity.clone(),
+                }),
+            );
+            let certificate = certificate::make(key, identity.public(), &statement);
+            Credential {
+                algorithm: *algorithm,
+                certified: Arc::new(CertifiedKey::new(vec![certificate], key.signing.clone())),
+            }
+        });
+        self.shown = shown.collect();
+        self.counter = counter;
+    }
+}
+
 /// Everything about a node that changes as it runs.
 struct Changing {
+    /// Where the book is saved.
+    state: Arc<dyn State>,
+    /// Which revision of that the book is as of.
+    saved_at: Revision,
+    /// Goes off when what another process saved has been taken up, however it
+    /// was come upon.
+    others_saved: Arc<Notify>,
+    /// Whether something so taken up has yet to be gone on from.
+    taken_up: bool,
     book: Book,
     /// The primary one first.
     identities: Vec<Arc<IdentityKey>>,
-    credentials: HashMap<NodeId, Vec<Credential>>,
+    credentials: HashMap<NodeId, Credentials>,
     /// How often each identity has been overtaken since the node started.
     overtaken: HashMap<NodeId, u32>,
     announces: Announces,
@@ -215,9 +289,16 @@ struct Changing {
 
 struct Inner {
     accepted: Accepted,
+    limits: Limits,
+    /// Has room for as many handshakes as may be under way at once with nodes
+    /// that open a connection.
+    handshakes: Semaphore,
     transport: Transport,
     resolver: Arc<dyn Resolver>,
     changing: Mutex<Changing>,
+    /// Held while going on from what another process saved, so that whoever
+    /// finds that under way waits for it. Taken before what is changing.
+    going_on: Mutex<()>,
     called: Mutex<Called>,
     silences: Mutex<Silences>,
     /// The nodes that could not be reached, and have yet to be noted. Its lock
@@ -246,14 +327,15 @@ struct Inner {
 /// Stops a node once nothing holds it any longer.
 struct Running {
     inner: Arc<Inner>,
-    tasks: Vec<AbortHandle>,
+    /// The port, where the node has one to itself.
+    port: Option<Port>,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
         self.inner.transport.close(Closing::Again);
-        for task in &self.tasks {
-            task.abort();
+        if let Some(port) = &self.port {
+            port.shut();
         }
     }
 }
@@ -262,18 +344,19 @@ impl Drop for Running {
 #[derive(Clone)]
 pub struct Node {
     inner: Arc<Inner>,
-    _running: Arc<Running>,
+    running: Arc<Running>,
 }
 
 impl Node {
-    /// Start a node on a UDP socket that is bound already, within a Tokio
-    /// runtime.
+    /// Start a node with a [port](Port) to itself, on a UDP socket that is bound
+    /// already, within a Tokio runtime.
     pub fn start_on(socket: UdpSocket, config: Config) -> Result<(Self, Events), NodeError> {
         let socket = TokioRuntime.wrap_udp_socket(socket).context(SocketSnafu)?;
         Self::start(socket, config)
     }
 
-    /// Start a node on any socket that `noq` can use, within a Tokio runtime.
+    /// Start a node with a [port](Port) to itself, on any socket that `noq` can
+    /// use, within a Tokio runtime.
     pub fn start(
         socket: Box<dyn AsyncUdpSocket>,
         config: Config,
@@ -286,7 +369,22 @@ impl Node {
         config: Config,
         accepted: Accepted,
     ) -> Result<(Self, Events), NodeError> {
-        let book = Book::open(config.state)?;
+        let port = Port::open(socket).context(SocketSnafu)?;
+        Self::join(&port.clone(), Some(port), config, accepted)
+    }
+
+    /// Start a node on a port, which may be the node's own.
+    pub(crate) fn join(
+        port: &Port,
+        own: Option<Port>,
+        config: Config,
+        accepted: Accepted,
+    ) -> Result<(Self, Events), NodeError> {
+        let limits = config.limits;
+        limits.check()?;
+        let mut saved = Saved::default();
+        let saved_at = config.state.load(&mut |change| saved.apply(&change))?;
+        let book = Book::open(saved)?;
         let mut keys: Vec<_> = config.identities.into_iter().map(Arc::new).collect();
         let identities = book
             .identities()
@@ -299,12 +397,26 @@ impl Node {
         let own_type = book.standing(book.identities()[0]).trusted();
         let is_host = own_type.is_some_and(|own| own.host);
         let (events, receiver) = mpsc::channel(EVENTS);
+        let transport = Transport::new(
+            port.endpoint.clone(),
+            book.identities().to_vec(),
+            is_host,
+            limits.for_strangers(),
+            limits.handshakes,
+        )?;
+        transport.hear_beacons(!config.networks.is_empty());
         let inner = Arc::new(Inner {
             accepted,
-            transport: Transport::new(socket, is_host).context(SocketSnafu)?,
+            transport,
+            limits,
+            handshakes: Semaphore::new(limits.handshakes.min(Semaphore::MAX_PERMITS)),
             connections_so_far: AtomicU64::new(0),
             revision: watch::Sender::new(book.revision()),
             changing: Mutex::new(Changing {
+                state: config.state,
+                saved_at,
+                others_saved: Arc::default(),
+                taken_up: false,
                 book,
                 identities,
                 credentials: HashMap::new(),
@@ -320,11 +432,12 @@ impl Node {
                 left_out: BTreeMap::new(),
                 given_anew: BTreeSet::new(),
             }),
+            going_on: Mutex::default(),
             called: Mutex::default(),
             silences: Mutex::default(),
             unreached: Default::default(),
             services: Mutex::default(),
-            relaying: Relaying::new(config.relaying),
+            relaying: Relaying::new(config.relaying, port.backlog.clone()),
             finds_hosts: config.finds_hosts,
             networks: watch::Sender::new(config.networks),
             excluded: watch::Sender::new(config.excluded),
@@ -337,31 +450,22 @@ impl Node {
         // spec: MIDN#mesh-keys
         inner.renew_mesh_keys()?;
         inner.judged();
-        let mut tasks = vec![
-            tokio::spawn(inner.clone().answer_everyone()).abort_handle(),
-            tokio::spawn(inner.clone().renew_from_time_to_time()).abort_handle(),
-            tokio::spawn(inner.clone().tick()).abort_handle(),
-            tokio::spawn(inner.clone().hear_beacons()).abort_handle(),
-            tokio::spawn(inner.clone().know_paths()).abort_handle(),
-            tokio::spawn(inner.clone().relay()).abort_handle(),
-        ];
+        inner.spawn(inner.clone().answer_everyone());
+        inner.spawn(inner.clone().renew_from_time_to_time());
+        inner.spawn(inner.clone().tick());
+        inner.spawn(inner.clone().follow_others());
+        inner.spawn(inner.clone().hear_beacons());
+        inner.spawn(inner.clone().know_paths());
+        inner.spawn(inner.clone().relay());
         if config.finds_hosts {
-            tasks.extend([
-                tokio::spawn(inner.clone().find_hosts()).abort_handle(),
-                tokio::spawn(inner.clone().call_out()).abort_handle(),
-            ]);
+            inner.spawn(inner.clone().find_hosts());
+            inner.spawn(inner.clone().call_out());
         }
         let running = Arc::new(Running {
             inner: inner.clone(),
-            tasks,
+            port: own,
         });
-        Ok((
-            Self {
-                inner,
-                _running: running,
-            },
-            receiver,
-        ))
+        Ok((Self { inner, running }, receiver))
     }
 
     /// Every identity of the node, the primary one first.
@@ -377,22 +481,25 @@ impl Node {
         let id = secret.id();
         {
             let mut changing = self.inner.changing.lock().unwrap();
-            ensure!(changing.is_host_signer(), NotHostSignerSnafu);
-            let current = changing.book.current_secret().context(NoSecretSnafu)?;
-            let number = current
-                .number
-                .checked_add(1)
-                .context(SecretNumberSpentSnafu)?;
-            let signed = changing.sign(Content::Secret(SecretStatement {
-                number,
-                secret: secret.clone(),
-            }));
-            let held = HeldSecret {
-                number,
-                secret,
-                signed: Some(signed),
-            };
-            changing.book.hold_secret(held, None, Some(asked_by))?;
+            changing.save_with(|changing| {
+                ensure!(changing.is_host_signer(), NotHostSignerSnafu);
+                let current = changing.book.current_secret().context(NoSecretSnafu)?;
+                let number = current
+                    .number
+                    .checked_add(1)
+                    .context(SecretNumberSpentSnafu)?;
+                let signed = changing.sign(Content::Secret(SecretStatement {
+                    number,
+                    secret: secret.clone(),
+                }));
+                let held = HeldSecret {
+                    number,
+                    secret: secret.clone(),
+                    signed: Some(signed),
+                };
+                let held = changing.book.hold_secret(held, None, Some(asked_by));
+                Ok::<_, NodeError>((held, ()))
+            })?;
         }
         self.inner.secrets_changed();
         Ok(id)
@@ -404,19 +511,23 @@ impl Node {
     pub fn end_former_secrets(&self, asked_by: &Asker) -> Result<usize, NodeError> {
         let count = {
             let mut changing = self.inner.changing.lock().unwrap();
-            ensure!(changing.is_host_signer(), NotHostSignerSnafu);
-            let former = changing.book.former();
-            let secrets: Vec<_> = former.map(|held| held.secret.id()).collect();
-            if secrets.is_empty() {
-                return Ok(0);
-            }
-            let count = secrets.len();
-            let signed = changing.sign(Content::SecretEnding(SecretEnding { secrets }));
-            changing
-                .book
-                .hold_ending(signed, None, Some((count, asked_by)))?;
-            count
+            changing.save_with(|changing| {
+                ensure!(changing.is_host_signer(), NotHostSignerSnafu);
+                let former = changing.book.former();
+                let secrets: Vec<_> = former.map(|held| held.secret.id()).collect();
+                let count = secrets.len();
+                if count == 0 {
+                    return Ok((Proposal::default(), 0));
+                }
+                let signed = changing.sign(Content::SecretEnding(SecretEnding { secrets }));
+                let happened = Some((count, asked_by));
+                let ending = changing.book.hold_ending(signed, None, happened);
+                Ok::<_, NodeError>((ending, count))
+            })?
         };
+        if count == 0 {
+            return Ok(0);
+        }
         self.inner.changed();
         self.inner.retire_ended();
         Ok(count)
@@ -479,10 +590,16 @@ impl Node {
         changing.live().cloned().collect()
     }
 
-    /// Close every connection, and wait for the other ends to hear of it.
+    /// Close every connection and stop the node, which does nothing from then
+    /// on. Another can take its place on its [port](Port) at once.
+    ///
+    /// Where the port is the node's own, this closes that as well, and waits for
+    /// the other ends to hear of it.
     pub async fn close(&self) {
         self.inner.transport.close(Closing::Again);
-        self.inner.transport.wait_idle().await;
+        if let Some(port) = &self.running.port {
+            port.close().await;
+        }
     }
 }
 
@@ -520,12 +637,6 @@ impl Changing {
         self.own_type().is_some_and(|own| own.host)
     }
 
-    /// Save changes, with whatever they lead to.
-    fn judge(&mut self, judging: Judging<'_>) -> Result<(), StateError> {
-        let primary = self.primary().clone();
-        self.book.judge(&primary, judging)
-    }
-
     // spec: MWIR#signed-statements
     fn sign(&self, content: Content) -> Signed {
         Signed::by(self.primary(), content)
@@ -533,10 +644,23 @@ impl Changing {
 }
 
 impl Inner {
+    /// Do something apart from whatever began it, for as long as the node runs.
+    fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+        let closed = self.transport.closed();
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                () = closed => {}
+                () = task => {}
+            }
+        });
+    }
+
     /// Bring the rest of the node in line with a change to the book.
     fn changed(&self) {
         let changing = self.changing.lock().unwrap();
         self.transport.accept_secrets(
+            changing.identities().collect(),
             changing
                 .book
                 .secrets()
@@ -587,16 +711,16 @@ impl Inner {
 
     fn retire(&self, secrets: &[SecretId]) {
         let retired = {
-            let book = &mut self.changing.lock().unwrap().book;
+            let mut changing = self.changing.lock().unwrap();
             // Its secrets went with the mesh it was in.
-            if book.has_left() {
+            if changing.book.has_left() {
                 return;
             }
-            book.retire(secrets)
+            changing.save(|changing| changing.book.retire(secrets))
         };
         match retired {
-            Ok(0) => {}
-            Ok(_) => self.changed(),
+            Ok(false) => {}
+            Ok(true) => self.changed(),
             Err(error) => error!("kept a former stealth secret: {error}"),
         }
     }
@@ -604,49 +728,75 @@ impl Inner {
     /// Give every identity new mesh keys.
     fn renew_mesh_keys(&self) -> Result<(), NodeError> {
         let mut changing = self.changing.lock().unwrap();
-        for identity in changing.identities.clone() {
+        let nodes: Vec<_> = changing
+            .identities
+            .iter()
+            .map(|key| key.node_id())
+            .collect();
+        for node in nodes {
+            // Catching up in an earlier turn may have dropped it.
+            let Some(identity) = changing.identity(node).cloned() else {
+                continue;
+            };
             self.renew(&mut changing, &identity, None)?;
         }
         self.announce(&mut changing)
     }
 
     /// Give an identity new mesh keys, one for each algorithm, all under one
-    /// counter.
+    /// counter, and say whether it has any. Where a peer has shown it a higher
+    /// counter that another process has gone past since, the ones it has will
+    /// do.
     // spec: MIDN#counters
     // spec: MWIR#node-certificates
     fn renew(
         &self,
         changing: &mut Changing,
-        identity: &IdentityKey,
+        identity: &Arc<IdentityKey>,
         overtaken_by: Option<u64>,
-    ) -> Result<(), NodeError> {
-        let counter = changing
-            .book
-            .raise_counter(identity.node_id(), overtaken_by)?;
-        let credentials = self
-            .accepted
-            .mesh
-            .iter()
-            .map(|algorithm| {
-                let key = MeshKey::generate(*algorithm);
-                let statement = Statement::sign(
-                    identity,
-                    Content::MeshKey(MeshKeyStatement {
-                        counter,
-                        key: key.public.clone(),
-                        mesh_algorithms: self.accepted.mesh.clone(),
-                        identity_algorithms: self.accepted.identity.clone(),
-                    }),
-                );
-                let certificate = certificate::make(&key, identity.public(), &statement);
-                Credential {
-                    algorithm: *algorithm,
-                    certified: Arc::new(CertifiedKey::new(vec![certificate], key.signing)),
-                }
-            })
-            .collect();
-        changing.credentials.insert(identity.node_id(), credentials);
-        Ok(())
+    ) -> Result<bool, NodeError> {
+        let node = identity.node_id();
+        // One being redeemed a ticket for isn't the node's yet.
+        let was_own = changing.identity(node).is_some();
+        let raised = changing.save_with(|changing| {
+            // A refused save catches up, and may find that another process has
+            // given it up.
+            let is_given_up = was_own && changing.identity(node).is_none();
+            if is_given_up || overtaken_by.is_some_and(|by| by <= changing.book.counter(node)) {
+                return Ok((Proposal::default(), None));
+            }
+            let (proposal, counter) = changing.book.raise_counter(node, overtaken_by)?;
+            Ok::<_, NodeError>((proposal, Some(counter)))
+        })?;
+        let Some(counter) = raised else {
+            return Ok(false);
+        };
+        let algorithms = self.accepted.mesh.iter().copied();
+        let mut credentials = Credentials {
+            identity: identity.clone(),
+            keys: algorithms
+                .map(|algorithm| (algorithm, MeshKey::generate(algorithm)))
+                .collect(),
+            counter,
+            shown: Vec::new(),
+        };
+        credentials.sign(counter, &self.accepted);
+        changing.credentials.insert(node, credentials);
+        Ok(true)
+    }
+
+    /// What to show for an identity, signed under the counter that is saved. That
+    /// is higher than before where another process of this node has raised it.
+    // spec: MIDN#counters
+    fn shown(&self, changing: &mut Changing, node: NodeId) -> Vec<Credential> {
+        let counter = changing.book.counter(node);
+        let Some(credentials) = changing.credentials.get_mut(&node) else {
+            return Vec::new();
+        };
+        if counter > credentials.counter {
+            credentials.sign(counter, &self.accepted);
+        }
+        credentials.shown.clone()
     }
 
     // spec: MIDN#mesh-keys
@@ -674,14 +824,19 @@ impl Inner {
     async fn overtaken(&self, node: NodeId, counter: u64) -> Result<(), NodeError> {
         let times = {
             let mut changing = self.changing.lock().unwrap();
+            if changing.identity(node).is_none() {
+                return Ok(());
+            }
+            // Another process of this node may have raised it. Where that can't
+            // be found out, the peer hands the statement over again later.
+            changing.catch_up()?;
+            // It may have given the identity up, too.
             let Some(identity) = changing.identity(node).cloned() else {
                 return Ok(());
             };
-            if counter <= changing.book.counter(node) {
-                // Already overtaken by another peer's, and past it since.
+            if !self.renew(&mut changing, &identity, Some(counter))? {
                 return Ok(());
             }
-            self.renew(&mut changing, &identity, Some(counter))?;
             self.announce(&mut changing)?;
             let times = changing.overtaken.entry(node).or_default();
             *times += 1;
@@ -696,8 +851,14 @@ impl Inner {
     }
 
     async fn tell(&self, event: Event) {
-        if self.events.send(event).await.is_err() {
-            debug!("nobody is listening to what the node has to tell");
+        tokio::select! {
+            told = self.events.send(event) => {
+                if told.is_err() {
+                    debug!("nobody is listening to what the node has to tell");
+                }
+            }
+            // Nobody may be left to take it.
+            () = self.transport.closed() => {}
         }
     }
 
@@ -705,11 +866,20 @@ impl Inner {
     async fn tick(self: Arc<Self>) {
         loop {
             tokio::time::sleep(TICK).await;
+            // Whatever another process has done already isn't done again.
+            let looked = self.changing.lock().unwrap().catch_up();
+            match looked {
+                Ok(false) => {}
+                Ok(true) => self.caught_up(),
+                Err(error) => {
+                    error!("could not read what other processes of the node have saved: {error}");
+                }
+            }
             let looked = {
-                let book = &mut self.changing.lock().unwrap().book;
+                let mut changing = self.changing.lock().unwrap();
                 // spec: MTRU#nodes-not-heard-from
-                book.look_for_dormant();
-                book.note_running()
+                changing.book.look_for_dormant();
+                changing.save(|changing| changing.book.note_running())
             };
             if let Err(error) = looked {
                 error!("could not save how long the node has been running: {error}");
@@ -745,8 +915,14 @@ impl Inner {
     // spec: MCON#finding-peers
     // spec: MWIR#announcements
     fn announce(&self, changing: &mut Changing) -> Result<(), NodeError> {
+        changing.save(|changing| self.announcement(changing))?;
+        changing.announced_at = Instant::now();
+        Ok(())
+    }
+
+    fn announcement(&self, changing: &Changing) -> Proposal {
         let Some(latest_secret) = changing.book.current_secret().map(HeldSecret::latest) else {
-            return Ok(());
+            return Proposal::default();
         };
         let Announces {
             names, description, ..
@@ -782,9 +958,7 @@ impl Inner {
                 )
             })
             .collect();
-        changing.book.hold_announcements(signed, None)?;
-        changing.announced_at = Instant::now();
-        Ok(())
+        changing.book.hold_announcements(signed, None)
     }
 
     /// Take in statements that a peer passed on, in the order they came.
@@ -843,14 +1017,15 @@ impl Inner {
             let mut changing = self.changing.lock().unwrap();
             // spec: MWIR#kept-membership-statements
             // spec: MWIR#unknown-kinds
-            let changes = changing.book.new_among(heard);
-            if changes.is_empty() {
+            if !heard.iter().any(|signed| !changing.book.holds(signed.id())) {
                 return;
             }
-            changing.judge(Judging {
-                changes,
-                from: Some(connection.number()),
-                ..Judging::default()
+            changing.judge(|changing| {
+                Ok::<_, StateError>(Judging {
+                    changes: changing.book.new_among(heard.clone()),
+                    from: Some(connection.number()),
+                    ..Judging::default()
+                })
             })
         };
         match held {
@@ -862,17 +1037,18 @@ impl Inner {
     fn hear_secret(&self, signed: Signed, said: SecretStatement, from: Option<ConnectionNumber>) {
         let understood = signed.statement.understood().is_some();
         let held = {
-            let book = &mut self.changing.lock().unwrap().book;
-            if understood {
+            let mut changing = self.changing.lock().unwrap();
+            changing.save(|changing| {
+                if !understood {
+                    return changing.book.hold_limited_secret(signed.clone(), from);
+                }
                 let held = HeldSecret {
                     number: said.number,
-                    secret: said.secret,
-                    signed: Some(signed),
+                    secret: said.secret.clone(),
+                    signed: Some(signed.clone()),
                 };
-                book.hold_secret(held, from, None)
-            } else {
-                book.hold_limited_secret(signed, from)
-            }
+                changing.book.hold_secret(held, from, None)
+            })
         };
         match held {
             Ok(true) if understood => self.secrets_changed(),
@@ -885,8 +1061,8 @@ impl Inner {
     // spec: MWIR#secret-endings
     fn hear_ending(&self, signed: Signed, from: Option<ConnectionNumber>) {
         let held = {
-            let book = &mut self.changing.lock().unwrap().book;
-            book.hold_ending(signed, from, None)
+            let mut changing = self.changing.lock().unwrap();
+            changing.save(|changing| changing.book.hold_ending(signed.clone(), from, None))
         };
         match held {
             Ok(true) => {
@@ -898,16 +1074,19 @@ impl Inner {
         }
     }
 
-    fn hear_announcements(&self, mut heard: Vec<Signed>, from: Option<ConnectionNumber>) {
+    fn hear_announcements(&self, heard: Vec<Signed>, from: Option<ConnectionNumber>) {
         let held = {
             let mut changing = self.changing.lock().unwrap();
-            heard.retain(|signed| {
-                let signer = signed.statement.signer();
-                // This node knows better where it is than any other does.
-                changing.identity(signer).is_none()
-                    && changing.book.standing(signer).trusted().is_some()
-            });
-            changing.book.hold_announcements(heard, from)
+            changing.save(|changing| {
+                let mut heard = heard.clone();
+                heard.retain(|signed| {
+                    let signer = signed.statement.signer();
+                    // This node knows better where it is than any other does.
+                    changing.identity(signer).is_none()
+                        && changing.book.standing(signer).trusted().is_some()
+                });
+                changing.book.hold_announcements(heard, from)
+            })
         };
         match held {
             Ok(true) => self.judged(),

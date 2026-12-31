@@ -130,15 +130,22 @@ impl Linked {
 
 type Rule = Box<dyn FnMut(&Datagram) -> Fate + Send>;
 
+/// Says which of the sockets that share an address a datagram is for.
+type Sharer = Box<dyn FnMut(&Datagram) -> usize + Send>;
+
 #[derive(Debug, Default)]
 struct Inbox {
     datagrams: VecDeque<Received>,
     reader: Option<Waker>,
 }
 
+type Inboxes = Vec<Arc<Mutex<Inbox>>>;
+
 struct State {
     /// Those of the sockets last opened at each address.
     inboxes: HashMap<SocketAddr, Arc<Mutex<Inbox>>>,
+    /// The sockets that share an address with others.
+    shared: HashMap<SocketAddr, (Inboxes, Sharer)>,
     recorded: Vec<Datagram>,
     links: HashMap<(SocketAddr, SocketAddr), Linked>,
     /// Whether to keep what is sent, which a long transfer makes too much of.
@@ -168,6 +175,7 @@ impl Network {
     pub(crate) fn new() -> Self {
         Self(Arc::new(Mutex::new(State {
             inboxes: HashMap::new(),
+            shared: HashMap::new(),
             recorded: Vec::new(),
             links: HashMap::new(),
             records: true,
@@ -214,6 +222,28 @@ impl Network {
             address,
             inbox,
         })
+    }
+
+    /// This many sockets at one address, with `sharer` saying which each datagram
+    /// is for.
+    pub(crate) fn sockets(
+        &self,
+        address: SocketAddr,
+        count: usize,
+        sharer: impl FnMut(&Datagram) -> usize + Send + 'static,
+    ) -> Vec<Box<dyn AsyncUdpSocket>> {
+        let inboxes: Inboxes = (0..count).map(|_| Arc::default()).collect();
+        let state = &mut *self.0.lock().unwrap();
+        let shared = (inboxes.clone(), Box::new(sharer) as Sharer);
+        state.shared.insert(address, shared);
+        let sockets = inboxes.into_iter().map(|inbox| -> Box<dyn AsyncUdpSocket> {
+            Box::new(Socket {
+                network: self.clone(),
+                address,
+                inbox,
+            })
+        });
+        sockets.collect()
     }
 
     pub(crate) fn rule(&self, rule: impl FnMut(&Datagram) -> Fate + Send + 'static) {
@@ -309,7 +339,11 @@ impl Network {
         for (to, datagram) in state.route(datagram) {
             let interface = state.networks.get(&to).copied();
             let at = (state.aliases.contains_key(&datagram.to)).then(|| datagram.to.ip());
-            if let Some(inbox) = state.inboxes.get(&to) {
+            let inbox = match state.shared.get_mut(&to) {
+                Some((inboxes, sharer)) => inboxes.get(sharer(&datagram)),
+                None => state.inboxes.get(&to),
+            };
+            if let Some(inbox) = inbox {
                 let mut inbox = inbox.lock().unwrap();
                 inbox.datagrams.push_back(Received {
                     datagram,

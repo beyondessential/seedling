@@ -435,7 +435,7 @@ impl Inner {
             return;
         }
         let inner = self.clone();
-        tokio::spawn(async move {
+        self.spawn(async move {
             match inner.connect_any_way(node).await {
                 Ok(connection) => inner.tell(Event::Connected(connection)).await,
                 Err(error) => {
@@ -753,7 +753,7 @@ impl Connection {
 
 /// How many packets too large for a datagram are on their way at once over a
 /// connection, each on a stream of its own.
-const LARGE_PACKETS: usize = 64;
+pub(super) const LARGE_PACKETS: usize = 64;
 
 pub(super) struct LargePackets(Arc<Semaphore>);
 

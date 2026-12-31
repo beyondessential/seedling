@@ -975,7 +975,7 @@ async fn canopy_nodes_of_two_environments_are_told_of() {
     }
     for (by, content) in said {
         let signed = Signed::by(by, Content::Membership(content));
-        kept.store.save(&[Change::Statement(signed)]).unwrap();
+        kept.store.save(&[Change::Statement(signed)], None).unwrap();
     }
     drop(kept);
 

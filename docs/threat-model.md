@@ -160,6 +160,15 @@ first packet of a connection can also send it again and be answered, which
 shows that the node is still there; a later packet sent again after its
 connection has ended gets no answer.
 
+A node may accept a great many stealth secrets, so what a stranger sends must
+not cost it a decryption for each. The connection ID of a first packet carries
+a short mark made from the secret, which is cheap to check and looks random to
+anyone without it, and only a packet with the mark of a secret the node accepts
+is decrypted ([MWIR#first-packets](../.workhorse/specs/mesh/wire.md#first-packets)).
+Someone who recorded a first packet can put its connection ID on
+rubbish, and each such packet then costs the node one decryption, however many
+secrets it accepts.
+
 A **network attacker between two nodes** must not be able to read or change
 what they send, now or once they have a quantum computer. Both ends prove a
 post-quantum identity key, exchange keys with X25519MLKEM768 or refuse the
@@ -348,8 +357,9 @@ server, so it is expected to leak in time, and rotation is what answers a leak
 [MCON#rotation](../.workhorse/specs/mesh/connections.md#rotation)). Someone who holds it,
 and is not a node of the mesh, can:
 
-- tell which mesh a connection belongs to from its first packets, and read what
-  they hold, which names neither a node nor the mesh;
+- tell which mesh a connection belongs to from its first packets, whose
+  connection ID carries a mark made from the secret, and read what they hold,
+  which names neither a node nor the mesh;
 - learn a node's node ID, and see its mesh key and public
   identity key, by connecting to it, because the node that is called shows its
   certificate first ([MWIR#handshake-checks](../.workhorse/specs/mesh/wire.md#handshake-checks));
@@ -563,6 +573,23 @@ traffic for others can do is under [relaying](#relaying).
 - **Nothing is answered unprompted.** A node sends no version negotiation,
   no retry and no stateless reset, each of which would answer someone who
   has proven nothing ([MWIR#unsent-packets](../.workhorse/specs/mesh/wire.md#unsent-packets)).
+- **Meshes that share a port are kept apart.** A Seedling runs one node, but
+  another program built on the same mesh library can run nodes of many meshes
+  on one port. The secret and the node ID that a connection is opened with
+  decide which node takes it, and what arrives through relays can only reach the
+  node whose relays they are. Each node has limits of its own on connections,
+  handshakes, streams and waiting packets, so someone who holds the secret of
+  one mesh cannot use up what another mesh needs. The nodes still share a
+  process, its processor time and memory, and the network link. The port's
+  address is the same for all of them, so someone watching the network can tell
+  that the sites connecting to it use the same service, but not which mesh each
+  is in.
+- **Several processes can run one node**, over storage they share, which then
+  holds the mesh's stealth secrets and has to be kept as securely as an identity
+  key. Each has its own mesh key, which never leaves it. A process that is only
+  standing by for a node answers nothing. Someone who holds the secret, or has
+  recorded a first packet and sends it again, can have the node started there,
+  where it runs beside the first and does no harm. A Seedling does none of this.
 - **One port, reserved.** UDP 6374 is held against any app's ingress
   claiming it, and TCP 6374 is reserved with nothing listening
   ([MCON#port-reservation](../.workhorse/specs/mesh/connections.md#port-reservation),

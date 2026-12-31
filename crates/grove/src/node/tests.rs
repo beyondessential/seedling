@@ -7,8 +7,9 @@ use crate::{
     address::Place,
     cbor,
     handshake::Handshake,
+    id::StatementId,
     key::Algorithm,
-    state::{Change, Heard, MemoryState, Saved},
+    state::{Change, Heard, MemoryState, SaveError, Since, Wanted},
     statement::{Membership, Reason, encode_passed, sign_body},
     testing::{Fate, Network, admission, admits, id, identity},
     trust::Choices,
@@ -19,10 +20,14 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 mod excluding;
 mod finding;
 mod joining;
+mod limits;
 mod lists;
+mod processes;
 mod relaying;
+mod saving;
 mod searching;
 mod services;
+mod sharing;
 mod viewing;
 
 const HOST_SIGNER: NodeType = NodeType::HOST_SIGNER;
@@ -41,17 +46,21 @@ fn first_secret() -> StealthSecret {
 /// The state of a node that the one made from seed 1 has admitted along with
 /// these others, and that has admitted it in turn.
 fn admitted(seeds: &[u8], nodes: &[(u8, NodeType)]) -> Saved {
+    admitted_by(1, first_secret(), seeds, nodes)
+}
+
+fn admitted_by(first: u8, secret: StealthSecret, seeds: &[u8], nodes: &[(u8, NodeType)]) -> Saved {
     let mut saved = Saved::default();
     let mut changes = vec![
         Change::Identities(seeds.iter().copied().map(id).collect()),
         Change::Secret(HeldSecret {
             number: 0,
-            secret: first_secret(),
+            secret,
             signed: None,
         }),
     ];
-    let own = seeds.iter().map(|seed| (*seed, 1, HOST_SIGNER));
-    let by_first = nodes.iter().map(|(of, node_type)| (1, *of, *node_type));
+    let own = seeds.iter().map(|seed| (*seed, first, HOST_SIGNER));
+    let by_first = nodes.iter().map(|(of, node_type)| (first, *of, *node_type));
     for (by, of, node_type) in own.chain(by_first) {
         if by != of {
             changes.push(Change::Statement(admission(by, of, node_type)));
@@ -76,11 +85,14 @@ struct Setup {
     host: u8,
     /// Its own addresses besides the one it is at.
     also: Vec<SocketAddr>,
+    /// The host of each process of the node, where it has several.
+    hosts: Vec<u8>,
     accepted: Accepted,
     state: Arc<MemoryState>,
     networks: Vec<LocalAddress>,
     finds_hosts: bool,
     relaying: RelaySettings,
+    limits: Limits,
     names: Vec<NamedPort>,
     resolver: Arc<dyn Resolver>,
     excluded: Excluded,
@@ -90,12 +102,75 @@ struct Setup {
 impl Setup {
     /// Have the state hold what this does, for a node that is to know it.
     fn knowing(self, changes: impl IntoIterator<Item = Change>) -> Self {
-        let mut saved = self.state.snapshot();
+        let mut saved: Saved = self.state.snapshot();
         for change in changes {
             saved.apply(&change);
         }
         let state = Arc::new(MemoryState::new(saved));
         Self { state, ..self }
+    }
+}
+
+/// State that can be made to fail.
+#[derive(Default)]
+struct Failing {
+    state: MemoryState,
+    saving: AtomicBool,
+    reading: AtomicBool,
+    /// Statements that are to be found gone.
+    dropped: Mutex<Vec<StatementId>>,
+    /// How many saves have said something of how a node was last reached.
+    contacts: AtomicUsize,
+}
+
+impl Failing {
+    fn new(saved: Saved) -> Self {
+        Self {
+            state: MemoryState::new(saved),
+            ..Self::default()
+        }
+    }
+
+    fn fails_to_save(&self, fails: bool) {
+        self.saving.store(fails, Ordering::Relaxed);
+    }
+
+    fn fails_to_read(&self, fails: bool) {
+        self.reading.store(fails, Ordering::Relaxed);
+    }
+}
+
+impl State for Failing {
+    fn load(&self, take: &mut dyn FnMut(Change)) -> Result<Revision, StateError> {
+        self.state.load(take)
+    }
+
+    fn since(&self, revision: Revision, take: &mut dyn FnMut(Change)) -> Result<Since, StateError> {
+        if self.reading.load(Ordering::Relaxed) {
+            return Err(StateError::load("the disk is gone"));
+        }
+        self.state.since(revision, take)
+    }
+
+    fn signed(&self, wanted: &[Wanted]) -> Result<Vec<Option<Signed>>, StateError> {
+        if self.reading.load(Ordering::Relaxed) {
+            return Err(StateError::load("the disk is gone"));
+        }
+        let dropped = self.dropped.lock().unwrap();
+        let read = self.state.signed(wanted)?.into_iter();
+        let is_kept = |signed: &Signed| !dropped.contains(&signed.id());
+        Ok(read.map(|read| read.filter(is_kept)).collect())
+    }
+
+    fn save(&self, changes: &[Change], after: Option<Revision>) -> Result<Revision, SaveError> {
+        if self.saving.load(Ordering::Relaxed) {
+            return Err(StateError::save("no space left").into());
+        }
+        let is_contact = |change: &Change| matches!(change, Change::Contact { .. });
+        if changes.iter().any(is_contact) {
+            self.contacts.fetch_add(1, Ordering::Relaxed);
+        }
+        self.state.save(changes, after)
     }
 }
 
@@ -181,6 +256,27 @@ impl Running {
             .unwrap();
     }
 
+    /// Have its state be one that can be made to fail, with all that was in it.
+    fn made_to_fail(&self) -> Arc<Failing> {
+        let failing = Arc::new(Failing::new(self.state.snapshot()));
+        let mut changing = self.node.inner.changing.lock().unwrap();
+        changing.saved_at = failing.load(&mut |_| {}).unwrap();
+        changing.state = failing.clone();
+        failing
+    }
+
+    /// Have it hold a statement as though a peer had passed it on.
+    fn takes_in(&self, signed: Signed) {
+        let mut changing = self.node.inner.changing.lock().unwrap();
+        let judged = changing.judge(|_| {
+            Ok::<_, StateError>(Judging {
+                changes: vec![Change::Statement(signed.clone())],
+                ..Judging::default()
+            })
+        });
+        judged.unwrap();
+    }
+
     fn holds(&self) -> usize {
         self.node.accepted_secrets().len()
     }
@@ -195,7 +291,9 @@ impl Running {
 /// Nodes with a network between them, who have all been told of each other.
 struct Mesh {
     network: Network,
+    /// The one that has admitted the others comes first.
     nodes: Vec<(u8, NodeType)>,
+    secret: StealthSecret,
 }
 
 impl Mesh {
@@ -204,6 +302,7 @@ impl Mesh {
         Self {
             network: Network::new(),
             nodes: (1..).zip(node_types.iter().copied()).collect(),
+            secret: first_secret(),
         }
     }
 
@@ -213,15 +312,19 @@ impl Mesh {
 
     /// A node that has been told only of these.
     fn setup_with(&self, seed: u8, nodes: &[(u8, NodeType)]) -> Setup {
+        let first = self.nodes.first().map_or(1, |(seed, _)| *seed);
+        let saved = admitted_by(first, self.secret.clone(), &[seed], nodes);
         Setup {
             seeds: vec![seed],
             host: seed,
             also: vec![],
+            hosts: vec![],
             accepted: Accepted::default(),
-            state: Arc::new(MemoryState::new(admitted(&[seed], nodes))),
+            state: Arc::new(MemoryState::new(saved)),
             networks: vec![],
             finds_hosts: false,
             relaying: RelaySettings::default(),
+            limits: Limits::default(),
             names: vec![],
             resolver: Arc::new(SystemResolver),
             excluded: Excluded::default(),
@@ -235,12 +338,26 @@ impl Mesh {
     }
 
     fn start(&self, setup: Setup) -> Running {
-        let (node, events) = Node::start_accepting(
-            self.network.socket(address(setup.host)),
+        let socket = self.network.socket(address(setup.host));
+        let started = self.start_with(setup, |config, accepted| {
+            Node::start_accepting(socket, config, accepted)
+        });
+        started.unwrap()
+    }
+
+    fn start_with(
+        &self,
+        setup: Setup,
+        start: impl FnOnce(Config, Accepted) -> Result<(Node, Events), NodeError>,
+    ) -> Result<Running, NodeError> {
+        let (node, events) = start(
             Config {
                 identities: setup.seeds.into_iter().map(identity).collect(),
                 announces: Announces {
-                    addresses: [vec![address(setup.host)], setup.also].concat(),
+                    addresses: match setup.hosts.is_empty() {
+                        true => [vec![address(setup.host)], setup.also].concat(),
+                        false => setup.hosts.into_iter().map(address).collect(),
+                    },
                     names: setup.names,
                     ..Announces::default()
                 },
@@ -251,16 +368,16 @@ impl Mesh {
                 routes: setup.routes,
                 finds_hosts: setup.finds_hosts,
                 relaying: setup.relaying,
+                limits: setup.limits,
             },
             setup.accepted,
-        )
-        .unwrap();
-        Running {
+        )?;
+        Ok(Running {
             node,
             events,
             state: setup.state,
             host: setup.host,
-        }
+        })
     }
 
     fn node(&self, seed: u8) -> Running {
@@ -421,8 +538,8 @@ fn only_weaker() -> Accepted {
 /// The algorithm of the mesh key that a peer last presented.
 fn presented_by(node: &Running, peer: NodeId) -> Algorithm {
     let changing = node.node.inner.changing.lock().unwrap();
-    let (_, signed) = changing.book.highest_seen(peer).unwrap();
-    match signed.statement.unlimited() {
+    let (_, seen) = changing.book.highest_seen(peer).unwrap();
+    match seen.unlimited() {
         Content::MeshKey(said) => said.key.algorithm(),
         _ => unreachable!(),
     }
@@ -481,7 +598,9 @@ async fn a_weaker_mesh_key_than_both_accept_is_refused() {
         .credentials
         .values_mut()
     {
-        credentials.retain(|held| held.algorithm == Algorithm::EcdsaP256);
+        credentials
+            .shown
+            .retain(|held| held.algorithm == Algorithm::EcdsaP256);
     }
     assert!(weak.reach(&honest).await.is_err());
     let refused = honest.reach(&weak).await.unwrap_err();
@@ -551,8 +670,8 @@ async fn a_handshake_that_lacks_something_is_broken_off() {
         let mut tls = handshake.client();
         let id = one.id();
         let changing = one.node.inner.changing.lock().unwrap();
-        let theirs = changing.credentials[&id][0].certified.clone();
-        let own = changing.credentials.values().next().unwrap()[0].algorithm;
+        let theirs = changing.credentials[&id].shown[0].certified.clone();
+        let own = changing.credentials.values().next().unwrap().shown[0].algorithm;
         drop(changing);
         tls.client_auth_cert_resolver = Arc::new(Borrowed(Arc::new(CertifiedKey::new(
             theirs.cert.clone(),
@@ -779,7 +898,7 @@ async fn mesh_keys_are_replaced_at_each_start() {
     let key = |node: &Running| {
         let id = node.id();
         let changing = node.node.inner.changing.lock().unwrap();
-        changing.credentials[&id][0].certified.cert.clone()
+        changing.credentials[&id].shown[0].certified.cert.clone()
     };
     let before = key(&one);
     let again = mesh.restored(1, saved);
@@ -893,7 +1012,9 @@ async fn only_a_host_signer_rotates() {
         let signed = Signed::by(signer, content);
         let inner = &node.node.inner;
         let mut changing = inner.changing.lock().unwrap();
-        changing.book.hold_limited_secret(signed, None).unwrap();
+        let held =
+            changing.save(|changing| changing.book.hold_limited_secret(signed.clone(), None));
+        held.unwrap();
         drop(changing);
         inner.changed();
     }
@@ -1087,7 +1208,9 @@ async fn a_list_of_retired_secrets_counts_only_from_a_signer_to_a_member() {
                 signed: None,
             };
             let mut changing = to.node.inner.changing.lock().unwrap();
-            changing.book.hold_secret(held, None, None).unwrap();
+            let held =
+                changing.save(|changing| changing.book.hold_secret(held.clone(), None, None));
+            held.unwrap();
         }
         assert_eq!(to.holds(), 3);
         let unknown = StealthSecret::generate().id();
@@ -1177,6 +1300,7 @@ async fn two_nodes_connect_over_udp() {
                 routes: Arc::new(AnyRoute),
                 finds_hosts: false,
                 relaying: RelaySettings::default(),
+                limits: Limits::default(),
             },
         )
         .unwrap()

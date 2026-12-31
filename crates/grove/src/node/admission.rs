@@ -11,7 +11,7 @@ use snafu::{OptionExt, Snafu, ensure};
 use tokio::time::timeout;
 use tracing::{debug, error};
 
-use self::wire::{Answer, Grant, Request, Side, read_map};
+use self::wire::{Answer, Giving, Grant, Request, Side, read_map};
 use super::{
     ChangeError, Changing, Inner, Node, NodeError,
     connection::{End, Failure, Shaken},
@@ -204,7 +204,7 @@ enum Tried {
 struct Meeting<'a> {
     candidate: &'a Candidate,
     was_alone: bool,
-    grant: Grant,
+    given: &'a Grant,
     /// What to admit the other end as, unless it is trusted already.
     admit_as: NodeType,
     /// The secret both are to have, where this node hasn't got it so.
@@ -278,30 +278,38 @@ impl Node {
 
     /// Admit a further identity of this node's own, which has to be a host
     /// signer. The key has to be kept already.
+    ///
+    /// Where [several processes](crate::state::State#several-processes) run the
+    /// node, the others have to be given the key in this way too.
     // spec: MIDN#several-identities
     pub fn admit_own(&self, identity: IdentityKey, asked_by: &Asker) -> Result<(), ChangeError> {
         let identity = Arc::new(identity);
         let node = identity.node_id();
         {
             let mut changing = self.inner.changing.lock().unwrap();
-            if !changing.is_host_signer() {
-                return Err(ChangeError::NotHostSigner);
-            }
-            if changing.identity(node).is_some() {
+            if changing.is_host_signer() && changing.identity(node).is_some() {
                 return Ok(());
             }
-            let node_type = NodeType::HOST_SIGNER;
-            let judging = Judging {
-                changes: changing.with_identity(node, node_type, asked_by),
-                says: Some(Membership {
-                    admits: vec![Admission::new(node, node_type)],
-                    ..Membership::default()
-                }),
-                asked_by,
-                ..Judging::default()
-            };
-            changing.judge(judging)?;
+            changing.judge(|changing| {
+                if !changing.is_host_signer() {
+                    return Err(ChangeError::NotHostSigner);
+                }
+                if changing.book.is_own(node) {
+                    return Ok(Judging::default());
+                }
+                let node_type = NodeType::HOST_SIGNER;
+                Ok(Judging {
+                    changes: changing.with_identity(node, node_type, asked_by),
+                    says: Some(Membership {
+                        admits: vec![Admission::new(node, node_type)],
+                        ..Membership::default()
+                    }),
+                    asked_by,
+                    ..Judging::default()
+                })
+            })?;
             changing.identities.push(identity.clone());
+            changing.sort_keys()?;
             self.inner.introduce(&mut changing, &identity);
         }
         self.inner.judged();
@@ -324,7 +332,7 @@ impl Changing {
             invite: None,
         };
         vec![
-            Change::Identities(self.identities().chain([node]).collect()),
+            Change::Identities([self.book.identities(), &[node]].concat()),
             Change::happened(admitted, asked_by),
         ]
     }
@@ -351,18 +359,18 @@ impl Changing {
             .then_some(Refusal::AddressTaken)
     }
 
-    fn identities(&self) -> impl Iterator<Item = NodeId> {
+    pub(super) fn identities(&self) -> impl Iterator<Item = NodeId> {
         self.identities.iter().map(|identity| identity.node_id())
     }
 
-    /// Admit the other end, and take up all that it gives, together.
+    /// What admits the other end, and takes up all that it gives, together.
     // spec: MJN#joining-two-hosts
     // spec: MWIR#admission-grants
-    fn admit(&mut self, meeting: Meeting<'_>) -> Result<(), StateError> {
+    fn admitting<'a>(&self, meeting: Meeting<'a>) -> Judging<'a> {
         let Meeting {
             candidate,
             was_alone,
-            grant,
+            given,
             admit_as,
             secret,
             mut changes,
@@ -380,7 +388,7 @@ impl Changing {
             says.admits.push(Admission::new(peer, node_type));
         }
         if was_alone {
-            says.removes = self.book.adopted(&grant.statements, &says, peer);
+            says.removes = self.book.adopted(&given.statements, &says, peer);
         }
 
         if let Some(secret) = secret {
@@ -392,13 +400,13 @@ impl Changing {
             changes.push(Change::Secret(secret));
         }
         changes.push(candidate.contact(self.book.contact(peer)));
-        changes.extend(self.book.new_among(grant.statements));
-        self.judge(Judging {
+        changes.extend(self.book.new_among(given.statements.clone()));
+        Judging {
             changes,
             says: Some(says),
             asked_by,
             ..Judging::default()
-        })
+        }
     }
 
     /// The current stealth secret, with a statement of it by this node where one
@@ -462,11 +470,11 @@ impl Inner {
     }
 
     /// Give mesh keys to an identity that has just been taken on.
-    fn introduce(&self, changing: &mut Changing, identity: &IdentityKey) {
+    fn introduce(&self, changing: &mut Changing, identity: &Arc<IdentityKey>) {
         let known = changing.credentials.contains_key(&identity.node_id());
         let introduced = match known {
             true => Ok(()),
-            false => self.renew(changing, identity, None),
+            false => self.renew(changing, identity, None).map(drop),
         };
         if let Err(error) = introduced.and_then(|()| self.announce(changing)) {
             // It is heard of when the mesh keys are next renewed.
@@ -612,9 +620,9 @@ impl Inner {
                 true => None,
                 false => changing.own_secret(both_have_others),
             };
-            (agreed, Grant::to(&changing, peer, secret))
+            (agreed, Giving::to(&changing, peer, secret))
         };
-        let sent = write_grant(&grant, &mut send).await;
+        let sent = self.write_grant(&grant, &mut send).await;
         sent.ok_or_else(JoinError::cut_off)?;
         let given = Grant::read(&mut receive, Some([peer, redeeming.local])).await;
         let given = given.ok_or_else(JoinError::cut_off)?;
@@ -645,7 +653,7 @@ impl Inner {
     fn come_back(self: &Arc<Self>, peer: NodeId, candidate: &Candidate) {
         let connected = self.changing.lock().unwrap().connected().contains(&peer);
         if !connected {
-            tokio::spawn(self.clone().reconnect(peer, Some(candidate.0.address)));
+            self.spawn(self.clone().reconnect(peer, Some(candidate.0.address)));
         }
     }
 
@@ -727,20 +735,26 @@ impl Inner {
             if joining != Some(holding.number) {
                 return Err(Failure::NoAnswer);
             }
-            // Much can have come of the wait.
-            let good = changing.judge_request(candidate, invite, &request);
-            let good = good.map_err(|_| Failure::NoAnswer)?;
-            changing.let_in(candidate, good, &ours, &request.side, given)?
+            changing.let_in(candidate, invite, &ours, &request, &given)?
         };
         self.judged();
         self.secrets_changed();
-        let sent = write_grant(&grant, &mut send).await.is_some();
+        let sent = self.write_grant(&grant, &mut send).await.is_some();
         let closed = candidate.closed().await;
         candidate.close(Closing::Again);
         if sent && closed == Some(End::Again) {
             self.come_back(peer, candidate);
         }
         Ok(())
+    }
+
+    /// Send a grant, or give up where the other end stops taking it in or it
+    /// can't be read.
+    async fn write_grant(&self, grant: &Giving, send: &mut Passed) -> Option<()> {
+        let written = timeout(SILENCE, grant.write(self, send)).await.ok()?;
+        written
+            .inspect_err(|error| debug!("a grant could not be given: {error}"))
+            .ok()
     }
 
     /// Forget an invite once the node it admitted has come in under the mesh's
@@ -805,12 +819,35 @@ impl Changing {
     fn let_in(
         &mut self,
         candidate: &Candidate,
-        (invite, node_type): (Invite, NodeType),
+        invite: InviteId,
         ours: &Side,
-        theirs: &Side,
-        given: Grant,
-    ) -> Result<Grant, Failure> {
+        request: &Request,
+        given: &Grant,
+    ) -> Result<Giving, Failure> {
+        let secret = self.save_with(|changing| {
+            let (judging, secret) = changing.letting_in(candidate, invite, ours, request, given)?;
+            let judged = changing.book.judge(changing.primary(), judging);
+            Ok::<_, Failure>((judged, secret))
+        })?;
+        Ok(Giving::to(self, candidate.peer(), Some(secret)))
+    }
+
+    /// What admits the node that presented a ticket, and the stealth secret that
+    /// both are to have.
+    // spec: MWIR#admission-grants
+    fn letting_in<'a>(
+        &self,
+        candidate: &'a Candidate,
+        invite: InviteId,
+        ours: &Side,
+        request: &Request,
+        given: &'a Grant,
+    ) -> Result<(Judging<'a>, HeldSecret), Failure> {
+        // Much can have come of the wait for the grant.
+        let good = self.judge_request(candidate, invite, request);
+        let (invite, node_type) = good.map_err(|_| Failure::NoAnswer)?;
         let peer = candidate.peer();
+        let theirs = &request.side;
         if theirs.is_alone() != given.secret.is_none() {
             return Err(Failure::NoAnswer);
         }
@@ -841,16 +878,16 @@ impl Changing {
             };
             changes.push(Change::happened(admitted, &Asker::NOBODY));
         }
-        self.admit(Meeting {
+        let judging = self.admitting(Meeting {
             candidate,
             was_alone: ours.is_alone(),
-            grant: given,
+            given,
             admit_as: node_type,
             secret: Some(secret.clone()),
             changes,
             asked_by: &Asker::NOBODY,
-        })?;
-        Ok(Grant::to(self, peer, Some(secret)))
+        });
+        Ok((judging, secret))
     }
 
     /// Whether to go on to join the node that issued a ticket, now that it has
@@ -913,7 +950,7 @@ impl Changing {
     // spec: MWIR#admission-grants
     fn taken_from_issuer(
         &self,
-        sent: &Grant,
+        sent: &Giving,
         given: &Grant,
         peer: NodeId,
         theirs: &Side,
@@ -949,24 +986,28 @@ impl Changing {
     ) -> Result<Vec<NodeId>, JoinError> {
         let mispoke = UnacceptableSnafu { reason: MISPOKE };
         let node_type = given.admits_as(redeeming.local).context(mispoke)?;
-        let changes = match &redeeming.further {
-            Some(further) => self.with_identity(further.node_id(), node_type, redeeming.asked_by),
-            None if outcome == Outcome::Joined => {
-                let node = candidate.peer();
-                let joined = Happening::Joined { node, node_type };
-                vec![Change::happened(joined, redeeming.asked_by)]
-            }
-            None => Vec::new(),
-        };
         let before: BTreeSet<_> = self.book.view().all_removed().keys().copied().collect();
-        self.admit(Meeting {
-            candidate,
-            was_alone,
-            grant: given,
-            admit_as: NodeType::HOST_SIGNER,
-            secret,
-            changes,
-            asked_by: redeeming.asked_by,
+        self.judge(|changing| {
+            let changes = match &redeeming.further {
+                Some(further) => {
+                    changing.with_identity(further.node_id(), node_type, redeeming.asked_by)
+                }
+                None if outcome == Outcome::Joined => {
+                    let node = candidate.peer();
+                    let joined = Happening::Joined { node, node_type };
+                    vec![Change::happened(joined, redeeming.asked_by)]
+                }
+                None => Vec::new(),
+            };
+            Ok::<_, StateError>(changing.admitting(Meeting {
+                candidate,
+                was_alone,
+                given: &given,
+                admit_as: NodeType::HOST_SIGNER,
+                secret: secret.clone(),
+                changes,
+                asked_by: redeeming.asked_by,
+            }))
         })?;
         self.identities.extend(redeeming.further.clone());
         let removed = self.book.view().all_removed().keys().copied();
@@ -984,15 +1025,10 @@ fn ensure_or(holds: bool, refusal: Refusal) -> Result<(), Refusal> {
 
 const MISPOKE: &str = "it did not answer as a node of a mesh does";
 
-/// Send a grant, or give up where the other end stops taking it in.
-async fn write_grant(grant: &Grant, send: &mut Passed) -> Option<()> {
-    timeout(SILENCE, grant.write(send)).await.ok()?.ok()
-}
-
 impl From<Failure> for JoinError {
     fn from(failure: Failure) -> Self {
         match failure {
-            Failure::NoAnswer => Self::NoAnswer {
+            Failure::NoAnswer | Failure::NoRoom => Self::NoAnswer {
                 sought: Sought::default(),
             },
             Failure::Lost { .. } | Failure::CounterBehind { .. } => Self::cut_off(),

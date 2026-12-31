@@ -18,8 +18,8 @@ use grove::{
     secret::{SecretId, StealthSecret},
     service::Protocol,
     state::{
-        Asker, Change, Contact, Heard, HeldAnnouncement, HeldSecret, Invite, LearnedAddress,
-        ReachedAddress, Saved, State, StateError,
+        Asker, Change, Contact, Heard, HeldSecret, Invite, Kind, LearnedAddress, Older,
+        ReachedAddress, Revision, SaveError, Since, State, StateError, Wanted,
     },
     statement::Signed,
     ticket::Token,
@@ -495,17 +495,20 @@ impl Unlocked {
                     )?;
                 }
             }
-            Change::Announcement(held) => {
+            Change::Announcement { signed, older } => {
+                let older = match older {
+                    Older::None => "NULL",
+                    Older::Replaced => "announcement.newest",
+                    Older::Kept => "announcement.understood",
+                };
                 transaction.execute(
-                    "INSERT INTO announcement (node, newest, understood) VALUES (?1, ?2, ?3)
-                     ON CONFLICT (node) DO UPDATE SET
-                         newest = excluded.newest,
-                         understood = excluded.understood",
-                    params![
-                        key(&held.newest.statement.signer()),
-                        held.newest.encode(),
-                        held.understood.as_ref().map(Signed::encode),
-                    ],
+                    &format!(
+                        "INSERT INTO announcement (node, newest) VALUES (?1, ?2)
+                         ON CONFLICT (node) DO UPDATE SET
+                             newest = excluded.newest,
+                             understood = {older}"
+                    ),
+                    params![key(&signed.statement.signer()), signed.encode()],
                 )?;
             }
             Change::Statement(signed) => {
@@ -620,23 +623,35 @@ impl Unlocked {
         Ok(())
     }
 
-    /// Everything saved, as the changes that would lead there from nothing.
-    fn read(&self) -> Result<Vec<Change>> {
+    /// Hand over everything saved, as the changes that would lead there from
+    /// nothing.
+    fn read(&self, take: &mut dyn FnMut(Change)) -> Result<()> {
         let connection = self.store.connection.lock().unwrap();
-        let mut found = Vec::new();
 
         let ran = connection.query_row("SELECT ran_ms FROM node", [], |row| row.get(0))?;
-        found.push(Change::Ran(duration(ran)?));
-
-        let mut each = |query: &str, read: &dyn Fn(&Row) -> Result<Change>| -> Result<()> {
-            found.extend(rows::<_, Vec<_>>(&connection, query, [], read)?);
-            Ok(())
-        };
+        take(Change::Ran(duration(ran)?));
 
         let query = "SELECT node, counter FROM identity ORDER BY position";
         let identities: Vec<(NodeId, Option<i64>)> = rows(&connection, query, [], |row| {
             Ok((node_id(&row.get::<_, Vec<u8>>(0)?)?, row.get(1)?))
         })?;
+        let nodes = identities.iter().map(|(node, _)| *node).collect();
+        take(Change::Identities(nodes));
+        for (identity, counter) in identities {
+            if let Some(counter) = counter.map(i64::cast_unsigned) {
+                take(Change::Counter { identity, counter });
+            }
+        }
+
+        // One row at a time, so that no more than one statement is held at once.
+        let mut each = |query: &str, read: &dyn Fn(&Row) -> Result<Change>| -> Result<()> {
+            let mut statement = connection.prepare(query)?;
+            for change in statement.query_and_then([], read)? {
+                take(change?);
+            }
+            Ok(())
+        };
+
         each("SELECT signed FROM seen", &|row| {
             Ok(Change::Seen(read_signed(&row.get::<_, Vec<u8>>(0)?)?))
         })?;
@@ -659,13 +674,28 @@ impl Unlocked {
         let limited = rows(&connection, query, [], |row| {
             self.open_signed(&row.get::<_, Vec<u8>>(0)?)
         })?;
-        each("SELECT newest, understood FROM announcement", &|row| {
-            let understood: Option<Vec<u8>> = row.get(1)?;
-            Ok(Change::Announcement(Box::new(HeldAnnouncement {
-                newest: read_signed(&row.get::<_, Vec<u8>>(0)?)?,
-                understood: understood.map(|signed| read_signed(&signed)).transpose()?,
-            })))
-        })?;
+        // The one that can be acted on goes first, and is then replaced.
+        each(
+            "SELECT understood FROM announcement WHERE understood IS NOT NULL",
+            &|row| {
+                Ok(Change::Announcement {
+                    signed: read_signed(&row.get::<_, Vec<u8>>(0)?)?,
+                    older: Older::None,
+                })
+            },
+        )?;
+        each(
+            "SELECT newest, understood IS NOT NULL FROM announcement",
+            &|row| {
+                Ok(Change::Announcement {
+                    signed: read_signed(&row.get::<_, Vec<u8>>(0)?)?,
+                    older: match row.get(1)? {
+                        true => Older::Replaced,
+                        false => Older::None,
+                    },
+                })
+            },
+        )?;
         each(
             "SELECT signed_ciphertext FROM statement ORDER BY number",
             &|row| {
@@ -736,17 +766,36 @@ impl Unlocked {
             },
         )?;
 
-        let nodes = identities.iter().map(|(node, _)| *node).collect();
-        found.push(Change::Identities(nodes));
-        found.extend(identities.iter().filter_map(|(identity, counter)| {
-            Some(Change::Counter {
-                identity: *identity,
-                counter: (*counter)?.cast_unsigned(),
-            })
-        }));
-        found.push(Change::LimitedSecrets(limited));
-        found.push(Change::Learned(learned));
-        Ok(found)
+        take(Change::LimitedSecrets(limited));
+        take(Change::Learned(learned));
+        Ok(())
+    }
+
+    fn read_one(&self, connection: &Connection, wanted: &Wanted) -> Result<Option<Signed>> {
+        let (query, key) = match wanted.kind {
+            Kind::MeshKey => (
+                "SELECT signed FROM seen WHERE node = ?1",
+                wanted.signer.as_bytes(),
+            ),
+            Kind::Announcement => (
+                "SELECT newest FROM announcement WHERE node = ?1",
+                wanted.signer.as_bytes(),
+            ),
+            Kind::Other => (
+                "SELECT signed_ciphertext FROM statement WHERE id = ?1",
+                wanted.id.as_bytes(),
+            ),
+        };
+        let mut query = connection.prepare_cached(query)?;
+        let held: Option<Vec<u8>> = query.query_row([&key[..]], |row| row.get(0)).optional()?;
+        let signed = held.map(|held| match wanted.kind {
+            Kind::Other => self.open_signed(&held),
+            Kind::MeshKey | Kind::Announcement => read_signed(&held),
+        });
+        // Those kept by their signer may have made way for a later one.
+        Ok(signed
+            .transpose()?
+            .filter(|signed| signed.id() == wanted.id))
     }
 
     fn open_secret(&self, sealed: &[u8]) -> Result<StealthSecret> {
@@ -755,18 +804,39 @@ impl Unlocked {
     }
 }
 
+/// Every revision there is, since the database is this process's alone and it
+/// runs one node at a time. Nothing in it can be news to that node.
+const ONLY: Revision = 0;
+
 impl State for Unlocked {
-    /// What has happened is left out, since it isn't the node that takes it.
-    fn load(&self) -> std::result::Result<Saved, StateError> {
-        let mut saved = Saved::default();
-        for change in self.read().map_err(StateError::load)? {
-            saved.apply(&change);
-        }
-        Ok(saved)
+    fn load(&self, take: &mut dyn FnMut(Change)) -> std::result::Result<Revision, StateError> {
+        self.read(take).map_err(StateError::load)?;
+        Ok(ONLY)
+    }
+
+    fn since(
+        &self,
+        _: Revision,
+        _: &mut dyn FnMut(Change),
+    ) -> std::result::Result<Since, StateError> {
+        Ok(Since::Upto(ONLY))
+    }
+
+    fn signed(&self, wanted: &[Wanted]) -> std::result::Result<Vec<Option<Signed>>, StateError> {
+        let connection = self.store.connection.lock().unwrap();
+        wanted
+            .iter()
+            .map(|wanted| self.read_one(&connection, wanted))
+            .collect::<Result<_>>()
+            .map_err(StateError::load)
     }
 
     // spec: MPRC#mesh-directory-contents
-    fn save(&self, changes: &[Change]) -> std::result::Result<(), StateError> {
+    fn save(
+        &self,
+        changes: &[Change],
+        _: Option<Revision>,
+    ) -> std::result::Result<Revision, SaveError> {
         self.store
             .write(|transaction| {
                 changes
@@ -780,7 +850,7 @@ impl State for Unlocked {
         {
             self.store.reported.send_replace(());
         }
-        Ok(())
+        Ok(ONLY)
     }
 }
 

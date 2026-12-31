@@ -9,7 +9,7 @@ use grove::{
     id::NodeId,
     key::IdentityKey,
     node::{begin, begin_again},
-    state::{Asker, State, StateError},
+    state::{Asker, Change, State, StateError},
 };
 use seedling_core::runtime::{
     db::migrate::{MigrateError, RUNNING},
@@ -167,8 +167,14 @@ impl Directory {
 
     /// The key of every identity in use.
     pub fn keys(&self, store: &Unlocked, sealed: bool) -> Result<Vec<IdentityKey>, Fault> {
-        let saved = store.load().map_err(Fault::of_state)?;
-        let keys = saved.identities.iter().map(|node| {
+        let mut identities = Vec::new();
+        let mut take = |change| {
+            if let Change::Identities(nodes) = change {
+                identities = nodes;
+            }
+        };
+        store.load(&mut take).map_err(Fault::of_state)?;
+        let keys = identities.iter().map(|node| {
             let files = self.identity_key(*node);
             let key = identity(&self.load(&files, sealed)?);
             match key.node_id() == *node {

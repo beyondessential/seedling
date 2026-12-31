@@ -13,7 +13,7 @@ use grove::{
     address::{Excluded, LocalAddress, NamedPort, Place},
     id::NodeId,
     key::IdentityKey,
-    node::{Announces, Config, Event, Events, Node, RelaySettings, SystemResolver},
+    node::{Announces, Config, Event, Events, Limits, Node, RelaySettings, SystemResolver},
 };
 use jiff::Timestamp;
 use seedling_core::runtime::{
@@ -329,6 +329,7 @@ impl Process {
             routes: Arc::new(HostRoutes),
             finds_hosts: true,
             relaying: self.relaying(),
+            limits: Limits::default(),
         };
         let (node, events) = Node::start(self.port.socket(), config).map_err(Fault::of_state)?;
         self.directory.sweep(&store.store);

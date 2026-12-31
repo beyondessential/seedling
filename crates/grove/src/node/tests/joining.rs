@@ -285,17 +285,7 @@ fn of_environment(node: Running, seed: u8, name: &[u8]) -> Running {
         ..Membership::default()
     };
     let signed = Signed::by(&identity(seed), Content::Membership(said));
-    let judging = Judging {
-        changes: vec![Change::Statement(signed)],
-        ..Judging::default()
-    };
-    node.node
-        .inner
-        .changing
-        .lock()
-        .unwrap()
-        .judge(judging)
-        .unwrap();
+    node.takes_in(signed);
     node
 }
 
@@ -447,10 +437,11 @@ async fn an_expired_ticket_gets_no_answer_at_all() {
     {
         // The clock moves on under a node that is running, with nothing to have
         // it look at its invites.
-        let book = &mut issuer.node.inner.changing.lock().unwrap().book;
-        let mut invite = book.invites().next().unwrap().clone();
+        let mut changing = issuer.node.inner.changing.lock().unwrap();
+        let mut invite = changing.book.invites().next().unwrap().clone();
         invite.expires_at = SystemTime::now() - Duration::from_secs(1);
-        book.hold_invite(invite, &OPERATOR).unwrap();
+        let held = changing.save(|changing| changing.book.hold_invite(invite.clone(), &OPERATOR));
+        held.unwrap();
     }
     network.network.forget();
     let late = alone(&network, 2).redeem(&ticket).await;
@@ -524,6 +515,7 @@ async fn a_ticket_can_be_redeemed_by_a_name_alone() {
         routes: Arc::new(AnyRoute),
         finds_hosts: false,
         relaying: RelaySettings::default(),
+        limits: Limits::default(),
     };
     let socket = network.network.socket(address(2));
     let (joiner, _events) = Node::start(socket, config).unwrap();
@@ -900,6 +892,29 @@ async fn only_an_admission_with_the_right_token_does_anything_under_a_tickets_se
     assert!(issuer.node.is_alone());
     assert!(issuer.node.connections().is_empty());
     other.redeem(&ticket).await.unwrap();
+}
+
+// spec: MWIR#admission-grants
+#[tokio::test(start_paused = true)]
+async fn a_mesh_larger_than_a_stranger_may_have_waiting_is_joined_by_ticket() {
+    let mesh = Mesh::new(&[]);
+    let (one, two) = (alone(&mesh, 1), alone(&mesh, 2));
+    for by in [1].into_iter().chain(10..40) {
+        for of in (10..40).filter(|of| *of != by) {
+            one.takes_in(admission(by, of, HOST_SIGNER));
+        }
+    }
+    let held = one.state.snapshot().statements;
+    let bytes = held.values().map(|(_, signed)| signed.encode().len());
+    assert!(bytes.sum::<usize>() > 2 << 20);
+
+    let ticket = one.ticket();
+    let mut hosts: Vec<_> = (10..40).collect();
+    hosts.push(1);
+    two.redeem_knowing(&ticket, &hosts).await.unwrap();
+    settle().await;
+    let taken = two.state.snapshot().statements;
+    assert!(held.keys().all(|id| taken.contains_key(id)));
 }
 
 // spec: MWIR#admission-grants

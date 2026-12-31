@@ -1,4 +1,7 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 
 use rustls::{
     DigitallySignedStruct, DistinguishedName, SignatureScheme,
@@ -10,7 +13,7 @@ use rustls::{
 use tokio::time::timeout;
 
 use super::*;
-use crate::testing::{Datagram, Network};
+use crate::testing::{Datagram, Fate, Network};
 
 /// Takes any certificate: these tests are about what is outside TLS.
 #[derive(Debug)]
@@ -130,16 +133,42 @@ fn client_tls() -> rustls::ClientConfig {
 
 const ACCEPTOR: &str = "10.0.0.1:6374";
 const OPENER: &str = "10.0.0.2:6374";
+const ALLOWANCE: Allowance = Allowance {
+    streams: VarInt::from_u32(100),
+    stream_waiting: VarInt::from_u32(1 << 20),
+    waiting: VarInt::from_u32(1 << 24),
+};
 const STRANGER: &str = "10.0.0.9:9";
 
 fn address(text: &str) -> SocketAddr {
     text.parse().unwrap()
 }
 
+fn port(network: &Network, at: &str) -> Arc<Endpoint> {
+    Arc::new(Endpoint::new(network.socket(address(at)), None).unwrap())
+}
+
+fn on(port: &Arc<Endpoint>) -> Transport {
+    Transport::new(port.clone(), vec![], true, ALLOWANCE, 1024).unwrap()
+}
+
+/// The transport of the only node on a port.
+fn alone_at(network: &Network, at: &str) -> Transport {
+    on(&port(network, at))
+}
+
+fn accept(transport: &Transport, secrets: &[&StealthSecret]) {
+    transport.accept_secrets(vec![], secrets.iter().copied().cloned().collect());
+}
+
 /// A node that takes every connection and says what it was opened under.
 fn acceptor(network: &Network, secrets: &[&StealthSecret]) -> Arc<Transport> {
-    let transport = Arc::new(Transport::new(network.socket(address(ACCEPTOR)), true).unwrap());
-    transport.accept_secrets(secrets.iter().copied().cloned().collect());
+    acceptor_on(&port(network, ACCEPTOR), secrets)
+}
+
+fn acceptor_on(port: &Arc<Endpoint>, secrets: &[&StealthSecret]) -> Arc<Transport> {
+    let transport = Arc::new(on(port));
+    accept(&transport, secrets);
     let taking = transport.clone();
     tokio::spawn(async move {
         while let Some(arrival) = taking.next().await {
@@ -161,7 +190,7 @@ fn acceptor(network: &Network, secrets: &[&StealthSecret]) -> Arc<Transport> {
 }
 
 fn opener(network: &Network) -> Transport {
-    Transport::new(network.socket(address(OPENER)), true).unwrap()
+    alone_at(network, OPENER)
 }
 
 /// Open a connection and learn which secret the acceptor took it to be under.
@@ -197,7 +226,7 @@ async fn one_endpoint_serves_every_secret_it_accepts_at_once() {
     let under_second = open(&opener, &second).await.expect("connected");
     assert!(open(&opener, &StealthSecret::generate()).await.is_none());
 
-    acceptor.accept_secrets(vec![second.clone()]);
+    accept(&acceptor, &[&second]);
     assert!(open(&opener, &first).await.is_none());
     assert!(open(&opener, &second).await.is_some());
 
@@ -285,6 +314,14 @@ async fn a_stranger_gets_no_answer() {
         (
             "a short connection ID",
             ordinary_first_packet(1, &[9; 7], 1200),
+        ),
+        (
+            "the mark of the secret on ordinary QUIC",
+            ordinary_first_packet(1, &secret.connection_id_for(None), 1200),
+        ),
+        (
+            "a connection ID cut short",
+            ordinary_first_packet(1, &secret.connection_id_for(None)[..19], 1200),
         ),
         ("no connection ID", ordinary_first_packet(1, &[], 1200)),
         ("nothing", vec![]),
@@ -382,4 +419,197 @@ async fn the_first_packets_are_unreadable_without_the_secret() {
                 .any(|window| window == ALPN)
         );
     }
+}
+
+// spec: MWIR#first-packets
+#[tokio::test(start_paused = true)]
+async fn only_a_packet_with_the_mark_of_a_secret_is_decrypted() {
+    let network = Network::new();
+    let secret = StealthSecret::generate();
+    let others: Vec<_> = (0..300).map(|_| StealthSecret::generate()).collect();
+    let accepted: Vec<_> = others.iter().chain([&secret]).collect();
+    let acceptor = acceptor(&network, &accepted);
+    let decrypted = || acceptor.endpoint.door.decrypted.swap(0, Ordering::Relaxed);
+
+    let first = recording(&network, &secret).await.remove(0).bytes;
+    decrypted();
+    network.send(from_stranger(first.clone()));
+    settle().await;
+    assert_eq!(decrypted(), 1);
+
+    // Someone who has recorded an opening can put its connection ID on anything.
+    let recorded: [u8; OPENING_ID] = first[6..][..OPENING_ID].try_into().unwrap();
+    network.send(from_stranger(ordinary_first_packet(1, &recorded, 1200)));
+    settle().await;
+    assert_eq!(decrypted(), 1);
+
+    let mut altered = recorded;
+    altered[0] ^= 1;
+    for id in [altered, [9; OPENING_ID]] {
+        network.send(from_stranger(ordinary_first_packet(1, &id, 1200)));
+    }
+    settle().await;
+    assert_eq!(decrypted(), 0);
+}
+
+/// Two nodes on one port, each taking every connection under a secret of its own.
+fn neighbours(network: &Network) -> [(Arc<Transport>, StealthSecret); 2] {
+    let port = port(network, ACCEPTOR);
+    [(), ()].map(|()| {
+        let secret = StealthSecret::generate();
+        (acceptor_on(&port, &[&secret]), secret)
+    })
+}
+
+/// What an opener sends before anyone answers it.
+async fn opening(network: &Network, secret: &StealthSecret) -> Vec<Datagram> {
+    network.forget();
+    let opener = opener(network);
+    let connecting = opener.connect(
+        "10.0.0.7:7".parse().unwrap(),
+        secret.clone(),
+        None,
+        client_tls(),
+    );
+    let _ = timeout(Duration::from_millis(10), connecting.unwrap()).await;
+    network.sent_by(address(OPENER))
+}
+
+// spec: MWIR#first-packets
+#[tokio::test(start_paused = true)]
+async fn what_follows_a_first_packet_fits_in_what_is_held_of_it() {
+    let sent = opening(&Network::new(), &StealthSecret::generate()).await;
+    let len: usize = sent.iter().map(|datagram| datagram.bytes.len()).sum();
+    assert_eq!(sent.len(), 2);
+    assert!(len as u64 <= MAX_FOLLOWING / 4, "{len}");
+}
+
+/// A path that ends at `node`, and whoever is at the first relay of it.
+async fn path_to(
+    network: &Network,
+    node: &Arc<Transport>,
+    seat: u8,
+) -> (SocketAddr, noq::Connection) {
+    let relay = alone_at(network, &format!("10.0.1.{seat}:1"));
+    let secret = StealthSecret::generate();
+    accept(&relay, &[&secret]);
+    let hop = node.connect(
+        relay.local_addr().unwrap(),
+        secret.clone(),
+        None,
+        client_tls(),
+    );
+    let (hop, relay_end) = tokio::join!(hop.unwrap().into_future(), async {
+        let arrival = relay.next().await.unwrap();
+        arrival.accept(server_tls()).unwrap().await.unwrap()
+    });
+    let hop = Hop {
+        quic: hop.unwrap(),
+        number: 4,
+    };
+    // The relay has nothing more to do, and closes once it is dropped.
+    std::mem::forget(relay);
+    (node.relayed().open(hop), relay_end)
+}
+
+/// Whether anything is sent over a path within a while.
+async fn is_sent_over(relay_end: &noq::Connection) -> bool {
+    let sent = timeout(Duration::from_secs(5), relay_end.read_datagram()).await;
+    sent.is_ok_and(|sent| sent.is_ok())
+}
+
+// spec: MWIR#first-packets
+// spec: MWIR#relayed-packets
+#[tokio::test(start_paused = true)]
+async fn a_packet_for_one_node_gets_no_answer_over_the_path_of_another() {
+    let network = Network::new();
+    let [(one, _), (other, secret)] = neighbours(&network);
+    let (path, relay_end) = path_to(&network, &one, 1).await;
+    let (own_path, own_relay_end) = path_to(&network, &other, 2).await;
+
+    let first = opening(&network, &secret).await.remove(0).bytes;
+    one.relayed().arrived(path, first.clone().into());
+    assert!(!is_sent_over(&relay_end).await);
+    other.relayed().arrived(own_path, first.into());
+    assert!(
+        is_sent_over(&own_relay_end).await,
+        "the node itself answers"
+    );
+}
+
+// spec: MWIR#relayed-packets
+#[tokio::test(start_paused = true)]
+async fn a_recording_of_one_node_draws_nothing_over_the_path_of_another() {
+    let network = Network::new();
+    let [(one, _), (other, secret)] = neighbours(&network);
+    let (path, relay_end) = path_to(&network, &one, 1).await;
+    let (own_path, own_relay_end) = path_to(&network, &other, 2).await;
+    let opener = opener(&network);
+    let connection = open(&opener, &secret).await.expect("connected");
+    settle().await;
+
+    for (node, path, relay_end, is_own) in [
+        (&one, path, relay_end, false),
+        (&other, own_path, own_relay_end, true),
+    ] {
+        // One that has never arrived has the node answer wherever it came from.
+        network.forget();
+        network.rule(|datagram| match datagram.from == address(OPENER) {
+            true => Fate::Drop,
+            false => Fate::Deliver,
+        });
+        connection.send_datagram(vec![0; 100].into()).unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let recorded = network.sent_by(address(OPENER)).remove(0).bytes;
+        node.relayed().arrived(path, recorded.into());
+        assert_eq!(is_sent_over(&relay_end).await, is_own);
+        network.rule(|_| Fate::Deliver);
+        settle().await;
+        assert!(connection.close_reason().is_none());
+    }
+}
+
+// spec: MWIR#first-packets
+#[tokio::test(start_paused = true)]
+async fn a_flood_at_one_node_leaves_another_taking_connections() {
+    let network = Network::new();
+    let port = port(&network, ACCEPTOR);
+    let (flooded, secret) = (StealthSecret::generate(), StealthSecret::generate());
+    // It takes up nothing of what is opened with it.
+    let busy = on(&port);
+    accept(&busy, &[&flooded]);
+    let _other = acceptor_on(&port, &[&secret]);
+    network.stop_recording();
+    let flooding = alone_at(&network, STRANGER);
+    let tls = client_tls();
+    let unanswered: Vec<_> = (0..MAX_WAITING * 2)
+        .map(|_| {
+            let connecting =
+                flooding.connect(address(ACCEPTOR), flooded.clone(), None, tls.clone());
+            connecting.unwrap()
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert_eq!(busy.knocks.lock().await.len(), MAX_WAITING);
+    let opener = opener(&network);
+    assert!(open(&opener, &secret).await.is_some());
+    drop(unanswered);
+}
+
+// spec: MWIR#beacon-answers
+#[tokio::test(start_paused = true)]
+async fn beacons_go_to_every_node_that_is_on_a_local_network() {
+    let network = Network::new();
+    let port = port(&network, ACCEPTOR);
+    let nodes = [on(&port), on(&port), on(&port)];
+    for hearing in &nodes[1..] {
+        hearing.hear_beacons(true);
+    }
+    network.send(from_stranger(vec![0; crate::beacon::Beacon::LEN]));
+    settle().await;
+    let mut heard = Vec::new();
+    for node in &nodes {
+        heard.push(node.beacons.lock().await.len());
+    }
+    assert_eq!(heard, [0, 1, 1]);
 }

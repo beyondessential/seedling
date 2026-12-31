@@ -10,10 +10,10 @@ use std::{
 use noq::{RecvStream, SendStream, VarInt};
 use tokio::{
     io::BufReader,
-    sync::mpsc,
+    sync::{Semaphore, SemaphorePermit, mpsc},
     time::{Instant, timeout, timeout_at},
 };
-use tracing::{debug, warn};
+use tracing::{debug, error, warn};
 
 use super::{
     End, Inner,
@@ -22,10 +22,10 @@ use super::{
         Asks, Buckets, Holdings, Named, Summary, decode_buckets, decode_named, encode_buckets,
         is_lacking,
     },
-    services,
+    services::{self, LARGE_PACKETS},
 };
 use crate::{
-    book::Set,
+    book::{Set, ToPass},
     cbor,
     id::NodeId,
     key::{PublicKey, Usage},
@@ -36,10 +36,10 @@ use crate::{
 
 // spec: MWIR#streams
 pub(super) mod kind {
-    pub(super) const COUNTER_REFUSAL: u64 = 1;
-    pub(super) const STATEMENTS: u64 = 2;
+    pub(in super::super) const COUNTER_REFUSAL: u64 = 1;
+    pub(in super::super) const STATEMENTS: u64 = 2;
     pub(super) const RETIRED_SECRETS: u64 = 3;
-    pub(super) const HELD_STATEMENTS: u64 = 4;
+    pub(in super::super) const HELD_STATEMENTS: u64 = 4;
     pub(super) const ADMISSION: u64 = 5;
     pub(in super::super) const TCP: u64 = 6;
     pub(in super::super) const UDP: u64 = 7;
@@ -60,6 +60,16 @@ const MAX_SIGNERS: usize = 10_000;
 // spec: MWIR#what-is-sent
 const MAX_COMPARED: usize = 16_777_216;
 
+/// How long a summary is at the most, which is one with the hashes of every
+/// bucket of both sets.
+// spec: MWIR#held-statements
+const MAX_SUMMARY: usize = 8_200;
+
+/// How many streams of one kind of the node's own to read at once on each
+/// connection. The formats have a use for two or three of any, and the rest wait
+/// for one of these to end.
+const READ_AT_ONCE: usize = 4;
+
 /// How long to wait for the other end to say what it holds, before sending it
 /// everything.
 // spec: MWIR#statement-streams
@@ -73,6 +83,14 @@ const RECEIVING_LIMIT: Duration = Duration::from_secs(30);
 /// How many statements to take in together, so that they cost one write to disk
 /// between them.
 const BATCH: usize = 256;
+
+/// How many statements to read from storage together, to be sent.
+pub(super) const READ_TOGETHER: usize = 32;
+
+/// How long to wait before trying again to read statements from storage,
+/// doubling with each failure up to the longest.
+const READ_AGAIN: Duration = Duration::from_secs(1);
+const READ_AGAIN_AT_MOST: Duration = Duration::from_secs(5 * 60);
 
 /// What a stream is refused with. The other end can make nothing of it.
 const UNREAD: VarInt = VarInt::from_u32(0);
@@ -283,6 +301,37 @@ pub(super) async fn hand_over(connection: &Connection, statements: &[Signed]) ->
     }
 }
 
+/// Lets only so many streams of each kind be read at once on one connection,
+/// where reading one holds what has been read of it.
+struct Turns {
+    own: [Semaphore; 5],
+    large_packets: Semaphore,
+}
+
+impl Turns {
+    fn new() -> Self {
+        Self {
+            own: std::array::from_fn(|_| Semaphore::new(READ_AT_ONCE)),
+            large_packets: Semaphore::new(LARGE_PACKETS),
+        }
+    }
+
+    /// Wait for a stream's turn, and give what has to be held while it is read.
+    /// Any other kind is limited along with what it is a stream of.
+    async fn wait_for(&self, kind: Option<u64>) -> Option<SemaphorePermit<'_>> {
+        let turns = match kind? {
+            kind::COUNTER_REFUSAL => &self.own[0],
+            kind::STATEMENTS => &self.own[1],
+            kind::RETIRED_SECRETS => &self.own[2],
+            kind::HELD_STATEMENTS => &self.own[3],
+            kind::ROUTES => &self.own[4],
+            kind::LARGE_PACKET => &self.large_packets,
+            _ => return None,
+        };
+        turns.acquire().await.ok()
+    }
+}
+
 /// What to pass on over one connection once the two ends have compared.
 struct Wanted {
     listed: Buckets,
@@ -325,24 +374,22 @@ impl Inner {
         let wanted = self
             .compare(connection, &holdings, &mut passed, &mut showed_admissions)
             .await?;
-        let pass = |signed: &Signed| wanted.members || Set::of(signed, ends) == Set::Main;
+        let pass = |held: &ToPass| wanted.members || Set::of(held, ends) == Set::Main;
         let lacking = {
             let book = &self.changing.lock().unwrap().book;
             let mut lacking = book.passing_between(0, sent, Some(connection.number()));
-            lacking.retain(|signed| {
-                let set = Set::of(signed, ends);
-                pass(signed) && is_lacking(set, signed.id(), &wanted.listed, &wanted.named)
+            lacking.retain(|held| {
+                let set = Set::of(held, ends);
+                pass(held) && is_lacking(set, held.id(), &wanted.listed, &wanted.named)
             });
             lacking
         };
-        for signed in &lacking {
-            passed.write(signed).await?;
-        }
+        self.pass(&lacking, &mut passed).await?;
         drop(lacking);
 
         let mut told = BTreeSet::new();
         loop {
-            let (revision, passing, retired, is_signer) = {
+            let (revision, mut passing, retired, is_signer) = {
                 let changing = self.changing.lock().unwrap();
                 let book = &changing.book;
                 (
@@ -352,9 +399,8 @@ impl Inner {
                     changing.own_type().is_some_and(|own| own.signer),
                 )
             };
-            for signed in passing.iter().filter(|signed| pass(signed)) {
-                passed.write(signed).await?;
-            }
+            passing.retain(pass);
+            self.pass(&passing, &mut passed).await?;
             sent = revision;
 
             // spec: MWIR#retired-secrets
@@ -408,8 +454,26 @@ impl Inner {
             let book = &self.changing.lock().unwrap().book;
             book.admissions_of(connection.local())
         };
-        for signed in &admissions {
-            passed.write(signed).await?;
+        self.pass(&admissions, passed).await
+    }
+
+    /// Send these statements, reading each only as there is room for it. One
+    /// that has been dropped meanwhile is passed over, and one that can't be
+    /// read has nothing sent past it until it can.
+    async fn pass(&self, statements: &[ToPass], passed: &mut Passed) -> io::Result<()> {
+        for some in statements.chunks(READ_TOGETHER) {
+            let mut wait = READ_AGAIN;
+            let read = loop {
+                match self.read(some) {
+                    Ok(read) => break read,
+                    Err(error) => error!("could not read what to pass on to a peer: {error}"),
+                }
+                tokio::time::sleep(wait).await;
+                wait = READ_AGAIN_AT_MOST.min(wait * 2);
+            };
+            for signed in &read {
+                passed.write(signed).await?;
+            }
         }
         Ok(())
     }
@@ -487,14 +551,15 @@ impl Inner {
     }
 
     pub(super) async fn receive_streams(self: &Arc<Self>, connection: &Connection) {
+        let turns = Arc::new(Turns::new());
         let mut streams = tokio::task::JoinSet::new();
         loop {
             tokio::select! {
                 stream = connection.quic().accept_uni() => {
                     let Ok(stream) = stream else { break };
-                    let inner = self.clone();
+                    let (inner, turns) = (self.clone(), turns.clone());
                     let connection = connection.clone();
-                    streams.spawn(async move { inner.receive(&connection, stream).await });
+                    streams.spawn(async move { inner.receive(&connection, stream, &turns).await });
                 }
                 // spec: MWIR#streams
                 stream = connection.quic().accept_bi() => {
@@ -544,7 +609,7 @@ impl Inner {
         }
     }
 
-    async fn receive(self: Arc<Self>, connection: &Connection, stream: RecvStream) {
+    async fn receive(self: Arc<Self>, connection: &Connection, stream: RecvStream, turns: &Turns) {
         let (kind, mut stream) = match read_kind(stream).await {
             Ok(begun) => begun,
             Err(error) => {
@@ -552,6 +617,7 @@ impl Inner {
                 return;
             }
         };
+        let _turn = turns.wait_for(kind).await;
         match kind {
             Some(kind::COUNTER_REFUSAL) => {
                 let refusal = cbor::read_item(&mut stream, MAX_MESSAGE).await;
@@ -562,7 +628,7 @@ impl Inner {
                     // The end that opened the connection opens it again.
                     if !connection.is_opener() {
                         let (peer, address) = (connection.peer(), connection.remote_address());
-                        tokio::spawn(self.clone().reconnect(peer, address));
+                        self.spawn(self.clone().reconnect(peer, address));
                     }
                 }
                 connection.close_as(Closing::Refused);
@@ -600,13 +666,17 @@ impl Inner {
     // spec: MWIR#held-statements
     async fn receive_held(&self, connection: &Connection, mut stream: Reader) {
         let mut left = MAX_COMPARED;
-        let mut next = async || {
-            let item = cbor::read_item(&mut stream, left).await.ok().flatten();
+        let mut next = async |most: usize| {
+            if left == 0 {
+                return None;
+            }
+            let item = cbor::read_item(&mut stream, most.min(left)).await;
+            let item = item.ok().flatten();
             // Whatever follows something that can't be read can't be either.
             left = item.as_ref().map_or(0, |item| left - item.len());
             item
         };
-        let summary = Summary::decode(&next().await.unwrap_or_default());
+        let summary = Summary::decode(&next(MAX_SUMMARY).await.unwrap_or_default());
         if summary.asks == Asks::Admissions {
             connection.compare(|compared| compared.asked_alone = true);
             return refuse(stream);
@@ -616,9 +686,9 @@ impl Inner {
             return refuse(stream);
         }
         connection.compare(|compared| compared.summary = Some(Arc::new(summary)));
-        let listed = Arc::new(decode_buckets(next().await.as_deref()));
+        let listed = Arc::new(decode_buckets(next(MAX_COMPARED).await.as_deref()));
         connection.compare(|compared| compared.listed = Some(listed));
-        let named = Arc::new(decode_named(next().await.as_deref()));
+        let named = Arc::new(decode_named(next(MAX_COMPARED).await.as_deref()));
         connection.compare(|compared| compared.named = Some(named));
         refuse(stream);
     }

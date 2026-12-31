@@ -143,6 +143,10 @@ impl Node {
     /// Take in a change to the addresses of this machine and the local networks
     /// it's on. Every connection that still works is kept. The same networks as
     /// before are no change.
+    ///
+    /// Where the node shares a [port](crate::port::Port) with others, the port
+    /// has to be [told as well](crate::port::Port::network_changed), once for
+    /// all of them.
     // spec: MPRC#network-changes
     pub fn network_changed(&self, networks: Vec<LocalAddress>) {
         let is_changed = self.inner.networks.send_if_modified(|now| {
@@ -153,7 +157,11 @@ impl Node {
         if !is_changed {
             return;
         }
-        self.inner.transport.network_changed();
+        let is_near_any = !self.inner.networks.borrow().is_empty();
+        self.inner.transport.hear_beacons(is_near_any);
+        if let Some(port) = &self.running.port {
+            port.network_changed();
+        }
     }
 
     /// Try these places as well for each node, in place of any given before.
@@ -311,6 +319,24 @@ impl Changing {
         (needless, again)
     }
 
+    /// The connection to do without where one more with the same peer makes too
+    /// many, which is never the one that was just opened.
+    fn least_wanted(&self, opened: &Connection, most: usize) -> Option<Connection> {
+        let others: Vec<_> = self
+            .connections
+            .values()
+            .filter(|other| other.peer() == opened.peer() && !other.is_closed())
+            .filter(|other| other.number() != opened.number())
+            .collect();
+        let past = others.len() >= most;
+        let order = |other: &&&Connection| {
+            let unused = other.carries().load(Ordering::Relaxed) == 0;
+            (unused, place_in_order(other))
+        };
+        let last = past.then(|| others.iter().max_by_key(order))?;
+        last.copied().cloned()
+    }
+
     /// Begin the search again for each node with an address that was left out
     /// for an interface that is excluded no longer. Containers that come and go
     /// change what is excluded all the time, so every other search goes on as it
@@ -339,6 +365,16 @@ impl Changing {
 }
 
 impl Inner {
+    /// Keep any one peer from having too many of this node's connections.
+    pub(super) fn close_past_limit(&self, opened: &Connection) {
+        let most = self.limits.connections_each;
+        let last = self.changing.lock().unwrap().least_wanted(opened, most);
+        if let Some(last) = last {
+            debug!(peer = %last.peer(), "closed one of too many connections");
+            last.close();
+        }
+    }
+
     /// Have whatever depends on who is within reach look again.
     pub(super) fn stir(&self) {
         self.stirred.send_replace(());
@@ -538,7 +574,7 @@ impl Inner {
         match reached {
             Ok(connection) => {
                 let inner = self.clone();
-                tokio::spawn(async move { inner.tell(Event::Connected(connection)).await });
+                self.spawn(async move { inner.tell(Event::Connected(connection)).await });
             }
             Err(error) => debug!("could not reach a host: {error}"),
         }
@@ -560,7 +596,7 @@ impl Inner {
         }
         // A task of its own, so that one that is dropped takes nothing with it.
         let inner = self.clone();
-        tokio::spawn(async move {
+        self.spawn(async move {
             tokio::time::sleep(GATHERED_FOR).await;
             inner.note_gathered();
         });
@@ -581,7 +617,7 @@ impl Inner {
                     table.unreached(*node);
                 }
             });
-            changing.book.note_unreached(nodes)
+            changing.save(|changing| changing.book.note_unreached(nodes.iter().copied()))
         };
         if let Err(error) = noted {
             error!("could not remember which nodes were out of reach: {error}");
@@ -664,6 +700,6 @@ impl Changing {
             .filter(|address| !excluded.holds(*address))
             .collect();
         let seen: Vec<_> = seen.into_iter().collect();
-        Ok(self.book.see_at(&seen)?)
+        self.save_with(|changing| Ok(changing.book.see_at(&seen)))
     }
 }

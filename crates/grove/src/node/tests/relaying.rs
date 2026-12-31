@@ -150,7 +150,7 @@ async fn a_transfer_goes_through_three_relays_in_both_directions_at_once() {
 }
 
 /// Send as much each way at the same time, and check that all of it arrives.
-async fn both_ways(client: App, target: App, len: usize) {
+pub(super) async fn both_ways(client: App, target: App, len: usize) {
     let mut random = StdRng::seed_from_u64(len as u64);
     let mut bytes = || (0..len).map(|_| random.random()).collect::<Vec<u8>>();
     let (one, other) = (bytes(), bytes());
@@ -803,16 +803,7 @@ async fn a_route_waits_for_the_admission_of_its_node() {
             .map(|path| path.relays)
     };
     assert_eq!(to_four(), Err(None));
-    two.node
-        .inner
-        .changing
-        .lock()
-        .unwrap()
-        .judge(Judging {
-            changes: vec![Change::Statement(admission(1, 4, HOST_SIGNER))],
-            ..Judging::default()
-        })
-        .unwrap();
+    two.takes_in(admission(1, 4, HOST_SIGNER));
     two.node.inner.judged();
     settle().await;
     assert_eq!(to_four(), Ok(vec![id(2)]));
@@ -1039,7 +1030,7 @@ async fn a_second_stream_of_routes_refused_in_a_row_waits_longer() {
 
 /// Send as fast as it goes for as long as the app is held, and count what
 /// arrives.
-fn floods(client: App, target: App) -> (tokio::task::JoinHandle<()>, Arc<AtomicU64>) {
+pub(super) fn floods(client: App, target: App) -> (tokio::task::JoinHandle<()>, Arc<AtomicU64>) {
     let arrived = Arc::new(AtomicU64::new(0));
     let counted = arrived.clone();
     let (mut from, mut to) = (client.stream, target.stream);

@@ -211,7 +211,7 @@ impl Inner {
                 }
                 let called = &mut *self.called.lock().unwrap();
                 if called.sent(value) && called.following.insert(arrived.from) {
-                    tokio::spawn(self.clone().follow_answer(arrived.from, secret));
+                    self.spawn(self.clone().follow_answer(arrived.from, secret));
                 }
             }
         }

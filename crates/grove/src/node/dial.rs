@@ -454,9 +454,11 @@ impl Failure {
                 Some(*peer) == node
             }
             Self::State { .. } => true,
-            Self::NoAnswer | Self::Lost { .. } | Self::Certificate { .. } | Self::WeakAlgorithm => {
-                false
-            }
+            Self::NoAnswer
+            | Self::NoRoom
+            | Self::Lost { .. }
+            | Self::Certificate { .. }
+            | Self::WeakAlgorithm => false,
         }
     }
 }
@@ -464,7 +466,7 @@ impl Failure {
 impl From<Failure> for ConnectError {
     fn from(failure: Failure) -> Self {
         match failure {
-            Failure::NoAnswer => Self::NoAnswer,
+            Failure::NoAnswer | Failure::NoRoom => Self::NoAnswer,
             Failure::Lost { .. } => Self::RefusedByPeer,
             Failure::NotTrusted { peer } => Self::NotTrusted { node: peer },
             Failure::State { source } => source.into(),

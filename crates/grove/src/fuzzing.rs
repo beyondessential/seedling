@@ -26,7 +26,7 @@ use crate::{
     },
     statement::{Statement, encode_passed, sign_body},
     ticket::Ticket,
-    transport::inspect_first_packet,
+    transport::{inspect_first_packet, read_connection_id},
 };
 
 static IDENTITY: LazyLock<IdentityKey> = LazyLock::new(|| IdentityKey::from_seed(&[1; 32]));
@@ -175,6 +175,14 @@ pub fn first_packet(data: &[u8]) {
     let mut datagram = data.to_vec();
     datagram.resize(data.len().max(1200), 0);
     inspect_first_packet(&datagram);
+}
+
+pub fn connection_id(data: &[u8]) {
+    read_connection_id(data);
+    // The version is one that no fuzzer would come upon for a while.
+    if let [first, rest @ ..] = data {
+        read_connection_id(&[&[*first, 0, 0, 0, 1], rest].concat());
+    }
 }
 
 /// What nodes say to each other on the way to a service.

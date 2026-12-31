@@ -72,17 +72,26 @@ A node MUST be able to connect to a peer after either has replaced its mesh key 
 
 ### Counters
 
-A mesh key statement MUST carry a counter, which the node raises each time it signs a new set of them, one for each of its mesh keys.
+A mesh key statement MUST carry a counter, which the node raises each time it starts and each time it replaces its mesh keys.
+A node MUST save a counter before it signs anything under it, and MUST sign the statements of its mesh keys under the counter it has saved.
 A node MUST remember the highest counter it has seen from each peer it remembers, and MUST refuse a mesh key statement whose counter is lower.
 A node MUST NOT refuse a mesh key statement on account of a clock.
 
 A node that refuses a statement for its counter MUST hand the peer the mesh key statement with the highest counter it has seen from that peer.
-A node handed a statement that its own identity key signed, with a counter higher than its own, MUST sign a new mesh key statement with a counter higher still, and connect again.
+A node handed a statement that its own identity key signed, with a counter higher than the one it presented, MUST read the counter it has saved before it acts on the one it was handed.
+Where the saved counter is lower, the node MUST save a counter higher still, sign new mesh key statements under it, and connect again.
+Where the saved counter is at least as high, the node MUST sign new mesh key statements under the saved counter, MUST NOT raise it, and MUST connect again.
+Where the saved counter cannot be read, the node MUST neither raise it nor sign under it, and MUST act on the statement only once it has read it.
 A node MUST disregard any other claim about its counter.
+
+Several processes MAY run one node at once, sharing the counter it has saved, and each holding mesh keys of its own.
+Each process MUST sign its own mesh keys afresh under the saved counter, without raising it, once another process of the same node has raised it.
 
 > [!NOTE]
 > A node restored from an old snapshot recovers this way, with no operator and no clock involved.
 > The signed statement is asked for because a peer could otherwise claim any number, and lock the node out with one it can never exceed.
+> Peers refuse only a counter lower than the highest they have seen, so the processes of one node need share no private mesh key: each signs its own keys under the counter they share.
+> A process that has not yet signed afresh is refused by a peer that has seen a higher one, and catches up when it reads the saved counter.
 
 ### Shared identities
 
@@ -92,9 +101,13 @@ A node MUST NOT decide which of the two keeps the identity.
 An operator settles it by giving one of the hosts a new identity.
 That host MUST discard the shared identity without announcing its [departure](trust.md#departure), and so MUST a host that leaves its mesh while it holds the fault.
 
+Being handed a counter that the node's saved counter already matches or exceeds is not an overtaking, since another process of the same node raised it.
+A node that cannot read its saved counter MUST NOT take its identity to be shared on account of a statement it has been handed.
+
 > [!NOTE]
 > Restoring one machine overtakes a counter once, while two machines go on overtaking each other.
 > A clone signs a new statement when it starts, so the two notice each other as soon as they share a peer.
+> Processes of one node raise the counter between them as each starts, and each reads the saved counter before it acts, so none of them takes the others for a clone.
 > Only a machine cloned with its identity key unsealed, or together with a virtual hardware key store, can share an identity.
 
 ## Several identities
