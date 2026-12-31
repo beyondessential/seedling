@@ -451,7 +451,7 @@ It MUST show the addresses and DNS names given for the node, and MUST let the op
 It MUST say that the host tries the addresses given whatever route they take.
 Where the node has addresses that the host [leaves out](../interface/mesh.md#listing-nodes), the console MUST show those, and MUST let the operator add one by choosing it.
 It MUST show an address or name that the server refuses as refused, with the reason, and MUST keep what the operator has entered.
-The operator MUST be able to add an address here in the same way as when they issue a ticket.
+It MUST take an address or a DNS name, with or without a port, in one control, as it does for the addresses added to a ticket.
 
 > [!NOTE]
 > A server that moved while it was out of reach is a main reason to give an address, and by then it can be dormant.
