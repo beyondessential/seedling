@@ -19,10 +19,16 @@ pub const MESH_PORT: u16 = 6374;
 // spec: MADR#mesh-addresses
 pub(crate) const MESH_PREFIX: [u8; 8] = [0xfd, 0x6d, 0x65, 0x73, 0x68, 0, 0, 0];
 
-/// How many learned addresses, or names, an announcement can give.
+/// How many of a node's own addresses, learned addresses, or names, an
+/// announcement can give.
 // spec: MWIR#announcements
+pub const MAX_OWN: usize = 16;
 pub const MAX_LEARNED: usize = 8;
 pub const MAX_NAMES: usize = 8;
+
+/// How many of the addresses that a name leads to are tried.
+// spec: MCON#finding-peers
+pub const MAX_LED_TO: usize = 8;
 
 /// The IPv6 address of a node within its mesh.
 // spec: MADR#mesh-addresses
@@ -295,8 +301,8 @@ pub enum Place {
 pub enum ParsePlaceError {
     #[snafu(display("{text:?} is not an IP address or a DNS name, with or without a port"))]
     Form { text: String },
-    #[snafu(display("{ip} means nothing to another host"))]
-    Local { ip: IpAddr },
+    #[snafu(display("{text:?} means nothing to another host"))]
+    Local { text: String },
 }
 
 impl Place {
@@ -323,7 +329,7 @@ impl FromStr for Place {
             .or_else(|_| text.parse().map(|ip| SocketAddr::new(ip, MESH_PORT)));
         if let Ok(address) = address {
             let ip = address.ip().to_canonical();
-            ensure!(can_be_announced(ip), LocalSnafu { ip });
+            ensure!(can_be_announced(ip), LocalSnafu { text });
             return Ok(Self::Address(SocketAddr::new(ip, address.port())));
         }
         let (name, port) = match text.rsplit_once(':') {

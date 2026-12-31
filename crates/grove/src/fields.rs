@@ -45,8 +45,10 @@ impl<'a> Fields<'a> {
     }
 
     // spec: MWIR#announcements
-    pub(crate) fn addresses(&self, field: i64) -> Result<Vec<SocketAddr>, Invalid> {
-        self.list(field, decode_address)
+    pub(crate) fn addresses(&self, field: i64, most: usize) -> Result<Vec<SocketAddr>, Invalid> {
+        let mut addresses = self.list(field, decode_address)?;
+        addresses.truncate(most);
+        Ok(addresses)
     }
 
     /// The first `most` names, less any of those that is no DNS name.

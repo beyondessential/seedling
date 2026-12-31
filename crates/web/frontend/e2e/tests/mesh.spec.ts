@@ -158,3 +158,50 @@ test("a host relays for two nodes, under a limit the operator sets", async ({ pa
   await expect(page.getByText("On, 2.9 of 5 Mbit/s in use")).toBeVisible();
   await expect(page.getByRole("table", { name: "Relaying for" })).toBeVisible();
 });
+
+// spec: UI#a-host-nodes-addresses
+test("a host left out for where its addresses lead is given one of them", async ({
+  page,
+  stack,
+}) => {
+  await page.goto(`${stack.baseUrl}/mesh`);
+  await enableWriteMode(page);
+  await joinStub(page);
+
+  const warehouse = page
+    .getByRole("table", { name: "Host nodes" })
+    .getByRole("row")
+    .filter({ hasText: "Warehouse" });
+  const mark = warehouse.getByText("its addresses lead over a network the mesh doesn’t use by itself");
+  await expect(mark).toBeVisible();
+  await warehouse.getByRole("button", { name: "Add address for Warehouse…" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Add 100.64.0.22" }).click();
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toBeHidden();
+
+  // One address is still left out.
+  await expect(mark).toBeVisible();
+  await warehouse.getByRole("button", { name: "Addresses for Warehouse…" }).click();
+  await expect(dialog.getByRole("button", { name: "Take away 100.64.0.22" })).toBeVisible();
+  await dialog.getByRole("button", { name: "Add 192.168.20.4" }).click();
+  await dialog.getByLabel("Add an address or name").fill("warehouse.example:7000");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(mark).toBeHidden();
+
+  await warehouse.getByRole("button", { name: "Addresses for Warehouse…" }).click();
+  await expect(dialog.getByRole("listitem")).toHaveText([
+    "100.64.0.22",
+    "192.168.20.4",
+    "warehouse.example:7000",
+  ]);
+
+  // Left as it was found, since the tests of one file share a stack.
+  for (const address of ["100.64.0.22", "192.168.20.4", "warehouse.example:7000"]) {
+    await dialog.getByRole("button", { name: `Take away ${address}` }).click();
+  }
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(mark).toBeVisible();
+});

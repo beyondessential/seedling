@@ -507,12 +507,9 @@ impl Inner {
         let ticket = redeeming.ticket;
         let addresses = ticket.addresses.iter().copied().map(Place::Address);
         let names = ticket.names.iter().cloned().map(Place::Name);
-        let leads: Vec<_> = {
+        let leads = {
             let changing = self.changing.lock().unwrap();
-            let places = addresses.chain(names);
-            places
-                .map(|place| changing.lead_to(ticket.node, place))
-                .collect()
+            changing.leads_to(ticket.node, addresses.chain(names))
         };
         let secrets = [ticket.secret.clone()];
         for attempt in 0..ATTEMPTS {

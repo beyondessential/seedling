@@ -659,7 +659,11 @@ export interface MeshNode extends MeshNodeSummary {
   last_heard_at: string | null;
   admitted_by: MeshNodeSummary;
   admitted_by_revoked: boolean;
+  /** Where else an operator has the host try it. */
   addresses: string[];
+  /** For a host out of direct reach, the addresses it is not tried at, for
+   *  leading over a network that the mesh does not use by itself. */
+  addresses_left_out: string[];
 }
 
 export interface MeshInvite {

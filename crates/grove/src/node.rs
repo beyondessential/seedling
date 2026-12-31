@@ -40,14 +40,8 @@ use crate::{
 };
 
 use self::{
-    admission::Joining,
-    beacons::Called,
-    dial::ConnectError,
-    excluding::{Destination, LookedUp, Way},
-    finding::Silences,
-    lookup::ROUTES_ASKED,
-    relaying::Relaying,
-    services::Services,
+    admission::Joining, beacons::Called, dial::ConnectError, finding::Silences,
+    lookup::ROUTES_ASKED, relaying::Relaying, services::Services,
 };
 #[cfg(fuzzing)]
 pub(crate) use self::{
@@ -211,18 +205,9 @@ struct Changing {
     reached_by_relays: BTreeSet<NodeId>,
     /// The address the other end of each connection sees this node at.
     seen_at: HashMap<ConnectionNumber, IpAddr>,
-    /// Which way each connection with a host leads, once that has been told,
-    /// and what it was told for. A connection that has moved elsewhere since is
-    /// to be told of again.
-    // spec: MPRC#excluded-interfaces
-    ways: HashMap<ConnectionNumber, (Option<Destination>, Way)>,
     /// The addresses of each host that were left out when it was last tried,
     /// and the interface that each was left out for.
     left_out: BTreeMap<NodeId, BTreeMap<SocketAddr, u32>>,
-    /// What came of looking up each name an operator gave, for as long as it is
-    /// given.
-    // spec: MPRC#excluded-connection
-    looked_up: HashMap<NamedPort, LookedUp>,
     /// The nodes that an operator has given other addresses for, until they are
     /// tried there.
     given_anew: BTreeSet<NodeId>,
@@ -246,8 +231,6 @@ struct Inner {
     /// The interfaces that the node leaves alone, as it was last told them.
     // spec: MPRC#excluded-interfaces
     excluded: watch::Sender<Excluded>,
-    /// Goes off when a connection may lead another way than it was told to.
-    rerouted: watch::Sender<()>,
     /// Taken only after what is changing, where both are.
     services: Mutex<Services>,
     /// Its lock is taken after either of those.
@@ -334,9 +317,7 @@ impl Node {
                 given: BTreeMap::new(),
                 reached_by_relays: BTreeSet::new(),
                 seen_at: HashMap::new(),
-                ways: HashMap::new(),
                 left_out: BTreeMap::new(),
-                looked_up: HashMap::new(),
                 given_anew: BTreeSet::new(),
             }),
             called: Mutex::default(),
@@ -349,7 +330,6 @@ impl Node {
             excluded: watch::Sender::new(config.excluded),
             routes: config.routes,
             asking_routes: Semaphore::new(ROUTES_ASKED),
-            rerouted: watch::Sender::new(()),
             stirred: watch::Sender::new(()),
             resolver: config.resolver,
             events,
@@ -362,7 +342,6 @@ impl Node {
             tokio::spawn(inner.clone().renew_from_time_to_time()).abort_handle(),
             tokio::spawn(inner.clone().tick()).abort_handle(),
             tokio::spawn(inner.clone().hear_beacons()).abort_handle(),
-            tokio::spawn(inner.clone().follow_routes()).abort_handle(),
             tokio::spawn(inner.clone().know_paths()).abort_handle(),
             tokio::spawn(inner.clone().relay()).abort_handle(),
         ];

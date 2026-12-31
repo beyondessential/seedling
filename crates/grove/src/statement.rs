@@ -8,7 +8,7 @@ use rustls::SignatureScheme;
 use snafu::Snafu;
 
 use crate::{
-    address::{Description, MAX_LEARNED, MAX_NAMES, NamedPort},
+    address::{Description, MAX_LEARNED, MAX_NAMES, MAX_OWN, NamedPort},
     cbor::{self, Encoding, Writer},
     fields::{Fields, decode_array, encode_addresses, encode_names},
     id::{NodeId, StatementId},
@@ -548,12 +548,8 @@ impl Fields<'_> {
             }),
             kind::ANNOUNCEMENT => Content::Announcement(Announcement {
                 number: self.announcement_number(field::ANNOUNCEMENT_NUMBER)?,
-                addresses: self.addresses(field::ADDRESSES)?,
-                learned: {
-                    let mut learned = self.addresses(field::LEARNED)?;
-                    learned.truncate(MAX_LEARNED);
-                    learned
-                },
+                addresses: self.addresses(field::ADDRESSES, MAX_OWN)?,
+                learned: self.addresses(field::LEARNED, MAX_LEARNED)?,
                 names: self.names(field::NAMES, MAX_NAMES)?,
                 description: self.description(field::DESCRIPTION),
                 latest_secret: LatestSecret {
@@ -999,9 +995,21 @@ mod tests {
         fields: u64,
         more: impl FnOnce(&mut Writer<'_>) -> Encoding,
     ) -> Result<Announcement, Invalid> {
+        announced_at(0, fields, more)
+    }
+
+    /// An announcement of so many addresses of the node's own.
+    fn announced_at(
+        addresses: u8,
+        fields: u64,
+        more: impl FnOnce(&mut Writer<'_>) -> Encoding,
+    ) -> Result<Announcement, Invalid> {
         made(3, 4 + fields, |out| {
             out.i64(4)?.array(2)?.u64(1)?.u64(2)?;
-            out.i64(5)?.array(0)?;
+            out.i64(5)?.array(addresses.into())?;
+            for last in 0..addresses {
+                out.array(2)?.bytes(&[198, 51, 100, last])?.u16(6374)?;
+            }
             out.i64(6)?.u64(0)?;
             out.i64(7)?.bytes(&[9; 16])?;
             more(out)
@@ -1021,6 +1029,12 @@ mod tests {
             Ok(())
         };
         assert!(announced(2, empty).unwrap().addresses.is_empty());
+        let first: Vec<_> = (0..16)
+            .map(|last| SocketAddr::from(([198, 51, 100, last], 6374)))
+            .collect();
+        for many in [16, 17, 200] {
+            assert_eq!(announced_at(many, 2, empty).unwrap().addresses, first);
+        }
         for bad in ["", "two\nlines", &"a".repeat(65)] {
             let said = announced(3, |out| {
                 out.i64(8)?.str(bad)?;

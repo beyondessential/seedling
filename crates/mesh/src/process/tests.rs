@@ -583,8 +583,16 @@ async fn an_address_the_mesh_does_not_use_is_refused_for_what_it_is() {
     host.tell(json!({"sealed": false, "begun": false})).await;
     for (addresses, said) in [
         (
-            json!(["100.64.0.1"]),
-            "100.64.0.1 is on a network interface",
+            json!(["192.0.2.7", "::ffff:100.64.0.1"]),
+            "\"::ffff:100.64.0.1\" is on a network interface",
+        ),
+        (
+            json!(["192.0.2.7", "[fe80::1]:7000"]),
+            "\"[fe80::1]:7000\" means nothing to another host",
+        ),
+        (
+            json!(["192.0.2.7", "clinic example"]),
+            "\"clinic example\" is not an IP address or a DNS name",
         ),
         (json!([]), "announce a DNS name"),
     ] {
@@ -594,6 +602,19 @@ async fn an_address_the_mesh_does_not_use_is_refused_for_what_it_is() {
         assert_eq!(refused.code, ErrorCode::RequirementsInvalid);
         assert!(refused.message.contains(said), "{}", refused.message);
     }
+
+    // spec: MSHM#listing-nodes
+    let left_out = [
+        "100.64.0.1:6374",
+        "100.64.0.2:6374",
+        "[2001:db8::2]:7000",
+        "[fe80::2%7]:6374",
+    ];
+    let left_out = left_out.map(|address| address.parse().unwrap());
+    assert_eq!(
+        host.process.could_be_given(left_out.to_vec()),
+        ["100.64.0.2", "[2001:db8::2]:7000"]
+    );
 }
 
 #[tokio::test]

@@ -139,12 +139,11 @@ impl Inner {
         Box::pin(async move {
             let connected = match address {
                 Some(address) => {
-                    let lead = self
-                        .changing
-                        .lock()
-                        .unwrap()
-                        .lead_to(node, Place::Address(address));
-                    self.connect(Some(node), &[lead]).await
+                    let leads = {
+                        let changing = self.changing.lock().unwrap();
+                        changing.leads_to(node, [Place::Address(address)])
+                    };
+                    self.connect(Some(node), &leads).await
                 }
                 None => self.connect_through_relays(node).await,
             };
@@ -323,10 +322,7 @@ impl Inner {
                 Place::Name(name) => {
                     let inner = self.clone();
                     steps.spawn(async move {
-                        let found = match given {
-                            true => inner.look_up_given(&name).await,
-                            false => inner.look_up(&name).await,
-                        };
+                        let found = inner.look_up(&name).await;
                         Step::Found(name, found, given)
                     });
                 }

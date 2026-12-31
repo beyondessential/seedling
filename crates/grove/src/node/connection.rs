@@ -691,8 +691,6 @@ impl Inner {
         if let Some(address) = address {
             self.silences.lock().unwrap().break_at(address);
         }
-        // spec: MPRC#excluded-interfaces
-        self.rerouted.send_replace(());
         self.use_up(peer);
         self.judged();
         self.announce_if_old();
@@ -705,7 +703,6 @@ impl Inner {
             let changing = &mut *self.changing.lock().unwrap();
             changing.connections.remove(&connection.number());
             changing.seen_at.remove(&connection.number());
-            changing.ways.remove(&connection.number());
             let is_last = !changing.connected().contains(&peer);
             // spec: MCON#open-connections
             let idle = connection.was_out_of_use();

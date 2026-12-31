@@ -2,6 +2,7 @@
 
 use std::{
     collections::BTreeSet,
+    net::SocketAddr,
     sync::Arc,
     time::{Duration, SystemTime},
 };
@@ -409,8 +410,7 @@ impl Process {
                 admitted_by: summary(node, peer.admitted_by),
                 admitted_by_revoked: peer.admitted_by_revoked,
                 addresses: told.addresses.get(&id).cloned().unwrap_or_default(),
-                route_excluded: peer.excluded_at.is_some(),
-                addresses_left_out: peer.left_out,
+                addresses_left_out: self.could_be_given(peer.left_out),
             }
         });
         Ok(peers.collect())
@@ -458,19 +458,30 @@ impl Process {
     /// Where a request says that a node is, unless that is an address of this
     /// host's own that the mesh leaves alone.
     // spec: MSHM#shared-forms
-    fn places(&self, texts: &[String]) -> Answer<Vec<Place>> {
-        let (places, excluded) = (forms::places(texts)?, self.excluded());
-        for place in &places {
-            if let Place::Address(address) = place
-                && excluded.holds(*address)
-            {
-                return Err(OiError::invalid(format!(
-                    "{} is on a network interface of this server that the mesh does not use",
-                    address.ip()
-                )));
+    fn place(&self, text: &str) -> Answer<Place> {
+        let place = forms::place(text)?;
+        match place {
+            Place::Address(address) if self.excluded().holds(address) => {
+                Err(OiError::invalid(format!(
+                    "{:?} is on a network interface of this server that the mesh does not use",
+                    text.trim()
+                )))
             }
+            _ => Ok(place),
         }
-        Ok(places)
+    }
+
+    fn places(&self, texts: &[String]) -> Answer<Vec<Place>> {
+        texts.iter().map(|text| self.place(text)).collect()
+    }
+
+    /// Those of the addresses at which a node isn't tried that an operator
+    /// could give for it, as they would be given.
+    // spec: MSHM#listing-nodes
+    pub(super) fn could_be_given(&self, left_out: Vec<SocketAddr>) -> Vec<String> {
+        let left_out = left_out.into_iter().map(Place::Address);
+        let texts = left_out.map(|place| forms::placed(&place));
+        texts.filter(|text| self.place(text).is_ok()).collect()
     }
 
     /// See whether a node can be tried at these places, and give both as they

@@ -9,7 +9,6 @@ import {
   Radio,
   RadioGroup,
   Stack,
-  TextField,
   Typography,
 } from "@mui/material";
 import { useState } from "react";
@@ -17,6 +16,7 @@ import { useOiAction } from "../../hooks/useOiAction";
 import type { MeshIssuedInvite, MeshNodeType, RunningMesh } from "../../lib/types";
 import { ActionDialog } from "../ActionDialog";
 import { CopyField } from "../CopyField";
+import { addressList, Legend, PlaceField, placesIn, plainFieldset } from "./addresses";
 import { Mono, mono, secondary, TYPE_NAMES } from "./nodes";
 import { RadioCard } from "./RadioCard";
 
@@ -27,19 +27,9 @@ const HOST_TYPES = [
 
 const DAYS = [1, 7, 30];
 
-const plainFieldset = { border: 0, p: 0, m: 0, minWidth: 0 };
-
 interface Issued {
   invite: MeshIssuedInvite;
   days: number;
-}
-
-function Legend({ children }: { children: string }) {
-  return (
-    <Typography component="legend" variant="caption" sx={{ ...secondary, p: 0 }}>
-      {children}
-    </Typography>
-  );
 }
 
 function ColumnHeading({ name, detail }: { name: string; detail: string }) {
@@ -74,7 +64,7 @@ export function InviteDialog({
   const submit = async () => {
     const result = await execute("/mesh/invites/issue", {
       node_type: nodeType,
-      addresses: more.split(/[\s,]+/).filter(Boolean),
+      addresses: placesIn(more),
       days,
     });
     if (result === null) return;
@@ -124,7 +114,7 @@ export function InviteDialog({
       </Box>
       <Box component="fieldset" sx={plainFieldset}>
         <Legend>Addresses</Legend>
-        <Box component="ul" sx={{ listStyle: "none", p: 0, mt: 0.5, mb: 1.5 }}>
+        <Box component="ul" sx={addressList}>
           {status.addresses.map(({ address, learned }) => (
             <Typography component="li" variant="body2" key={address}>
               <Mono>{address}</Mono>{" "}
@@ -141,14 +131,7 @@ export function InviteDialog({
             </Typography>
           ))}
         </Box>
-        <TextField
-          size="small"
-          fullWidth
-          placeholder="Add an address or name, such as central.example.org"
-          value={more}
-          onChange={(e) => setMore(e.target.value)}
-          slotProps={{ htmlInput: { "aria-label": "Add an address or name", style: mono } }}
-        />
+        <PlaceField value={more} onChange={setMore} />
       </Box>
       <Box component="fieldset" sx={plainFieldset}>
         <Legend>Expires</Legend>

@@ -103,16 +103,15 @@ Clinic (n.mesh.internal)  host signer  idle, last connected 2026-12-25T10:00:00Z
 fn a_node_kept_off_a_network_comes_with_the_command_that_allows_it() {
     let shown = |route, change| written(|out| show::nodes(&[entry(route, change)], out));
     let command = "seedling-ctl mesh addresses n clinic.example <address>";
-    let left_out = shown("none", json!({"addresses_left_out": true}));
-    assert!(left_out.contains(command), "{left_out}");
-    assert!(!left_out.contains("connected over a network"), "{left_out}");
+    let addresses = ["100.64.0.22", "[2001:db8::1]:7000"];
+    let left_out = shown("none", json!({ "addresses_left_out": addresses }));
+    for said in ["does not use", command].iter().chain(&addresses) {
+        assert!(left_out.contains(said), "{said} in {left_out}");
+    }
 
-    let excluded = shown("direct", json!({"route_excluded": true}));
-    assert!(excluded.contains("connected over a network that the mesh does not use"));
-    assert!(!excluded.contains(command), "{excluded}");
-
-    let neither = shown("direct", json!({}));
-    assert!(!neither.contains("does not use"), "{neither}");
+    let none = shown("none", json!({}));
+    assert!(!none.contains("does not use"), "{none}");
+    assert!(!none.contains("mesh addresses"), "{none}");
 }
 
 // spec: CLI#mesh

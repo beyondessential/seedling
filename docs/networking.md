@@ -1431,7 +1431,14 @@ interface the host would send by, as `ip route get` does, and leaves the address
 where that is an excluded one. This covers a peer's LAN address that is reached through
 a Tailscale subnet router. An address that an operator gave for the peer is tried
 whichever way it leads, and a connection that arrives on an excluded interface is
-accepted.
+accepted. The rule is only about dialling: an open connection is used like any other,
+whichever way it leads and whichever end opened it.
+
+A host tries every address it holds for a peer at once, and asks for a route to each,
+so there are limits on how many a peer can have. A host announces up to 16 addresses of
+its own, 8 that others see it at and 8 DNS names, and disregards more than that from
+another. It tries the first 8 addresses that a name leads to. Addresses on excluded
+interfaces are not counted. A host with more than 16 keeps announcing the same ones.
 
 ### Services over the mesh
 

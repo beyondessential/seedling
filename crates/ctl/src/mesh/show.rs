@@ -148,22 +148,21 @@ pub(super) fn nodes(nodes: &[Node], out: &mut impl Write) -> io::Result<()> {
             writeln!(out, "    also tried at {}", one_line(address))?;
         }
         // spec: CLI#mesh
-        if node.route_excluded {
+        if !node.addresses_left_out.is_empty() {
             writeln!(
                 out,
-                "    connected over a network that the mesh does not use by itself"
+                "    not tried at these, which lead over a network that the mesh does not use by \
+                 itself"
             )?;
-        }
-        // spec: CLI#mesh
-        if node.addresses_left_out {
+            for address in &node.addresses_left_out {
+                writeln!(out, "        {}", one_line(address))?;
+            }
             // Those given take the place of any before.
             let given = node.addresses.iter().map(|given| one_line(given));
             let given: String = given.map(|given| format!("{given} ")).collect();
             writeln!(
                 out,
-                "    not tried at every address, since some are over a network that the mesh does \
-                 not use by itself\n    To have it tried there, run: seedling-ctl mesh addresses \
-                 {} {given}<address>",
+                "    To have it tried there, run: seedling-ctl mesh addresses {} {given}<address>",
                 one_line(&node.node.node_id)
             )?;
         }

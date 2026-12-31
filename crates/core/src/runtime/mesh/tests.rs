@@ -7,7 +7,7 @@ use seedling_protocol::{
 use serde_json::json;
 
 use super::{
-    control::{self, Blocked, ExcludedConnection, REVISION},
+    control::{self, Blocked, REVISION},
     stub::StubMesh,
     *,
 };
@@ -300,15 +300,11 @@ async fn the_faults_are_as_the_mesh_process_says_and_stay_while_it_cannot() {
                 node: node("far", Some("Clinic")),
                 address: "192.0.2.7:6374".into(),
             }],
-            excluded: vec![ExcludedConnection {
-                node: node("near", Some("Pharmacy")),
-                address: "100.64.0.9:6374".into(),
-            }],
             ..control::Conditions::default()
         };
     });
     let daemon = Daemon::start(&db, &process);
-    until("the faults are held", || held(&db).len() == 6).await;
+    until("the faults are held", || held(&db).len() == 5).await;
     let faults = held(&db);
     let subjects: Vec<_> = faults
         .iter()
@@ -317,7 +313,6 @@ async fn the_faults_are_as_the_mesh_process_says_and_stay_while_it_cannot() {
     assert_eq!(
         subjects,
         [
-            ("mesh_connection_excluded", "near"),
             ("mesh_environments_mixed", ""),
             ("mesh_identity_shared", "own"),
             ("mesh_port_blocked", "far"),
@@ -326,38 +321,29 @@ async fn the_faults_are_as_the_mesh_process_says_and_stay_while_it_cannot() {
         ]
     );
     let says = |n: usize, what: &str| assert!(faults[n].2.contains(what), "{}", faults[n].2);
-    says(0, "Pharmacy (near.mesh.internal) at 100.64.0.9:6374");
-    says(0, "UDP 6374");
-    says(0, "give the node that address");
-    says(1, "Canopy production (canopy-a.mesh.internal)");
-    says(1, "Canopy staging (canopy-b.mesh.internal)");
-    says(1, "leave its mesh");
-    says(2, "new identity");
-    says(3, "Clinic (far.mesh.internal)");
-    says(3, "192.0.2.7:6374");
-    says(3, "UDP port 6374");
-    says(4, "Central (signer.mesh.internal)");
-    says(4, "old.mesh.internal");
-    says(4, "whatever it let in");
+    says(0, "Canopy production (canopy-a.mesh.internal)");
+    says(0, "Canopy staging (canopy-b.mesh.internal)");
+    says(0, "leave its mesh");
+    says(1, "new identity");
+    says(2, "Clinic (far.mesh.internal)");
+    says(2, "192.0.2.7:6374");
+    says(2, "UDP port 6374");
+    says(3, "Central (signer.mesh.internal)");
+    says(3, "old.mesh.internal");
+    says(3, "whatever it let in");
     says(
-        5,
+        4,
         "Central (signer.mesh.internal) and Clinic (far.mesh.internal)",
     );
-    says(5, "only as a new node");
+    says(4, "only as a new node");
 
     // One that comes to hold differently says what it now is.
     process.change(|so| so.conditions.blocked[0].address = "192.0.2.8:6374".into());
     until("the fault says so", || {
-        held(&db)[3].2.contains("192.0.2.8:6374")
+        held(&db)[2].2.contains("192.0.2.8:6374")
     })
     .await;
-    assert_eq!(held(&db).len(), 6);
-
-    process.change(|so| so.conditions.excluded.clear());
-    until("the connection is no longer over it", || {
-        held(&db).iter().all(|f| f.0 != "mesh_connection_excluded")
-    })
-    .await;
+    assert_eq!(held(&db).len(), 5);
 
     // One that is gone, and stays gone, has not said that anything is over.
     process.change(|so| {

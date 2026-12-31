@@ -270,9 +270,6 @@ pub struct Conditions {
     pub mixed: Vec<NodeSummary>,
     #[serde(default)]
     pub blocked: Vec<Blocked>,
-    // spec: MPRC#excluded-interfaces
-    #[serde(default)]
-    pub excluded: Vec<ExcludedConnection>,
     // spec: MSVC#links
     #[serde(default)]
     pub refused: Vec<RefusedLink>,
@@ -304,16 +301,6 @@ pub struct RefusedLink {
 pub struct Blocked {
     pub node: NodeSummary,
     /// The address and port that do not answer.
-    pub address: String,
-}
-
-/// A peer that the host is connected to over an excluded interface, without an
-/// operator having asked for it.
-// spec: MPRC#excluded-interfaces
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExcludedConnection {
-    pub node: NodeSummary,
-    /// The address and port that the connection runs to.
     pub address: String,
 }
 

@@ -401,51 +401,6 @@ impl Routes for ByExcluded {
     }
 }
 
-// spec: MRLY#path-choice
-// spec: MPRC#excluded-connection
-#[tokio::test(start_paused = true)]
-async fn a_relayed_connection_is_judged_by_the_hop_it_leaves_on() {
-    let mesh = hosts(3, &[(1, 3)]);
-    let routes = Arc::new(ByExcluded::default());
-    let one = mesh.start(Setup {
-        routes: routes.clone(),
-        ..mesh.finder(1).knowing(everywhere(&mesh))
-    });
-    let (_two, _three) = (mesh.host(2), mesh.host(3));
-    one.until("it reaches the third", |one| {
-        one.route_to(3) == through(&[2])
-    })
-    .await;
-    let excluded = |also| Excluded {
-        interfaces: BTreeSet::from([EXCLUDED, also]),
-        addresses: BTreeSet::new(),
-    };
-    let to_three = || {
-        let connections = one.node.connections().into_iter();
-        let mut relayed = connections.filter(|connection| connection.peer() == id(3));
-        relayed.next().expect("it is connected")
-    };
-    let is_excluded = |connection: &Connection| {
-        let changing = one.node.inner.changing.lock().unwrap();
-        changing.is_excluded(connection)
-    };
-
-    // Its own address leads by the excluded interface, which counts for nothing.
-    one.node.exclude(excluded(EXCLUDED)).unwrap();
-    settle().await;
-    assert!(!is_excluded(&to_three()));
-    assert!(one.node.excluded_connections().is_empty());
-    assert_eq!(one.route_to(3), through(&[2]));
-
-    // The hop to the relay does, and so the path is through an excluded one.
-    routes.0.lock().unwrap().insert(address(2).ip());
-    one.node.exclude(excluded(EXCLUDED + 1)).unwrap();
-    settle().await;
-    assert!(is_excluded(&to_three()));
-    let named: Vec<_> = one.node.excluded_connections().into_keys().collect();
-    assert_eq!(named, [id(2)]);
-}
-
 // spec: MSHM#listing-nodes
 #[tokio::test(start_paused = true)]
 async fn reaching_a_node_through_relays_says_nothing_of_the_addresses_left_out() {

@@ -17,6 +17,7 @@ import {
   SolidActionButton,
 } from "../components/ActionButton";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { AddressesDialog } from "../components/mesh/AddressesDialog";
 import { ConnectionLogButton, ExposedServices } from "../components/mesh/ExposedServices";
 import { HostPanel, type Departed } from "../components/mesh/HostPanel";
 import { InviteDialog } from "../components/mesh/InviteDialog";
@@ -220,6 +221,7 @@ function Running({
 
   const joining = useJoin(refresh);
   const [inviting, setInviting] = useState(false);
+  const [addressing, setAddressing] = useState<MeshNode | null>(null);
   const [removing, setRemoving] = useState<MeshNodeSummary | null>(null);
 
   const undecided = (removals.data ?? []).filter(
@@ -303,7 +305,9 @@ function Running({
             <JoinPanel joining={joining} />
           </Box>
         ) : (
-          !!nodes.data?.length && <NodeTables nodes={nodes.data} onRemove={setRemoving} />
+          !!nodes.data?.length && (
+            <NodeTables nodes={nodes.data} onAddresses={setAddressing} onRemove={setRemoving} />
+          )
         )}
         <ExposedServices
           services={services.data}
@@ -321,6 +325,16 @@ function Running({
         <JoinOutcome joining={joining} result={joining.result} />
       ) : (
         joining.open && <JoinDialog joining={joining} />
+      )}
+      {addressing && (
+        <AddressesDialog
+          node={addressing}
+          onSaved={() => {
+            setAddressing(null);
+            refresh();
+          }}
+          onClose={() => setAddressing(null)}
+        />
       )}
       {removing && (
         <RemoveDialog

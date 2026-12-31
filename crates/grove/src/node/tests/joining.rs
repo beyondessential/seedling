@@ -606,7 +606,7 @@ async fn a_ticket_from_a_peer_is_redeemed_wherever_that_peer_was_given_to_be() {
         (&address, Some((3, &address)), false),
         (&named, Some((1, &address)), false),
         (&named, Some((1, &named)), true),
-        // The name is now known to lead there.
+        // The name leads there too.
         (&address, Some((1, &named)), true),
     ] {
         let given = given.map(|(node, place)| (id(node), vec![place.clone()]));
