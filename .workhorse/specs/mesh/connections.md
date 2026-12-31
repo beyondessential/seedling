@@ -214,6 +214,7 @@ When a host can reach an address that a trusted [host node](overview.md#host-nod
 While a host is [enrolled](../runtime/canopy.md#enrolled) in Canopy, the runtime MUST hold the same fault when the host can reach Canopy's API address, and for 15 minutes nothing has answered at the mesh port at any address or DNS name of a [Canopy node](joining.md#canopy-nodes) that the host trusts or holds a [ticket](joining.md#bringing-hosts-together) from.
 The runtime MUST count only attempts that the host made in that time, and MUST NOT count a peer as failing to answer because the two have [no connection open](#open-connections).
 An address that the host [leaves out](#finding-peers) because of an excluded interface MUST count as one it cannot reach.
+The runtime MUST NOT hold the fault for a peer that the host has a direct connection with, whichever end opened the connection and whichever interface it runs over.
 The fault MUST say that a firewall between the two may be blocking the port, and that the peer may instead have stopped its mesh, removed this host or stopped accepting the [stealth secret](#rotation) this host uses.
 
 > [!NOTE]
