@@ -452,7 +452,7 @@ While the host is not in a [mesh of one](../mesh/joining.md#mesh-of-one), the Me
 The view MUST list each service found with its node, name, port, protocol and tags.
 It MUST begin with every service that the host nodes offer this host, and MUST let the operator narrow the list by name, tags and protocol, and include device nodes.
 It MUST show above the list, for as long as there are any, the nodes that could not be asked, marking those that are [dormant](../mesh/trust.md#dormant-node).
-Where it names no node there for want of room, it MUST show how many there are and let the operator list them, each with its mesh name.
+It MAY show how many there are in place of their names, and MUST then let the operator open a list of them, each with its mesh name.
 Where nothing is found and some nodes could not be asked, the view MUST NOT say that no node has such a service.
 
 ### Links to a peer's service
