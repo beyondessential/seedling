@@ -93,6 +93,7 @@ impl Changing {
         }
         let sorted = self.sort_keys();
         // However it was come upon, and even where it can't be gone on from.
+        self.taken_up = true;
         self.others_saved.notify_one();
         sorted?;
         Ok(true)
@@ -154,19 +155,28 @@ impl Changing {
 }
 
 impl Inner {
-    /// Go on from what other processes of the node have saved.
+    /// Go on from what has been taken up of what other processes of the node
+    /// saved, where that hasn't been done. It has been by the time this returns.
     pub(super) fn caught_up(&self) {
+        let _going_on = self.going_on.lock().unwrap();
+        let has_left = {
+            let mut changing = self.changing.lock().unwrap();
+            if !std::mem::take(&mut changing.taken_up) {
+                return;
+            }
+            changing.book.has_left()
+        };
         // The other process has left the mesh, for all of them.
         // spec: MJN#leaving
-        if self.changing.lock().unwrap().book.has_left() {
+        if has_left {
             self.transport.close(Closing::Again);
             return;
         }
         self.judged();
     }
 
-    /// Go on from it wherever it was a change of this node's own that came upon
-    /// it.
+    /// Go on from it however it was come upon, a change of this node's own that
+    /// found the other had saved first among the ways.
     pub(super) async fn follow_others(self: Arc<Self>) {
         let others_saved = self.changing.lock().unwrap().others_saved.clone();
         loop {

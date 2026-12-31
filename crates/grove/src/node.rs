@@ -255,8 +255,11 @@ struct Changing {
     state: Arc<dyn State>,
     /// Which revision of that the book is as of.
     saved_at: Revision,
-    /// Goes off when a change has come upon what another process saved.
+    /// Goes off when what another process saved has been taken up, however it
+    /// was come upon.
     others_saved: Arc<Notify>,
+    /// Whether something so taken up has yet to be gone on from.
+    taken_up: bool,
     book: Book,
     /// The primary one first.
     identities: Vec<Arc<IdentityKey>>,
@@ -293,6 +296,9 @@ struct Inner {
     transport: Transport,
     resolver: Arc<dyn Resolver>,
     changing: Mutex<Changing>,
+    /// Held while going on from what another process saved, so that whoever
+    /// finds that under way waits for it. Taken before what is changing.
+    going_on: Mutex<()>,
     called: Mutex<Called>,
     silences: Mutex<Silences>,
     /// The nodes that could not be reached, and have yet to be noted. Its lock
@@ -410,6 +416,7 @@ impl Node {
                 state: config.state,
                 saved_at,
                 others_saved: Arc::default(),
+                taken_up: false,
                 book,
                 identities,
                 credentials: HashMap::new(),
@@ -425,6 +432,7 @@ impl Node {
                 left_out: BTreeMap::new(),
                 given_anew: BTreeSet::new(),
             }),
+            going_on: Mutex::default(),
             called: Mutex::default(),
             silences: Mutex::default(),
             unreached: Default::default(),

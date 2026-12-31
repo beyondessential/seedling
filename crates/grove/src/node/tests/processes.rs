@@ -330,6 +330,26 @@ async fn a_process_goes_by_a_change_of_identity_that_it_has_the_key_for() {
     assert!(without.reach(&one).await.is_err());
 }
 
+// spec: MIDN#counters
+#[tokio::test(start_paused = true)]
+async fn what_another_process_saved_is_gone_on_from_once() {
+    let mesh = Mesh::new(&[HOST_SIGNER]);
+    let [first, second] = two_processes(&mesh);
+    settle().await;
+    let mut changes = second.node.changes();
+
+    changes.mark_unchanged();
+    second.node.look_again().unwrap();
+    assert!(!changes.has_changed().unwrap(), "nothing was new");
+
+    first.node.rotate_secret(&Asker::NOBODY).unwrap();
+    second.node.look_again().unwrap();
+    assert!(changes.has_changed().unwrap());
+    changes.mark_unchanged();
+    settle().await;
+    assert!(!changes.has_changed().unwrap(), "gone on from again");
+}
+
 // spec: MIDN#several-identities
 #[tokio::test(start_paused = true)]
 async fn renewing_mesh_keys_saves_nothing_for_an_identity_given_up_meanwhile() {
