@@ -19,6 +19,7 @@ Applies to the bytes that [mesh nodes](overview.md#node) exchange: how keys and 
 | HKDF-SHA256 | the key derivation function defined in [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869), used with SHA-256 |
 | connection ID, initial packet, version negotiation packet, retry packet, stateless reset | the parts of QUIC of those names, as defined in [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000) |
 | AES-256-GCM | the authenticated cipher defined in [NIST SP 800-38D](https://csrc.nist.gov/pubs/sp/800/38/d/final), used with a 256-bit key, a 96-bit nonce and a 128-bit tag |
+| AES-128 | the block cipher defined in [FIPS 197](https://csrc.nist.gov/pubs/fips/197/final), used with a 128-bit key on a block of 16 bytes |
 | base64url | the URL-safe base64 alphabet, as defined in [RFC 4648](https://www.rfc-editor.org/rfc/rfc4648) section 5 |
 | all-nodes address | the IPv6 multicast address `ff02::1`, as defined in [RFC 4291](https://www.rfc-editor.org/rfc/rfc4291) section 2.7.1 |
 | address discovery | the QUIC extension by which each end of a connection reports the address it sees the other at, as defined in [draft-seemann-quic-address-discovery](https://datatracker.ietf.org/doc/draft-seemann-quic-address-discovery/), with the transport parameter `0x9f81a176` |
@@ -339,8 +340,11 @@ A node MUST derive these values from a stealth secret with HKDF-SHA256, with an 
 | --- | --- | --- |
 | initial connection ID | the ASCII text `grove initial`, then the connection ID the opener chose for the acceptor | 20 |
 | secret ID | the ASCII text `grove secret id` | 16 |
-| node tag | the ASCII text `grove node`, then a [node ID](identity.md#node-id), then 8 bytes that the opener draws at random | 12 |
+| node tag | the ASCII text `grove node`, then a [node ID](identity.md#node-id), then 8 bytes that the opener draws at random | 8 |
+| secret mark key | the ASCII text `grove secret mark` | 16 |
 | beacon key | the ASCII text `grove beacon` | 32 |
+
+The secret mark of a stealth secret, for 8 bytes that an opener draws at random, is the first 4 bytes of the block that AES-128 gives under the secret mark key when it encrypts those 8 bytes followed by 8 zero bytes.
 
 ## Packets
 
@@ -366,20 +370,32 @@ A connection is under the stealth secret that its initial packets are protected 
 > With the stealth secret mixed in, only a node that holds the secret can read them or make one that is accepted.
 > Every later packet is under keys from the TLS handshake alone, so [rotating](connections.md#rotation) the secret changes nothing for a connection that is open.
 
-An opener that means to reach a given node MUST choose, as the connection ID for the acceptor, 8 bytes drawn at random and then the [node tag](#keys-derived-from-a-stealth-secret) for that node and those bytes.
-An opener with no given node in mind MUST choose 20 bytes drawn at random.
+An opener MUST choose a connection ID of 20 bytes for the acceptor, made of these in order:
+
+| bytes | content |
+| --- | --- |
+| 8 | drawn at random |
+| 4 | the [secret mark](#keys-derived-from-a-stealth-secret) of the stealth secret it is trying, for those 8 bytes |
+| 8 | the [node tag](#keys-derived-from-a-stealth-secret) for the node it means to reach and the first 8 bytes, or 8 more bytes drawn at random where it has no given node in mind |
 
 An acceptor MUST take a packet to open a connection only when all of these hold, and MUST otherwise drop it without answering:
 
 - it is an initial packet of QUIC version 1, in a datagram of at least 1,200 bytes;
-- the connection ID it names is at least 8 bytes long;
-- it authenticates under a stealth secret the acceptor [accepts](connections.md#stealth-secrets).
+- the connection ID it names is 20 bytes long, and holds the secret mark of a stealth secret the acceptor [accepts](connections.md#stealth-secrets);
+- it authenticates under that same stealth secret.
+
+An acceptor MUST NOT try to decrypt a packet under a stealth secret whose secret mark the connection ID does not hold.
+
+> [!NOTE]
+> A node that takes part in hundreds of meshes has that many secrets to check a packet against, and comparing marks costs far less than decrypting.
+> A mark proves nothing by itself, since a wrong one matches by chance once in about 4 billion tries.
+> Someone who has recorded a real first packet can put its connection ID on rubbish, and each such packet costs the acceptor one failed decryption.
 
 An acceptor with [several identities](identity.md#several-identities) MUST answer as the one that the node tag in the connection ID is for, and as its primary identity where the tag is for none of them.
 
 > [!NOTE]
 > The identities of a host share one port, and the acceptor shows its certificate before the opener has said anything else.
-> A node tag looks random to anyone who does not hold the stealth secret.
+> Secret marks and node tags look random to anyone who does not hold the stealth secret.
 > Someone who holds it and already knows a node ID can tell which recorded connections were opened to that node, but cannot work out a node ID from a tag.
 
 ### Unsent packets
