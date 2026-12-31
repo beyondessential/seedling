@@ -583,9 +583,17 @@ The hashes of a set are those of its 256 buckets in order, as one byte string.
 
 A node MUST open one stream for the comparison, and after the stream's kind MUST send these three items, each in CBOR in deterministic encoding, in this order, and nothing more:
 
-1. a summary, which is an array of an unsigned integer that says what the node asks for, from the table below, then the hashes of its main set, and then the hashes of its member set;
+1. a summary, which is a map with the fields below;
 2. once it has the other end's summary, an array of two byte strings, for the main set and then the member set, of the numbers of the buckets, one byte each in ascending order, whose hash in the summary differs from the one this node takes over what it [would send](#what-is-sent) of that set;
 3. once it has the other end's list of buckets, an array of two byte strings, for the main set and then the member set, of the first 16 bytes of the statement ID of each statement it holds in the buckets of that set that are listed, in ascending order.
+
+The fields of a summary are:
+
+| key | field | type |
+| --- | --- | --- |
+| 1 | what the node asks for, from the table below | unsigned integer |
+| 2 | the hashes of its main set | byte string |
+| 3 | the hashes of its member set | byte string |
 
 | value | the node asks for |
 | --- | --- |
@@ -593,7 +601,8 @@ A node MUST open one stream for the comparison, and after the stream's kind MUST
 | 1 | the main set alone, since it is a device node, and need not keep the rest |
 | 2 | both sets |
 
-The hashes of the main set MUST be empty where the first value is 0, and those of the member set where it is 0 or 1.
+A summary MUST leave out the hashes of the main set where the node asks with 0, and those of the member set where it asks with 0 or 1, and MUST otherwise have both.
+A node MUST ignore a field of a summary that it does not know, and the items after the first two of a list of buckets or of statement IDs.
 A node MUST list no bucket of the member set where either end asks with 1.
 A node that asks with 0 MUST send the summary alone, and MUST open another stream for the comparison once its connection checks have passed.
 
@@ -603,7 +612,7 @@ What a node would send the other end is its main set, and its member set as well
 Of what it would send, a node MUST send first on its [statement stream](#statement-streams) only the statements in the buckets it listed, less those that the other end's third item names.
 Where the other end asks with 1, the node MUST leave out every statement of the member set for as long as the connection is open.
 
-A node MUST take a summary that it cannot decode, or whose first value it does not know, as one that asks with 2 and matches no bucket.
+A node MUST take a summary that it cannot decode, that lacks a field it has to have, or that asks with a value the node does not know, as one that asks with 2 and matches no bucket.
 It MUST take a list of buckets that it cannot decode as one that lists them all, and a third item that it cannot decode as one that names nothing.
 It MUST refuse the rest of a stream that is longer than 16,777,216 bytes.
 
@@ -657,21 +666,28 @@ A node MUST take any other code, and a connection that ends without a code or ti
 
 This section applies to the traffic of [mesh services](services.md) between the client's node, which opens a connection to a service, and the exposing node.
 Every CBOR value in it MUST be in deterministic encoding.
-A node MUST ignore the items of an array that come after those it knows.
+A node MUST ignore a field of a map that it does not know, other than one with a negative key in a [connection request](#connection-requests).
 
 ### Connection requests
 
 A client's node MUST open one stream for each connection to a service, of kind 6 for TCP and kind 7 for UDP.
-After the kind, it MUST send a request, which is a CBOR array of:
+After the kind, it MUST send a request, which is a CBOR map with these fields:
 
-1. the service's port, an unsigned integer;
-2. for TCP, an array of the numbers of the [compression formats](#compressed-traffic) it has, most preferred first.
+| key | field | type |
+| --- | --- | --- |
+| 1 | the service's port | unsigned integer |
+| 2 | for TCP, the numbers of the [compression formats](#compressed-traffic) the client's node has, most preferred first, left out where it has none | array of unsigned integers |
 
-The exposing node MUST answer on the same stream with a CBOR array of:
+The exposing node MUST refuse a request that has a field it does not know with a negative key, by resetting the stream.
+A field that the exposing node must not miss MUST be given a negative key.
 
-1. a result from the table below, an unsigned integer;
-2. the service's name, a text string, or null where the result is 1;
-3. for TCP, the number of the compression format that both directions use, or null for none.
+The exposing node MUST answer on the same stream with a CBOR map with these fields:
+
+| key | field | type |
+| --- | --- | --- |
+| 1 | a result from the table below | unsigned integer |
+| 2 | the service's name, left out where the result is 1 | text string |
+| 3 | for TCP, the number of the compression format that both directions use, left out where there is none | unsigned integer |
 
 | result | meaning |
 | --- | --- |
@@ -686,12 +702,16 @@ It MUST finish the stream after any other answer.
 A client's node that stops waiting for the answer, because its client has gone away or the [time allowed](services.md#traffic) has passed, MUST reset the stream.
 An exposing node whose stream is reset before it has answered MUST stop trying the target, and MUST reset a connection the target has accepted.
 A client's node MUST take a result it does not know as 3, and likewise a stream that the exposing node refuses or resets before it has answered.
-It MUST take a service's name that breaks the [name rules](../language/overview.md#names) as null.
+It MUST take a service's name that breaks the [name rules](../language/overview.md#names) as left out.
 It MUST NOT send anything more on the stream before it has the answer.
-A node MUST reset the stream where a request or an answer is one it cannot decode or is longer than 65,536 bytes.
+A node MUST reset the stream where a request or an answer is one it cannot decode, lacks a field it has to have, or is longer than 65,536 bytes.
 
 > [!NOTE]
 > The exposing node knows who is asking from the connection the stream is in, so the request does not say.
+
+> [!NOTE]
+> Only a request can have a field that is not to be missed.
+> An answer needs none, since the request can say what the client's node is able to read.
 
 ### TCP connections
 
@@ -774,10 +794,18 @@ The map MAY have these entries:
 
 The peer MUST ignore an entry of the map that it does not know, and MUST leave out of its answer each service that does not meet every entry it knows.
 It MUST reset the stream where it cannot decode the query, or where an entry it knows has another type.
-It MUST answer with a CBOR array holding, for each service that the asking node can use, an array of the service's name as a text string, its port as an unsigned integer, its protocol number, and its tags as an array of text strings.
+It MUST answer with a CBOR array holding, for each service that the asking node can use, a map with these fields:
+
+| key | field | type |
+| --- | --- | --- |
+| 1 | the service's name | text string |
+| 2 | its port | unsigned integer |
+| 3 | its protocol number | unsigned integer |
+| 4 | its tags, left out where it has none | array of text strings |
+
 The peer MUST then finish the stream.
 
-The asking node MUST leave out of what it reports a service whose name or a tag of which breaks the rules for [exposed services](services.md#exposed-services), and one that does not meet what the query asked for.
+The asking node MUST leave out of what it reports a service that lacks a name, a port or a protocol number, one whose name or a tag of which breaks the rules for [exposed services](services.md#exposed-services), and one that does not meet what the query asked for.
 It MUST take a peer that answered more widely than it asked to have answered, and MUST NOT report it as one it could not ask.
 A node MUST refuse the rest of a query longer than 65,536 bytes, and of an answer longer than 1,048,576 bytes.
 
@@ -788,7 +816,7 @@ A node MUST refuse the rest of a query longer than 65,536 bytes, and of an answe
 
 This section applies to [relaying](relaying.md): how nodes learn what paths there are, how one is opened, and what is carried over it.
 Every CBOR value in it MUST be in deterministic encoding.
-A node MUST ignore the items of an array, and the fields of a map, that it does not know.
+A node MUST ignore a field of a map that it does not know, other than one with a negative key in a [request for a path](#paths-through-relays).
 
 A cost is an unsigned integer, in thousandths of the unit that [relay costs](relaying.md#relay-cost) are given in.
 What a hop costs is what its [measured quality](relaying.md#measured-quality) adds.
@@ -806,11 +834,13 @@ After its kind, the stream MUST hold any number of CBOR maps, each a change to w
 | 3 | the node IDs of the nodes it no longer has a route to | array of byte strings |
 
 The first map MUST have field 1, and any map MAY leave out a field that has nothing to say.
-A route is a CBOR array of:
+A route is a CBOR map with these fields:
 
-1. the node ID of the node it leads to, a byte string;
-2. the node IDs of the relays between the sender and that node, in order from the sender, an array of byte strings, empty where the sender reaches the node directly;
-3. what the path costs from the sender on, an unsigned integer: its hops and those relays, with the sender's own relay cost left out.
+| key | field | type |
+| --- | --- | --- |
+| 1 | the node ID of the node it leads to | byte string |
+| 2 | the node IDs of the relays between the sender and that node, in order from the sender, left out where the sender reaches the node directly | array of byte strings |
+| 3 | what the path costs from the sender on, which is its hops and those relays, without the sender's own relay cost | unsigned integer |
 
 To each node it has a stream of routes to, a node MUST send one route to every other node that it trusts and has a path to, including one it has no connection open with but takes to be [within reach](connections.md#open-connections).
 That route MUST be the one of lowest cost among those that do not go through the receiver, and where every route does, the node MUST send none.
@@ -826,7 +856,7 @@ What a path through the sender costs the receiver is the hop between them, the s
 
 A node MUST forget the routes a node has sent once it has no connection with that node, unless the last was closed for being [out of use](connections.md#open-connections).
 It MUST keep them then until that node opens another stream of routes, which takes the place of every one before it, or until it fails to reach that node.
-A node MUST refuse the rest of a stream that it cannot decode on which one map is longer than 1,048,576 bytes, or whose routes come to more than 16,777,216 bytes together, and MUST then forget the routes it had from it.
+A node MUST refuse the rest of a stream that it cannot decode, on which a route lacks a field it has to have, on which one map is longer than 1,048,576 bytes, or whose routes come to more than 16,777,216 bytes together, and MUST then forget the routes it had from it.
 
 > [!NOTE]
 > A route to a node that has just joined can arrive before the admission of that node does, and would not be sent again.
@@ -840,15 +870,26 @@ A node MUST refuse the rest of a stream that it cannot decode on which one map i
 
 A node opens a path by opening a stream of kind 10 to the first relay on it, and each relay opens one to the node after it.
 Each of these streams MUST be on a [hop connection](#hop-connections), which the node opening the stream MUST open first where the two nodes have none.
-After the kind, it MUST send a request, which is a CBOR array of:
+After the kind, it MUST send a request, which is a CBOR map with these fields:
 
-1. the node IDs of every node on the path, in order from the node it starts at to the node at the other end, an array of byte strings;
-2. the use of the path, an unsigned integer: 1 where it is in use, and 2 where it is a [backup](relaying.md#changing-paths).
+| key | field | type |
+| --- | --- | --- |
+| 1 | the node IDs of every node on the path, in order from the node it starts at to the node at the other end | array of byte strings |
+| 2 | the use of the path, which is 1 where it is in use, and 2 where it is a [backup](relaying.md#changing-paths) | unsigned integer |
 
-The receiver MUST take its own place on the path from where the request names it, and MUST send the node after it the same request.
+A node MUST take a use that it does not know as in use.
+A relay or the node at the other end MUST refuse a request that has a field it does not know with a negative key, by resetting the stream.
+A field that no node on the path must miss MUST be given a negative key.
+
+The receiver MUST take its own place on the path from where the request names it, and MUST send the node after it the bytes of the request that it received.
 It is the node at the other end where it is the last that the request names.
 
-The receiver MUST answer on the same stream with a CBOR array of a result from the table below, an unsigned integer, and then the node ID of the node whose result it is, a byte string.
+The receiver MUST answer on the same stream with a CBOR map with these fields:
+
+| key | field | type |
+| --- | --- | --- |
+| 1 | a result from the table below | unsigned integer |
+| 2 | the node ID of the node whose result it is | byte string |
 
 | result | meaning |
 | --- | --- |
@@ -859,21 +900,25 @@ The receiver MUST answer on the same stream with a CBOR array of a result from t
 | 4 | the hop to the next node cannot carry a packet of 1,200 bytes |
 | 5 | the node is relaying for as many paths as it can |
 
-A relay MUST answer 0 only once the node after it has, and MUST otherwise pass back the answer it was given.
+A relay MUST answer 0 only once the node after it has.
+A relay that is given an answer MUST pass back the bytes it received, whatever the result.
 It MUST answer 2 where it cannot connect to the next node, or loses its hop to that node before the answer comes.
 The node the path starts at MUST reset its stream where it has no answer after 10 seconds, and a relay MUST NOT set a limit of its own on the wait.
 A node MUST answer 3 to a request that names any node twice, or that does not name it after the node the path starts at.
-A node MUST reset the stream where a request or an answer is one it cannot decode or is longer than 65,536 bytes, and MUST take a stream reset before it is answered, and a result it does not know, as 2.
+A node MUST reset the stream where a request, an answer or a change of use is one it cannot decode, lacks a field it has to have, or is longer than 65,536 bytes, and MUST take a stream reset before it is answered, and a result it does not know, as 2.
 
 A node whose request is refused or times out MUST pass over that path and ask for the next best one it knows of.
 It MUST ask again for a path it has passed over only once a route it depends on has changed, or after at least 30 seconds.
 
-Once the path is open, the node it starts at MUST send the use of the path on the stream again, as a CBOR unsigned integer, each time it changes, and each relay MUST pass it on.
+Once the path is open, the node it starts at MUST send a change of use on the stream each time the use of the path changes, which is a CBOR map with the new use in field 2, as in the request.
+Each relay MUST pass on the bytes of a change of use that it received.
 Any node on the path MAY close it, by finishing or resetting its streams of the path.
 A relay that sees one of its two streams end MUST end the other.
 A relay MUST close a path when its relaying is turned off, when it loses the hop on either side, and when it stops trusting the next node or a node at either end.
 
 > [!NOTE]
+> Bytes passed on as they came keep what a relay of an older version does not know, so two newer nodes can use it through that relay.
+>
 > With the whole path in the request, the node at the other end can show an operator each relay that it is [reached through](../interface/mesh.md#listing-nodes).
 > Relays that each timed the wait would give up in order from the first, before one further along could say what was wrong.
 > A relay further along takes the word of the one before it for where a path starts.
