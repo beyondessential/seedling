@@ -363,7 +363,7 @@ Félix raised on 26 December 2026 that Canopy won't want a process for each mesh
 - **A node that is stopping, or moving load, says that instead,** and the peer connects again at once. Canopy uses this to deploy and to move connections between processes. Without it, a peer notices only when the old connection times out, which is 30 seconds in grove.
 - **Connecting again has to be cheap.** The wire formats have each end list every trust statement it holds, at 16 bytes each, and send every announcement it holds, at about 3.5 KB each. With 20 servers and 1,000 devices, that is up to 320 KB and 3.5 MB to a phone each time it connects. #L11 settles how the two ends compare what they hold.
 
-- **A first packet shows which secret it is under,** to a node that holds the secret and nobody else. Its connection ID carries 4 bytes worked out from the secret and the random bytes before them, whether or not the opener has a given node in mind, and the node tag gives up 4 of its 12 bytes for them. One port serves every mesh, so rubbish has to be cheap to drop. A node tag alone can't do that, since a packet with no given node in mind looks the same as rubbish and has to be decrypted under every secret. #L12 measured that at 6.3 ms a packet for 300 meshes, so 1.5 Mbit/s of rubbish would keep a core busy, against 3.3 µs with the mark. #L12 makes the change.
+- **A first packet shows which secret it is under,** to a node that holds the secret and nobody else. Its connection ID carries 4 bytes worked out from the secret and the random bytes before them, whether or not the opener has a given node in mind, and the node tag gives up 4 of its 12 bytes for them. One port serves every mesh, so rubbish has to be cheap to drop. A node tag alone can't do that, since a packet with no given node in mind looks the same as rubbish and has to be decrypted under every secret. #L12 measured that at 6.3 ms a packet for 300 meshes, so 1.5 Mbit/s of rubbish would keep a core busy, against about 20 µs with the mark, most of which is the cost of receiving a packet at all. #L12 made the change.
 
 **What needs no change to the wire formats:**
 
@@ -373,7 +373,7 @@ Félix raised on 26 December 2026 that Canopy won't want a process for each mesh
 - **Searching for services from the mesh's home.** A search (#M12) asks over the connections its own process holds, and names a host it has no connection with, and cannot open one to, as one it could not ask. Hosts behind address translation are only reached over the connections they opened. Canopy would therefore run a search, and anything else that uses a peer's service, from the process that the mesh's hosts are connected to.
 - **Connection IDs that say which process issued them.** Only the node that issued a connection ID reads it, so a process can put an encrypted mark of its own in those it issues, and a packet that reaches the wrong process is passed to the right one. This is for processes that share an address, as in a drain on a Seedling or behind a load balancer.
 
-**Each process has a mesh key of its own,** which it signs under the counter they share, so no private mesh key goes into shared storage. Peers refuse only a lower counter, so they accept both. The specs have a node raise its counter each time it signs, so #L12 changes MIDN and MWIR on its branch:
+**Each process has a mesh key of its own,** which it signs under the counter they share, so no private mesh key goes into shared storage. Peers refuse only a lower counter, so they accept both. #L12 put this in MIDN and MWIR:
 
 - A process that starts, or whose mesh key is due for replacement, raises the counter as now. The other processes of the node then sign new keys under the new counter without raising it.
 - A process that a peer hands a higher counter looks in the shared state first. If the shared counter is at least as high, it signs under that one. Only if the shared counter is lower was the node overtaken, and then it raises the counter as now.
@@ -381,7 +381,27 @@ Félix raised on 26 December 2026 that Canopy won't want a process for each mesh
 
 The same DNS name serves every mesh. A name for each would let whoever watches DNS lookups tell meshes apart.
 
-Grove has one node to a socket today, and keeps the node's whole state in memory. A work card of its own lets many nodes share one port, and Canopy's node depends on it. The same card builds what several processes need to run as one node. Whether Canopy starts with one process or several is for its own card, since other nodes can't tell.
+#L12 built all of this in grove, and a Seedling is a port with one node on it. Whether Canopy starts with one process or several is for its own card, since other nodes can't tell.
+
+What a program with many nodes has to know:
+
+- **A `Port` owns the socket,** and nodes are added to it and closed while the others run. Nothing passes between them.
+- **The program writes its own storage,** through grove's `State`. Where processes share it, it numbers its revisions, refuses a save worked out from an older one, and says what is new since one. The mesh process's own store does none of that: it opens `mesh.db` for itself alone and never refuses a save.
+- **Each process is told when another has saved,** by the program calling `Node::look_again`. Otherwise a node looks only once an hour, when a save is refused or when a peer refuses its counter, and goes on trusting whoever another process has removed.
+- **Storage is synchronous.** A node waits on it with its lock held, except when it reads statements to send, so a mesh's home does better near the database. What a node holds is worked out apart from saving it, so async storage could come later.
+- **Every process announces the same things,** which are every address or name of the node. Two that each announced their own would go on replacing each other's announcement.
+- **The program sets each node's limits.** The defaults suit a Seedling with the peers of one mesh: 4,096 streams and 256 MiB waiting on each connection, and no limit on connections.
+- **Processes that share an address** need a maker of connection IDs, given to the port as it opens, and pass each other's packets on. Those with an address each don't.
+
+Measured by #L12 on 31 December 2026, with 300 nodes on one port, each in a mesh of its own:
+
+| | measured |
+| --- | --- |
+| memory, each node with one connection | 136 MiB in all |
+| processor time, idle with those open | 9 to 17 ms a second in all |
+| a rubbish first packet | 17 to 26 µs |
+| state in memory, for a mesh of 20 hosts | 34 KiB |
+| state in memory, for a mesh of 20 hosts and 1,000 devices | 2 MiB |
 
 ### Learning a public address
 
