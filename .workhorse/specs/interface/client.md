@@ -432,6 +432,7 @@ For a node not reached directly for that reason, `mesh nodes` MUST show the comm
 | `mesh services change <name> [--target <target>] [--target-port <port>] [--tag <tag>]... [--no-tags] [--allow <node>]... [--disallow <node>]... [--allow-hosts] [--allow-all] [--allow-none] [--compression <on or off>]` | `/mesh/services/list`, `/mesh/services/change` |
 | `mesh services unexpose <name>` | `/mesh/services/unexpose` |
 | `mesh services offered <node>` | `/mesh/services/offered` |
+| `mesh services find [--name <name>] [--tag <tag>]... [--protocol <protocol>] [--devices]` | `/mesh/services/find` |
 | `mesh connections list [--node <node>] [--service <name>] [--direction <direction>] [--state <state>] [--from <time>] [--to <time>] [--limit <count>] [--before <id>]` | `/mesh/connections/list` |
 | `mesh connections export [--node <node>] [--service <name>] [--direction <direction>] [--state <state>] [--from <time>] [--to <time>]` | `/mesh/connections/list` |
 | `mesh discard` | `/mesh/discard` |
@@ -447,6 +448,7 @@ A `<target>` is `_site/<name>` for a site service and `<app>/<service>` for an a
 The CLI MUST refuse a command given more than one of those three, or given `--allow` or `--disallow` with either of the first two.
 For `mesh services change`, `--allow` and `--disallow` MUST add to and take from the nodes the service lists, and without `--allow-none` MUST be refused for a service that every node or every host node can use.
 `mesh services expose` MUST say, on success, that no node can use the service yet where that is so.
+`mesh services find` MUST report every node that could not be asked, whether or not it found anything, and MUST say that devices were not asked where `--devices` was not given.
 `mesh connections export` MUST write the [export](mesh.md#connection-log-export) to standard output.
 
 `mesh relaying off` MUST report, with or without `--yes`, each pair of nodes the host is relaying for, and that a pair with no other path is cut off from each other.

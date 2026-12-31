@@ -39,6 +39,7 @@ use crate::{
 mod answers;
 mod blocked;
 mod refusals;
+mod searching;
 mod services;
 mod watching;
 

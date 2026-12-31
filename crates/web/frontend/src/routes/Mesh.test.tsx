@@ -173,6 +173,7 @@ describe("Mesh", () => {
   it("offers a host in a mesh of one an invite and a ticket in place of the lists", async () => {
     show({ ...alone, nodes: [] });
     expect(await screen.findByText("Invite another node")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Find services" })).toBeNull();
     expect(button("New invite")).toBeTruthy();
     expect(button("Join").disabled).toBe(true);
     expect(screen.queryByText("Stealth secret")).toBeNull();
@@ -831,6 +832,13 @@ describe("Exposed services", () => {
       "",
     ]);
     expect((await cells("quiet")).slice(3)).toEqual(["No node", "No"]);
+  });
+
+  // spec: UI#finding-services
+  it("leads to where services are found while other nodes are in the mesh", async () => {
+    show();
+    const link = await screen.findByRole("link", { name: "Find services" });
+    expect(link.getAttribute("href")).toBe("/mesh/services");
   });
 
   it("leads to the connection log, even where the node cannot be read", async () => {

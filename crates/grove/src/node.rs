@@ -62,6 +62,7 @@ pub use self::{
     invites::{InviteError, Offer},
     lookup::{AnyRoute, Looking, Resolver, Routes, Routing, SystemResolver},
     relaying::{PathUse, RelaySettings, RelayedPair},
+    searching::{Search, Searched},
     services::{
         Connected, Local, NotConnected, Open, Request, TcpTraffic, TurnedAway, UdpSender,
         UdpTraffic, Volume,
@@ -82,6 +83,7 @@ mod invites;
 mod lookup;
 mod relaying;
 mod routes;
+mod searching;
 mod services;
 mod streams;
 mod trusting;
@@ -233,6 +235,9 @@ struct Inner {
     changing: Mutex<Changing>,
     called: Mutex<Called>,
     silences: Mutex<Silences>,
+    /// The nodes that could not be reached, and have yet to be noted. Its lock
+    /// is never held while another is taken.
+    unreached: Mutex<BTreeSet<NodeId>>,
     connections_so_far: AtomicU64,
     routes: Arc<dyn Routes>,
     /// Has room for as many as may ask after a route at once.
@@ -336,6 +341,7 @@ impl Node {
             }),
             called: Mutex::default(),
             silences: Mutex::default(),
+            unreached: Default::default(),
             services: Mutex::default(),
             relaying: Relaying::new(config.relaying),
             finds_hosts: config.finds_hosts,

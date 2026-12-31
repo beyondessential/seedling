@@ -8,8 +8,8 @@ use seedling_protocol::{
     mesh::{
         NodeSummary, NodeType,
         services::{
-            Access, ChangeServiceParams, ExposeParams, ExposedService, OfferedParams,
-            OfferedService, Protocol, UnexposeParams, UnexposeResult,
+            Access, ChangeServiceParams, ExposeParams, ExposedService, FindParams, FindResult,
+            FoundService, OfferedParams, OfferedService, Protocol, UnexposeParams, UnexposeResult,
         },
     },
     names::ServiceRef,
@@ -39,6 +39,25 @@ pub(crate) enum ServicesCommand {
         /// The node, by its mesh name or node ID
         node: String,
     },
+    /// Ask every server of the mesh for services this server can use, and say
+    /// which could not be asked
+    Find(FindArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct FindArgs {
+    /// Only services of exactly this name
+    #[arg(long)]
+    name: Option<String>,
+    /// Only services that have this tag, and every other one given
+    #[arg(long = "tag", value_name = "TAG")]
+    tags: Vec<String>,
+    /// Only services over `tcp` or `udp`
+    #[arg(long, value_parser = protocol)]
+    protocol: Option<Protocol>,
+    /// Ask phones and laptops too, which wakes them
+    #[arg(long)]
+    devices: bool,
 }
 
 #[derive(Args)]
@@ -113,13 +132,17 @@ pub(crate) struct ChangeArgs {
 
 fn port_and_protocol(text: &str) -> Result<(u16, Protocol), String> {
     let expected = || format!("{text:?} is not a port and protocol, like 8080/tcp or 53/udp");
-    let (port, protocol) = text.split_once('/').ok_or_else(expected)?;
-    let protocol = match protocol {
-        "tcp" => Protocol::Tcp,
-        "udp" => Protocol::Udp,
-        _ => return Err(expected()),
-    };
-    Ok((port.parse().map_err(|_| expected())?, protocol))
+    let (port, of) = text.split_once('/').ok_or_else(expected)?;
+    let of = protocol(of).map_err(|_| expected())?;
+    Ok((port.parse().map_err(|_| expected())?, of))
+}
+
+fn protocol(text: &str) -> Result<Protocol, String> {
+    match text {
+        "tcp" => Ok(Protocol::Tcp),
+        "udp" => Ok(Protocol::Udp),
+        _ => Err("give tcp or udp".into()),
+    }
 }
 
 fn on_or_off(text: &str) -> Result<bool, String> {
@@ -183,6 +206,25 @@ pub(super) async fn dispatch(client: &OiClient, command: ServicesCommand) -> Res
                 request(client, "/mesh/services/offered", OfferedParams { node }).await?;
             shown(offered(&services, out))
         }
+        ServicesCommand::Find(args) => {
+            let result: FindResult = request(client, "/mesh/services/find", find(args)).await?;
+            shown(found(&result, out))
+        }
+    }
+}
+
+fn find(args: FindArgs) -> FindParams {
+    let FindArgs {
+        name,
+        tags,
+        protocol,
+        devices,
+    } = args;
+    FindParams {
+        name,
+        tags,
+        protocol,
+        devices,
     }
 }
 
@@ -346,14 +388,56 @@ fn offered(services: &[OfferedService], out: &mut impl Write) -> io::Result<()> 
     }
     writeln!(out, "In the node's own words:")?;
     for service in services {
+        writeln!(out, "{}", in_brief(service))?;
+        tags(&service.tags, out)?;
+    }
+    Ok(())
+}
+
+fn in_brief(service: &OfferedService) -> String {
+    let OfferedService {
+        name,
+        port,
+        protocol,
+        ..
+    } = service;
+    format!("{}  {port}/{protocol}", one_line(name))
+}
+
+// spec: MSHM#finding-services
+// spec: CLI#mesh
+fn found(result: &FindResult, out: &mut impl Write) -> io::Result<()> {
+    let FindResult {
+        services,
+        not_asked,
+        devices,
+    } = result;
+    match (services.is_empty(), not_asked.is_empty()) {
+        (false, _) => writeln!(out, "In each node's own words:")?,
+        (true, true) => writeln!(out, "No node that was asked offers such a service.")?,
+        (true, false) => writeln!(
+            out,
+            "None of the nodes that answered offers such a service."
+        )?,
+    }
+    for FoundService { node, service } in services {
+        writeln!(out, "{}  at {}", in_brief(service), show::name(node))?;
+        tags(&service.tags, out)?;
+    }
+    if !not_asked.is_empty() {
         writeln!(
             out,
-            "{}  {}/{}",
-            one_line(&service.name),
-            service.port,
-            service.protocol
+            "These could not be asked, and may offer such a service:"
         )?;
-        tags(&service.tags, out)?;
+    }
+    for node in not_asked {
+        writeln!(out, "    {}{}", show::name(node), show::dormant(node))?;
+    }
+    if !devices {
+        writeln!(
+            out,
+            "Phones and laptops were not asked: give --devices to ask them."
+        )?;
     }
     Ok(())
 }

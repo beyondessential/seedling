@@ -21,7 +21,7 @@ use super::*;
 const LOG: &str = "/mesh/connections/list";
 
 /// Every method that waits on the mesh process.
-const THROUGH_IT: [&str; 27] = [
+const THROUGH_IT: [&str; 28] = [
     "/mesh/nodes/list",
     "/mesh/describe",
     "/mesh/names",
@@ -48,6 +48,7 @@ const THROUGH_IT: [&str; 27] = [
     "/mesh/services/change",
     "/mesh/services/unexpose",
     "/mesh/services/offered",
+    "/mesh/services/find",
     LOG,
 ];
 

@@ -708,16 +708,23 @@ impl Book {
         self.commit(&[Change::Contact { node, contact }], None)
     }
 
-    /// Note that a node was out of reach when there was a use for it.
-    pub(crate) fn note_unreached(&mut self, node: NodeId) -> Result<(), StateError> {
-        let Some(contact) = self.contact(node).filter(|contact| contact.idle) else {
-            return Ok(());
-        };
-        let contact = Contact {
-            idle: false,
-            ..contact.clone()
-        };
-        self.commit(&[Change::Contact { node, contact }], None)
+    /// Note that nodes were out of reach when there was a use for them.
+    pub(crate) fn note_unreached(
+        &mut self,
+        nodes: impl IntoIterator<Item = NodeId>,
+    ) -> Result<(), StateError> {
+        let changes: Vec<_> = nodes
+            .into_iter()
+            .filter_map(|node| {
+                let contact = self.contact(node).filter(|contact| contact.idle)?;
+                let contact = Contact {
+                    idle: false,
+                    ..contact.clone()
+                };
+                Some(Change::Contact { node, contact })
+            })
+            .collect();
+        self.commit(&changes, None)
     }
 
     /// Every other node known to be a host, whether it is still trusted or not.

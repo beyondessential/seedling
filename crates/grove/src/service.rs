@@ -294,20 +294,111 @@ impl Answer {
     }
 }
 
-/// What narrows a query, which is nothing.
-// spec: MWIR#service-queries
-pub(crate) fn encode_query() -> Vec<u8> {
-    cbor::encode(|out| out.map(0).map(drop))
+/// What to find among the services of other nodes, which is each that has all
+/// of what is given here.
+// spec: MSVC#searches
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Wanted {
+    pub name: Option<ServiceName>,
+    pub tags: Vec<ServiceName>,
+    pub protocol: Option<Protocol>,
 }
 
-/// Whether this is a query. Nothing that would narrow one is known here, and
-/// what is not known is ignored.
+impl Wanted {
+    pub(crate) fn query(&self) -> Query<'_> {
+        Query {
+            name: self.name.as_ref().map(ServiceName::as_str),
+            tags: self.tags.iter().map(ServiceName::as_str).collect(),
+            protocol: self.protocol.map(|protocol| protocol.number().into()),
+        }
+    }
+}
+
+/// What a node asks a peer for. It can hold names that no service could have,
+/// and protocols that aren't known here, and finds nothing then.
 // spec: MWIR#service-queries
-pub(crate) fn is_query(encoded: &[u8]) -> bool {
-    let is_map = minicbor::Decoder::new(encoded)
-        .datatype()
-        .is_ok_and(|first| first == minicbor::data::Type::Map);
-    is_map && cbor::is_deterministic(encoded)
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Query<'a> {
+    name: Option<&'a str>,
+    /// Each once, however often it was asked for, so that a service is soon
+    /// done with.
+    tags: BTreeSet<&'a str>,
+    protocol: Option<u64>,
+}
+
+mod entry {
+    pub(super) const NAME: u64 = 1;
+    pub(super) const TAGS: u64 = 2;
+    pub(super) const PROTOCOL: u64 = 3;
+}
+
+impl<'a> Query<'a> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let Self {
+            name,
+            tags,
+            protocol,
+        } = self;
+        let entries = [name.is_some(), !tags.is_empty(), protocol.is_some()];
+        cbor::encode(|out| {
+            out.map(entries.into_iter().filter(|given| *given).count() as u64)?;
+            if let Some(name) = name {
+                out.u64(entry::NAME)?.str(name)?;
+            }
+            if !tags.is_empty() {
+                out.u64(entry::TAGS)?.array(tags.len() as u64)?;
+                for tag in tags {
+                    out.str(tag)?;
+                }
+            }
+            if let Some(protocol) = protocol {
+                out.u64(entry::PROTOCOL)?.u64(*protocol)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Nothing where it makes no sense.
+    pub(crate) fn decode(encoded: &'a [u8]) -> Option<Self> {
+        if !cbor::is_deterministic(encoded) {
+            return None;
+        }
+        let mut decoder = minicbor::Decoder::new(encoded);
+        let mut query = Self::default();
+        for _ in 0..decoder.map().ok()?? {
+            let key = cbor::raw(&mut decoder)?;
+            match minicbor::Decoder::new(key).u64() {
+                Ok(entry::NAME) => query.name = Some(decoder.str().ok()?),
+                Ok(entry::TAGS) => {
+                    let tags = decoder.array().ok()??;
+                    query.tags = (0..tags)
+                        .map(|_| decoder.str().ok())
+                        .collect::<Option<_>>()?;
+                }
+                Ok(entry::PROTOCOL) => query.protocol = Some(decoder.u64().ok()?),
+                _ => decoder.skip().ok()?,
+            }
+        }
+        Some(query)
+    }
+
+    /// Whether a service has all that this asks for.
+    // spec: MSVC#searches
+    pub(crate) fn finds(
+        &self,
+        name: &ServiceName,
+        protocol: Protocol,
+        tags: &[ServiceName],
+    ) -> bool {
+        self.name.is_none_or(|wanted| wanted == name.as_str())
+            && self
+                .protocol
+                .is_none_or(|wanted| wanted == protocol.number().into())
+            && self
+                .tags
+                .iter()
+                .all(|wanted| tags.iter().any(|tag| tag.as_str() == *wanted))
+    }
 }
 
 // spec: MWIR#service-queries
@@ -547,11 +638,102 @@ mod tests {
 
     // spec: MWIR#service-queries
     #[test]
-    fn what_is_offered_is_written_and_read() {
-        assert_eq!(encode_query(), hex("a0"));
-        assert!(is_query(&hex("a0")) && is_query(&hex("a10063616263")));
-        assert!(!is_query(&hex("80")) && !is_query(&hex("a100")) && !is_query(&[]));
+    fn a_query_is_written_and_read() {
+        let named = Wanted {
+            name: Some(name("web")),
+            ..Wanted::default()
+        };
+        let tagged = Wanted {
+            tags: vec![name("tamanu"), name("abc")],
+            ..Wanted::default()
+        };
+        let over_udp = Wanted {
+            protocol: Some(Protocol::Udp),
+            ..Wanted::default()
+        };
+        let all = Wanted {
+            name: named.name.clone(),
+            tags: vec![name("abc")],
+            protocol: Some(Protocol::Tcp),
+        };
+        for (wanted, written) in [
+            (Wanted::default(), "a0"),
+            (named, "a10163776562"),
+            (tagged, "a10282636162636674616d616e75"),
+            (over_udp, "a10311"),
+            (all, "a301637765620281636162630306"),
+        ] {
+            assert_eq!(hex::encode(wanted.query().encode()), written);
+            assert_eq!(Query::decode(&hex(written)), Some(wanted.query()));
+        }
+        let repeated = Wanted {
+            tags: vec![name("abc"), name("abc")],
+            ..Wanted::default()
+        };
+        assert_eq!(hex::encode(repeated.query().encode()), "a1028163616263");
+        assert_eq!(
+            Query::decode(&hex("a102826361626363616263")),
+            Query::decode(&hex("a1028163616263")),
+        );
+        for (ignored, why) in [
+            ("a10063616263", "a key that isn't known"),
+            ("a1636162630a", "a key that isn't a number"),
+            ("a10280", "no tags"),
+        ] {
+            assert_eq!(
+                Query::decode(&hex(ignored)),
+                Some(Query::default()),
+                "{why}"
+            );
+        }
+        for (refused, why) in [
+            ("80", "no map"),
+            ("a100", "cut short"),
+            ("", "nothing"),
+            ("a203060163616263", "keys out of order"),
+            ("a10143616263", "a name that isn't text"),
+            ("a10263616263", "tags that are no array"),
+            ("a1028101", "a tag that isn't text"),
+            ("a10363746370", "a protocol that isn't a number"),
+            ("a10320", "a protocol below nothing"),
+        ] {
+            assert_eq!(Query::decode(&hex(refused)), None, "{why}");
+        }
+    }
 
+    // spec: MSVC#searches
+    // spec: MWIR#service-queries
+    #[test]
+    fn a_query_finds_what_has_all_that_it_asks_for() {
+        let finds = |written: &str| {
+            let query = hex(written);
+            let query = Query::decode(&query).unwrap();
+            query.finds(
+                &name("web"),
+                Protocol::Tcp,
+                &[name("tamanu"), name("central")],
+            )
+        };
+        for (written, found, why) in [
+            ("a0", true, "anything"),
+            ("a10163776562", true, "its name"),
+            ("a10163576562", false, "its name in another case"),
+            ("a101627765", false, "the start of its name"),
+            ("a102816674616d616e75", true, "one of its tags"),
+            ("a102826763656e7472616c6674616d616e75", true, "both"),
+            ("a102826674616d616e7563616263", false, "a tag it lacks"),
+            ("a10306", true, "its protocol"),
+            ("a10311", false, "another protocol"),
+            ("a103190106", false, "a protocol nobody knows"),
+            ("a201637765620311", false, "its name and another protocol"),
+        ] {
+            assert_eq!(finds(written), found, "{why}");
+        }
+    }
+
+    // spec: MWIR#service-queries
+    #[test]
+    fn what_is_offered_is_written_and_read() {
         let exposed = Exposed {
             name: name("central"),
             port: 443,

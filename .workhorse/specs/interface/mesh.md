@@ -440,6 +440,35 @@ The result is an array with an object for each, ordered by name, that has `name`
 The server MUST refuse the request with `mesh_unreachable` where the node has not answered after 10 seconds.
 A client MUST show the names and tags as that node's own words.
 
+## Finding services
+
+`/mesh/services/find` [searches](../mesh/services.md#searches) the host's mesh for services this host can use.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `name` | string | no | find only services of this name |
+| `tags` | array of string | no, default empty | find only services that have all of these tags |
+| `protocol` | string | no | find only services of this protocol, `"tcp"` or `"udp"` |
+| `devices` | boolean | no, default `false` | ask device nodes as well as host nodes |
+
+The result is an object with these members.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `services` | array | an object for each service found, with `node`, a node summary, and `name`, `port`, `protocol` and `tags` as an [exposed service object](#exposed-service-objects) has them, ordered by node ID and then by name |
+| `not_asked` | array | a node summary of each node that [could not be asked](../mesh/services.md#nodes-that-could-not-be-asked) or whose services are left out, ordered by node ID |
+| `devices` | boolean | whether the search included device nodes |
+
+The server MUST leave out of `services` every service whose name is [reserved](../runtime/identity.md#reserved-names).
+The server MUST answer the request once every node that the search asks has answered or counts as one that could not be asked, and MUST NOT refuse it because some or all of them could not be.
+Where the services found are too many for one answer, the server MUST include those of the nodes with the fewest first, and MUST give each node whose services are left out in `not_asked`.
+The server MUST refuse the request with `requirements_invalid` where `name` or a tag breaks the [name rules](../language/overview.md#names), or there are more than 16 tags.
+A client MUST show the names and tags as the words of the node that offers the service, and MUST show the nodes in `not_asked` wherever it shows what was found.
+
+> [!NOTE]
+> A host uses its peers' built-in services by itself, so an operator has nothing to do with one that is found.
+> A node that offers an absurd number of services would otherwise make the search fail for every other.
+
 ## Listing connections
 
 `/mesh/connections/list` lists entries of the [connection log](../mesh/services.md#connection-log), that with the highest `connection_id` coming first.

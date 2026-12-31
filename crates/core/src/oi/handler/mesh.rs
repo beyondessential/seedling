@@ -49,6 +49,7 @@ pub(super) async fn answer(
         | "/mesh/identities/give-up"
         | "/mesh/discard"
         | "/mesh/services/offered"
+        | "/mesh/services/find"
         | "/mesh/connections/list" => mesh.ask(method, params, Some(actor)).await,
         other => Err(OiError::not_found(format!("unknown method: {other}"))),
     }

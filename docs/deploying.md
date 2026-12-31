@@ -349,9 +349,18 @@ seedling-ctl mesh services expose tamanu-sync 80/tcp tamanu/sync --allow <node>
 
 On the server that uses it, create a site service, add the other server's service as an
 endpoint of it, and map the app's external service to it. The console's Services page
-offers the other servers, and what each lets this one use. Or run:
+offers the other servers, and what each lets this one use.
+
+If you don't know which server has the service, choose Find services on the Mesh page.
+It asks every server of the mesh at once and lists what each lets this one use. You can
+narrow the list by name, tag and protocol. It also names each server that could not be
+asked, which may have the service all the same. Phones and laptops are asked only if you
+include them, since asking wakes them.
+
+From the command line, run:
 
 ```bash
+seedling-ctl mesh services find --tag tamanu
 seedling-ctl mesh services offered <node>
 seedling-ctl services site create central
 seedling-ctl services site add-port central 80 tcp <mesh name>:80

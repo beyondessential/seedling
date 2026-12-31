@@ -741,7 +741,16 @@ A node MUST answer an echo request with an echo reply in a datagram of kind 2, a
 
 A node that asks a peer which services it [offers](services.md#discovery) MUST open a stream of kind 9 for the query.
 After the kind, it MUST send a CBOR map of what narrows the query, which is empty for every service, and finish its direction.
-The peer MUST ignore an entry of the map that it does not know.
+The map MAY have these entries:
+
+| key | entry | type |
+| --- | --- | --- |
+| 1 | the service's name | text string |
+| 2 | tags, all of which the service has | array of text strings |
+| 3 | the service's protocol number | unsigned integer |
+
+The peer MUST ignore an entry of the map that it does not know, and MUST leave out of its answer each service that does not meet every entry it knows.
+It MUST reset the stream where it cannot decode the query, or where an entry it knows has another type.
 It MUST answer with a CBOR array holding, for each service that the asking node can use, an array of the service's name as a text string, its port as an unsigned integer, its protocol number, and its tags as an array of text strings.
 The peer MUST then finish the stream.
 

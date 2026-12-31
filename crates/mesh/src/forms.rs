@@ -6,7 +6,7 @@ use grove::{
     address::{MESH_PORT, MeshName, ParsePlaceError, Place},
     id::NodeId,
     node::{HeldRemoval, Node, RemovalState},
-    service::{Protocol, Refusal},
+    service::{Offered, Protocol, Refusal},
     state::Happening,
     statement::Reason,
     trust::{self, NodeType},
@@ -72,6 +72,17 @@ pub fn summary(of: &Node, node: NodeId) -> mesh::NodeSummary {
         description: about.description.map(|text| text.to_string()),
         node_type: about.node_type.map(node_type),
         dormant: about.dormant,
+    }
+}
+
+// spec: MSHM#services-a-peer-offers
+// spec: MSHM#finding-services
+pub fn offered(service: &Offered) -> services::OfferedService {
+    services::OfferedService {
+        name: service.name.to_string(),
+        port: service.port,
+        protocol: protocol_name(service.protocol),
+        tags: service.tags.iter().map(ToString::to_string).collect(),
     }
 }
 

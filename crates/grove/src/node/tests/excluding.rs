@@ -56,7 +56,7 @@ impl Mesh {
         mesh
     }
 
-    fn sent_to(&self, to: SocketAddr) -> usize {
+    pub(super) fn sent_to(&self, to: SocketAddr) -> usize {
         let sent = self.network.recorded().into_iter();
         sent.filter(|datagram| datagram.to == to).count()
     }

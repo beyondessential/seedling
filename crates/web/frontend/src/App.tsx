@@ -14,6 +14,7 @@ import DnsProviders from "./routes/DnsProviders";
 import EditTemplate from "./routes/EditTemplate";
 import Events from "./routes/Events";
 import Faults from "./routes/Faults";
+import FindServices from "./routes/FindServices";
 import Images from "./routes/Images";
 import Host from "./routes/Host";
 import InfraLogs from "./routes/InfraLogs";
@@ -61,6 +62,7 @@ export const routes: RouteObject[] = [
       { path: "certificates", element: <Certificates /> },
       { path: "mesh", element: <Mesh /> },
       { path: "mesh/connections", element: <MeshConnections /> },
+      { path: "mesh/services", element: <FindServices /> },
       { path: "dns-providers", element: <DnsProviders /> },
       { path: "tls-settings", element: <TlsSettings /> },
       { path: "keys", element: <Keys /> },
