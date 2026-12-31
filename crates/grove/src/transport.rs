@@ -75,13 +75,12 @@ pub(crate) fn inspect_first_packet(datagram: &[u8]) {
     let secret = StealthSecret::from_bytes([3; 32]);
     let mark = secret.secret_mark();
     let door = Door::default();
-    let place = door::Place {
-        identities: vec![],
+    let place = Place {
         knocks: mpsc::channel(1).0,
         beacons: mpsc::channel(1).0,
         openings: Arc::default(),
     };
-    let seat = door.seat(place).expect("the first there");
+    let seat = door.seat(vec![], place).expect("the first there");
     door.accept(seat, vec![], vec![secret]);
     door.inspect(datagram, None);
     // No fuzzer would come upon a mark, and nothing past it is reached without.
@@ -373,6 +372,46 @@ impl IntoFuture for Connecting {
     }
 }
 
+/// The place of a node that runs elsewhere, and is to run here should whoever
+/// opens a connection have no answer.
+pub(crate) struct Watching {
+    endpoint: Arc<Endpoint>,
+    seat: Seat,
+    wanted: watch::Receiver<()>,
+}
+
+impl Watching {
+    pub(crate) fn new(
+        endpoint: Arc<Endpoint>,
+        identities: Vec<NodeId>,
+        secrets: Vec<StealthSecret>,
+        patience: Duration,
+    ) -> Result<Self, NoPlace> {
+        let (seat, wanted) = endpoint.door.stand_by(identities, secrets, patience)?;
+        Ok(Self {
+            endpoint,
+            seat,
+            wanted,
+        })
+    }
+
+    pub(crate) fn accept(&self, identities: Vec<NodeId>, secrets: Vec<StealthSecret>) {
+        self.endpoint.door.accept(self.seat, identities, secrets);
+    }
+
+    /// Wait until somebody has had no answer for long enough, or say that it has
+    /// lost its place.
+    pub(crate) async fn wanted(&mut self) -> bool {
+        self.wanted.changed().await.is_ok()
+    }
+}
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        self.endpoint.door.leave(self.seat);
+    }
+}
+
 /// What one node has of the endpoint it is on.
 pub(crate) struct Transport {
     endpoint: Arc<Endpoint>,
@@ -404,12 +443,12 @@ impl Transport {
         let (knocked, knocks) = mpsc::channel(most_waiting.clamp(1, MAX_WAITING));
         let (arrived, beacons) = mpsc::channel(MAX_BEACONS);
         let openings = Arc::new(Openings::default());
-        let seat = endpoint.door.seat(Place {
-            identities,
+        let place = Place {
             knocks: knocked,
             beacons: arrived,
             openings: openings.clone(),
-        })?;
+        };
+        let seat = endpoint.door.seat(identities, place)?;
         Ok(Self {
             config: transport_config(reports, allowance),
             relayed_config: transport_config(false, allowance),

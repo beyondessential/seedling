@@ -9,7 +9,7 @@ use crate::{
     handshake::Handshake,
     id::StatementId,
     key::Algorithm,
-    state::{Change, Heard, MemoryState, Wanted},
+    state::{Change, Heard, MemoryState, SaveError, Since, Wanted},
     statement::{Membership, Reason, encode_passed, sign_body},
     testing::{Fate, Network, admission, admits, id, identity},
     trust::Choices,
@@ -22,6 +22,7 @@ mod finding;
 mod joining;
 mod limits;
 mod lists;
+mod processes;
 mod relaying;
 mod saving;
 mod searching;
@@ -84,6 +85,8 @@ struct Setup {
     host: u8,
     /// Its own addresses besides the one it is at.
     also: Vec<SocketAddr>,
+    /// The host of each process of the node, where it has several.
+    hosts: Vec<u8>,
     accepted: Accepted,
     state: Arc<MemoryState>,
     networks: Vec<LocalAddress>,
@@ -136,8 +139,15 @@ impl Failing {
 }
 
 impl State for Failing {
-    fn load(&self, take: &mut dyn FnMut(Change)) -> Result<(), StateError> {
+    fn load(&self, take: &mut dyn FnMut(Change)) -> Result<Revision, StateError> {
         self.state.load(take)
+    }
+
+    fn since(&self, revision: Revision, take: &mut dyn FnMut(Change)) -> Result<Since, StateError> {
+        if self.reading.load(Ordering::Relaxed) {
+            return Err(StateError::load("the disk is gone"));
+        }
+        self.state.since(revision, take)
     }
 
     fn signed(&self, wanted: &[Wanted]) -> Result<Vec<Option<Signed>>, StateError> {
@@ -150,11 +160,11 @@ impl State for Failing {
         Ok(read.map(|read| read.filter(is_kept)).collect())
     }
 
-    fn save(&self, changes: &[Change]) -> Result<(), StateError> {
+    fn save(&self, changes: &[Change], after: Option<Revision>) -> Result<Revision, SaveError> {
         if self.saving.load(Ordering::Relaxed) {
-            return Err(StateError::save("no space left"));
+            return Err(StateError::save("no space left").into());
         }
-        self.state.save(changes)
+        self.state.save(changes, after)
     }
 }
 
@@ -243,7 +253,9 @@ impl Running {
     /// Have its state be one that can be made to fail, with all that was in it.
     fn made_to_fail(&self) -> Arc<Failing> {
         let failing = Arc::new(Failing::new(self.state.snapshot()));
-        self.node.inner.changing.lock().unwrap().state = failing.clone();
+        let mut changing = self.node.inner.changing.lock().unwrap();
+        changing.saved_at = failing.load(&mut |_| {}).unwrap();
+        changing.state = failing.clone();
         failing
     }
 
@@ -300,6 +312,7 @@ impl Mesh {
             seeds: vec![seed],
             host: seed,
             also: vec![],
+            hosts: vec![],
             accepted: Accepted::default(),
             state: Arc::new(MemoryState::new(saved)),
             networks: vec![],
@@ -335,7 +348,10 @@ impl Mesh {
             Config {
                 identities: setup.seeds.into_iter().map(identity).collect(),
                 announces: Announces {
-                    addresses: [vec![address(setup.host)], setup.also].concat(),
+                    addresses: match setup.hosts.is_empty() {
+                        true => [vec![address(setup.host)], setup.also].concat(),
+                        false => setup.hosts.into_iter().map(address).collect(),
+                    },
                     names: setup.names,
                     ..Announces::default()
                 },
@@ -576,7 +592,9 @@ async fn a_weaker_mesh_key_than_both_accept_is_refused() {
         .credentials
         .values_mut()
     {
-        credentials.retain(|held| held.algorithm == Algorithm::EcdsaP256);
+        credentials
+            .shown
+            .retain(|held| held.algorithm == Algorithm::EcdsaP256);
     }
     assert!(weak.reach(&honest).await.is_err());
     let refused = honest.reach(&weak).await.unwrap_err();
@@ -646,8 +664,8 @@ async fn a_handshake_that_lacks_something_is_broken_off() {
         let mut tls = handshake.client();
         let id = one.id();
         let changing = one.node.inner.changing.lock().unwrap();
-        let theirs = changing.credentials[&id][0].certified.clone();
-        let own = changing.credentials.values().next().unwrap()[0].algorithm;
+        let theirs = changing.credentials[&id].shown[0].certified.clone();
+        let own = changing.credentials.values().next().unwrap().shown[0].algorithm;
         drop(changing);
         tls.client_auth_cert_resolver = Arc::new(Borrowed(Arc::new(CertifiedKey::new(
             theirs.cert.clone(),
@@ -874,7 +892,7 @@ async fn mesh_keys_are_replaced_at_each_start() {
     let key = |node: &Running| {
         let id = node.id();
         let changing = node.node.inner.changing.lock().unwrap();
-        changing.credentials[&id][0].certified.cert.clone()
+        changing.credentials[&id].shown[0].certified.cert.clone()
     };
     let before = key(&one);
     let again = mesh.restored(1, saved);

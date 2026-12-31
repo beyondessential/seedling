@@ -413,9 +413,7 @@ pub(super) struct Shaken {
 impl Inner {
     /// What to show and ask of the other end of a connection.
     pub(super) fn handshake(&self, local: NodeId, node: Option<NodeId>) -> Arc<Handshake> {
-        let changing = self.changing.lock().unwrap();
-        let credentials = changing.credentials.get(&local).cloned();
-        let credentials = credentials.unwrap_or_default();
+        let credentials = self.shown(&mut self.changing.lock().unwrap(), local);
         Handshake::new(self.accepted.clone(), credentials, node)
     }
 
@@ -790,10 +788,7 @@ impl Inner {
             // spec: MWIR#first-packets
             // spec: MIDN#several-identities
             let local = changing
-                .book
                 .identities()
-                .iter()
-                .copied()
                 .find(|node| arrival.is_for(*node))
                 .unwrap_or_else(|| changing.primary().node_id());
             let mut invites = changing.book.invites();

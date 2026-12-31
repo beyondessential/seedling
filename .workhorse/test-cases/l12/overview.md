@@ -47,15 +47,15 @@ Automated scenarios for this card, from How it is tested in the plan.
 
 ## Several processes as one node
 
-- [ ] Two ports sharing one state, for one node at two addresses, both answer, and neither reports a shared identity through any number of renewals (verifies spec: MIDN)
-- [ ] A removal taken in by one process reaches the other
-- [ ] Two processes saving at once, where the second works its change out again
-- [ ] An identity that is on another machine as well is still reported (verifies spec: MIDN)
-- [ ] A counter refusal whose counter storage already holds signs afresh and raises nothing (verifies spec: MIDN)
-- [ ] A counter refusal while storage can't be read raises nothing and reports nothing (verifies spec: MIDN)
+- [x] Two ports sharing one state, for one node at two addresses, both answer, and neither reports a shared identity through any number of renewals (verifies spec: MIDN)
+- [x] A removal taken in by one process reaches the other
+- [x] Two processes saving at once, where the second works its change out again
+- [x] An identity that is on another machine as well is still reported (verifies spec: MIDN)
+- [x] A counter refusal whose counter storage already holds signs afresh and raises nothing (verifies spec: MIDN)
+- [x] A counter refusal while storage can't be read raises nothing and reports nothing (verifies spec: MIDN)
 
 ## Standing by
 
-- [ ] A process standing by stays silent while the home answers
-- [ ] It takes over when the home doesn't answer
-- [ ] The peers go home again when the program closes the node that took over
+- [x] A process standing by stays silent while the home answers
+- [x] It takes over when the home doesn't answer
+- [x] The peers go home again when the program closes the node that took over

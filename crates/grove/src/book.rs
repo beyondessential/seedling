@@ -171,8 +171,9 @@ pub(crate) struct Book {
     /// By how long the node had been running when this was opened.
     ran_before: RunningTime,
     opened: Instant,
-    /// Whether the node has left the mesh this is of. Nothing is saved from
-    /// then on, since what is saved is of another mesh.
+    /// Whether the node has left the mesh this is of, or can't act in it any
+    /// longer. Nothing is saved from then on, since what is saved is of another
+    /// mesh, or is for another process to go by.
     left: bool,
 }
 
@@ -201,6 +202,25 @@ pub(crate) fn mesh_after(previous: Option<NodeId>, node: NodeId, asked_by: &Aske
 
 impl Book {
     pub(crate) fn open(saved: Saved<Arc<Facts>>) -> Result<Self, StateError> {
+        let mut book = Self {
+            statements: Statements::default(),
+            view: View::default(),
+            dormant: BTreeSet::new(),
+            passing: BTreeMap::new(),
+            numbers: HashMap::new(),
+            revision: 1,
+            ran_before: saved.ran,
+            opened: Instant::now(),
+            left: false,
+            saved: Saved::default(),
+        };
+        book.hold(saved)?;
+        Ok(book)
+    }
+
+    /// Hold all of this in place of what is held, with whatever is held already
+    /// keeping its place among what is passed on.
+    fn hold(&mut self, saved: Saved<Arc<Facts>>) -> Result<(), StateError> {
         if saved.identities.is_empty() {
             return Err(StateError::load("no mesh has been begun"));
         }
@@ -217,43 +237,44 @@ impl Book {
             return Err(StateError::load("not an announcement"));
         }
 
-        let mut book = Self {
-            statements: Statements::default(),
-            view: View::default(),
-            dormant: BTreeSet::new(),
-            passing: BTreeMap::new(),
-            numbers: HashMap::new(),
-            revision: 1,
-            ran_before: saved.ran,
-            opened: Instant::now(),
-            left: false,
-            saved,
-        };
-        let mut statements: Vec<_> = book.saved.statements.values().cloned().collect();
+        self.run_from(saved.ran);
+        self.saved = saved;
+        let mut statements: Vec<_> = self.saved.statements.values().cloned().collect();
         statements.sort_by_key(|(number, _)| *number);
+        self.statements = Statements::default();
         for (_, facts) in &statements {
             if let Some(said) = facts.membership() {
-                book.statements
+                self.statements
                     .insert(facts.id(), facts.signer(), said.clone());
             }
         }
-        let secrets = book.saved.secrets.iter();
+        let secrets = self.saved.secrets.iter();
         let whole = secrets
             .filter_map(|held| held.signed.as_ref())
-            .chain(&book.saved.limited_secrets);
-        let announcements = book.saved.announcements.values();
+            .chain(&self.saved.limited_secrets);
+        let announcements = self.saved.announcements.values();
         let passing: Vec<_> = statements
             .iter()
             .map(|(_, facts)| ToPass::from(facts))
             .chain(whole.map(ToPass::from))
             .chain(announcements.map(|held| ToPass::from(&held.newest)))
             .collect();
-        for statement in passing {
-            book.pass_on(statement, None);
+        let kept: BTreeSet<_> = passing.iter().map(|statement| statement.id()).collect();
+        let gone: Vec<_> = self.numbers.keys().copied().collect();
+        for id in gone.into_iter().filter(|id| !kept.contains(id)) {
+            self.stop_passing(id);
         }
-        book.view = book.statements.seen_by(book.primary());
-        book.dormant = book.now_dormant();
-        Ok(book)
+        for statement in passing {
+            self.pass_on(statement, None);
+        }
+        self.look_at_all();
+        Ok(())
+    }
+
+    /// Work out again what everything held comes to.
+    fn look_at_all(&mut self) {
+        self.view = self.statements.seen_by(self.primary());
+        self.look_for_dormant();
     }
 
     /// Goes up with each statement that comes to be passed on, and each secret
@@ -289,6 +310,51 @@ impl Book {
             self.statements = statements;
             self.view = view;
         }
+    }
+
+    /// Take up what another process of this node has saved. Whatever that led to
+    /// has been reported by the other.
+    // spec: MIDN#counters
+    pub(crate) fn catch_up(&mut self, changes: &[Change]) {
+        for change in changes {
+            match change {
+                Change::Cleared => {
+                    self.left = true;
+                    return;
+                }
+                Change::Ran(ran) => self.run_from(*ran),
+                Change::Statement(signed) => {
+                    if let Some(said) = signed.statement.membership() {
+                        let (id, signer) = (signed.id(), signed.statement.signer());
+                        self.statements.insert(id, signer, said.clone());
+                    }
+                }
+                Change::Dropped(id) => self.statements.remove(*id),
+                _ => {}
+            }
+            self.apply(change, None);
+        }
+        self.look_at_all();
+    }
+
+    /// Take up everything there is by now, where what is new can't be told from
+    /// the rest.
+    pub(crate) fn catch_up_with(&mut self, saved: Saved<Arc<Facts>>) -> Result<(), StateError> {
+        // A node that leaves its mesh takes a new identity, and never has any
+        // that it had before.
+        if !saved.identities.is_empty() && !saved.identities.iter().any(|node| self.is_own(*node)) {
+            self.left = true;
+            return Ok(());
+        }
+        self.hold(saved)?;
+        // There may be fewer secrets, which nothing else would say.
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Save nothing from here on.
+    pub(crate) fn abandon(&mut self) {
+        self.left = true;
     }
 
     /// Go into a new mesh of one as `begun`. Nothing can be saved of this book
@@ -626,6 +692,14 @@ impl Book {
 impl Book {
     pub(crate) fn ran(&self) -> RunningTime {
         self.ran_before + self.opened.elapsed()
+    }
+
+    /// Count from this on, unless the node has been running for longer.
+    fn run_from(&mut self, ran: RunningTime) {
+        if ran > self.ran() {
+            self.ran_before = ran;
+            self.opened = Instant::now();
+        }
     }
 
     /// Note how long the node has been running.

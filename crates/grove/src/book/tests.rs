@@ -527,3 +527,67 @@ async fn a_node_is_dormant_after_thirty_days_of_running_unheard() {
     assert!(!book.is_dormant(two.node_id()));
     assert_eq!(book.outdated(), []);
 }
+
+// spec: MIDN#counters
+#[test]
+fn a_book_catches_up_with_what_another_process_has_saved() {
+    let announced = announcement(&identity(3), 1, latest(1, 7));
+    let removal = Membership {
+        removes: vec![Removal {
+            node: id(4),
+            node_type: NodeType::HOST_SIGNER,
+            reason: Some(Reason::Revoked),
+        }],
+        ..Membership::default()
+    };
+    let removal = Signed::by(&identity(3), Content::Membership(removal));
+    let mut ahead = book();
+    let (mut behind, mut reloading) = (book(), book());
+    let before = ahead.saved.clone();
+    let mut changes = Vec::new();
+    for proposal in [
+        ahead.hearing(vec![
+            admission(3, 4, NodeType::HOST_SIGNER),
+            admission(100, 3, NodeType::HOST_SIGNER),
+        ]),
+        ahead.hold_announcements(vec![announced.clone()], None),
+        ahead.holding(1, 7),
+    ] {
+        changes.extend(proposal.changes().to_vec());
+        ahead.take(proposal);
+    }
+    let removed = ahead.hearing(vec![removal.clone()]);
+    changes.extend(removed.changes().to_vec());
+    ahead.take(removed);
+    assert_ne!(ahead.saved, before);
+
+    let revisions = [behind.revision(), reloading.revision()];
+    behind.catch_up(&changes);
+    reloading
+        .catch_up_with(Saved::load(&MemoryState::new(ahead.saved.clone())).unwrap())
+        .unwrap();
+    let passed_on = |book: &Book, after| -> BTreeSet<_> {
+        let passing = book.passing_between(after, u64::MAX, None);
+        passing.iter().map(|held| held.id()).collect()
+    };
+    for (book, before) in [&behind, &reloading].into_iter().zip(revisions) {
+        assert_eq!(book.view().trusted(), ahead.view().trusted());
+        assert_eq!(passed_on(book, 0), passed_on(&ahead, 0));
+        let new = passed_on(book, before);
+        assert!(new.contains(&announced.id()) && new.contains(&removal.id()));
+        assert!(new.len() < passed_on(book, 0).len(), "the rest is not new");
+        assert_eq!(numbers(book), numbers(&ahead));
+    }
+}
+
+// spec: MTRU#nodes-not-heard-from
+#[tokio::test(start_paused = true)]
+async fn how_long_a_node_has_been_running_never_goes_back() {
+    let mut book = book();
+    tokio::time::sleep(Duration::from_secs(100)).await;
+    book.catch_up(&[Change::Ran(Duration::from_secs(5_000))]);
+    assert_eq!(book.ran(), Duration::from_secs(5_000));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    book.catch_up(&[Change::Ran(Duration::from_secs(300))]);
+    assert_eq!(book.ran(), Duration::from_secs(5_001));
+}

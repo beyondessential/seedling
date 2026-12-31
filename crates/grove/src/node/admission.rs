@@ -278,6 +278,9 @@ impl Node {
 
     /// Admit a further identity of this node's own, which has to be a host
     /// signer. The key has to be kept already.
+    ///
+    /// Where [several processes](crate::state::State#several-processes) run the
+    /// node, the others have to be given the key in this way too.
     // spec: MIDN#several-identities
     pub fn admit_own(&self, identity: IdentityKey, asked_by: &Asker) -> Result<(), ChangeError> {
         let identity = Arc::new(identity);
@@ -291,6 +294,9 @@ impl Node {
                 if !changing.is_host_signer() {
                     return Err(ChangeError::NotHostSigner);
                 }
+                if changing.book.is_own(node) {
+                    return Ok(Judging::default());
+                }
                 let node_type = NodeType::HOST_SIGNER;
                 Ok(Judging {
                     changes: changing.with_identity(node, node_type, asked_by),
@@ -303,6 +309,7 @@ impl Node {
                 })
             })?;
             changing.identities.push(identity.clone());
+            changing.sort_keys()?;
             self.inner.introduce(&mut changing, &identity);
         }
         self.inner.judged();
@@ -325,7 +332,7 @@ impl Changing {
             invite: None,
         };
         vec![
-            Change::Identities(self.identities().chain([node]).collect()),
+            Change::Identities([self.book.identities(), &[node]].concat()),
             Change::happened(admitted, asked_by),
         ]
     }
@@ -352,7 +359,7 @@ impl Changing {
             .then_some(Refusal::AddressTaken)
     }
 
-    fn identities(&self) -> impl Iterator<Item = NodeId> {
+    pub(super) fn identities(&self) -> impl Iterator<Item = NodeId> {
         self.identities.iter().map(|identity| identity.node_id())
     }
 
@@ -463,11 +470,11 @@ impl Inner {
     }
 
     /// Give mesh keys to an identity that has just been taken on.
-    fn introduce(&self, changing: &mut Changing, identity: &IdentityKey) {
+    fn introduce(&self, changing: &mut Changing, identity: &Arc<IdentityKey>) {
         let known = changing.credentials.contains_key(&identity.node_id());
         let introduced = match known {
             true => Ok(()),
-            false => self.renew(changing, identity, None),
+            false => self.renew(changing, identity, None).map(drop),
         };
         if let Err(error) = introduced.and_then(|()| self.announce(changing)) {
             // It is heard of when the mesh keys are next renewed.

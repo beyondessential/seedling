@@ -198,10 +198,10 @@ fn all_that_is_saved_is_there_again_after_a_restart() {
     // Signing twice gives two signatures, so both are to take the same changes.
     let changes = everything();
     let memory = MemoryState::default();
-    memory.save(&changes).unwrap();
+    memory.save(&changes, None).unwrap();
     let store = files.open();
     for change in changes {
-        store.save(&[change]).unwrap();
+        store.save(&[change], None).unwrap();
     }
     assert_same(loaded(&store), memory.snapshot());
     drop(store);
@@ -211,7 +211,7 @@ fn all_that_is_saved_is_there_again_after_a_restart() {
 
     // spec: MJN#leaving
     for state in [&memory as &dyn State, &again] {
-        state.save(&[Change::Cleared]).unwrap();
+        state.save(&[Change::Cleared], None).unwrap();
     }
     assert_same(loaded(&again), memory.snapshot());
 }
@@ -260,7 +260,7 @@ fn a_statement_is_read_back_by_its_id() {
     let memory = MemoryState::default();
     let store = files.open();
     for state in [&memory as &dyn State, &store] {
-        state.save(&changes).unwrap();
+        state.save(&changes, None).unwrap();
         assert_eq!(state.signed(&asked).unwrap(), given);
     }
 
@@ -277,11 +277,11 @@ fn a_statement_is_read_back_by_its_id() {
 #[test]
 fn a_change_that_cannot_be_saved_leaves_everything_as_it_was() {
     let store = Files::new().open();
-    store.save(&everything()).unwrap();
+    store.save(&everything(), None).unwrap();
     let before = loaded(&store);
     let too_late = Change::Ran(Duration::MAX);
     store
-        .save(&[Change::Dismissed(id(6)), too_late])
+        .save(&[Change::Dismissed(id(6)), too_late], None)
         .unwrap_err();
     assert!(loaded(&store) == before);
 }
@@ -291,9 +291,12 @@ fn a_change_that_cannot_be_saved_leaves_everything_as_it_was() {
 fn nothing_secret_is_written_plain() {
     let files = Files::new();
     let store = files.open();
-    store.save(&everything()).unwrap();
+    store.save(&everything(), None).unwrap();
     store
-        .save(&[Change::Statement(secret(12, SECRET).signed.unwrap())])
+        .save(
+            &[Change::Statement(secret(12, SECRET).signed.unwrap())],
+            None,
+        )
         .unwrap();
     for entry in std::fs::read_dir(files.dir.path()).unwrap() {
         let path = entry.unwrap().path();
@@ -330,21 +333,27 @@ fn a_report_is_kept_with_its_change_until_it_is_taken() {
     let mut told = store.store.reported();
     told.mark_unchanged();
     store
-        .save(&[
-            Change::Dismissed(id(6)),
-            happened(Happening::SecretRotated, operator),
-        ])
+        .save(
+            &[
+                Change::Dismissed(id(6)),
+                happened(Happening::SecretRotated, operator),
+            ],
+            None,
+        )
         .unwrap();
     assert!(told.has_changed().unwrap());
     let given_up = Happening::IdentityGivenUp { node: id(1) };
     store
-        .save(&[happened(given_up.clone(), Asker::NOBODY)])
+        .save(&[happened(given_up.clone(), Asker::NOBODY)], None)
         .unwrap();
     store
-        .save(&[
-            happened(given_up, Asker::NOBODY),
-            Change::Ran(Duration::MAX),
-        ])
+        .save(
+            &[
+                happened(given_up, Asker::NOBODY),
+                Change::Ran(Duration::MAX),
+            ],
+            None,
+        )
         .unwrap_err();
     drop(store);
 
@@ -372,7 +381,7 @@ fn a_report_is_kept_with_its_change_until_it_is_taken() {
     drop(store);
     let store = files.open();
     store
-        .save(&[happened(Happening::SecretRotated, Asker::NOBODY)])
+        .save(&[happened(Happening::SecretRotated, Asker::NOBODY)], None)
         .unwrap();
     let next = store.store.reports(10).unwrap();
     assert!(next[0].number > reports[1].number, "a number is used once");

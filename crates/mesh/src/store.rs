@@ -19,7 +19,7 @@ use grove::{
     service::Protocol,
     state::{
         Asker, Change, Contact, Heard, HeldSecret, Invite, Kind, LearnedAddress, Older,
-        ReachedAddress, State, StateError, Wanted,
+        ReachedAddress, Revision, SaveError, Since, State, StateError, Wanted,
     },
     statement::Signed,
     ticket::Token,
@@ -804,9 +804,22 @@ impl Unlocked {
     }
 }
 
+/// Every revision there is, since the database is this process's alone and it
+/// runs one node at a time. Nothing in it can be news to that node.
+const ONLY: Revision = 0;
+
 impl State for Unlocked {
-    fn load(&self, take: &mut dyn FnMut(Change)) -> std::result::Result<(), StateError> {
-        self.read(take).map_err(StateError::load)
+    fn load(&self, take: &mut dyn FnMut(Change)) -> std::result::Result<Revision, StateError> {
+        self.read(take).map_err(StateError::load)?;
+        Ok(ONLY)
+    }
+
+    fn since(
+        &self,
+        _: Revision,
+        _: &mut dyn FnMut(Change),
+    ) -> std::result::Result<Since, StateError> {
+        Ok(Since::Upto(ONLY))
     }
 
     fn signed(&self, wanted: &[Wanted]) -> std::result::Result<Vec<Option<Signed>>, StateError> {
@@ -819,7 +832,11 @@ impl State for Unlocked {
     }
 
     // spec: MPRC#mesh-directory-contents
-    fn save(&self, changes: &[Change]) -> std::result::Result<(), StateError> {
+    fn save(
+        &self,
+        changes: &[Change],
+        _: Option<Revision>,
+    ) -> std::result::Result<Revision, SaveError> {
         self.store
             .write(|transaction| {
                 changes
@@ -833,7 +850,7 @@ impl State for Unlocked {
         {
             self.store.reported.send_replace(());
         }
-        Ok(())
+        Ok(ONLY)
     }
 }
 

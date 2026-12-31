@@ -147,6 +147,14 @@ Two processes can still run one node for a while, in a deploy or a failover, so 
 
 With one process no save is ever refused, so a Seedling behaves as before. Draining the mesh process can rely on the same rules.
 
+Settled while building:
+
+- **A mesh key is signed afresh at the next handshake that shows it,** and not as the counter goes up, so a process with nobody connecting signs nothing.
+- **An identity that one process takes on reaches the others without its key.** The program gives them the key with `admit_own`. A process that has no key for a new primary identity stops, since it can sign nothing.
+- **`save` takes no revision** where a node starts over whatever was there before, which can't be refused.
+- **A process standing by remembers 256 openers.** Only somebody holding the secret, or with a recording of an opener, is remembered at all.
+- **The patience should be a little under 3 seconds.** The packet at 3 seconds then has the node started, and the one at 7 is answered. With any longer, it is the packet at 7 seconds that has it started, and the opener waits until 15.
+
 ### Connection IDs are still needed
 
 With an address for each process, packets always reach the right one. The maker of connection IDs is for processes that share an address: a drain on a Seedling, which has only one, and Canopy if it ever sits behind a load balancer. It stays in this card, as its description asks.
@@ -260,23 +268,23 @@ Each section leaves the workspace passing `cargo clippy`, `cargo fmt`, grove's a
 
 ### Several processes as one node
 
-- [ ] `state.rs`: `load` and `save` give a revision, `save` takes the one its changes were worked out from, and refusing it is an error of its own. `State::since` gives what is new, nothing, or that everything has to be loaded
-- [ ] `MemoryState` can be shared by two nodes. The mesh process's store holds its database exclusively, so it keeps its revision in memory and never refuses
-- [ ] `book.rs`: `catch_up`, which takes in another process's changes with no happenings of its own, and has left where the other process has
-- [ ] `node/saving.rs`: on a refusal, catch up and work the change out again. Go round at once, since each refusal means that another process has saved, and give up with an error after a set number of rounds
-- [ ] `node.rs`: `Node::look_again`, which catches up and then does what follows: closing connections, accepting secrets, passing on
-- [ ] `node.rs`: split raising the counter from signing under it, and keep each mesh key with its certificate. Sign afresh, with the same keys, when the counter has gone up in storage
-- [ ] `node.rs`: `overtaken` reads the counter from storage first, with the three outcomes in MIDN. Where it can't be read, do nothing: the peer hands the statement over again at the next connection, which already backs off
-- [ ] The time running never goes back when a longer one is taken up, and the hourly work looks at what the other process has done first
-- [ ] `Announces` says in its documentation that every process of a node has to give the same
-- [ ] Tests: every one under How it is tested that has two processes or a counter in it, over one shared `MemoryState`
+- [x] `state.rs`: `load` and `save` give a revision, `save` takes the one its changes were worked out from, and refusing it is an error of its own. `State::since` gives what is new, nothing, or that everything has to be loaded
+- [x] `MemoryState` can be shared by two nodes. The mesh process's store holds its database exclusively, so it keeps its revision in memory and never refuses
+- [x] `book.rs`: `catch_up`, which takes in another process's changes with no happenings of its own, and has left where the other process has
+- [x] `node/saving.rs`: on a refusal, catch up and work the change out again. Go round at once, since each refusal means that another process has saved, and give up with an error after a set number of rounds
+- [x] `node.rs`: `Node::look_again`, which catches up and then does what follows: closing connections, accepting secrets, passing on
+- [x] `node.rs`: split raising the counter from signing under it, and keep each mesh key with its certificate. Sign afresh, with the same keys, when the counter has gone up in storage
+- [x] `node.rs`: `overtaken` reads the counter from storage first, with the three outcomes in MIDN. Where it can't be read, do nothing: the peer hands the statement over again at the next connection, which already backs off
+- [x] The time running never goes back when a longer one is taken up, and the hourly work looks at what the other process has done first
+- [x] `Announces` says in its documentation that every process of a node has to give the same
+- [x] Tests: every one under How it is tested that has two processes or a counter in it, over one shared `MemoryState`
 
 ### Standing by
 
-- [ ] `port.rs`: `stand_by` with identities, secrets and how long to wait, giving a handle that takes new secrets and says when an opener is still trying after that long. `noq` never sees the packets
-- [ ] Remember only so many openers at once for each node standing by
-- [ ] Adding a node whose identity is standing by takes over from it
-- [ ] Tests: silence while the home answers, taking over when it doesn't, and going home again when the program closes the node
+- [x] `port.rs`: `stand_by` with identities, secrets and how long to wait, giving a handle that takes new secrets and says when an opener is still trying after that long. `noq` never sees the packets
+- [x] Remember only so many openers at once for each node standing by
+- [x] Adding a node whose identity is standing by takes over from it
+- [x] Tests: silence while the home answers, taking over when it doesn't, and going home again when the program closes the node
 
 ### Finishing
 

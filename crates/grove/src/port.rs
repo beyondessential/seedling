@@ -4,14 +4,17 @@ use std::{
     io,
     net::{SocketAddr, UdpSocket},
     sync::Arc,
+    time::Duration,
 };
 
 use noq::{AsyncUdpSocket, Runtime, TokioRuntime};
 
 use crate::{
+    id::NodeId,
     key::Accepted,
     node::{Backlog, Config, Events, Node, NodeError},
-    transport::Endpoint,
+    secret::StealthSecret,
+    transport::{Endpoint, Watching},
 };
 
 pub use crate::transport::{ConnectionIds, SharedAddress, Stray, Whose};
@@ -42,7 +45,8 @@ impl Default for PortConfig {
 /// connection has in mind say which of them it is for. Nothing that one node is
 /// sent reaches another, and the nodes know nothing of each other.
 ///
-/// It closes once this and every node on it have been dropped.
+/// It closes once this, every node on it and every one standing by have been
+/// dropped.
 #[derive(Clone)]
 pub struct Port {
     pub(crate) endpoint: Arc<Endpoint>,
@@ -83,6 +87,29 @@ impl Port {
         Node::join(self, None, config, Accepted::default())
     }
 
+    /// Stand by for a node that another process is the home of, at an address of
+    /// its own. Nothing here answers for it, but this says when somebody who
+    /// opens a connection has had no answer from any address for `patience`, so
+    /// that the program can [start](Self::add) the node here. That takes over
+    /// from this.
+    ///
+    /// An opener with no answer sends its first packet again after about 1, 3
+    /// and 7 seconds. With a patience a little under 3 seconds, it has an answer
+    /// from here after 7.
+    ///
+    /// To send the peers home once that answers again, [close](Node::close) the
+    /// node and stand by once more. They connect again, and the home is first to
+    /// answer.
+    pub fn stand_by(
+        &self,
+        identities: Vec<NodeId>,
+        secrets: Vec<StealthSecret>,
+        patience: Duration,
+    ) -> Result<StandingBy, NodeError> {
+        let watching = Watching::new(self.endpoint.clone(), identities, secrets, patience)?;
+        Ok(StandingBy(watching))
+    }
+
     /// Take in a change to the addresses of this machine or to its networks, for
     /// every node here together. Every connection that still works is kept.
     ///
@@ -116,5 +143,28 @@ impl Port {
 
     pub(crate) fn shut(&self) {
         self.endpoint.close();
+    }
+}
+
+/// A node that is standing by, until this is dropped.
+///
+/// Nothing is read of its state. Whoever holds the stealth secret, or has
+/// recorded somebody opening a connection, can have it wanted when the home is
+/// well. The node then runs in two processes for a while, which does no harm.
+pub struct StandingBy(Watching);
+
+impl StandingBy {
+    /// Go by these from here on. The program has to give every stealth secret
+    /// that the node accepts, those of its invites among them.
+    // spec: MCON#stealth-secrets
+    pub fn accept(&self, identities: Vec<NodeId>, secrets: Vec<StealthSecret>) {
+        self.0.accept(identities, secrets);
+    }
+
+    /// Wait until somebody has gone without an answer for too long. It is false
+    /// once the node has been started here or the port has closed, which ends
+    /// this.
+    pub async fn wanted(&mut self) -> bool {
+        self.0.wanted().await
     }
 }

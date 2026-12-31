@@ -109,10 +109,7 @@ impl HiddenSocket {
     fn takes(&self, packet: &[u8], over: Option<Seat>, pass_on: impl FnOnce()) -> bool {
         let connection_ids = &self.sharing.connection_ids;
         match named(packet, connection_ids.bytes()) {
-            Some(Named::Opening) => {
-                self.door.inspect(packet, over);
-                true
-            }
+            Some(Named::Opening) => self.door.inspect(packet, over),
             Some(Named::Issued(id)) => match connection_ids.whose(id) {
                 Whose::Ours => true,
                 Whose::Another => {

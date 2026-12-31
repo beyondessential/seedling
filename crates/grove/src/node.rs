@@ -16,7 +16,7 @@ use rand::RngExt;
 use rustls::sign::CertifiedKey;
 use snafu::{OptionExt, ResultExt, Snafu, ensure};
 use tokio::{
-    sync::{Semaphore, mpsc, watch},
+    sync::{Notify, Semaphore, mpsc, watch},
     time::Instant,
 };
 use tracing::{debug, error};
@@ -27,10 +27,10 @@ use crate::{
     certificate,
     handshake::Credential,
     id::NodeId,
-    key::{Accepted, IdentityKey, MeshKey},
+    key::{Accepted, Algorithm, IdentityKey, MeshKey},
     port::Port,
     secret::{SecretId, StealthSecret},
-    state::{Asker, HeldSecret, Saved, State, StateError},
+    state::{Asker, HeldSecret, Revision, Saved, State, StateError},
     statement::{
         Announcement, AnnouncementNumber, Content, MeshKeyStatement, SecretEnding, SecretStatement,
         Signed, Statement,
@@ -126,6 +126,11 @@ pub struct Config {
 }
 
 /// What a node says of itself to the others.
+///
+/// It is the node's and not the process's. Where
+/// [several](crate::state::State#several-processes) run one node, each has to
+/// give every address and name that any of them is reached at, or they would go
+/// on replacing each other's announcements.
 // spec: MWIR#announcements
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Announces {
@@ -136,17 +141,21 @@ pub struct Announces {
     pub description: Option<Description>,
 }
 
-/// Begin a mesh of one with a host in it, in state that has none yet.
+/// Begin a mesh of one with a host in it, in state that has none yet. It is an
+/// error for another process to have begun one there meanwhile.
 // spec: MJN#meshes-of-one
 pub fn begin(state: &dyn State, node: NodeId) -> Result<(), StateError> {
-    state.save(&mesh_of_one(node))
+    let revision = state.load(&mut |_| {})?;
+    state.save(&mesh_of_one(node), Some(revision))?;
+    Ok(())
 }
 
 /// Begin a mesh of one in place of a node whose state or keys can't be read,
 /// saying that somebody asked for it.
 // spec: MPRC#unreadable-state
 pub fn begin_again(state: &dyn State, node: NodeId, asked_by: &Asker) -> Result<(), StateError> {
-    state.save(&mesh_after(None, node, asked_by))
+    state.save(&mesh_after(None, node, asked_by), None)?;
+    Ok(())
 }
 
 #[derive(Debug, Snafu)]
@@ -173,6 +182,15 @@ pub enum NodeError {
     SecretNumberSpent,
 }
 
+impl From<NoPlace> for NodeError {
+    fn from(error: NoPlace) -> Self {
+        match error {
+            NoPlace::Taken(node) => Self::IdentityTaken { node },
+            NoPlace::Closed => Self::PortClosed,
+        }
+    }
+}
+
 /// Something the program around a node may have to act on.
 #[derive(Debug)]
 pub enum Event {
@@ -195,14 +213,54 @@ pub enum Event {
 /// them to be taken, and there are no more once it is closed.
 pub type Events = mpsc::Receiver<Event>;
 
+/// The mesh keys that this process has made for an identity.
+struct Credentials {
+    identity: Arc<IdentityKey>,
+    keys: Vec<(Algorithm, MeshKey)>,
+    /// What each was last signed under.
+    counter: u64,
+    shown: Vec<Credential>,
+}
+
+impl Credentials {
+    /// Sign for the same keys under another counter, which has to be saved.
+    // spec: MIDN#counters
+    // spec: MWIR#node-certificates
+    fn sign(&mut self, counter: u64, accepted: &Accepted) {
+        let identity = &self.identity;
+        let shown = self.keys.iter().map(|(algorithm, key)| {
+            let statement = Statement::sign(
+                identity,
+                Content::MeshKey(MeshKeyStatement {
+                    counter,
+                    key: key.public.clone(),
+                    mesh_algorithms: accepted.mesh.clone(),
+                    identity_algorithms: accepted.identity.clone(),
+                }),
+            );
+            let certificate = certificate::make(key, identity.public(), &statement);
+            Credential {
+                algorithm: *algorithm,
+                certified: Arc::new(CertifiedKey::new(vec![certificate], key.signing.clone())),
+            }
+        });
+        self.shown = shown.collect();
+        self.counter = counter;
+    }
+}
+
 /// Everything about a node that changes as it runs.
 struct Changing {
     /// Where the book is saved.
     state: Arc<dyn State>,
+    /// Which revision of that the book is as of.
+    saved_at: Revision,
+    /// Goes off when a change has come upon what another process saved.
+    others_saved: Arc<Notify>,
     book: Book,
     /// The primary one first.
     identities: Vec<Arc<IdentityKey>>,
-    credentials: HashMap<NodeId, Vec<Credential>>,
+    credentials: HashMap<NodeId, Credentials>,
     /// How often each identity has been overtaken since the node started.
     overtaken: HashMap<NodeId, u32>,
     announces: Announces,
@@ -318,7 +376,9 @@ impl Node {
     ) -> Result<(Self, Events), NodeError> {
         let limits = config.limits;
         limits.check()?;
-        let book = Book::open(Saved::load(&*config.state)?)?;
+        let mut saved = Saved::default();
+        let saved_at = config.state.load(&mut |change| saved.apply(&change))?;
+        let book = Book::open(saved)?;
         let mut keys: Vec<_> = config.identities.into_iter().map(Arc::new).collect();
         let identities = book
             .identities()
@@ -337,11 +397,7 @@ impl Node {
             is_host,
             limits.for_strangers(),
             limits.handshakes,
-        )
-        .map_err(|error| match error {
-            NoPlace::Taken(node) => NodeError::IdentityTaken { node },
-            NoPlace::Closed => NodeError::PortClosed,
-        })?;
+        )?;
         transport.hear_beacons(!config.networks.is_empty());
         let inner = Arc::new(Inner {
             accepted,
@@ -352,6 +408,8 @@ impl Node {
             revision: watch::Sender::new(book.revision()),
             changing: Mutex::new(Changing {
                 state: config.state,
+                saved_at,
+                others_saved: Arc::default(),
                 book,
                 identities,
                 credentials: HashMap::new(),
@@ -387,6 +445,7 @@ impl Node {
         inner.spawn(inner.clone().answer_everyone());
         inner.spawn(inner.clone().renew_from_time_to_time());
         inner.spawn(inner.clone().tick());
+        inner.spawn(inner.clone().follow_others());
         inner.spawn(inner.clone().hear_beacons());
         inner.spawn(inner.clone().know_paths());
         inner.spawn(inner.clone().relay());
@@ -593,7 +652,7 @@ impl Inner {
     fn changed(&self) {
         let changing = self.changing.lock().unwrap();
         self.transport.accept_secrets(
-            changing.book.identities().to_vec(),
+            changing.identities().collect(),
             changing
                 .book
                 .secrets()
@@ -668,45 +727,54 @@ impl Inner {
     }
 
     /// Give an identity new mesh keys, one for each algorithm, all under one
-    /// counter.
+    /// counter, and say whether it has any. Where a peer has shown it a higher
+    /// counter that another process has gone past since, the ones it has will
+    /// do.
     // spec: MIDN#counters
     // spec: MWIR#node-certificates
     fn renew(
         &self,
         changing: &mut Changing,
-        identity: &IdentityKey,
+        identity: &Arc<IdentityKey>,
         overtaken_by: Option<u64>,
-    ) -> Result<(), NodeError> {
-        let counter = changing.save_with(|changing| {
-            let raised = changing
-                .book
-                .raise_counter(identity.node_id(), overtaken_by);
-            Ok::<_, NodeError>(raised?)
+    ) -> Result<bool, NodeError> {
+        let node = identity.node_id();
+        let raised = changing.save_with(|changing| {
+            if overtaken_by.is_some_and(|by| by <= changing.book.counter(node)) {
+                return Ok((Proposal::default(), None));
+            }
+            let (proposal, counter) = changing.book.raise_counter(node, overtaken_by)?;
+            Ok::<_, NodeError>((proposal, Some(counter)))
         })?;
-        let credentials = self
-            .accepted
-            .mesh
-            .iter()
-            .map(|algorithm| {
-                let key = MeshKey::generate(*algorithm);
-                let statement = Statement::sign(
-                    identity,
-                    Content::MeshKey(MeshKeyStatement {
-                        counter,
-                        key: key.public.clone(),
-                        mesh_algorithms: self.accepted.mesh.clone(),
-                        identity_algorithms: self.accepted.identity.clone(),
-                    }),
-                );
-                let certificate = certificate::make(&key, identity.public(), &statement);
-                Credential {
-                    algorithm: *algorithm,
-                    certified: Arc::new(CertifiedKey::new(vec![certificate], key.signing)),
-                }
-            })
-            .collect();
-        changing.credentials.insert(identity.node_id(), credentials);
-        Ok(())
+        let Some(counter) = raised else {
+            return Ok(false);
+        };
+        let algorithms = self.accepted.mesh.iter().copied();
+        let mut credentials = Credentials {
+            identity: identity.clone(),
+            keys: algorithms
+                .map(|algorithm| (algorithm, MeshKey::generate(algorithm)))
+                .collect(),
+            counter,
+            shown: Vec::new(),
+        };
+        credentials.sign(counter, &self.accepted);
+        changing.credentials.insert(node, credentials);
+        Ok(true)
+    }
+
+    /// What to show for an identity, signed under the counter that is saved. That
+    /// is higher than before where another process of this node has raised it.
+    // spec: MIDN#counters
+    fn shown(&self, changing: &mut Changing, node: NodeId) -> Vec<Credential> {
+        let counter = changing.book.counter(node);
+        let Some(credentials) = changing.credentials.get_mut(&node) else {
+            return Vec::new();
+        };
+        if counter > credentials.counter {
+            credentials.sign(counter, &self.accepted);
+        }
+        credentials.shown.clone()
     }
 
     // spec: MIDN#mesh-keys
@@ -737,11 +805,14 @@ impl Inner {
             let Some(identity) = changing.identity(node).cloned() else {
                 return Ok(());
             };
-            if counter <= changing.book.counter(node) {
-                // Already overtaken by another peer's, and past it since.
+            // Another process of this node may have raised it. Where that can't
+            // be found out, the peer hands the statement over again later.
+            if changing.catch_up()? {
+                changing.others_saved.notify_one();
+            }
+            if !self.renew(&mut changing, &identity, Some(counter))? {
                 return Ok(());
             }
-            self.renew(&mut changing, &identity, Some(counter))?;
             self.announce(&mut changing)?;
             let times = changing.overtaken.entry(node).or_default();
             *times += 1;
@@ -771,6 +842,15 @@ impl Inner {
     async fn tick(self: Arc<Self>) {
         loop {
             tokio::time::sleep(TICK).await;
+            // Whatever another process has done already isn't done again.
+            let looked = self.changing.lock().unwrap().catch_up();
+            match looked {
+                Ok(false) => {}
+                Ok(true) => self.caught_up(),
+                Err(error) => {
+                    error!("could not read what other processes of the node have saved: {error}");
+                }
+            }
             let looked = {
                 let mut changing = self.changing.lock().unwrap();
                 // spec: MTRU#nodes-not-heard-from

@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     sync::{Arc, Mutex, RwLock},
+    time::Duration,
 };
 
 use noq::{
@@ -10,7 +11,10 @@ use noq::{
     crypto::{self, Keys, Session, UnsupportedVersion},
 };
 use noq_proto::transport_parameters::TransportParameters;
-use tokio::sync::mpsc;
+use tokio::{
+    sync::{mpsc, watch},
+    time::Instant,
+};
 
 use super::{Closing, Openings, initial, session::initial_keys, socket::Arrived};
 use crate::{
@@ -45,17 +49,76 @@ struct Seated {
     nodes: BTreeMap<Seat, Sitting>,
 }
 
-/// What the door knows of one node.
+/// What the door has of a node that runs here.
 pub(super) struct Place {
-    pub(super) identities: Vec<NodeId>,
     pub(super) knocks: mpsc::Sender<Knock>,
     pub(super) beacons: mpsc::Sender<Arrived>,
     pub(super) openings: Arc<Openings>,
 }
 
+/// What it has of one that runs elsewhere, and is to run here should whoever
+/// opens a connection have no answer.
+struct Watch {
+    /// How long somebody goes on trying before that is so.
+    patience: Duration,
+    openers: Mutex<Openers>,
+    wanted: watch::Sender<()>,
+}
+
+enum Holder {
+    Node { place: Place, hears_beacons: bool },
+    StandingBy(Watch),
+}
+
+struct Sitting {
+    identities: Vec<NodeId>,
+    accepted: Vec<Accepted>,
+    holder: Holder,
+}
+
+impl Sitting {
+    fn node(&self) -> Option<&Place> {
+        match &self.holder {
+            Holder::Node { place, .. } => Some(place),
+            Holder::StandingBy(_) => None,
+        }
+    }
+}
+
 struct Accepted {
     secret: StealthSecret,
     mark: SecretMark,
+}
+
+impl Accepted {
+    fn of(secrets: Vec<StealthSecret>) -> Vec<Self> {
+        let accepted = secrets.into_iter().map(|secret| Self {
+            mark: secret.secret_mark(),
+            secret,
+        });
+        accepted.collect()
+    }
+}
+
+/// The connections that lately were to be opened with a node standing by, and
+/// when each was first heard of.
+#[derive(Default)]
+struct Openers(VecDeque<(ConnectionId, Instant)>);
+
+impl Openers {
+    const LIMIT: usize = 256;
+
+    /// Note a first packet, and say for how long whoever sent it has been trying.
+    fn heard(&mut self, id: ConnectionId) -> Duration {
+        if let Some((_, first)) = self.0.iter().find(|(known, _)| *known == id) {
+            return first.elapsed();
+        }
+        if self.0.len() >= Self::LIMIT {
+            self.0.pop_front();
+        }
+        self.0.push_back((id, Instant::now()));
+        Duration::ZERO
+    }
 }
 
 /// Why a node has no place at a port.
@@ -66,28 +129,75 @@ pub(crate) enum NoPlace {
     Closed,
 }
 
-impl Door {
-    /// Give a node a place, where it accepts no secret yet and hears no beacon.
-    pub(super) fn seat(&self, place: Place) -> Result<Seat, NoPlace> {
-        let seated = &mut *self.seated.write().unwrap();
-        if seated.is_closed {
+impl Seated {
+    /// Whether these identities are free of any of the others that count.
+    fn is_free(
+        &self,
+        identities: &[NodeId],
+        counts: impl Fn(&Sitting) -> bool,
+    ) -> Result<(), NoPlace> {
+        if self.is_closed {
             return Err(NoPlace::Closed);
         }
-        let mut others = seated
-            .nodes
-            .values()
-            .flat_map(|other| &other.place.identities);
-        if let Some(taken) = others.find(|node| place.identities.contains(node)) {
-            return Err(NoPlace::Taken(*taken));
+        let others = self.nodes.values().filter(|other| counts(other));
+        let mut taken = others.flat_map(|other| &other.identities);
+        match taken.find(|node| identities.contains(node)) {
+            Some(taken) => Err(NoPlace::Taken(*taken)),
+            None => Ok(()),
         }
-        seated.so_far += 1;
-        let sitting = Sitting {
-            place,
+    }
+
+    fn add(&mut self, sitting: Sitting) -> Seat {
+        self.so_far += 1;
+        self.nodes.insert(self.so_far, sitting);
+        self.so_far
+    }
+}
+
+impl Door {
+    /// Give a node a place, where it accepts no secret yet and hears no beacon.
+    /// It takes over from any with its identities that is standing by.
+    pub(super) fn seat(&self, identities: Vec<NodeId>, place: Place) -> Result<Seat, NoPlace> {
+        let seated = &mut *self.seated.write().unwrap();
+        seated.is_free(&identities, |other| other.node().is_some())?;
+        seated.nodes.retain(|_, other| {
+            other.node().is_some()
+                || !other
+                    .identities
+                    .iter()
+                    .any(|node| identities.contains(node))
+        });
+        Ok(seated.add(Sitting {
+            identities,
             accepted: Vec::new(),
-            hears_beacons: false,
-        };
-        seated.nodes.insert(seated.so_far, sitting);
-        Ok(seated.so_far)
+            holder: Holder::Node {
+                place,
+                hears_beacons: false,
+            },
+        }))
+    }
+
+    /// Have a node stand by, and say when somebody has been trying to open a
+    /// connection with it for this long.
+    pub(super) fn stand_by(
+        &self,
+        identities: Vec<NodeId>,
+        secrets: Vec<StealthSecret>,
+        patience: Duration,
+    ) -> Result<(Seat, watch::Receiver<()>), NoPlace> {
+        let seated = &mut *self.seated.write().unwrap();
+        seated.is_free(&identities, |_| true)?;
+        let (wanted, is_wanted) = watch::channel(());
+        let seat = seated.add(Sitting {
+            identities,
+            accepted: Accepted::of(secrets),
+            holder: Holder::StandingBy(Watch {
+                patience,
+                openers: Mutex::default(),
+                wanted,
+            }),
+        });
+        Ok((seat, is_wanted))
     }
 
     pub(super) fn leave(&self, seat: Seat) {
@@ -103,26 +213,26 @@ impl Door {
             std::mem::take(&mut seated.nodes)
         };
         for sitting in nodes.into_values() {
-            sitting.place.openings.close(closing);
+            if let Some(place) = sitting.node() {
+                place.openings.close(closing);
+            }
         }
     }
 
     /// Have a node answer as these identities, under these secrets.
     pub(super) fn accept(&self, seat: Seat, identities: Vec<NodeId>, secrets: Vec<StealthSecret>) {
-        let accepted = secrets.into_iter().map(|secret| Accepted {
-            mark: secret.secret_mark(),
-            secret,
-        });
-        let accepted = accepted.collect();
+        let accepted = Accepted::of(secrets);
         if let Some(sitting) = self.seated.write().unwrap().nodes.get_mut(&seat) {
-            sitting.place.identities = identities;
+            sitting.identities = identities;
             sitting.accepted = accepted;
         }
     }
 
     pub(super) fn hear_beacons(&self, seat: Seat, hears: bool) {
-        if let Some(sitting) = self.seated.write().unwrap().nodes.get_mut(&seat) {
-            sitting.hears_beacons = hears;
+        if let Some(sitting) = self.seated.write().unwrap().nodes.get_mut(&seat)
+            && let Holder::Node { hears_beacons, .. } = &mut sitting.holder
+        {
+            *hears_beacons = hears;
         }
     }
 
@@ -130,21 +240,28 @@ impl Door {
     /// faster than they're looked at, the sender sends another.
     pub(super) fn beacon(&self, arrived: &Arrived) {
         let seated = self.seated.read().unwrap();
-        for sitting in seated.nodes.values().filter(|other| other.hears_beacons) {
-            let _ = sitting.place.beacons.try_send(arrived.clone());
+        for sitting in seated.nodes.values() {
+            if let Holder::Node {
+                place,
+                hears_beacons: true,
+            } = &sitting.holder
+            {
+                let _ = place.beacons.try_send(arrived.clone());
+            }
         }
     }
 
     /// Note what a datagram opens, if it opens a connection. One that came over
-    /// a path through relays can only be for the node whose path that is.
+    /// a path through relays can only be for the node whose path that is. Says
+    /// whether to go on with it, which is not so where the node is standing by.
     ///
     /// Whatever anyone sends comes through here, so what costs least is looked
     /// at first. Only a packet with the mark of a secret is worth decrypting,
     /// and only one that is under that secret has its node looked for.
     // spec: MWIR#first-packets
-    pub(super) fn inspect(&self, datagram: &[u8], over: Option<Seat>) {
+    pub(super) fn inspect(&self, datagram: &[u8], over: Option<Seat>) -> bool {
         let Some(packet) = initial::Packet::decode(datagram) else {
-            return;
+            return true;
         };
         let seated = self.seated.read().unwrap();
         let mut marked: Vec<_> = seated
@@ -162,24 +279,35 @@ impl Door {
                 continue;
             }
             // Several nodes can hold it, and the tag says which is meant. One
-            // that is for none of them is for whichever is first to answer.
+            // that is for none of them is for whichever is first to answer, which
+            // one that is standing by won't.
             marked.retain(|(_, other)| other.secret == *secret);
             let is_meant = |seat: &Seat| {
-                let mut identities = seated.nodes[seat].place.identities.iter();
+                let mut identities = seated.nodes[seat].identities.iter();
                 identities.any(|node| secret.connection_id_is_for(packet.connection_id, *node))
             };
             let meant = match &marked[..] {
                 [(only, _)] => *only,
                 several => {
-                    let meant = several.iter().find(|(seat, _)| is_meant(seat));
-                    meant.unwrap_or(&several[0]).0
+                    let runs = |seat: &Seat| seated.nodes[seat].node().is_some();
+                    let mut several = several.iter().map(|(seat, _)| *seat);
+                    let first = several.clone().find(|seat| runs(seat));
+                    let meant = several.clone().find(|seat| is_meant(seat)).or(first);
+                    meant.or(several.next()).expect("there are several")
                 }
             };
             let id = ConnectionId::new(packet.connection_id);
+            if let Holder::StandingBy(watch) = &seated.nodes[meant].holder {
+                if watch.openers.lock().unwrap().heard(id) >= watch.patience {
+                    watch.wanted.send_replace(());
+                }
+                return false;
+            }
             let mut opening = self.opening.lock().unwrap();
             opening.insert(id, *meant, secret.clone());
-            return;
+            return true;
         }
+        true
     }
 
     /// Hand a connection that someone is opening to the node it is for. Where
@@ -192,9 +320,9 @@ impl Door {
         };
         let unwanted = {
             let seated = self.seated.read().unwrap();
-            match seated.nodes.get(&seat) {
-                Some(sitting) => {
-                    let handed = sitting.place.knocks.try_send((incoming, secret));
+            match seated.nodes.get(&seat).and_then(Sitting::node) {
+                Some(place) => {
+                    let handed = place.knocks.try_send((incoming, secret));
                     handed.err().map(|refused| refused.into_inner().0)
                 }
                 None => Some(incoming),
@@ -208,12 +336,6 @@ impl Door {
     fn take(&self, id: &ConnectionId) -> Option<(Seat, StealthSecret)> {
         self.opening.lock().unwrap().remove(id)
     }
-}
-
-struct Sitting {
-    place: Place,
-    accepted: Vec<Accepted>,
-    hears_beacons: bool,
 }
 
 impl crypto::ServerConfig for Door {
@@ -292,6 +414,24 @@ impl Recent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn an_opener_is_known_by_what_it_sends_again() {
+        let id = |n: usize| ConnectionId::new(&n.to_be_bytes());
+        let mut openers = Openers::default();
+        let second = Duration::from_secs(1);
+        assert_eq!(openers.heard(id(0)), Duration::ZERO);
+        tokio::time::sleep(second).await;
+        assert_eq!(openers.heard(id(1)), Duration::ZERO);
+        tokio::time::sleep(second).await;
+        assert_eq!([0, 1].map(|n| openers.heard(id(n))), [second * 2, second]);
+        for n in 2..=Openers::LIMIT {
+            openers.heard(id(n));
+        }
+        assert_eq!(openers.0.len(), Openers::LIMIT);
+        assert_eq!(openers.heard(id(1)), second);
+        assert_eq!(openers.heard(id(0)), Duration::ZERO, "the oldest made way");
+    }
 
     #[test]
     fn the_oldest_of_the_same_node_make_way() {

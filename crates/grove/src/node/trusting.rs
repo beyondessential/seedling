@@ -151,10 +151,8 @@ impl Node {
             let mut changing = self.inner.changing.lock().unwrap();
             changing.judge(|changing| {
                 ensure!(spare(changing), NotSpareSnafu { node });
-                let identities = changing.identities.iter();
-                let kept = identities
-                    .map(|identity| identity.node_id())
-                    .filter(|identity| *identity != node);
+                let identities = changing.book.identities().iter().copied();
+                let kept = identities.filter(|identity| *identity != node);
                 Ok::<_, ChangeError>(Judging {
                     changes: vec![
                         Change::Identities(kept.collect()),
@@ -164,10 +162,7 @@ impl Node {
                     ..Judging::default()
                 })
             })?;
-            changing
-                .identities
-                .retain(|identity| identity.node_id() != node);
-            changing.credentials.remove(&node);
+            changing.sort_keys()?;
         }
         self.inner.judged();
         Ok(Left { told })
@@ -178,23 +173,20 @@ impl Node {
     pub fn make_primary(&self, node: NodeId, asked_by: &Asker) -> Result<(), ChangeError> {
         {
             let mut changing = self.inner.changing.lock().unwrap();
-            let identities = changing.save_with(|changing| {
-                let mut identities = changing.identities.clone();
-                let at = identities
-                    .iter()
-                    .position(|identity| identity.node_id() == node)
-                    .context(NotSpareSnafu { node })?;
-                if at == 0 {
-                    return Ok((Proposal::default(), None));
+            changing.save_with(|changing| {
+                let primary = changing.identity(node).context(NotSpareSnafu { node })?;
+                let mut nodes = changing.book.identities().to_vec();
+                if nodes[0] == node {
+                    return Ok((Proposal::default(), ()));
                 }
-                identities[..=at].rotate_right(1);
+                let at = nodes.iter().position(|other| *other == node);
+                nodes[..=at.context(NotSpareSnafu { node })?].rotate_right(1);
                 // A ticket is redeemed at the identity it names, which signs
                 // what comes of that only while it is the primary one.
                 // spec: MSHM#listing-invites
                 let mut changes = changing.book.cancelling(asked_by);
-                let nodes = identities.iter().map(|identity| identity.node_id());
                 changes.extend([
-                    Change::Identities(nodes.collect()),
+                    Change::Identities(nodes),
                     Change::happened(Happening::PrimaryChanged { node }, asked_by),
                 ]);
                 let judging = Judging {
@@ -203,13 +195,10 @@ impl Node {
                     asked_by,
                     ..Judging::default()
                 };
-                let judged = changing.book.judge(&identities[0], judging);
-                Ok::<_, ChangeError>((judged, Some(identities)))
+                let judged = changing.book.judge(primary, judging);
+                Ok::<_, ChangeError>((judged, ()))
             })?;
-            let Some(identities) = identities else {
-                return Ok(());
-            };
-            changing.identities = identities;
+            changing.sort_keys()?;
         }
         self.inner.judged();
         Ok(())
