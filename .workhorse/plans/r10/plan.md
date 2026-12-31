@@ -367,13 +367,20 @@ Félix raised on 26 December 2026 that Canopy won't want a process for each mesh
 
 **What needs no change to the wire formats:**
 
-- **Several processes behind it.** Only the node that issued a connection ID reads it, so each Canopy process can put an encrypted mark of its own in those it issues, and a packet that reaches the wrong process is passed to the right one. First packets can go to any process, as long as the packets of one opening go to the same one.
-- **Several processes as one node.** They share the node's identity, its mesh key statement and its lists in Canopy's database, and only one of them at a time renews the statement or makes an announcement. Two that did so separately would look like a cloned server to the other nodes.
-- **Relaying between two nodes connected to different processes** is passed along inside Canopy.
+- **Several processes as one node.** Each has an address of its own, and the node's DNS name leads to all of them. A host already tries every address a name leads to at once and keeps the first that answers. Hosts try at most 8 addresses for a name, so a Canopy node can have at most 8 processes, and a site has to let its hosts reach all of them.
+- **A home for each mesh.** The processes share the meshes out by hash, with no leader, as Félix asked on 31 December 2026. A mesh's home answers at once, and the others answer only an opener that is still trying about 3 seconds later. All of a mesh's peers are then normally at one process, so relaying between them stays inside it. After a failover, two peers at different processes can't be relayed to each other until both are back at the home.
+- **State shared through storage.** The processes share the node's identity, its counter and its lists. A save worked out from out-of-date state is refused and worked out again, so no counter or announcement number is used twice, and whichever process gets there first does the periodic work.
+- **Connection IDs that say which process issued them.** Only the node that issued a connection ID reads it, so a process can put an encrypted mark of its own in those it issues, and a packet that reaches the wrong process is passed to the right one. This is for processes that share an address, as in a drain on a Seedling or behind a load balancer.
+
+**Each process has a mesh key of its own,** which it signs under the counter they share, so no private mesh key goes into shared storage. Peers refuse only a lower counter, so they accept both. The specs have a node raise its counter each time it signs, so #L12 changes MIDN and MWIR on its branch:
+
+- A process that starts, or whose mesh key is due for replacement, raises the counter as now. The other processes of the node then sign new keys under the new counter without raising it.
+- A process that a peer hands a higher counter looks in the shared state first. If the shared counter is at least as high, it signs under that one. Only if the shared counter is lower was the node overtaken, and then it raises the counter as now.
+- Two machines cloned from one another don't share storage, so they still overtake each other and are still noticed.
 
 One DNS name serves every mesh. A name for each would let whoever watches DNS lookups tell meshes apart.
 
-Grove has one node to a socket today, and keeps the node's whole state in memory. A work card of its own lets many nodes share one port, and Canopy's node depends on it. Spreading them over several processes can come later, since none of it shows from outside.
+Grove has one node to a socket today, and keeps the node's whole state in memory. A work card of its own lets many nodes share one port, and Canopy's node depends on it. The same card builds what several processes need to run as one node. Whether Canopy starts with one process or several is for its own card, since other nodes can't tell.
 
 ### Learning a public address
 
