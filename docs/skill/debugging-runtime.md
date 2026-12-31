@@ -37,6 +37,7 @@ Key commands:
 | `seedling-ctl mesh relaying` | Whether this host relays for others, its rate and limit, and each pair it is relaying for |
 | `seedling-ctl mesh services list` | The services this host exposes, who can use each, and any whose target is missing |
 | `seedling-ctl mesh services offered <node>` | What a peer lets this host use, asked of the peer now |
+| `seedling-ctl mesh services find` | What every host node lets this host use, asked of them all now, and which could not be asked. Narrow with `--name`, `--tag` or `--protocol`; `--devices` asks devices too |
 | `seedling-ctl mesh connections list` | Connections to services over the mesh, refused ones included, with why |
 
 Run any command with `--help` for full usage.
@@ -105,6 +106,9 @@ On the host that has the link:
    the mesh process is listening.
 2. `seedling-ctl mesh nodes`, for whether the peer is reached at all, and
    `mesh services offered <node>`, for what it says it lets this host use.
+   `mesh services find --name <name>` asks every host node, for a service that has moved to
+   another. One that it lists as not asked has said nothing either way, so do not take the
+   service to be missing there.
 3. `seedling-ctl mesh connections list --direction out`. A refused connection says which
    end it failed at: `node_unreachable`, `not_offered`, `target_refused` or
    `target_unreachable`, or `given_up` where the client stopped waiting first. **No entry at all** means that the connection never reached the

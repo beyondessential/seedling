@@ -629,6 +629,16 @@ each service, and says who can use it.
   cannot use is told what it would be told of one that does not exist, and a list of
   services holds only those it can use
   ([MSVC#discovery](../.workhorse/specs/mesh/services.md#discovery)).
+- **A search tells every node it asks what is being looked for.** An operator who gives a
+  name, tag or protocol to `mesh services find` sends it to every server of the mesh, and
+  to every device too where they include them. The console sends none of these, and
+  narrows the list itself.
+- **Finding a service proves nothing about it.** A node can give its services any name or
+  tag it likes, so one that is tagged as a Tamanu server is only claiming to be one. The console and the CLI show each with the node that offers it
+  ([MSVC#exposed-services](../.workhorse/specs/mesh/services.md#exposed-services)).
+- **A node cannot spoil a search for the others.** One that is silent, answers nonsense or
+  offers far too many services is named as not asked, and what the others offer is still
+  shown ([MSHM#finding-services](../.workhorse/specs/interface/mesh.md#finding-services)).
 - **Taking access away ends connections at once**, as does a server ceasing to trust the
   node. A connection can stay open for weeks, so one left to finish could outlast the
   decision ([MSVC#access](../.workhorse/specs/mesh/services.md#access)).
