@@ -176,7 +176,7 @@ There are no bulk invites.
 - Any node can expose services. Each has a port, protocols, self-reported names and tags. Names are claims, and not global names.
 - Nothing is exposed unless someone chose to, apart from Seedling's own services below. The exposing node learns who is connecting, even through relays, and does its own filtering.
 - Services aren't gossiped. A node can be asked directly, or found with a discovery query, or listed in an optional directory.
-- A query lists only what the asker may use, says which nodes it couldn't reach, and goes to signers first **(proposed)**.
+- A query lists only what the asker may use, says which nodes it couldn't reach, and goes to servers before phones and laptops.
 
 There are three uses:
 

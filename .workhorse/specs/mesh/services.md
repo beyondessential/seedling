@@ -144,11 +144,11 @@ A node MAY ask its peers which services they offer, by name, tag or protocol.
 A node MUST answer only with services that the asking node can use.
 Nodes MUST NOT pass on what services other nodes offer.
 
-A node MUST ask signers before it asks members.
+A node MUST ask [host nodes](overview.md#host-node-and-device-node) before it asks device nodes.
 A node reporting what it found MUST also name the nodes that it could not ask, and MUST NOT present them as having no such service.
 
 > [!NOTE]
-> Asking signers first avoids waking every phone in the mesh for a search.
+> A search that finds what it wants among the host nodes wakes no phone.
 > An app's connection never waits on discovery, since a link names its node.
 
 ## Built-in services
