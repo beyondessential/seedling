@@ -31,9 +31,9 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [ ] Follow-ups: taking over hostnames and IP addresses, and research into replacing the mesh process with no connection dropped
 - [ ] Optional: try the finished mesh through a FortiGate, if we get one
 
-**The first release comes part way through.** Félix's plan, from 1 January 2027: the private enterprise number is expected in the week after, and once its card has merged here, what R10's branch holds goes to `main` and is released. Canopy's cards start then, and the rest of this list goes on after it, landing through later pull requests of R10's. From that release on there are nodes in use, so:
+**The first release comes part way through.** Félix's plan, from 1 January 2027: the private enterprise number is expected in the week after, and once its card has merged here, along with #G12's change of the messages that use arrays as structs into maps, what R10's branch holds goes to `main` and is released. Canopy's cards start then, and the rest of this list goes on after it, landing through later pull requests of R10's. From that release on there are nodes in use, so:
 
-- A change to the wire formats has to work with nodes that don't have it, or say what happens with them. MWIR leaves room for one: unknown fields, items, kinds and results each have a rule, and a new field in the mesh key statement can tell a peer in the handshake what a node supports. Nothing should be worked out from what a peer leaves out, unless the first release leaves it out too and means the same by it.
+- A change to the wire formats has to work with nodes that don't have it, or say what happens with them. A message with fields is a map with numbered keys, and an array is only for a list or a plain pair, as Félix decided on 1 January 2027. MWIR leaves room for changes: unknown fields, items, kinds and results each have a rule, and a new field in the mesh key statement can tell a peer in the handshake what a node supports. Nothing should be worked out from what a peer leaves out, unless the first release leaves it out too and means the same by it.
 - `mesh.db` and `connections.db` hold real meshes, so a change to either is a migration.
 - The first upgrade to a release that can drain still drops every mesh connection once.
 
