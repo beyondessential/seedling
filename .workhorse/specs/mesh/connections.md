@@ -111,7 +111,7 @@ A node MUST stop accepting each secret named as soon as it holds a later one.
 ## Finding peers
 
 A node MUST remember the last 8 addresses at which it has reached each peer it keeps a record of.
-A node MUST announce its own addresses to its peers, in a statement signed by its identity key, and nodes MUST pass these on as they do [membership statements](trust.md#passing-on-statements).
+A node MUST announce its own addresses to its peers, in a statement signed by its identity key, and nodes MUST pass on those of the nodes they trust, and of [unread nodes](trust.md#unread-node), as they do [membership statements](trust.md#passing-on-statements).
 Each announcement MUST carry a number higher than the node's last, and MUST replace every earlier one.
 A node MUST make a new announcement when what it announces changes, and whenever it is connected to a peer and its last is more than 7 days old.
 An operator MAY give a host further addresses for a peer.
@@ -183,7 +183,7 @@ A beacon and its answer MUST carry nothing that identifies the node or the mesh,
 
 ## Open connections
 
-A connection is in use while it carries an app's connection to a [service](services.md), while a [service query](wire.md#service-queries) on it has not been answered, while it is part of a [path](relaying.md#path) that is in use or held as a backup, whether between two other nodes or from this one, or while either end has statements still to send on it.
+A connection is in use while it carries an app's connection to a [service](services.md), while a [service query](wire.md#service-queries) on it has not been answered, while a [path](relaying.md#path) through relays that is in use or held as a backup goes over it, whether between two other nodes or from this one, or while either end has statements still to send on it.
 
 A host node MUST keep a path open to every trusted host node that is not [dormant](trust.md#dormant-node), whether direct or through relays, and MUST go on trying to reach each one it has no path to.
 A device node MUST open a connection when it has a use for one, and MUST close it once it has been out of use for 5 minutes.

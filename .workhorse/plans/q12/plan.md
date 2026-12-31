@@ -34,9 +34,11 @@ Nothing has shipped, so no old form has to be read and no migration has to conve
 - [ ] Record a signer's key before reading the statement beside it (`Signers::read`), and pass over keys longer than 4,096 bytes
 - [ ] An announcement with a negative key counts as the latest and as heard from, if it doesn't already
 - [ ] Unread nodes: `View` gives them with their type number and who admitted them. Keep their latest announcement, count them before a former secret goes out of use (`outdated`, `nodes_behind`), count them as dormant (`now_dormant`), list them as `unread`, show them before their signer is removed, and let an operator remove one. `reason` is optional where the type isn't known
-- [ ] Limits on a device member's membership statements, and announcements only by trusted and unread nodes in `held` and `passing_between`
+- [ ] Limits on the membership statements of a device member and of an unread node, and on the length of those that a limit counts. `vouched_for` gives only trusted nodes to `over_limits` today, and the class takes in unread ones
+- [ ] In `held` and `passing_between`, announcements only by trusted and unread nodes, and secret endings only by trusted host signers
+- [ ] Of two announcements with the same number, keep the one whose ID sorts first. `hold_announcements` keeps the first to come today
 - [ ] A removal keeps the type number it was given, which today becomes 4 for one that isn't known, and is carried over unless it is a host's
-- [ ] A removal keeps the fields the host doesn't know, up to 1,024 bytes, when a host takes over or an operator confirms
+- [ ] A removal keeps the fields the host doesn't know, up to 1,024 bytes, when a host takes over or an operator confirms. Several removals of one node with different such fields are each copied, up to 16. `taking_over` compares by node alone today
 - [ ] `Set::of`: the member set needs at least one admission, and takes in announcements and unknown kinds that say so
 - [ ] `hear_refusal`: act on the counter alone
 
@@ -46,7 +48,8 @@ Nothing has shipped, so no old form has to be read and no migration has to conve
 - [ ] A UDP connection stays open when something follows the answer on its stream (`UdpTraffic::receive`)
 - [ ] Unknown items of arrays are passed over, with the exceptions MWIR lists
 - [ ] The TLS alerts. rustls sends `access_denied` where `present` gives no certificate and for every refusal in `take`. For an acceptor `present` can give the node's first certificate, but an opener then sends an empty one, so it checks in `take` which algorithms the other end accepts. `take` can return an error other than `InvalidCertificate`, for which rustls sends `handshake_failure`. An alert can also end a connection that has already opened, which `End::of` takes for a lost one
-- [ ] Close code 4, also for a mesh key that isn't of the strongest algorithm
+- [ ] Close code 4, also for a mesh key that isn't of the strongest algorithm, and for an admission given up over something unknown
+- [ ] Go on in another statement stream before 10,000 signers have appeared on one
 - [ ] The mark behind `incompatible` clears when the other end's statement stream comes, and not when a connection opens
 - [ ] `incompatible` and `unread` in the node list, the web interface and the CLI. `/mesh/join` says that the versions don't work together, or that this host has to be upgraded
 - [ ] The text of `mesh_port_blocked` names a version as a cause
@@ -70,5 +73,5 @@ Nothing has shipped, so no old form has to be read and no migration has to conve
 ## Left to later versions
 
 - Hop connections and multipath are specified so that nodes with and without them work together. The first release offers neither and needs nothing for them.
-- Whether a hop connection has a statement stream, and whether one alone counts as a path kept open, is for the backup paths card (PC-34).
+- The specs give a hop connection no statement stream. Whether it needs one, and whether one alone counts as a path kept open, is for the backup paths card (PC-34).
 - An upgraded node should take up statements that it kept and can now read. The version that reads them can do that.

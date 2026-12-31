@@ -85,8 +85,8 @@ The person removing a signer MUST choose whether the signer is retired or revoke
 
 The removal of a [member](overview.md#signer-and-member) carries no such choice.
 
-Before an operator removes a signer, either way, the runtime MUST show them each [unread node](#unread-node) that would stop being one, and MUST say that such a node stays in the mesh only where another host can take it over, or lets it in again.
-The statement that removes the signer MUST NOT remove one of those.
+Before an operator removes a signer, either way, the runtime MUST show them each [unread node](#unread-node) that would stop being one, and MUST say that such a node stays in the mesh only where another host lets it in again or, for a signer that is retired, can take it over.
+The statement that removes the signer MUST NOT remove any of those but the signer.
 
 > [!NOTE]
 > A replaced phone or a rebuilt server is retired, and nobody it let in notices.
@@ -117,7 +117,7 @@ It MUST do so before it goes by that statement.
 Before an operator revokes a signer, or confirms doing so, the runtime MUST show them:
 
 - each node that the signer admitted, or that was admitted by one it had admitted, however many admissions deep;
-- each node that the signer removed, other than one that the host knows to be a host node.
+- each node that the signer removed, other than one that the host knows to be a host node, or one that the host knows the signer's [node type](overview.md#node-types) does not let it remove.
 
 It MUST let them choose, all at once or one by one, which of those nodes to keep and which of those removals to undo.
 The statement that revokes the signer MUST admit each node they keep that would otherwise stop being trusted, remove each that they do not, and remove each node whose removal they do not undo.
@@ -182,7 +182,7 @@ A node MUST measure how long it has not heard from another by the time it has it
 
 ### Dormant nodes
 
-A [dormant node](#dormant-node) MUST stay trusted, and MUST stop being dormant as soon as it is heard from.
+Going dormant MUST NOT change whether a node is trusted, and a [dormant node](#dormant-node) MUST stop being dormant as soon as it is heard from.
 A node MAY try to reach a dormant host node less often than others, and MUST still try at least once an hour.
 
 > [!NOTE]
@@ -212,7 +212,7 @@ The runtime MUST emit an [event](../interface/events.md) when its node stops tru
 Nodes MUST pass the membership statements they keep on to the peers they connect with, so that each reaches every node there is any route to, whichever node made it and whether or not that node can still be reached.
 A node MUST accept a statement by its signature, whichever peer passes it on and however long ago it was made.
 
-A host node MUST keep every membership statement it holds, within the [limit](wire.md#kept-membership-statements) on those by signers it would not trust.
+A host node MUST keep every membership statement it holds, within the [limits](wire.md#kept-membership-statements) on them.
 A device node MUST keep each one that admits or removes a host node or a signer, and each that removes any node it keeps a record of, and MAY discard the others.
 A node MUST keep the admission of itself and of each signer that its own admission depends on, and MUST present them to a peer that does not hold them.
 

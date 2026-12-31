@@ -258,15 +258,15 @@ The result is an object with these members:
 | `node` | object | a node summary of the node to be removed |
 | `admitted` | array | each node the host trusts that the signer [let in, however many admissions deep](../mesh/trust.md#revoking-a-signer), other than the host's own identities, as a node summary that also has `admitted_by`, a node summary, and `kept`, a boolean |
 | `unread` | array | a node summary of each [unread node](../mesh/trust.md#retired-and-revoked-signers) that would stop being one |
-| `removed` | array | each node that the signer removed, other than one that the host knows to be a host node, or that a signer in `admitted` which is not kept did, as a node summary that also has `removed_by`, a node summary, `undone`, a boolean, and `trusted_after`, whether the host would trust it afterwards |
+| `removed` | array | each node whose [removal the operator can undo](../mesh/trust.md#revoking-a-signer), whether the signer removed it or a signer in `admitted` which is not kept did, as a node summary that also has `removed_by`, a node summary, `undone`, a boolean, and `trusted_after`, whether the host would trust it afterwards |
 
-`admitted` and `removed` MUST be empty unless `reason` is `revoked`, and `unread` MUST be empty where the node is a member.
+`admitted` and `removed` MUST be empty unless the signer is being revoked, and `unread` MUST be empty where the node is a member.
 The removal of a signer of a type that the host does not know, made without a `reason`, counts as [revoking](../mesh/wire.md#membership-statements) it.
 The server MUST refuse the request with `requirements_invalid` where:
 
 - `node` is one of the host's own identities, or a node that the host has already removed or that has [departed](../mesh/trust.md#departure);
 - `reason` is missing for a signer, or is given for a member, unless the host does not know the node's type;
-- `keep` or `undo` names a node that the result would not hold, or is given without `revoked` as the reason.
+- `keep` or `undo` names a node that the result would not hold, or is given where no signer is being revoked.
 
 > [!NOTE]
 > A device node whose removal is undone stays removed where another signer has removed it too, which is what `trusted_after` shows.
