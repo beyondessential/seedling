@@ -156,7 +156,10 @@ export default function FindServices() {
     () => sorted([...(data?.services ?? []).flatMap((service) => service.tags), ...by.tags]),
     [data, by.tags],
   );
-  const services = data?.services.filter(has(by));
+  // Keyed by place in the whole answer: a peer may offer the same thing twice.
+  const services = data?.services
+    .map((service, at) => ({ service, at }))
+    .filter(({ service }) => has(by)(service));
   const narrow = (more: Partial<Narrowing>) => setBy((prev) => ({ ...prev, ...more }));
 
   return (
@@ -255,11 +258,8 @@ export default function FindServices() {
                     </TableRow>
                   </TableHead>
                   <TableBody>
-                    {services.map((service) => (
-                      <Row
-                        key={`${service.node.node_id} ${service.port}/${service.protocol} ${service.name}`}
-                        service={service}
-                      />
+                    {services.map(({ service, at }) => (
+                      <Row key={at} service={service} />
                     ))}
                   </TableBody>
                 </Table>

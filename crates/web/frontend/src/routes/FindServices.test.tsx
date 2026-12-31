@@ -1,5 +1,5 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { MeshFound, MeshFoundService, MeshNodeSummary } from "../lib/types";
 import { renderWithSession } from "../test/harness";
 import FindServices from "./FindServices";
@@ -87,6 +87,17 @@ describe("FindServices", () => {
     await pick("Tags", "sync");
     expect(await ports()).toEqual(["80/tcp", "81/udp"]);
     expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a service that is offered twice as two rows, and narrows past both", async () => {
+    const errors = vi.spyOn(console, "error");
+    const twice = () => service("central", "web", 443, []);
+    show({ services: [twice(), twice(), SERVICES[2]] });
+    expect(await ports()).toEqual(["443/tcp", "443/tcp", "81/udp"]);
+    await pick("Protocol", "udp");
+    expect(await ports()).toEqual(["81/udp"]);
+    expect(errors.mock.calls.flat().join("\n")).not.toContain("same key");
+    errors.mockRestore();
   });
 
   it("asks devices once they are included, and everyone again on refresh", async () => {
