@@ -62,6 +62,7 @@ pub use self::{
     invites::{InviteError, Offer},
     lookup::{AnyRoute, Looking, Resolver, Routes, Routing, SystemResolver},
     relaying::{PathUse, RelaySettings, RelayedPair},
+    searching::{Search, Searched},
     services::{
         Connected, Local, NotConnected, Open, Request, TcpTraffic, TurnedAway, UdpSender,
         UdpTraffic, Volume,
@@ -82,6 +83,7 @@ mod invites;
 mod lookup;
 mod relaying;
 mod routes;
+mod searching;
 mod services;
 mod streams;
 mod trusting;

@@ -14,12 +14,17 @@ use tokio::{
 };
 
 use super::{
+    super::services::read_offered,
     excluding::{Table, tailnet, without_tailnet},
-    finding::{HOUR, reached},
+    finding::{HOUR, minutes, reached},
     *,
 };
 use crate::address::mesh_address;
-use crate::service::{ANSWER_LIMIT, Access, Exposed, Protocol, QUIET_LIMIT, Refusal, ServiceName};
+use crate::service::{
+    ANSWER_LIMIT, Access, Exposed, Protocol, QUIET_LIMIT, Refusal, ServiceName, Wanted,
+    decode_offered, encode_offered,
+};
+use crate::testing::Link;
 
 pub(super) const SYNC: u16 = 443;
 pub(super) const TIME: u16 = 123;
@@ -511,6 +516,89 @@ async fn a_node_is_told_only_of_what_it_can_use() {
     assert_eq!(offered[1].protocol, Protocol::Udp);
     assert!(two.offered(&one).await.is_empty());
     assert_eq!(one.node.services_of(id(9)).await, None, "nobody known");
+
+    // What narrows a query does so at the node that answers, and shows nothing
+    // more of what is there.
+    let connection = one.node.connections().pop().unwrap();
+    for (wanted, names) in [("time", &["time"][..]), ("hidden", &[])] {
+        let wanted = Wanted {
+            name: Some(called(wanted)),
+            ..Wanted::default()
+        };
+        let (mut send, mut receive) = connection.quic().open_bi().await.unwrap();
+        let asked = [vec![9], wanted.query().encode()].concat();
+        send.write_all(&asked).await.unwrap();
+        let answer = receive.read_to_end(1000).await.unwrap();
+        let offered = decode_offered(&answer).unwrap();
+        let offered: Vec<_> = offered.iter().map(|one| one.name.as_str()).collect();
+        assert_eq!(offered, names);
+    }
+}
+
+// spec: MWIR#service-queries
+#[tokio::test]
+async fn a_peer_that_ignores_what_narrows_a_query_is_narrowed_here() {
+    let wanted = Wanted {
+        protocol: Some(Protocol::Udp),
+        ..Wanted::default()
+    };
+    let all = encode_offered([&sync(), &time()].into_iter());
+    let read = read_offered(&mut &all[..], &wanted.query()).await.unwrap();
+    let names: Vec<_> = read.unwrap().into_iter().map(|one| one.name).collect();
+    assert_eq!(names, [called("time")]);
+}
+
+// spec: MCON#open-connections
+#[tokio::test(start_paused = true)]
+async fn a_connection_is_in_use_until_a_query_on_it_is_answered() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let (one, two) = (mesh.node(1), mesh.node(2));
+    let near = one.reach(&two).await.unwrap();
+    settle().await;
+    let far = two.node.connections().pop().unwrap();
+    let slow = Link {
+        delay: Duration::from_secs(1),
+        ..Link::default()
+    };
+    mesh.network.link(address(1), address(2), slow);
+    let carried = || [&near, &far].map(|end| end.carries().load(Ordering::Relaxed));
+
+    let asking = tokio::spawn({
+        let (node, of) = (one.node.clone(), two.id());
+        async move { node.services_of(of).await }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(carried(), [1, 0], "asked and not yet heard");
+    assert!(asking.await.unwrap().unwrap().is_empty());
+    settle().await;
+    assert_eq!(carried(), [0, 0]);
+
+    // One that is half asked is in use at the end that is to answer.
+    let (mut send, _receive) = near.quic().open_bi().await.unwrap();
+    send.write_all(&[9]).await.unwrap();
+    settle().await;
+    assert_eq!(carried(), [0, 1]);
+    send.write_all(&[0xa0]).await.unwrap();
+    settle().await;
+    assert_eq!(carried(), [0, 0]);
+}
+
+// spec: MCON#open-connections
+#[tokio::test(start_paused = true)]
+async fn a_host_connects_to_a_device_that_it_has_a_use_for() {
+    let mesh = Mesh::new(&[HOST_SIGNER, DEVICE_MEMBER]);
+    let one = mesh.start(mesh.finder(1).knowing([reached(2, address(2), false)]));
+    minutes(5).await;
+    let asking = tokio::spawn({
+        let node = one.node.clone();
+        async move { node.services_of(id(2)).await }
+    });
+    // It isn't there the first time, and is tried again.
+    minutes(1).await;
+    let two = mesh.node(2);
+    two.node.offer(vec![sync()]);
+    let offered = asking.await.unwrap().unwrap();
+    assert_eq!(offered[0].name, called("tamanu-sync"));
 }
 
 // spec: MWIR#streams
@@ -526,6 +614,7 @@ async fn nonsense_costs_only_the_stream_it_came_on() {
         &[6, 0x80][..],
         &[7, 0x01],
         &[9, 0x01],
+        &[9, 0xa1, 0x01, 0x01],
         &[77, 0xa0],
         &too_long,
     ] {
@@ -534,7 +623,7 @@ async fn nonsense_costs_only_the_stream_it_came_on() {
         let read = receive.read(&mut [0]).await;
         assert!(matches!(read, Err(noq::ReadError::Reset(_))), "{read:?}");
     }
-    // A query is answered whatever narrows it.
+    // What narrows a query is ignored where it isn't known.
     let (mut send, mut receive) = connection.quic().open_bi().await.unwrap();
     send.write_all(&[9, 0xa1, 0x18, 0x63, 0x01]).await.unwrap();
     let answer = receive.read_to_end(1000).await.unwrap();

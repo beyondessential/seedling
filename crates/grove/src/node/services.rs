@@ -13,7 +13,7 @@ use std::{
 use bytes::Bytes;
 use noq::{SendStream, VarInt};
 use tokio::{
-    io::{AsyncReadExt, BufReader},
+    io::{AsyncRead, AsyncReadExt, BufReader},
     sync::{Semaphore, mpsc, watch},
     time::{Instant, timeout},
 };
@@ -31,8 +31,8 @@ use crate::{
     id::NodeId,
     service::{
         ANSWER_LIMIT, Answer, Asked, Datagram, Exposed, Format, MAX_OFFERED, MAX_PACKET,
-        MAX_REQUEST, Offered, Protocol, Refusal, ServiceName, choose, decode_offered,
-        encode_offered, encode_query, is_query,
+        MAX_REQUEST, Offered, Protocol, Query, Refusal, ServiceName, Wanted, choose,
+        decode_offered, encode_offered,
     },
 };
 
@@ -278,7 +278,11 @@ impl Node {
         let asking = async {
             let mut lost = HashSet::new();
             loop {
-                let Some(connection) = self.inner.connection_to(node, &lost).await else {
+                let connection = self
+                    .inner
+                    .connection_to(node, &lost, WhileSought::Wait)
+                    .await;
+                let Some(connection) = connection else {
                     return Err(unreachable.clone());
                 };
                 match self.inner.request(&connection, port, protocol).await {
@@ -308,36 +312,34 @@ impl Node {
     /// to wait.
     // spec: MSVC#discovery
     pub async fn services_of(&self, node: NodeId) -> Option<Vec<Offered>> {
-        let mut lost = HashSet::new();
-        loop {
-            let connection = self.inner.connection_to(node, &lost).await?;
-            match query(&connection).await {
-                Ok(offered) => return Some(offered),
-                Err(Silent::Lost) => {
-                    lost.insert(connection.number());
-                }
-                Err(Silent::Refused) => return None,
-            }
-        }
+        let anything = Wanted::default();
+        self.inner
+            .offered_by(node, &anything, WhileSought::Wait)
+            .await
     }
 }
 
+/// Read what a peer offers, or nothing where that makes no sense. The peer can
+/// have ignored whatever narrows the query.
 // spec: MWIR#service-queries
-async fn query(connection: &Connection) -> Result<Vec<Offered>, Silent> {
-    let ask = async {
-        let (mut send, receive) = connection.quic().open_bi().await?;
-        send.write_all(&encode_kind(kind::SERVICE_QUERY)).await?;
-        send.write_all(&encode_query()).await?;
-        let _ = send.finish();
-        let mut receive = BufReader::new(receive);
-        let answer = cbor::read_item(&mut receive, MAX_OFFERED).await?;
-        io::Result::Ok(answer.and_then(|answer| decode_offered(&answer)))
-    };
-    match ask.await {
-        Ok(Some(offered)) => Ok(offered),
-        Ok(None) => Err(Silent::Refused),
-        Err(error) => Err(silence(connection, &error)),
-    }
+pub(super) async fn read_offered(
+    stream: &mut (impl AsyncRead + Unpin),
+    query: &Query<'_>,
+) -> io::Result<Option<Vec<Offered>>> {
+    let answer = cbor::read_item(stream, MAX_OFFERED).await?;
+    let offered = answer.and_then(|answer| decode_offered(&answer));
+    Ok(offered.map(|mut offered| {
+        offered.retain(|one| query.finds(&one.name, one.protocol, &one.tags));
+        offered
+    }))
+}
+
+/// What to do about a node that there is no connection with, and that this one
+/// is trying to reach already.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WhileSought {
+    Wait,
+    GiveUp,
 }
 
 fn silence(connection: &Connection, error: &io::Error) -> Silent {
@@ -349,29 +351,78 @@ fn silence(connection: &Connection, error: &io::Error) -> Silent {
 }
 
 impl Inner {
+    /// Ask a peer which of these services this node can use there. Nothing
+    /// where it could not be asked, or makes no sense.
+    pub(super) async fn offered_by(
+        self: &Arc<Self>,
+        node: NodeId,
+        wanted: &Wanted,
+        while_sought: WhileSought,
+    ) -> Option<Vec<Offered>> {
+        let mut lost = HashSet::new();
+        loop {
+            let connection = self.connection_to(node, &lost, while_sought).await?;
+            match self.query(&connection, wanted).await {
+                Ok(offered) => return Some(offered),
+                Err(Silent::Lost) => {
+                    lost.insert(connection.number());
+                }
+                Err(Silent::Refused) => return None,
+            }
+        }
+    }
+
+    // spec: MWIR#service-queries
+    async fn query(
+        self: &Arc<Self>,
+        connection: &Connection,
+        wanted: &Wanted,
+    ) -> Result<Vec<Offered>, Silent> {
+        // spec: MCON#open-connections
+        let _carrying = Carrying::on(self, connection);
+        let query = wanted.query();
+        let ask = async {
+            let (mut send, receive) = connection.quic().open_bi().await?;
+            send.write_all(&encode_kind(kind::SERVICE_QUERY)).await?;
+            send.write_all(&query.encode()).await?;
+            let _ = send.finish();
+            read_offered(&mut BufReader::new(receive), &query).await
+        };
+        match ask.await {
+            Ok(Some(offered)) => Ok(offered),
+            Ok(None) => Err(Silent::Refused),
+            Err(error) => Err(silence(connection, &error)),
+        }
+    }
+
     /// The connection to begin something on with a node, as soon as there is
     /// one, or nothing where the node isn't trusted.
     async fn connection_to(
         self: &Arc<Self>,
         node: NodeId,
         lost: &HashSet<ConnectionNumber>,
+        while_sought: WhileSought,
     ) -> Option<Connection> {
         let mut stirred = self.stirred.subscribe();
         loop {
             stirred.borrow_and_update();
             let is_sought = {
                 let changing = self.changing.lock().unwrap();
-                changing.book.standing(node).trusted()?;
+                let node_type = changing.book.standing(node).trusted()?;
                 let first =
                     changing.first_with(node, |connection| !lost.contains(&connection.number()));
                 if let Some(first) = first {
                     return Some(first.clone());
                 }
                 // spec: MCON#open-connections
-                self.finds_hosts && !changing.book.contact(node).is_some_and(|last| last.idle)
+                self.finds_hosts
+                    && node_type.host
+                    && !changing.book.contact(node).is_some_and(|last| last.idle)
             };
-            if !is_sought {
-                self.dial_for_use(node);
+            match (is_sought, while_sought) {
+                (false, _) => self.dial_for_use(node),
+                (true, WhileSought::Wait) => {}
+                (true, WhileSought::GiveUp) => return None,
             }
             stirred.changed().await.ok()?;
         }
@@ -571,11 +622,17 @@ impl Inner {
 
     // spec: MWIR#service-queries
     // spec: MSVC#discovery
-    async fn answer_query(&self, connection: &Connection, streams: &mut Streams) -> io::Result<()> {
+    async fn answer_query(
+        self: &Arc<Self>,
+        connection: &Connection,
+        streams: &mut Streams,
+    ) -> io::Result<()> {
+        // spec: MCON#open-connections
+        let _carrying = Carrying::on(self, connection);
         let asked = streams.item(MAX_REQUEST).await?;
-        if !asked.is_some_and(|asked| is_query(&asked)) {
+        let Some(query) = asked.as_deref().and_then(Query::decode) else {
             return Err(io::ErrorKind::InvalidData.into());
-        }
+        };
         let peer = connection.peer();
         let offered = {
             let changing = self.changing.lock().unwrap();
@@ -590,6 +647,7 @@ impl Inner {
                 .filter(|service| {
                     types.is_some_and(|(own, node_type)| service.allows(own, peer, node_type))
                 })
+                .filter(|service| query.finds(&service.name, service.protocol, &service.tags))
                 .collect();
             encode_offered(offered.into_iter())
         };

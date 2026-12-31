@@ -21,6 +21,7 @@ mod finding;
 mod joining;
 mod lists;
 mod relaying;
+mod searching;
 mod services;
 mod viewing;
 

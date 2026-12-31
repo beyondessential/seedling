@@ -20,9 +20,9 @@ use crate::{
     },
     secret::StealthSecret,
     service::{
-        Answer, Asked, Datagram, Protocol,
+        Answer, Asked, Datagram, Protocol, Query,
         compression::{Block, Decompressor, HEAD, MAX_BLOCK},
-        decode_offered, is_query,
+        decode_offered,
     },
     statement::{Statement, encode_passed, sign_body},
     ticket::Ticket,
@@ -186,7 +186,9 @@ pub fn service(data: &[u8]) {
             assert_eq!(again, Some(answer));
         }
     }
-    let _ = is_query(data);
+    if let Some(query) = Query::decode(data) {
+        assert_eq!(Query::decode(&query.encode()), Some(query));
+    }
     let _ = decode_offered(data);
     if let Some(datagram) = Datagram::decode(data) {
         assert_eq!(datagram.encode(), data);
