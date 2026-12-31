@@ -16,7 +16,7 @@ MWIR has a node take any connection whose opener did not offer multipath to be a
 
 ## Nothing for the tailnet
 
-#H12 leaves the host's tailnet out of what the mesh dials by itself. It also judged open connections, and had two requirements waiting for several paths in one connection. Félix decided on 29 December 2026 to take the judging out, on a card of its own: the rule is only that a host doesn't dial over the tailnet unless an operator gave the address, and a connection that is open is like any other. So paths need no ranking for it and no connection has to be moved off it. A path that the opener adds follows the same rule as any address it dials.
+#H12 leaves the host's tailnet out of what the mesh dials by itself. It also judged open connections, and had two requirements waiting for several paths in one connection. Félix decided on 29 December 2026 to take the judging out, and #N12 did: the rule is only that a host doesn't dial over the tailnet unless an operator gave the address, and a connection that is open is like any other. So paths need no ranking for it and no connection has to be moved off it. A path that the opener adds follows the same rule as any address it dials, which the connections spec (MCON) says under Finding peers. `race` in `crates/grove/src/node/dial.rs` applies it to a dial.
 
 ## Decisions already made
 
