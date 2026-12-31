@@ -244,9 +244,11 @@ async fn answer_no(
 }
 
 /// Why a stream that was asked something on said nothing.
-enum Silent {
+pub(super) enum Silent {
     /// The mesh connection was lost, or closed, before an answer came.
     Lost,
+    /// The peer has opened or taken another since, under a higher counter.
+    Outdone,
     Refused,
 }
 
@@ -285,11 +287,13 @@ impl Node {
                 let Some(connection) = connection else {
                     return Err(unreachable.clone());
                 };
-                match self.inner.request(&connection, port, protocol).await {
+                let asking = self.inner.request(&connection, port, protocol);
+                match self.inner.until_outdone(&connection, asking).await {
                     // spec: MCON#open-connections
                     Err(Silent::Lost) => {
                         lost.insert(connection.number());
                     }
+                    Err(Silent::Outdone) => {}
                     // spec: MWIR#connection-requests
                     Err(Silent::Refused) => {
                         return Err(NotConnected {
@@ -362,13 +366,47 @@ impl Inner {
         let mut lost = HashSet::new();
         loop {
             let connection = self.connection_to(node, &lost, while_sought).await?;
-            match self.query(&connection, wanted).await {
+            let asking = self.query(&connection, wanted);
+            match self.until_outdone(&connection, asking).await {
                 Ok(offered) => return Some(offered),
                 Err(Silent::Lost) => {
                     lost.insert(connection.number());
                 }
+                Err(Silent::Outdone) => {}
                 Err(Silent::Refused) => return None,
             }
+        }
+    }
+
+    /// Wait for the answer to something asked on a connection, for as long as
+    /// that is the one to ask it on. A peer that was killed and is back answers
+    /// nothing on the connections from before.
+    // spec: MWIR#connections-over-several-paths
+    pub(super) async fn until_outdone<T>(
+        &self,
+        connection: &Connection,
+        asking: impl Future<Output = Result<T, Silent>>,
+    ) -> Result<T, Silent> {
+        let mut raised = connection.outdone();
+        let outdone = async {
+            loop {
+                raised.borrow_and_update();
+                let is_outdone = {
+                    let changing = self.changing.lock().unwrap();
+                    let first = changing.first_with(connection.peer(), |_| true);
+                    first.is_some_and(|first| first.peer_counter() > connection.peer_counter())
+                };
+                if is_outdone {
+                    return;
+                }
+                let raised = raised.changed().await;
+                raised.expect("it goes when the connection does");
+            }
+        };
+        tokio::select! {
+            biased;
+            answered = asking => answered,
+            () = outdone => Err(Silent::Outdone),
         }
     }
 

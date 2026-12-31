@@ -167,3 +167,24 @@ async fn a_node_has_only_so_many_connections_and_no_peer_has_them_all() {
     three.reach(&one).await.unwrap();
     assert!(!first.is_closed());
 }
+
+// spec: MWIR#connections-over-several-paths
+#[tokio::test(start_paused = true)]
+async fn the_connection_closed_for_being_one_too_many_has_the_oldest_counters() {
+    for (limited, other) in [(1, 2), (2, 1)] {
+        let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+        let mut setup = mesh.setup(limited);
+        setup.limits.connections_each = 2;
+        let (one, two) = (mesh.start(setup), mesh.node(other));
+        let oldest = one.reach(&two).await.unwrap();
+        settle().await;
+        two.node.inner.renew_mesh_keys().unwrap();
+        let newer = [two.reach(&one).await.unwrap(), {
+            settle().await;
+            two.reach(&one).await.unwrap()
+        }];
+        settle().await;
+        assert!(oldest.is_closed());
+        assert!(newer.iter().all(|connection| !connection.is_closed()));
+    }
+}

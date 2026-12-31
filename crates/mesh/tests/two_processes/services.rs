@@ -54,8 +54,12 @@ impl Part {
         line.trim().rsplit(' ').next().unwrap().to_owned()
     }
 
-    fn does(&mut self, what: &str) -> String {
+    fn begins(&mut self, what: &str) {
         writeln!(self.input, "{what}").unwrap();
+    }
+
+    fn does(&mut self, what: &str) -> String {
+        self.begins(what);
         self.hears()
     }
 }
@@ -212,16 +216,20 @@ async fn programs_on_two_hosts_reach_each_other() {
     b.until_connected().await;
     assert_eq!(early.does("connect"), "ok");
     a.stop("KILL");
+    // Its peer goes on holding the mesh connection from before, which is no sign
+    // of whether it is back.
+    early.begins("connect");
     a.start().await;
     a.until_connected().await;
-    b.until_connected().await;
-    assert_eq!(early.does("connect"), "ok");
+    assert_eq!(early.hears(), "ok", "begun while it was away");
+    assert_eq!(early.does("1000"), "ok");
+    assert_eq!(early.does("connect"), "ok", "begun once it was back");
     assert_eq!(early.does("1000"), "ok");
 
     // The one that was killed said nothing, so its peer finds out in time.
     for (host, expected) in [
-        (&b, ["open", "closed", "closed", "refused"]),
-        (&a, ["open", "lost", "closed", "refused"]),
+        (&b, ["open", "closed", "closed", "closed", "refused"]),
+        (&a, ["open", "closed", "lost", "closed", "refused"]),
     ] {
         host.until("the log has what came of each connection", async |host| {
             let web = json!({"service": "web"});

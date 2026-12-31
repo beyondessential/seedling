@@ -1,9 +1,9 @@
 //! Services carried from one node to another.
 
 use std::{
-    pin::Pin,
-    sync::atomic::{AtomicBool, Ordering},
-    task::{Context, Poll},
+    pin::{Pin, pin},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    task::{Context, Poll, Wake, Waker},
 };
 
 use rand::RngExt;
@@ -14,7 +14,7 @@ use tokio::{
 };
 
 use super::{
-    super::services::read_offered,
+    super::services::{Silent, read_offered},
     finding::{HOUR, minutes, reached},
     *,
 };
@@ -702,6 +702,143 @@ async fn a_request_goes_over_the_next_connection_where_one_is_lost() {
     request.withdrawn().await;
     let _open = two.requested().await.accept().await.unwrap();
     assert!(asking.await.unwrap().is_ok());
+}
+
+/// A host with a connection to another that has been killed since, by whether
+/// it opened that itself, and what is left of the other.
+async fn left_by_a_killed_host(
+    mesh: &Mesh,
+    [stays, killed]: [u8; 2],
+    opens: bool,
+) -> (Running, Connection, Setup) {
+    let (one, two) = (mesh.node(stays), mesh.node(killed));
+    match opens {
+        true => one.reach(&two).await.unwrap(),
+        false => two.reach(&one).await.unwrap(),
+    };
+    settle().await;
+    let old = one.node.connections().pop().unwrap();
+    // Nothing that it says as it goes gets anywhere.
+    let ends = [stays, killed].map(address);
+    mesh.network.cut(ends[0], ends[1]);
+    let state = two.state.clone();
+    drop(two);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    mesh.network.link(ends[0], ends[1], Link::default());
+    let setup = mesh.setup(killed);
+    (one, old, Setup { state, ..setup })
+}
+
+/// The next request, which is to come long before the old connection times out.
+async fn asked_soon(node: &mut Running) -> Request {
+    let asked = tokio::time::timeout(Duration::from_secs(1), node.requested());
+    asked.await.expect("it was asked")
+}
+
+const KILLED: [([u8; 2], bool); 4] = [
+    ([1, 2], true),
+    ([1, 2], false),
+    ([2, 1], true),
+    ([2, 1], false),
+];
+
+// spec: MWIR#connections-over-several-paths
+#[tokio::test(start_paused = true)]
+async fn a_request_goes_to_a_host_that_was_killed_as_soon_as_it_is_back() {
+    for (ends, opens) in KILLED {
+        let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+        let (one, old, setup) = left_by_a_killed_host(&mesh, ends, opens).await;
+        let mut two = mesh.start(setup);
+        two.node.offer(vec![sync()]);
+        two.reach(&one).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        let asking = one.asks(&two, SYNC, Protocol::Tcp);
+        let request = asked_soon(&mut two).await;
+        let _open = request.accept().await.unwrap();
+        assert!(asking.await.unwrap().is_ok());
+        assert_eq!(one.offered(&two).await, ["tamanu-sync"]);
+        assert!(!old.is_closed(), "nobody knows that it is dead");
+    }
+}
+
+// spec: MWIR#connections-over-several-paths
+#[tokio::test(start_paused = true)]
+async fn what_waits_on_a_host_that_was_killed_is_asked_again_once_it_is_back() {
+    for (ends, opens) in KILLED {
+        let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+        let (one, old, setup) = left_by_a_killed_host(&mesh, ends, opens).await;
+        let (node, killed) = (one.node.clone(), id(ends[1]));
+        let asking =
+            tokio::spawn(async move { node.connect_service(killed, SYNC, Protocol::Tcp).await });
+        let node = one.node.clone();
+        let querying = tokio::spawn(async move { node.services_of(killed).await });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(old.carries().load(Ordering::Relaxed), 2);
+
+        let mut two = mesh.start(setup);
+        two.node.offer(vec![sync()]);
+        two.reach(&one).await.unwrap();
+        let request = asked_soon(&mut two).await;
+        let _open = request.accept().await.unwrap();
+        assert!(asking.await.unwrap().is_ok());
+        assert_eq!(querying.await.unwrap().unwrap().len(), 1);
+        assert!(!old.is_closed(), "nobody knows that it is dead");
+    }
+}
+
+// spec: MWIR#connections-over-several-paths
+#[tokio::test(start_paused = true)]
+async fn a_request_stays_where_it_is_when_only_this_end_has_new_mesh_keys() {
+    let (_mesh, one, mut two) = pair(vec![sync()]).await;
+    let asking = one.asks(&two, SYNC, Protocol::Tcp);
+    let mut request = two.requested().await;
+    one.node.inner.renew_mesh_keys().unwrap();
+    one.reach(&two).await.unwrap();
+    let withdrawn = tokio::time::timeout(Duration::from_secs(5), request.withdrawn());
+    assert!(withdrawn.await.is_err());
+    let _open = request.accept().await.unwrap();
+    assert!(asking.await.unwrap().is_ok());
+}
+
+#[derive(Default)]
+struct Wakes(AtomicUsize);
+
+impl Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+// spec: MWIR#connections-over-several-paths
+#[tokio::test(start_paused = true)]
+async fn what_waits_for_an_answer_is_woken_only_by_the_peer_it_waits_on() {
+    let mesh = Mesh::new(&[HOST_SIGNER; 3]);
+    let (one, two, three) = (mesh.node(1), mesh.node(2), mesh.node(3));
+    let connection = one.reach(&two).await.unwrap();
+    one.reach(&three).await.unwrap();
+    settle().await;
+
+    let wakes = Arc::new(Wakes::default());
+    let waker = Waker::from(wakes.clone());
+    let context = &mut Context::from_waker(&waker);
+    let asking = std::future::pending::<Result<(), Silent>>();
+    let mut waiting = pin!(one.node.inner.until_outdone(&connection, asking));
+    assert!(waiting.as_mut().poll(context).is_pending());
+
+    // Another peer being back, or this one connecting again, is nothing to it.
+    three.node.inner.renew_mesh_keys().unwrap();
+    three.reach(&one).await.unwrap();
+    two.reach(&one).await.unwrap();
+    settle().await;
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
+
+    two.node.inner.renew_mesh_keys().unwrap();
+    two.reach(&one).await.unwrap();
+    settle().await;
+    assert!(wakes.0.load(Ordering::Relaxed) > 0);
+    let outdone = waiting.as_mut().poll(context);
+    assert!(matches!(outdone, Poll::Ready(Err(Silent::Outdone))));
 }
 
 // spec: MCON#open-connections

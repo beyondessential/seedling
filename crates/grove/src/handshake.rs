@@ -42,6 +42,8 @@ static PROVIDER: LazyLock<Arc<CryptoProvider>> = LazyLock::new(|| {
 #[derive(Clone)]
 pub(crate) struct Credential {
     pub(crate) algorithm: Algorithm,
+    /// The counter in the statement for it.
+    pub(crate) counter: u64,
     pub(crate) certified: Arc<CertifiedKey>,
 }
 
@@ -58,7 +60,8 @@ pub(crate) enum Refused {
 
 #[derive(Debug, Default)]
 struct Learnt {
-    presented: Option<Algorithm>,
+    /// The algorithm of the mesh key this end presented, and its counter.
+    presented: Option<(Algorithm, u64)>,
     shown: Option<Shown>,
     refused: Option<Refused>,
 }
@@ -78,6 +81,8 @@ pub(crate) struct Outcome {
     pub(crate) shown: Shown,
     /// The algorithm of the mesh key this end presented.
     pub(crate) presented: Algorithm,
+    /// The counter that this end presented.
+    pub(crate) counter: u64,
 }
 
 impl Handshake {
@@ -132,9 +137,11 @@ impl Handshake {
     /// What was learnt, once the handshake has finished.
     pub(crate) fn outcome(&self) -> Option<Outcome> {
         let mut learnt = self.learnt.lock().unwrap();
+        let (presented, counter) = learnt.presented?;
         Some(Outcome {
             shown: learnt.shown.take()?,
-            presented: learnt.presented?,
+            presented,
+            counter,
         })
     }
 
@@ -157,7 +164,7 @@ impl Handshake {
             .credentials
             .iter()
             .find(|held| held.algorithm == algorithm)?;
-        self.learnt.lock().unwrap().presented = Some(algorithm);
+        self.learnt.lock().unwrap().presented = Some((algorithm, credential.counter));
         Some(credential.certified.clone())
     }
 

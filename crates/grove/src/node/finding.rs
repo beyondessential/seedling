@@ -211,6 +211,9 @@ impl Node {
 // spec: MWIR#connections-over-several-paths
 fn place_in_order(connection: &Connection) -> impl Ord + use<> {
     (
+        // Ahead of everything else, since a peer that was killed is still
+        // connected directly as far as this end can tell.
+        std::cmp::Reverse(connection.counters()),
         !connection.is_direct(),
         connection.opener(),
         std::cmp::Reverse(connection.opened()),
@@ -219,6 +222,10 @@ fn place_in_order(connection: &Connection) -> impl Ord + use<> {
 
 /// Whether both ends are sure to put `first` ahead of `other`. Of two that one
 /// end opened at nearly the same moment, only that end knows which came last.
+///
+/// Counters that differ don't make it sure. Where one of several processes of a
+/// node has raised the counter, each knows only its own connections, and the one
+/// this node would do without is the only one that another process has.
 fn is_sure(first: &Connection, other: &Connection) -> bool {
     first.is_opener() || first.is_direct() != other.is_direct() || first.opener() != other.opener()
 }
@@ -250,10 +257,18 @@ impl Changing {
         node: NodeId,
         may: impl Fn(&Connection) -> bool,
     ) -> Option<&Connection> {
-        let primary = self.primary().node_id();
         self.live()
             .filter(|connection| connection.peer() == node && may(connection))
-            .min_by_key(|connection| (connection.local() != primary, place_in_order(connection)))
+            .min_by_key(|connection| self.place(connection))
+    }
+
+    /// Where a connection comes among all of those with the same peer. The order
+    /// that both ends go by says nothing of two that are with different
+    /// identities of this node, whose counters have nothing to do with one
+    /// another.
+    fn place(&self, connection: &Connection) -> impl Ord + use<> {
+        let is_other = connection.local() != self.primary().node_id();
+        (is_other, place_in_order(connection))
     }
 
     /// Everywhere a node could be.
@@ -331,7 +346,7 @@ impl Changing {
         let past = others.len() >= most;
         let order = |other: &&&Connection| {
             let unused = other.carries().load(Ordering::Relaxed) == 0;
-            (unused, place_in_order(other))
+            (unused, self.place(other))
         };
         let last = past.then(|| others.iter().max_by_key(order))?;
         last.copied().cloned()

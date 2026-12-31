@@ -1409,6 +1409,46 @@ async fn two_hosts_that_connect_at_once_settle_on_one_connection() {
     }
 }
 
+// spec: MWIR#connections-over-several-paths
+#[tokio::test(start_paused = true)]
+async fn both_ends_put_the_newest_counters_first_and_then_a_direct_path() {
+    for renews in [0, 2] {
+        for opens in [[0, 2], [2, 0]] {
+            let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);
+            let nodes: Vec<_> = (1..=3).map(|seed| mesh.node(seed)).collect();
+            nodes[0].reach(&nodes[1]).await.unwrap();
+            nodes[1].reach(&nodes[2]).await.unwrap();
+            let [opener, other] = opens.map(|at: usize| &nodes[at]);
+            opener.reach(other).await.unwrap();
+            settle().await;
+            let first = || {
+                [(0, 2), (2, 0)].map(|(from, to): (usize, usize)| {
+                    let changing = nodes[from].node.inner.changing.lock().unwrap();
+                    let first = changing.first_with(nodes[to].id(), |_| true).unwrap();
+                    (first.opener(), first.is_direct(), first.counters())
+                })
+            };
+            let [before, same] = first();
+            assert_eq!(before, same);
+
+            let renewed: &Running = &nodes[renews];
+            renewed.node.inner.renew_mesh_keys().unwrap();
+            let relayed = other.node.inner.connect_through_relays(opener.id());
+            let _relayed = relayed.await.unwrap();
+            settle().await;
+            let [relayed, same] = first();
+            assert_eq!(relayed, same);
+            assert!(!relayed.1 && relayed.2 > before.2);
+
+            opener.reach(other).await.unwrap();
+            settle().await;
+            let [direct, same] = first();
+            assert_eq!(direct, same);
+            assert_eq!(direct, (opener.id(), true, relayed.2));
+        }
+    }
+}
+
 // spec: MCON#open-connections
 #[tokio::test(start_paused = true)]
 async fn a_relayed_address_is_kept_out_of_everything_else() {

@@ -1484,7 +1484,10 @@ and stays while neither process runs.
   send one.
 
 Traffic goes on while the daemon restarts or is upgraded, as the daemon carries none of
-it. It stops when the mesh process does. An upgrade leaves the old mesh process
+it. It stops when the mesh process does. A process that is killed closes nothing, so for up
+to 30 seconds its peers cannot tell its old connections from working ones. Once it is back,
+everything new begins on the connection it has opened since, and a request that had no
+answer yet is made again there. An upgrade leaves the old mesh process
 running, and the daemon replaces it when an operator asks, or when it cannot direct the
 old one.
 
