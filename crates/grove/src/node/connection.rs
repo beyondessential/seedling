@@ -97,6 +97,8 @@ struct Shared {
     peer_type: watch::Sender<Option<NodeType>>,
     /// The mesh key statement it presented.
     presented: Signed,
+    /// The counter that this end presented.
+    counter: u64,
     secret: SecretId,
     /// What the other end may have once it is trusted.
     allowance: Allowance,
@@ -274,15 +276,28 @@ impl Connection {
         }
     }
 
+    /// The counter that the other end presented.
+    // spec: MIDN#counters
+    pub(super) fn peer_counter(&self) -> u64 {
+        match self.0.presented.statement.unlimited() {
+            Content::MeshKey(said) => said.counter,
+            _ => 0,
+        }
+    }
+
+    /// What the counters that the two ends presented add up to, which is the
+    /// same at either end.
+    // spec: MWIR#connections-over-several-paths
+    pub(super) fn counters(&self) -> u128 {
+        u128::from(self.0.counter) + u128::from(self.peer_counter())
+    }
+
     /// Take the counter that the other end presented as the highest seen from
     /// it, and say whether it is no lower than that.
     // spec: MIDN#counters
     pub(super) fn accept_counter(&self, changing: &mut Changing) -> Result<bool, StateError> {
         let peer = self.0.peer;
-        let shown = match self.0.presented.statement.unlimited() {
-            Content::MeshKey(said) => said.counter,
-            _ => 0,
-        };
+        let shown = self.peer_counter();
         changing.save_with(|changing| {
             let highest = changing.book.highest_seen(peer);
             let highest = highest.map(|(highest, _)| highest);
@@ -404,6 +419,7 @@ pub(super) struct Shaken {
     pub(super) quic: noq::Connection,
     pub(super) shown: Shown,
     pub(super) local: NodeId,
+    counter: u64,
     secret: SecretId,
     pub(super) address: SocketAddr,
     pub(super) is_local: bool,
@@ -482,6 +498,7 @@ impl Inner {
             quic,
             shown,
             local,
+            counter: outcome.counter,
             secret,
             address,
             is_local: self.is_local(address),
@@ -507,6 +524,7 @@ impl Inner {
                 key: shaken.shown.identity,
                 statement: shaken.shown.statement,
             },
+            counter: shaken.counter,
             secret: shaken.secret,
             allowance: self.limits.for_peers(),
             first_address: shaken.address,

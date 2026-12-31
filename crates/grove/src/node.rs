@@ -241,6 +241,7 @@ impl Credentials {
             let certificate = certificate::make(key, identity.public(), &statement);
             Credential {
                 algorithm: *algorithm,
+                counter,
                 certified: Arc::new(CertifiedKey::new(vec![certificate], key.signing.clone())),
             }
         });

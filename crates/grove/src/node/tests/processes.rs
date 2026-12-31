@@ -94,6 +94,21 @@ async fn each_process_signs_under_the_counter_that_another_has_raised() {
     }
 }
 
+// spec: MWIR#connections-over-several-paths
+#[tokio::test(start_paused = true)]
+async fn a_process_keeps_its_connection_when_another_raises_the_counter() {
+    let mesh = Mesh::new(&[HOST_SIGNER; 2]);
+    // One that closes what it has no need of.
+    let one = mesh.start(mesh.finder(1));
+    let [first, second] = two_processes(&mesh);
+    let kept = first.reach(&one).await.unwrap();
+    second.node.inner.renew_mesh_keys().unwrap();
+    let newer = second.reach(&one).await.unwrap();
+    assert!(newer.counters() > kept.counters());
+    tokio::time::sleep(Duration::from_secs(10 * 60)).await;
+    assert!(!kept.is_closed() && !newer.is_closed());
+}
+
 // spec: MTRU#trusted-nodes
 // spec: MCON#rotation
 #[tokio::test(start_paused = true)]
