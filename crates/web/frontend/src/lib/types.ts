@@ -661,9 +661,9 @@ export interface MeshNode extends MeshNodeSummary {
   admitted_by_revoked: boolean;
   /** Where else an operator has the host try it. */
   addresses: string[];
-  /** For a host out of direct reach, the addresses it is not tried at, for
-   *  leading over a network that the mesh does not use by itself. */
-  addresses_left_out: string[];
+  /** For a host out of direct reach, the addresses it is not tried at, each
+   *  with the network it leads over, the containers being the server's own. */
+  addresses_left_out: { address: string; network: "tailscale" | "containers" }[];
 }
 
 export interface MeshInvite {

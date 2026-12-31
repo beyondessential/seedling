@@ -3,7 +3,7 @@
 use std::{collections::BTreeSet, time::SystemTime};
 
 use super::{
-    excluding::{Table, tailnet, without_tailnet},
+    excluding::{TAILNET, Table, tailnet, without_tailnet},
     *,
 };
 use crate::{
@@ -572,7 +572,7 @@ async fn a_ticket_that_leads_only_by_an_excluded_interface_reaches_nobody() {
     };
     let only_left_out = Sought {
         tried: vec![],
-        left_out: vec![tailnet(1)],
+        left_out: BTreeMap::from([(tailnet(1), TAILNET)]),
     };
     assert_eq!(nobody_at(&ticket).await, only_left_out);
 
@@ -646,7 +646,7 @@ async fn an_exchange_that_is_cut_off_says_what_was_tried_and_what_was_left_out()
             sought,
             Sought {
                 tried: vec![Place::Address(address(1))],
-                left_out: vec![tailnet(1)],
+                left_out: BTreeMap::from([(tailnet(1), TAILNET)]),
             },
             "cut off after {passed}"
         );

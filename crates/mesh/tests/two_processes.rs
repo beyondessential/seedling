@@ -386,7 +386,7 @@ async fn an_excluded_network_is_used_only_once_it_is_asked_for() {
             .extend(of.as_object().unwrap().clone());
         host.ask::<Value>("/process/tell", told).await;
     };
-    let excluded = json!({"excluded_networks": ["100.64.0.1/32"]});
+    let excluded = json!({"tailnet_addresses": ["100.64.0.1"]});
     tell(&a, excluded.clone()).await;
     link.tailnet();
     b.until("it announces its address there", async |host| {
@@ -417,7 +417,7 @@ async fn an_excluded_network_is_used_only_once_it_is_asked_for() {
     // The connection that is open goes on being used as before.
     let is_direct = async |host: &Host<'_>| host.nodes().await[0].route == mesh::Route::Direct;
     assert!(is_direct(&a).await && is_direct(&b).await);
-    assert_eq!(a.nodes().await[0].addresses_left_out, Vec::<String>::new());
+    assert_eq!(a.nodes().await[0].addresses_left_out, []);
 
     let second = b.id().await;
     // spec: MSHM#setting-a-peers-addresses

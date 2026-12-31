@@ -52,11 +52,11 @@ pub struct Peer {
     /// Whether a signer that this node has revoked admitted it.
     // spec: MTRU#revoking-a-signer
     pub admitted_by_revoked: bool,
-    /// The addresses at which this node doesn't try it, for leading over an
-    /// excluded interface. A device has none, and nor does a host with a direct
-    /// connection.
+    /// The addresses at which this node doesn't try it, each with the index of
+    /// the excluded interface that it leads over. A device has none, and nor does
+    /// a host with a direct connection.
     // spec: MCON#finding-peers
-    pub left_out: Vec<SocketAddr>,
+    pub left_out: BTreeMap<SocketAddr, u32>,
 }
 
 /// How the removal of a node stands with this one.
@@ -157,12 +157,12 @@ impl Node {
                             // no other port than it was given with.
                             let given = changing.given.get(&node).into_iter().flatten();
                             let given: BTreeSet<_> = given.collect();
-                            let left_out = left_out.keys().copied();
+                            let mut left_out = left_out.clone();
                             left_out
-                                .filter(|at| !given.contains(&Place::Address(canonical(*at))))
-                                .collect()
+                                .retain(|at, _| !given.contains(&Place::Address(canonical(*at))));
+                            left_out
                         }
-                        _ => Vec::new(),
+                        _ => BTreeMap::new(),
                     },
                 }
             })

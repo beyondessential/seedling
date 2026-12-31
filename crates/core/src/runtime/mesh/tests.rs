@@ -1,3 +1,5 @@
+use std::net::IpAddr;
+
 use jiff::Timestamp;
 use seedling_protocol::{
     events::{EventReceiver, OiEvent, new_event_channel},
@@ -150,7 +152,7 @@ fn what_an_earlier_form_was_told_to_leave_out_is_still_left_out() {
     let kept = r#"{"sealed":false,"begun":true,"own_networks":["fd12:3456:789a::/48"]}"#;
     let told: control::Told = serde_json::from_str(kept).unwrap();
     assert_eq!(
-        told.excluded_networks,
+        told.container_networks,
         ["fd12:3456:789a::/48".parse::<IpNet>().unwrap()]
     );
 }
@@ -167,8 +169,8 @@ async fn the_mesh_process_is_told_to_leave_the_tailnet_out() {
     };
     let told = |process: &StubMesh| {
         let told = process.now().told.unwrap_or_default();
-        let networks = told.excluded_networks.iter();
-        networks.map(IpNet::to_string).collect::<Vec<_>>()
+        let addresses = told.tailnet_addresses.iter();
+        addresses.map(IpAddr::to_string).collect::<Vec<_>>()
     };
     // What was reported before the runtime started stands from the first.
     tailnet("100.64.0.9");
@@ -180,18 +182,20 @@ async fn the_mesh_process_is_told_to_leave_the_tailnet_out() {
     let mesh = Mesh::new(process.clone(), around);
     let following = tokio::spawn(mesh.keep_running());
     until("it is told", || !told(&process).is_empty()).await;
-    assert_eq!(told(&process), ["fd12:3456:789a::/48", "100.64.0.9/32"]);
+    assert_eq!(told(&process), ["100.64.0.9"]);
+    let networks = process.now().told.unwrap().container_networks;
+    assert_eq!(networks, ["fd12:3456:789a::/48".parse::<IpNet>().unwrap()]);
 
     tailnet("fd7a:115c:a1e0::9");
     until("it is told of the change", || {
-        told(&process)[1] == "fd7a:115c:a1e0::9/128"
+        told(&process) == ["fd7a:115c:a1e0::9"]
     })
     .await;
 
     // While it can't be read, the mesh process goes on by what it has.
     configure(&db, "UPDATE tailnet_addresses SET address = 'what'");
     sleep(Duration::from_secs(120)).await;
-    assert_eq!(told(&process)[1], "fd7a:115c:a1e0::9/128");
+    assert_eq!(told(&process), ["fd7a:115c:a1e0::9"]);
     following.abort();
 }
 

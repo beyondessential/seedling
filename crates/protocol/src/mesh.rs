@@ -174,6 +174,25 @@ pub enum Route {
     None,
 }
 
+/// A network of the host's that the mesh does not use by itself.
+// spec: MPRC#excluded-interfaces
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExcludedNetwork {
+    Tailscale,
+    /// The host's own containers'.
+    Containers,
+}
+
+/// An address that a node is not tried at.
+// spec: MSHM#listing-nodes
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddressLeftOut {
+    pub address: String,
+    /// The one it leads over.
+    pub network: ExcludedNetwork,
+}
+
 /// An entry of `/mesh/nodes/list`.
 // spec: MSHM#listing-nodes
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,11 +209,10 @@ pub struct Node {
     pub admitted_by: NodeSummary,
     pub admitted_by_revoked: bool,
     pub addresses: Vec<String>,
-    /// For a host out of direct reach, the addresses it is not tried at, for
-    /// leading over a network that the mesh does not use by itself. Each can be
-    /// given for it as it stands.
+    /// For a host out of direct reach, the addresses it is not tried at. Each
+    /// can be given for it as it stands.
     #[serde(default)]
-    pub addresses_left_out: Vec<String>,
+    pub addresses_left_out: Vec<AddressLeftOut>,
 }
 
 /// A member that has to be there, `null` or not.

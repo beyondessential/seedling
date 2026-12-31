@@ -6,9 +6,8 @@ use grove::{
     address::Excluded,
     node::{Routes, Routing},
 };
-use ipnet::IpNet;
 use seedling_core::runtime::retry::Backoff;
-use seedling_linux::mesh_networks::{Changes, Networks, read, sends_by};
+use seedling_linux::mesh_networks::{Changes, ExcludedBy, Networks, read, sends_by};
 use tokio::{
     sync::watch,
     time::{sleep, timeout},
@@ -18,8 +17,8 @@ use tracing::{error, warn};
 /// What the host's interfaces hold.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Held {
-    /// The networks whose interfaces were excluded.
-    pub besides: Vec<IpNet>,
+    /// What the excluded interfaces were told by.
+    pub besides: ExcludedBy,
     pub networks: Networks,
 }
 
@@ -27,10 +26,10 @@ impl Held {
     /// What a node is to leave alone.
     // spec: MPRC#excluded-interfaces
     pub fn excluded(&self) -> Excluded {
-        let excluded = self.networks.excluded.clone();
+        let excluded = &self.networks.excluded;
         Excluded {
-            interfaces: excluded.interfaces,
-            addresses: excluded.addresses,
+            interfaces: excluded.interfaces.keys().copied().collect(),
+            addresses: excluded.addresses.keys().copied().collect(),
         }
     }
 }
@@ -53,11 +52,10 @@ const ANYWAY: Duration = Duration::from_secs(10 * 60);
 
 const AGAIN: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(60));
 
-/// Follow the addresses on the host's interfaces, excluding those with one in
-/// the networks that `excluded` has. Nothing is taken to have changed while they
-/// can't be read.
+/// Follow the addresses on the host's interfaces, excluding those that `excluded`
+/// tells. Nothing is taken to have changed while they can't be read.
 // spec: MPRC#network-changes
-pub async fn follow(mut excluded: watch::Receiver<Vec<IpNet>>, held: watch::Sender<Option<Held>>) {
+pub async fn follow(mut excluded: watch::Receiver<ExcludedBy>, held: watch::Sender<Option<Held>>) {
     let mut backoff = Backoff::new(AGAIN.0, AGAIN.1);
     loop {
         let problem = match Changes::follow() {
@@ -71,7 +69,7 @@ pub async fn follow(mut excluded: watch::Receiver<Vec<IpNet>>, held: watch::Send
 
 async fn follow_with(
     mut changes: Changes,
-    excluded: &mut watch::Receiver<Vec<IpNet>>,
+    excluded: &mut watch::Receiver<ExcludedBy>,
     held: &watch::Sender<Option<Held>>,
     backoff: &mut Backoff,
 ) -> String {

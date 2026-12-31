@@ -3,9 +3,9 @@
 use std::io::{self, Write};
 
 use seedling_protocol::mesh::{
-    Invite, IssuedInvite, JoinOutcome, JoinResult, LeaveResult, MeshState, Node, NodeSummary,
-    NodeType, PathUse, Reason, RelaySettings, RelayedPair, Relaying, Removal, RemovalState, Review,
-    Route, StatusResult,
+    AddressLeftOut, ExcludedNetwork, Invite, IssuedInvite, JoinOutcome, JoinResult, LeaveResult,
+    MeshState, Node, NodeSummary, NodeType, PathUse, Reason, RelaySettings, RelayedPair, Relaying,
+    Removal, RemovalState, Review, Route, StatusResult,
 };
 
 use crate::{
@@ -148,21 +148,31 @@ pub(super) fn nodes(nodes: &[Node], out: &mut impl Write) -> io::Result<()> {
             writeln!(out, "    also tried at {}", one_line(address))?;
         }
         // spec: CLI#mesh
-        if !node.addresses_left_out.is_empty() {
-            writeln!(
-                out,
-                "    not tried at these, which lead over a network that the mesh does not use by \
-                 itself"
-            )?;
-            for address in &node.addresses_left_out {
+        // spec: MPRC#excluded-interfaces
+        for (network, why) in [
+            (ExcludedNetwork::Tailscale, "which lead over Tailscale"),
+            (
+                ExcludedNetwork::Containers,
+                "which lead to this server's own containers",
+            ),
+        ] {
+            let left_out = node.addresses_left_out.iter();
+            let over: Vec<_> = left_out.filter(|at| at.network == network).collect();
+            if !over.is_empty() {
+                writeln!(out, "    not tried at these, {why}")?;
+            }
+            for AddressLeftOut { address, .. } in over {
                 writeln!(out, "        {}", one_line(address))?;
             }
+        }
+        if !node.addresses_left_out.is_empty() {
             // Those given take the place of any before.
             let given = node.addresses.iter().map(|given| one_line(given));
             let given: String = given.map(|given| format!("{given} ")).collect();
             writeln!(
                 out,
-                "    To have it tried there, run: seedling-ctl mesh addresses {} {given}<address>",
+                "    To give it an address to be tried at, run: seedling-ctl mesh addresses {} \
+                 {given}<address>",
                 one_line(&node.node.node_id)
             )?;
         }

@@ -217,7 +217,8 @@ async fn a_change_that_no_node_was_there_for_reaches_it_with_the_next() {
     // What changes next is only what is excluded.
     let mut next = at("192.0.2.2");
     let tailnet = "100.64.0.1".parse().unwrap();
-    next.networks.excluded.addresses.insert(tailnet);
+    let excluded = &mut next.networks.excluded.addresses;
+    excluded.insert(tailnet, ExcludedNetwork::Tailscale);
     held.send_replace(Some(next));
     host.until("the node is given the address that is held", async |_| {
         announces("192.0.2.2")
@@ -527,11 +528,19 @@ async fn what_makes_no_sense_is_refused() {
 // spec: MSHM#joining
 #[test]
 fn a_ticket_nobody_answers_says_what_was_tried() {
-    let sought = |tried: &[&str], left_out: &[&str]| Sought {
+    let sought = |tried: &[&str], left_out: &[(&str, u32)]| Sought {
         tried: tried.iter().map(|place| place.parse().unwrap()).collect(),
-        left_out: left_out.iter().map(|at| at.parse().unwrap()).collect(),
+        left_out: left_out
+            .iter()
+            .map(|(at, by)| (at.parse().unwrap(), *by))
+            .collect(),
     };
-    let no_answer = |sought| refusals::of_join(JoinError::NoAnswer { sought });
+    let network_of = |by| match by {
+        3 => Some(ExcludedNetwork::Containers),
+        7 => Some(ExcludedNetwork::Tailscale),
+        _ => None,
+    };
+    let no_answer = |sought| refusals::of_join(JoinError::NoAnswer { sought }, network_of);
     let refused = no_answer(sought(&["192.0.2.7", "clinic.example"], &[]));
     assert_eq!(refused.code, ErrorCode::MeshUnreachable);
     for said in [
@@ -543,13 +552,13 @@ fn a_ticket_nobody_answers_says_what_was_tried() {
     }
     assert!(!refused.message.contains("another route"));
 
-    let left_out = &["192.0.2.7:6374"];
+    let left_out = &[("192.0.2.7:6374", 7)];
     let some_left_out = sought(&["clinic.example"], left_out);
     let unanswered = no_answer(some_left_out.clone()).message;
     let cut_off = JoinError::CutOff {
         sought: some_left_out,
     };
-    let cut_off = refusals::of_join(cut_off).message;
+    let cut_off = refusals::of_join(cut_off, network_of).message;
     for (message, what) in [
         (unanswered, "nothing answered at"),
         (cut_off, "cut off with the server at"),
@@ -557,7 +566,7 @@ fn a_ticket_nobody_answers_says_what_was_tried() {
         let tried = format!("{what} clinic.example:6374.");
         for said in [
             &tried,
-            "did not try 192.0.2.7:6374,",
+            "did not try 192.0.2.7:6374, which it reaches over Tailscale.",
             "another route",
             "expired",
         ] {
@@ -570,6 +579,22 @@ fn a_ticket_nobody_answers_says_what_was_tried() {
         message.starts_with("This server did not try 192.0.2.7:6374,"),
         "{message}"
     );
+
+    let several = &[
+        ("192.0.2.7:6374", 7),
+        ("10.89.0.2:6374", 3),
+        ("192.0.2.9:6374", 8),
+        ("100.64.0.2:6374", 7),
+    ];
+    let message = no_answer(sought(&[], several)).message;
+    for said in [
+        "did not try 100.64.0.2:6374, 192.0.2.7:6374, which it reaches over Tailscale.",
+        "did not try 10.89.0.2:6374, which leads to its own containers.",
+        "did not try 192.0.2.9:6374, since its networks were changing.",
+    ] {
+        assert!(message.contains(said), "{message}");
+    }
+    assert_eq!(message.matches("another route").count(), 1);
 }
 
 // spec: MSHM#shared-forms
@@ -577,14 +602,24 @@ fn a_ticket_nobody_answers_says_what_was_tried() {
 #[tokio::test]
 async fn an_address_the_mesh_does_not_use_is_refused_for_what_it_is() {
     let mut held = Held::default();
-    let tailnet = "100.64.0.1".parse().unwrap();
-    held.networks.excluded.addresses.insert(tailnet);
+    let excluded = &mut held.networks.excluded;
+    for (interface, address, network) in [
+        (7, "100.64.0.1", ExcludedNetwork::Tailscale),
+        (3, "10.89.0.1", ExcludedNetwork::Containers),
+    ] {
+        excluded.interfaces.insert(interface, network);
+        excluded.addresses.insert(address.parse().unwrap(), network);
+    }
     let host = Host::holding(TempDir::new().unwrap(), held);
     host.tell(json!({"sealed": false, "begun": false})).await;
     for (addresses, said) in [
         (
             json!(["192.0.2.7", "::ffff:100.64.0.1"]),
-            "\"::ffff:100.64.0.1\" is on a network interface",
+            "\"::ffff:100.64.0.1\" is this server's own Tailscale address",
+        ),
+        (
+            json!(["10.89.0.1"]),
+            "\"10.89.0.1\" is this server's own address on its containers' network",
         ),
         (
             json!(["192.0.2.7", "[fe80::1]:7000"]),
@@ -605,15 +640,27 @@ async fn an_address_the_mesh_does_not_use_is_refused_for_what_it_is() {
 
     // spec: MSHM#listing-nodes
     let left_out = [
-        "100.64.0.1:6374",
-        "100.64.0.2:6374",
-        "[2001:db8::2]:7000",
-        "[fe80::2%7]:6374",
+        ("100.64.0.1:6374", 7),
+        ("100.64.0.2:6374", 7),
+        ("[2001:db8::2]:7000", 7),
+        ("[fe80::2%7]:6374", 7),
+        ("10.89.0.2:6374", 3),
+        // Its interface is excluded no longer.
+        ("192.0.2.9:6374", 8),
     ];
-    let left_out = left_out.map(|address| address.parse().unwrap());
+    let left_out = left_out.map(|(address, by)| (address.parse().unwrap(), by));
+    let left_out = host.process.left_out(left_out.into());
+    let left_out: Vec<_> = left_out
+        .iter()
+        .map(|at| (at.address.as_str(), at.network))
+        .collect();
     assert_eq!(
-        host.process.could_be_given(left_out.to_vec()),
-        ["100.64.0.2", "[2001:db8::2]:7000"]
+        left_out,
+        [
+            ("10.89.0.2", ExcludedNetwork::Containers),
+            ("100.64.0.2", ExcludedNetwork::Tailscale),
+            ("[2001:db8::2]:7000", ExcludedNetwork::Tailscale),
+        ]
     );
 }
 

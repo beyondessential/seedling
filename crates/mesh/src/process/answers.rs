@@ -1,7 +1,7 @@
 //! The mesh management methods, as this host's node answers them.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     net::SocketAddr,
     sync::Arc,
     time::{Duration, SystemTime},
@@ -23,11 +23,12 @@ use seedling_core::runtime::mesh::control::{
 use seedling_protocol::{
     error::{ErrorCode, OiError, read_params, to_answer},
     mesh::{
-        AddIdentityParams, AddressesParams, Admitted, AnnouncedAddress, CancelInviteParams,
-        Choices, DescribeParams, DismissParams, EndFormerResult, Identity, IdentityRef, Invite,
-        IssueInviteParams, IssuedInvite, JoinOutcome, JoinParams, JoinResult, LeaveResult,
-        MeshState, NamesParams, NodeSummary, PathUse, RelayedPair, Relaying, RelayingParams,
-        RemovalParams, RemoveParams, Removed, Review, Route, StatusResult, TicketText,
+        AddIdentityParams, AddressLeftOut, AddressesParams, Admitted, AnnouncedAddress,
+        CancelInviteParams, Choices, DescribeParams, DismissParams, EndFormerResult,
+        ExcludedNetwork, Identity, IdentityRef, Invite, IssueInviteParams, IssuedInvite,
+        JoinOutcome, JoinParams, JoinResult, LeaveResult, MeshState, NamesParams, NodeSummary,
+        PathUse, RelayedPair, Relaying, RelayingParams, RemovalParams, RemoveParams, Removed,
+        Review, Route, StatusResult, TicketText,
         services::{ConnectionsParams, OfferedParams, OfferedService},
     },
 };
@@ -410,7 +411,7 @@ impl Process {
                 admitted_by: summary(node, peer.admitted_by),
                 admitted_by_revoked: peer.admitted_by_revoked,
                 addresses: told.addresses.get(&id).cloned().unwrap_or_default(),
-                addresses_left_out: self.could_be_given(peer.left_out),
+                addresses_left_out: self.left_out(peer.left_out),
             }
         });
         Ok(peers.collect())
@@ -460,15 +461,22 @@ impl Process {
     // spec: MSHM#shared-forms
     fn place(&self, text: &str) -> Answer<Place> {
         let place = forms::place(text)?;
-        match place {
-            Place::Address(address) if self.excluded().holds(address) => {
-                Err(OiError::invalid(format!(
-                    "{:?} is on a network interface of this server that the mesh does not use",
-                    text.trim()
-                )))
+        let network = match place {
+            Place::Address(address) => self.network_holding(address),
+            Place::Name(_) => None,
+        };
+        // spec: MPRC#excluded-interfaces
+        let whose = match network {
+            Some(ExcludedNetwork::Tailscale) => "this server's own Tailscale address",
+            Some(ExcludedNetwork::Containers) => {
+                "this server's own address on its containers' network"
             }
-            _ => Ok(place),
-        }
+            None => return Ok(place),
+        };
+        Err(OiError::invalid(format!(
+            "{:?} is {whose}, which the mesh does not use",
+            text.trim()
+        )))
     }
 
     fn places(&self, texts: &[String]) -> Answer<Vec<Place>> {
@@ -476,12 +484,19 @@ impl Process {
     }
 
     /// Those of the addresses at which a node isn't tried that an operator
-    /// could give for it, as they would be given.
+    /// could give for it, as they would be given. One that leads over an
+    /// interface which is excluded no longer is about to be tried.
     // spec: MSHM#listing-nodes
-    pub(super) fn could_be_given(&self, left_out: Vec<SocketAddr>) -> Vec<String> {
-        let left_out = left_out.into_iter().map(Place::Address);
-        let texts = left_out.map(|place| forms::placed(&place));
-        texts.filter(|text| self.place(text).is_ok()).collect()
+    pub(super) fn left_out(&self, left_out: BTreeMap<SocketAddr, u32>) -> Vec<AddressLeftOut> {
+        let left_out = left_out.into_iter().filter_map(|(address, interface)| {
+            Some(AddressLeftOut {
+                address: forms::placed(&Place::Address(address)),
+                network: self.network_of(interface)?,
+            })
+        });
+        left_out
+            .filter(|left_out| self.place(&left_out.address).is_ok())
+            .collect()
     }
 
     /// See whether a node can be tried at these places, and give both as they
@@ -594,7 +609,7 @@ impl Process {
             redeemed = node
                 .redeem(&ticket, &confirmed, asked_by)
                 .await
-                .map_err(of_join)?;
+                .map_err(|error| of_join(error, |by| self.network_of(by)))?;
             // Which nodes a name is of is only known once the other host has
             // said whom it trusts.
             // spec: MSHM#shared-forms
@@ -802,7 +817,9 @@ impl Process {
             }
             Some(ticket) => {
                 let redeemed = node.redeem_for(key, ticket, asked_by).await;
-                redeemed.map(drop).map_err(of_join)
+                redeemed
+                    .map(drop)
+                    .map_err(|error| of_join(error, |by| self.network_of(by)))
             }
         };
         if let Err(error) = admitted {

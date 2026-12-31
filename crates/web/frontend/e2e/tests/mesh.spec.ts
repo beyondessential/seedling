@@ -172,7 +172,7 @@ test("a host left out for where its addresses lead is given one of them", async 
     .getByRole("table", { name: "Host nodes" })
     .getByRole("row")
     .filter({ hasText: "Warehouse" });
-  const mark = warehouse.getByText("its addresses lead over a network the mesh doesn’t use by itself");
+  const mark = warehouse.getByText("not tried over Tailscale");
   await expect(mark).toBeVisible();
   await warehouse.getByRole("button", { name: "Add address for Warehouse…" }).click();
   const dialog = page.getByRole("dialog");

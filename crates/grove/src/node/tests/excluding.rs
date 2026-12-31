@@ -10,7 +10,7 @@ use crate::{
 };
 
 const LAN: u32 = 2;
-const TAILNET: u32 = 7;
+pub(super) const TAILNET: u32 = 7;
 
 /// A further address of a host, by an interface that others leave out.
 pub(super) fn tailnet(host: u8) -> SocketAddr {
@@ -183,13 +183,13 @@ async fn an_address_by_an_excluded_interface_is_tried_only_once_it_is_given() {
     minutes(10).await;
     assert_eq!(mesh.sent_to(tailnet(2)), 0);
     // spec: MSHM#listing-nodes
-    assert_eq!(one.peer().left_out, [tailnet(2)]);
+    assert_eq!(one.peer().left_out, [(tailnet(2), TAILNET)].into());
     assert_eq!(one.peer().route, Route::None);
 
     one.gives(2, &[Place::Address(tailnet(2))]);
     settle().await;
     assert_eq!(one.runs_to(), [tailnet(2)]);
-    assert_eq!(one.peer().left_out, []);
+    assert_eq!(one.peer().left_out, BTreeMap::new());
 }
 
 // spec: MSHM#listing-nodes
@@ -200,18 +200,18 @@ async fn an_address_is_left_out_until_it_is_given_with_its_port() {
     let known = [reached(2, forwarded, false)];
     let one = mesh.start(mesh.finder(1).knowing(known).keeping_off());
     minutes(10).await;
-    assert_eq!(one.peer().left_out, [forwarded]);
+    assert_eq!(one.peer().left_out, [(forwarded, TAILNET)].into());
 
     one.gives(2, &[Place::Address(tailnet(2))]);
     minutes(10).await;
     assert_eq!(mesh.sent_to(forwarded), 0);
-    assert_eq!(one.peer().left_out, [forwarded]);
+    assert_eq!(one.peer().left_out, [(forwarded, TAILNET)].into());
 
     one.gives(2, &[Place::Address(forwarded)]);
-    assert_eq!(one.peer().left_out, []);
+    assert_eq!(one.peer().left_out, BTreeMap::new());
     minutes(10).await;
     assert!(mesh.sent_to(forwarded) > 0);
-    assert_eq!(one.peer().left_out, []);
+    assert_eq!(one.peer().left_out, BTreeMap::new());
 }
 
 // spec: MCON#finding-peers
@@ -351,7 +351,7 @@ async fn an_open_connection_over_an_excluded_interface_is_one_like_any_other() {
     assert_eq!(one.runs_to(), [tailnet(2)]);
     assert_eq!(mesh.sent_to(address(2)), 0, "it has no need of another");
     assert_eq!(one.peer().route, Route::Direct);
-    assert_eq!(one.peer().left_out, []);
+    assert_eq!(one.peer().left_out, BTreeMap::new());
 }
 
 // spec: MPRC#excluded-interfaces
@@ -369,7 +369,7 @@ async fn a_connection_that_the_other_host_opens_by_an_excluded_interface_is_used
     assert_eq!(one.only_connection(), before);
     assert_eq!(one.runs_to(), [outside]);
     assert_eq!(mesh.sent_to(address(2)), 0, "it has no need of another");
-    assert_eq!(one.peer().left_out, []);
+    assert_eq!(one.peer().left_out, BTreeMap::new());
 }
 
 // spec: MCON#finding-peers

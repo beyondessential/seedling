@@ -124,7 +124,7 @@ Each time the runtime connects to the mesh process, and whenever any of it chang
 - whether the host [relays](relaying.md#relaying), and the limit on how fast;
 - whether keys are to be kept sealed;
 - whether it has a record of a mesh of one having been [begun](#unreadable-state);
-- the host's [excluded interfaces](#excluded-interface);
+- the host's [excluded interfaces](#excluded-interface), and which [network](#excluded-interfaces) each is of;
 - the [exposed services](services.md#exposed-services), each with the addresses and ports its traffic goes to and whether they are outside the host, or that it has no target;
 - the [links](services.md#links), each as a node ID, a port and a protocol.
 
@@ -138,7 +138,9 @@ The runtime MUST exclude the interfaces that are its own, made for containers, a
 It MUST NOT exclude any other.
 While the Tailscale daemon cannot be asked for the host's tailnet addresses, the runtime MUST go by what the Linux platform settles for that time.
 The runtime MUST NOT count the excluded interfaces as something it [cannot read](#direction) during that time.
-The mesh process MUST treat every excluded interface alike, whatever the runtime excluded it for.
+An excluded interface is of one of two networks: Tailscale, for the interface that holds the host's tailnet addresses, or the host's own containers, for any other.
+The mesh process MUST treat every excluded interface alike, whichever network it is of, other than in naming that network.
+Where an address is left out or refused because of an excluded interface, whatever tells an operator so MUST name the network.
 
 The mesh process MUST NOT send a beacon on an excluded interface, answer one that arrives there, or [announce](wire.md#announcements) an address that is on one.
 It MUST leave excluded interfaces out when it [tries a peer's addresses](connections.md#finding-peers) and when it [learns its own](connections.md#learned-addresses), as those sections set out.
@@ -155,6 +157,9 @@ It MUST keep the connections it has open, and MUST use one that runs over an exc
 > An operator who wants the tailnet used gives the peer's address on it.
 >
 > A VPN that an operator set up as the route between two sites is that route, so the mesh uses it as it does any other network.
+>
+> An operator knows what to do about Tailscale, or about a clash with the containers, once told which of the two it is.
+> Wording that covers both tells them neither.
 >
 > A host opens a connection over the tailnet by itself only where it could not tell the route.
 > One that runs there otherwise was opened by the other host, or its route changed while it was open.

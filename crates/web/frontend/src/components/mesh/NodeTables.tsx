@@ -57,11 +57,19 @@ function RouteCell({ node }: { node: MeshNode }) {
 // spec: UI#mesh
 function LeftOut({ node, onAddresses }: { node: MeshNode; onAddresses: (n: MeshNode) => void }) {
   if (node.addresses_left_out.length === 0) return null;
+  const leadsOver = (network: string) => node.addresses_left_out.some((at) => at.network === network);
   return (
     <>
-      <Typography variant="caption" sx={{ ...secondary, display: "block" }}>
-        its addresses lead over a network the mesh doesn’t use by itself
-      </Typography>
+      {leadsOver("tailscale") && (
+        <Typography variant="caption" sx={{ ...secondary, display: "block" }}>
+          not tried over Tailscale
+        </Typography>
+      )}
+      {leadsOver("containers") && (
+        <Typography variant="caption" sx={{ ...secondary, display: "block" }}>
+          address clashes with this server’s containers
+        </Typography>
+      )}
       <PlainActionButton
         safety="write"
         size="small"

@@ -468,7 +468,10 @@ describe("Mesh invites", () => {
 // spec: UI#a-host-nodes-addresses
 // spec: MSHM#setting-a-peers-addresses
 describe("A host node's addresses", () => {
-  const leftOut = ["100.64.0.22", "192.168.20.4"];
+  const leftOut: MeshNode["addresses_left_out"] = [
+    { address: "100.64.0.22", network: "tailscale" },
+    { address: "192.168.20.4", network: "tailscale" },
+  ];
   const marked = node("warehouse", {
     description: "Warehouse",
     route: "none",
@@ -498,8 +501,9 @@ describe("A host node's addresses", () => {
 
   it("marks a host whose addresses are left out, and adds one that is chosen", async () => {
     const { sent } = show({ nodes: [marked, facility] }, { [SET]: {} }, "write");
-    const mark = "its addresses lead over a network the mesh doesn’t use by itself";
+    const mark = "not tried over Tailscale";
     expect((await rowOf("Warehouse")).textContent).toContain(mark);
+    expect((await rowOf("Warehouse")).textContent).not.toContain("containers");
     expect((await rowOf("Facility C")).textContent).not.toContain(mark);
     fireEvent.click(button("Add address for Warehouse…"));
     press("Add 100.64.0.22");
@@ -511,6 +515,20 @@ describe("A host node's addresses", () => {
     press("Save");
     await sent(SET, { node: "warehouse", addresses: ["10.40.0.9", "100.64.0.22"] });
     await closed();
+  });
+
+  it("offers no address that leads to the server's own containers", async () => {
+    await open({
+      ...marked,
+      addresses_left_out: [{ address: "10.89.0.5", network: "containers" }],
+    });
+    const row = (await rowOf("Warehouse")).textContent;
+    expect(row).toContain("address clashes with this server’s containers");
+    expect(row).not.toContain("Tailscale");
+    const group = dialog().getByRole("group", { name: /lead to this server’s own containers/ });
+    expect(within(group).getByText("10.89.0.5")).toBeTruthy();
+    expect(within(group).queryByRole("button")).toBeNull();
+    expect(dialog().queryByRole("group", { name: /Tailscale/ })).toBeNull();
   });
 
   it("says why one was refused, and keeps what was entered", async () => {

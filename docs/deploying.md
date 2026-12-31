@@ -179,11 +179,12 @@ that is blocked. Two servers whose only route to each other is Tailscale therefo
 not connect, and joining two servers needs another route between them. A VPN that you
 set up between two sites, such as WireGuard, is used like any other network.
 
-- The console's Mesh page marks a peer whose addresses are not tried for this reason,
-  and `seedling-ctl mesh nodes` lists those addresses. No fault is filed. The tailnet
-  is the usual reason, a peer's local address that is reached through a Tailscale
-  subnet router included. An address can also lead into this server's own container
-  networks, and giving that one would not reach the peer.
+- The console's Mesh page marks such a peer "not tried over Tailscale", and
+  `seedling-ctl mesh nodes` lists the addresses. No fault is filed. This includes a
+  peer's local address that is reached through a Tailscale subnet router.
+- A peer marked "address clashes with this server's containers" has an address in one
+  of this server's own container networks. Giving the peer that address would not
+  reach it, so give it another.
 - To have the mesh use the tailnet for one peer, give that peer its address there,
   with Add address beside the mark or
   `seedling-ctl mesh addresses <node> <address>`. The command's addresses replace any

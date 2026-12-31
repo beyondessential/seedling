@@ -393,7 +393,7 @@ It MUST show a node that has [no connection open](../mesh/connections.md#open-co
 It MUST list [dormant](../mesh/trust.md#dormant-node) nodes apart from the others, each with when it was last heard from and, for a device node, when it [stops being trusted](../mesh/trust.md#devices-not-heard-from-for-a-year).
 While a former stealth secret is still accepted, it MUST say so, with the nodes not known to hold the current one.
 It MUST mark each node that was admitted by a [revoked](../mesh/trust.md#revoking-a-signer) signer.
-It MUST mark each host node that has addresses the host [leaves out](../interface/mesh.md#listing-nodes), saying that they lead over a network the mesh does not use by itself.
+It MUST mark each host node that has addresses the host [leaves out](../interface/mesh.md#listing-nodes), naming the [network](../mesh/process.md#excluded-interfaces) that they lead over.
 The mark MUST lead to [setting the node's addresses](#a-host-nodes-addresses).
 It MUST show the [environment](../mesh/joining.md#canopy-nodes) the mesh is of, by the description of its Canopy node, where it has one.
 It MUST list the services the host exposes, each with its name, port, protocol, target, who can use it and whether its traffic is [compressed](../mesh/services.md#compression), marking one whose [target is missing](../mesh/services.md#exposed-services), and the [invites](../mesh/joining.md#invites) the host has issued that are neither used nor expired.
@@ -449,12 +449,15 @@ Where it is revoked, the console MUST list [the nodes it let in and the devices 
 The console MUST let the operator set the [addresses given](../interface/mesh.md#setting-a-peers-addresses) for every host node that the Mesh page lists, those that are [dormant](../mesh/trust.md#dormant-node) included.
 It MUST show the addresses and DNS names given for the node, and MUST let the operator add one and take any of them away.
 It MUST say that the host tries the addresses given whatever route they take.
-Where the node has addresses that the host [leaves out](../interface/mesh.md#listing-nodes), the console MUST show those, and MUST let the operator add one by choosing it.
+Where the node has addresses that the host [leaves out](../interface/mesh.md#listing-nodes), the console MUST show those under the network that they lead over.
+It MUST let the operator add one that leads over Tailscale by choosing it, and MUST NOT offer one that leads to the host's own containers.
 It MUST show an address or name that the server refuses as refused, with the reason, and MUST keep what the operator has entered.
 It MUST take an address or a DNS name, with or without a port, in one control, as it does for the addresses added to a ticket.
 
 > [!NOTE]
 > A server that moved while it was out of reach is a main reason to give an address, and by then it can be dormant.
+>
+> An address that leads to the host's own containers would reach one of those and never the node, so the node needs another address.
 
 ### Connection log
 

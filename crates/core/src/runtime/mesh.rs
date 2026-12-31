@@ -591,12 +591,8 @@ impl Mesh {
             begun,
             // spec: MPRC#excluded-interfaces
             // spec: LINUX#tailnet-interface
-            excluded_networks: self
-                .container_networks
-                .iter()
-                .copied()
-                .chain(tailnet.into_iter().map(IpNet::from))
-                .collect(),
+            container_networks: self.container_networks.clone(),
+            tailnet_addresses: tailnet,
             services: exposing.services,
             links: exposing.links,
         }))

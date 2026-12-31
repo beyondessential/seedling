@@ -1,6 +1,11 @@
 //! Joining another host by a ticket, and answering a host that presents one.
 
-use std::{collections::BTreeSet, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::SocketAddr,
+    sync::Arc,
+    time::Duration,
+};
 
 use snafu::{OptionExt, Snafu, ensure};
 use tokio::time::timeout;
@@ -69,8 +74,9 @@ pub struct Sought {
     /// A name is among these where one of the addresses it led to was tried, or
     /// where it led to none.
     pub tried: Vec<Place>,
-    /// The addresses not tried, for leading over an excluded interface.
-    pub left_out: Vec<SocketAddr>,
+    /// The addresses not tried, each with the index of the excluded interface
+    /// that it leads over.
+    pub left_out: BTreeMap<SocketAddr, u32>,
 }
 
 /// Why redeeming a ticket came to nothing.
@@ -526,7 +532,7 @@ impl Inner {
             let raced = self.race(&secrets, Some(node), &leads, open).await;
             *sought = Sought {
                 tried: raced.places,
-                left_out: raced.left_out.into_keys().collect(),
+                left_out: raced.left_out,
             };
             let candidate = raced.outcome?;
             match self.check_counter(&candidate.0).await {

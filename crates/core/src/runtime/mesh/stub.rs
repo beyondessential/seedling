@@ -15,12 +15,13 @@ use seedling_protocol::{
     error::{ErrorCode, HandlerResult, OiError, read_params, to_answer},
     events::mesh::MeshChange,
     mesh::{
-        AddIdentityParams, AddressesParams, Admitted, AnnouncedAddress, CancelInviteParams,
-        Choices, DescribeParams, DismissParams, EndFormerResult, Identity, IdentityRef, Invite,
-        IssueInviteParams, IssuedInvite, JoinOutcome, JoinParams, JoinResult, LeaveResult,
-        MeshState, NamesParams, Node, NodeSummary, NodeType, PathUse, Reason, RelayedPair,
-        Relaying, RelayingParams, Removal, RemovalParams, RemovalState, RemoveParams, Removed,
-        Review, Route, StatusResult, TicketText,
+        AddIdentityParams, AddressLeftOut, AddressesParams, Admitted, AnnouncedAddress,
+        CancelInviteParams, Choices, DescribeParams, DismissParams, EndFormerResult,
+        ExcludedNetwork, Identity, IdentityRef, Invite, IssueInviteParams, IssuedInvite,
+        JoinOutcome, JoinParams, JoinResult, LeaveResult, MeshState, NamesParams, Node,
+        NodeSummary, NodeType, PathUse, Reason, RelayedPair, Relaying, RelayingParams, Removal,
+        RemovalParams, RemovalState, RemoveParams, Removed, Review, Route, StatusResult,
+        TicketText,
         services::{
             ConnectionState, ConnectionsParams, ConnectionsResult, Direction, FindParams,
             FindResult, FoundService, LoggedConnection, OfferedParams, OfferedService, Protocol,
@@ -494,7 +495,12 @@ impl StubMesh {
             addresses_left_out: Vec::new(),
         };
         let left_out = Node {
-            addresses_left_out: vec!["100.64.0.22".into(), "192.168.20.4".into()],
+            addresses_left_out: ["100.64.0.22", "192.168.20.4"]
+                .map(|address| AddressLeftOut {
+                    address: address.into(),
+                    network: ExcludedNetwork::Tailscale,
+                })
+                .into(),
             ..node(&warehouse, Route::None, &clinic, 5)
         };
         so.nodes = vec![
@@ -642,7 +648,8 @@ impl StubMesh {
                     let given = told.addresses.get(&node.node.node_id);
                     node.addresses = given.cloned().unwrap_or_default();
                     let given = &node.addresses;
-                    node.addresses_left_out.retain(|at| !given.contains(at));
+                    node.addresses_left_out
+                        .retain(|left_out| !given.contains(&left_out.address));
                 }
                 to_answer(nodes)
             }

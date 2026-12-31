@@ -9,7 +9,7 @@ import { addressList, Legend, PlaceField, placesIn, plainFieldset } from "./addr
 import { mono, nameOf } from "./nodes";
 
 const row = { display: "flex", alignItems: "center", gap: 1 };
-const address = { ...mono, overflowWrap: "anywhere" };
+const written = { ...mono, overflowWrap: "anywhere" };
 
 /** Sets where else the host tries a node, as one list that takes the place of
  *  the one before. */
@@ -28,7 +28,9 @@ export function AddressesDialog({
   const [given, setGiven] = useState(node.addresses);
   const [more, setMore] = useState("");
   const field = useRef<HTMLInputElement>(null);
-  const leftOut = node.addresses_left_out.filter((at) => !given.includes(at));
+  const leftOut = node.addresses_left_out.filter(({ address }) => !given.includes(address));
+  const overTailscale = leftOut.filter(({ network }) => network === "tailscale");
+  const toContainers = leftOut.filter(({ network }) => network === "containers");
 
   // The control that was pressed goes with its row, and focus would go too.
   const change = (addresses: string[]) => {
@@ -62,7 +64,7 @@ export function AddressesDialog({
         <Box component="ul" sx={addressList}>
           {given.map((at) => (
             <Box component="li" key={at} sx={{ ...row, justifyContent: "space-between" }}>
-              <Typography variant="body2" component="span" sx={address}>
+              <Typography variant="body2" component="span" sx={written}>
                 {at}
               </Typography>
               <IconActionButton
@@ -79,25 +81,37 @@ export function AddressesDialog({
         </Box>
         <PlaceField value={more} onChange={setMore} inputRef={field} />
       </Box>
-      {leftOut.length > 0 && (
+      {overTailscale.length > 0 && (
         <Box component="fieldset" sx={plainFieldset}>
-          <Legend>Left out, as the mesh doesn’t use their network by itself</Legend>
+          <Legend>Not tried, as they go over Tailscale</Legend>
           <Box component="ul" sx={{ ...addressList, mb: 0 }}>
-            {leftOut.map((at) => (
-              <Box component="li" key={at} sx={row}>
-                <Typography variant="body2" component="span" sx={address}>
-                  {at}
+            {overTailscale.map(({ address }) => (
+              <Box component="li" key={address} sx={row}>
+                <Typography variant="body2" component="span" sx={written}>
+                  {address}
                 </Typography>
                 <PlainActionButton
                   safety="write"
                   size="small"
-                  aria-label={`Add ${at}`}
+                  aria-label={`Add ${address}`}
                   disabled={loading}
-                  onClick={() => change([...given, at])}
+                  onClick={() => change([...given, address])}
                 >
                   Add
                 </PlainActionButton>
               </Box>
+            ))}
+          </Box>
+        </Box>
+      )}
+      {toContainers.length > 0 && (
+        <Box component="fieldset" sx={plainFieldset}>
+          <Legend>Not tried, as they lead to this server’s own containers</Legend>
+          <Box component="ul" sx={{ ...addressList, mb: 0 }}>
+            {toContainers.map(({ address }) => (
+              <Typography key={address} variant="body2" component="li" sx={written}>
+                {address}
+              </Typography>
             ))}
           </Box>
         </Box>
