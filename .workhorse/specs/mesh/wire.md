@@ -441,7 +441,7 @@ A revision of this protocol that a node of the current revision cannot interoper
 
 A host node MUST offer, in its transport parameters, both to send and to receive address discovery reports, and a device node MUST offer neither.
 A node MAY send a report before its [connection checks](#connection-checks) have passed.
-A host node MUST act on a report only on a connection with a node it trusts as a host node, only once the connection checks have passed, and only where the report is of a path that goes through no [relay](relaying.md#relay) and does not run over an [excluded interface](process.md#excluded-interfaces).
+A host node MUST act on a report only on a connection with a node it trusts as a host node, only once the connection checks have passed, and only where the report is of a path that goes through no [relay](relaying.md#relay), does not run over an [excluded interface](process.md#excluded-interfaces), and has a route that the host can determine.
 It MUST disregard every other report.
 
 > [!NOTE]
