@@ -379,6 +379,8 @@ Félix raised on 26 December 2026 that Canopy won't want a process for each mesh
 - A process that a peer hands a higher counter looks in the shared state first. If the shared counter is at least as high, it signs under that one. Only if the shared counter is lower was the node overtaken, and then it raises the counter as now.
 - Two machines cloned from one another don't share storage, so they still overtake each other and are still noticed.
 
+**The newest counters say which connection to use.** A server that is killed closes nothing, and its peers hold its old connection for up to 30 seconds. #P12 has two nodes with several connections begin everything on the one with the highest counters, ahead of a direct path, and has a request with no answer yet made again there. A process that takes a node over starts it, which raises the counter, so the same goes for a failover and for the new process of a drain. A lower counter never closes a connection, since the other processes' connections are still good.
+
 The same DNS name serves every mesh. A name for each would let whoever watches DNS lookups tell meshes apart.
 
 #L12 built all of this in grove, and a Seedling is a port with one node on it. Whether Canopy starts with one process or several is for its own card, since other nodes can't tell.

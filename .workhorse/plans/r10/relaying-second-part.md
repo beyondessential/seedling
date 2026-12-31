@@ -46,6 +46,7 @@ The other connection kept all of its room, and 50 of 50 packets of 1,209 bytes a
 
 - `carries()` on a grove connection counts its connections to services, and stirs the search when the last one ends. It says whether an app is connected.
 - `connection_to` in `node/services.rs` chooses the connection that new work begins on, and `needless` in `node/finding.rs` which ones to close. Both have to pass over hop connections.
+- `place_in_order` in `node/finding.rs` puts the connection with the highest mesh key counters first, ahead of a direct path (#P12), so that nothing begins on the dead connection of a server that was killed and is back. `hop_with` goes by it today. MWIR leaves hop connections out of that order, so once they are connections of their own, this work has to say which one a new path uses where a relay was killed and is back.
 - One stream can have at most 1 MiB on its way (`MAX_STREAM_WAITING`), which holds it to about 14 Mbit/s over a round trip of 600 ms, whatever the congestion controller does. Allow for that when measuring satellite links.
 
 ## Checklist
@@ -93,5 +94,6 @@ For automated tests, on grove's simulated network. They go in the card's own tes
 - [ ] Where only the acceptor can reach the opener directly, it opens a direct connection after 30 seconds, and an app already connected stays on the relay (verifies spec: MWIR)
 - [ ] Two neighbours that hold a relayed backup for each other still relay for a third node, over links of 1,252 bytes (verifies spec: MWIR)
 - [ ] Paths between other nodes go over a connection with one path, and routes and services never go on it (verifies spec: MWIR)
+- [ ] A relay that is killed and is back within 30 seconds carries new paths at once, over a hop connection opened since (verifies spec: MWIR)
 - [ ] A change to the host's network leaves relayed paths that still work alone (verifies spec: MPRC)
 - [ ] Where traffic is shared across paths, two of similar cost carry more than the better one alone, and none goes through a device (verifies spec: MRLY)
