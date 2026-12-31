@@ -8,7 +8,7 @@ use tracing::warn;
 
 use super::{Changing, Connection, Inner, Node, streams};
 use crate::{
-    book::Judging,
+    book::{Judging, Proposal},
     id::NodeId,
     state::{Asker, Change, Happening, StateError},
     statement::{Admission, Content, Membership, Removal, Signed},
@@ -63,16 +63,18 @@ impl Node {
         node: NodeId,
         choices: &Choices,
         asked_by: &Asker,
-        is_expected: impl FnOnce(&Review) -> bool,
+        is_expected: impl Fn(&Review) -> bool,
     ) -> Result<(), ChangeError> {
         {
             let mut changing = self.inner.changing.lock().unwrap();
-            let plan = changing.book.position().plan(node, choices)?;
-            ensure!(is_expected(&plan.review), OutdatedSnafu);
-            changing.judge(Judging {
-                says: Some(plan.said),
-                asked_by,
-                ..Judging::default()
+            changing.judge(|changing| {
+                let plan = changing.book.position().plan(node, choices)?;
+                ensure!(is_expected(&plan.review), OutdatedSnafu);
+                Ok::<_, ChangeError>(Judging {
+                    says: Some(plan.said),
+                    asked_by,
+                    ..Judging::default()
+                })
             })?;
         }
         self.inner.judged();
@@ -84,12 +86,15 @@ impl Node {
     // spec: MSHM#dismissing-a-removal
     pub fn dismiss(&self, node: NodeId, asked_by: &Asker) -> Result<(), ChangeError> {
         {
-            let book = &mut self.inner.changing.lock().unwrap().book;
-            let is_pending = book.view().unconfirmed().contains_key(&node)
-                && !book.is_own(node)
-                && !book.is_dismissed(node);
-            ensure!(is_pending, NotPendingSnafu { node });
-            book.dismiss(node, asked_by)?;
+            let mut changing = self.inner.changing.lock().unwrap();
+            changing.save_with(|changing| {
+                let book = &changing.book;
+                let is_pending = book.view().unconfirmed().contains_key(&node)
+                    && !book.is_own(node)
+                    && !book.is_dismissed(node);
+                ensure!(is_pending, NotPendingSnafu { node });
+                Ok::<_, ChangeError>((book.dismiss(node, asked_by), ()))
+            })?;
         }
         self.inner.changed();
         Ok(())
@@ -114,8 +119,8 @@ impl Node {
         };
 
         {
-            let book = &mut self.inner.changing.lock().unwrap().book;
-            book.leave(begun, asked_by)?;
+            let mut changing = self.inner.changing.lock().unwrap();
+            changing.save(|changing| changing.book.leave(begun, asked_by))?;
         }
         self.inner.transport.close(Closing::Again);
         Ok(Left { told })
@@ -144,23 +149,24 @@ impl Node {
         };
         {
             let mut changing = self.inner.changing.lock().unwrap();
-            ensure!(spare(&changing), NotSpareSnafu { node });
-            let kept: Vec<_> = changing
-                .identities
-                .iter()
-                .filter(|identity| identity.node_id() != node)
-                .cloned()
-                .collect();
-            let changes = vec![
-                Change::Identities(kept.iter().map(|identity| identity.node_id()).collect()),
-                Change::happened(Happening::IdentityGivenUp { node }, asked_by),
-            ];
-            changing.judge(Judging {
-                changes,
-                asked_by,
-                ..Judging::default()
+            changing.judge(|changing| {
+                ensure!(spare(changing), NotSpareSnafu { node });
+                let identities = changing.identities.iter();
+                let kept = identities
+                    .map(|identity| identity.node_id())
+                    .filter(|identity| *identity != node);
+                Ok::<_, ChangeError>(Judging {
+                    changes: vec![
+                        Change::Identities(kept.collect()),
+                        Change::happened(Happening::IdentityGivenUp { node }, asked_by),
+                    ],
+                    asked_by,
+                    ..Judging::default()
+                })
             })?;
-            changing.identities = kept;
+            changing
+                .identities
+                .retain(|identity| identity.node_id() != node);
             changing.credentials.remove(&node);
         }
         self.inner.judged();
@@ -172,32 +178,37 @@ impl Node {
     pub fn make_primary(&self, node: NodeId, asked_by: &Asker) -> Result<(), ChangeError> {
         {
             let mut changing = self.inner.changing.lock().unwrap();
-            let mut identities = changing.identities.clone();
-            let at = identities
-                .iter()
-                .position(|identity| identity.node_id() == node)
-                .context(NotSpareSnafu { node })?;
-            if at == 0 {
+            let identities = changing.save_with(|changing| {
+                let mut identities = changing.identities.clone();
+                let at = identities
+                    .iter()
+                    .position(|identity| identity.node_id() == node)
+                    .context(NotSpareSnafu { node })?;
+                if at == 0 {
+                    return Ok((Proposal::default(), None));
+                }
+                identities[..=at].rotate_right(1);
+                // A ticket is redeemed at the identity it names, which signs
+                // what comes of that only while it is the primary one.
+                // spec: MSHM#listing-invites
+                let mut changes = changing.book.cancelling(asked_by);
+                let nodes = identities.iter().map(|identity| identity.node_id());
+                changes.extend([
+                    Change::Identities(nodes.collect()),
+                    Change::happened(Happening::PrimaryChanged { node }, asked_by),
+                ]);
+                let judging = Judging {
+                    changes,
+                    says: Some(changing.said_by_another(node)),
+                    asked_by,
+                    ..Judging::default()
+                };
+                let judged = changing.book.judge(&identities[0], judging);
+                Ok::<_, ChangeError>((judged, Some(identities)))
+            })?;
+            let Some(identities) = identities else {
                 return Ok(());
-            }
-            identities[..=at].rotate_right(1);
-            let says = changing.said_by_another(node);
-            // A ticket is redeemed at the identity it names, which signs what
-            // comes of that only while it is the primary one.
-            // spec: MSHM#listing-invites
-            let mut changes = changing.book.cancelling(asked_by);
-            let nodes = identities.iter().map(|identity| identity.node_id());
-            changes.extend([
-                Change::Identities(nodes.collect()),
-                Change::happened(Happening::PrimaryChanged { node }, asked_by),
-            ]);
-            let judging = Judging {
-                changes,
-                says: Some(says),
-                asked_by,
-                ..Judging::default()
             };
-            changing.book.judge(&identities[0], judging)?;
             changing.identities = identities;
         }
         self.inner.judged();
@@ -228,7 +239,7 @@ impl Inner {
                 connection.trust(peer_type);
             }
             // spec: MWIR#untrusted-nodes
-            Standing::Trusted(peer_type) => match connection.accept_counter(&mut changing.book) {
+            Standing::Trusted(peer_type) => match connection.accept_counter(changing) {
                 Ok(true) => connection.trust(peer_type),
                 Ok(false) => connection.close_as(Closing::Refused),
                 Err(error) => {
@@ -263,10 +274,12 @@ impl Inner {
                     Signed::by(identity, Content::Membership(departure))
                 })
                 .collect();
-            let changes = departures.iter().cloned().map(Change::Statement).collect();
-            changing.judge(Judging {
-                changes,
-                ..Judging::default()
+            changing.judge(|_| {
+                let changes = departures.iter().cloned().map(Change::Statement);
+                Ok::<_, StateError>(Judging {
+                    changes: changes.collect(),
+                    ..Judging::default()
+                })
             })?;
             let connections = changing.connections.values();
             let peers: Vec<_> = connections

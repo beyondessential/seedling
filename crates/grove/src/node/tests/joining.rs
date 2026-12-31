@@ -285,17 +285,7 @@ fn of_environment(node: Running, seed: u8, name: &[u8]) -> Running {
         ..Membership::default()
     };
     let signed = Signed::by(&identity(seed), Content::Membership(said));
-    let judging = Judging {
-        changes: vec![Change::Statement(signed)],
-        ..Judging::default()
-    };
-    node.node
-        .inner
-        .changing
-        .lock()
-        .unwrap()
-        .judge(judging)
-        .unwrap();
+    node.takes_in(signed);
     node
 }
 
@@ -447,10 +437,11 @@ async fn an_expired_ticket_gets_no_answer_at_all() {
     {
         // The clock moves on under a node that is running, with nothing to have
         // it look at its invites.
-        let book = &mut issuer.node.inner.changing.lock().unwrap().book;
-        let mut invite = book.invites().next().unwrap().clone();
+        let mut changing = issuer.node.inner.changing.lock().unwrap();
+        let mut invite = changing.book.invites().next().unwrap().clone();
         invite.expires_at = SystemTime::now() - Duration::from_secs(1);
-        book.hold_invite(invite, &OPERATOR).unwrap();
+        let held = changing.save(|changing| changing.book.hold_invite(invite.clone(), &OPERATOR));
+        held.unwrap();
     }
     network.network.forget();
     let late = alone(&network, 2).redeem(&ticket).await;

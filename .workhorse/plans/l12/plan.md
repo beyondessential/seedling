@@ -185,16 +185,16 @@ Each section leaves the workspace passing `cargo clippy`, `cargo fmt`, grove's a
 ### Before starting
 
 - [x] Take in R10's latest specs, with Update on the card
-- [ ] Run the checks on the branch as it stands, and fix anything already failing
-- [ ] Write the scenarios under How it is tested into this card's test cases, to tick as tests come to cover them
+- [x] Run the checks on the branch as it stands, and fix anything already failing
+- [x] Write the scenarios under How it is tested into this card's test cases, to tick as tests come to cover them
 
 ### A book that saves nothing
 
-- [ ] `book.rs`: take `Arc<dyn State>` out of `Book`. `open` takes what was loaded, and each method that saves today returns a `Proposal` instead: the changes, the statements and view that would follow, and the connection they came by
-- [ ] `book.rs`: `take_up(Proposal)` as the only way to change a book
-- [ ] `node/saving.rs`: one function on `Changing` that asks the book, saves, and takes up, with the lock held throughout. `State` moves to `Changing`
-- [ ] Send every writer through it: `node.rs`, and `connection.rs`, `trusting.rs`, `admission.rs`, `finding.rs` and `invites.rs` under `node/`. What changes beside the book, such as `identities` and `credentials`, still changes only after the save
-- [ ] `book/tests.rs`: check changes with no storage. A proposal that is dropped leaves the book as it was
+- [x] `book.rs`: take `Arc<dyn State>` out of `Book`. `open` takes what was loaded, and each method that saves today returns a `Proposal` instead: the changes, the statements and view that would follow, and the connection they came by
+- [x] `book.rs`: `take_up(Proposal)` as the only way to change a book
+- [x] `node/saving.rs`: one function on `Changing` that asks the book, saves, and takes up, with the lock held throughout. `State` moves to `Changing`
+- [x] Send every writer through it: `node.rs`, and `connection.rs`, `trusting.rs`, `admission.rs`, `finding.rs` and `invites.rs` under `node/`. What changes beside the book, such as `identities` and `credentials`, still changes only after the save
+- [x] `book/tests.rs`: check changes with no storage. A proposal that is dropped leaves the book as it was
 
 ### State read as it is needed
 

@@ -24,7 +24,7 @@ use tracing::{debug, error};
 
 use crate::{
     address::{Description, Excluded, LocalAddress, NamedPort, Place, announceable},
-    book::{Book, BookError, ConnectionNumber, Judging, mesh_after, mesh_of_one},
+    book::{Book, ConnectionNumber, CounterSpent, Judging, Proposal, mesh_after, mesh_of_one},
     certificate,
     handshake::Credential,
     id::NodeId,
@@ -77,6 +77,7 @@ mod invites;
 mod lookup;
 mod relaying;
 mod routes;
+mod saving;
 mod searching;
 mod services;
 mod streams;
@@ -149,7 +150,7 @@ pub enum NodeError {
     #[snafu(display("the key of the identity {node} is missing"))]
     MissingKey { node: NodeId },
     #[snafu(display("{source}"), context(false))]
-    Book { source: BookError },
+    CounterSpent { source: CounterSpent },
     #[snafu(display("{source}"), context(false))]
     State { source: StateError },
     #[snafu(display("the socket could not be used: {source}"))]
@@ -186,6 +187,8 @@ pub type Events = mpsc::Receiver<Event>;
 
 /// Everything about a node that changes as it runs.
 struct Changing {
+    /// Where the book is saved.
+    state: Arc<dyn State>,
     book: Book,
     /// The primary one first.
     identities: Vec<Arc<IdentityKey>>,
@@ -286,7 +289,7 @@ impl Node {
         config: Config,
         accepted: Accepted,
     ) -> Result<(Self, Events), NodeError> {
-        let book = Book::open(config.state)?;
+        let book = Book::open(config.state.load()?)?;
         let mut keys: Vec<_> = config.identities.into_iter().map(Arc::new).collect();
         let identities = book
             .identities()
@@ -305,6 +308,7 @@ impl Node {
             connections_so_far: AtomicU64::new(0),
             revision: watch::Sender::new(book.revision()),
             changing: Mutex::new(Changing {
+                state: config.state,
                 book,
                 identities,
                 credentials: HashMap::new(),
@@ -377,22 +381,25 @@ impl Node {
         let id = secret.id();
         {
             let mut changing = self.inner.changing.lock().unwrap();
-            ensure!(changing.is_host_signer(), NotHostSignerSnafu);
-            let current = changing.book.current_secret().context(NoSecretSnafu)?;
-            let number = current
-                .number
-                .checked_add(1)
-                .context(SecretNumberSpentSnafu)?;
-            let signed = changing.sign(Content::Secret(SecretStatement {
-                number,
-                secret: secret.clone(),
-            }));
-            let held = HeldSecret {
-                number,
-                secret,
-                signed: Some(signed),
-            };
-            changing.book.hold_secret(held, None, Some(asked_by))?;
+            changing.save_with(|changing| {
+                ensure!(changing.is_host_signer(), NotHostSignerSnafu);
+                let current = changing.book.current_secret().context(NoSecretSnafu)?;
+                let number = current
+                    .number
+                    .checked_add(1)
+                    .context(SecretNumberSpentSnafu)?;
+                let signed = changing.sign(Content::Secret(SecretStatement {
+                    number,
+                    secret: secret.clone(),
+                }));
+                let held = HeldSecret {
+                    number,
+                    secret: secret.clone(),
+                    signed: Some(signed),
+                };
+                let held = changing.book.hold_secret(held, None, Some(asked_by));
+                Ok::<_, NodeError>((held, ()))
+            })?;
         }
         self.inner.secrets_changed();
         Ok(id)
@@ -404,19 +411,23 @@ impl Node {
     pub fn end_former_secrets(&self, asked_by: &Asker) -> Result<usize, NodeError> {
         let count = {
             let mut changing = self.inner.changing.lock().unwrap();
-            ensure!(changing.is_host_signer(), NotHostSignerSnafu);
-            let former = changing.book.former();
-            let secrets: Vec<_> = former.map(|held| held.secret.id()).collect();
-            if secrets.is_empty() {
-                return Ok(0);
-            }
-            let count = secrets.len();
-            let signed = changing.sign(Content::SecretEnding(SecretEnding { secrets }));
-            changing
-                .book
-                .hold_ending(signed, None, Some((count, asked_by)))?;
-            count
+            changing.save_with(|changing| {
+                ensure!(changing.is_host_signer(), NotHostSignerSnafu);
+                let former = changing.book.former();
+                let secrets: Vec<_> = former.map(|held| held.secret.id()).collect();
+                let count = secrets.len();
+                if count == 0 {
+                    return Ok((Proposal::default(), 0));
+                }
+                let signed = changing.sign(Content::SecretEnding(SecretEnding { secrets }));
+                let happened = Some((count, asked_by));
+                let ending = changing.book.hold_ending(signed, None, happened);
+                Ok::<_, NodeError>((ending, count))
+            })?
         };
+        if count == 0 {
+            return Ok(0);
+        }
         self.inner.changed();
         self.inner.retire_ended();
         Ok(count)
@@ -520,12 +531,6 @@ impl Changing {
         self.own_type().is_some_and(|own| own.host)
     }
 
-    /// Save changes, with whatever they lead to.
-    fn judge(&mut self, judging: Judging<'_>) -> Result<(), StateError> {
-        let primary = self.primary().clone();
-        self.book.judge(&primary, judging)
-    }
-
     // spec: MWIR#signed-statements
     fn sign(&self, content: Content) -> Signed {
         Signed::by(self.primary(), content)
@@ -587,16 +592,16 @@ impl Inner {
 
     fn retire(&self, secrets: &[SecretId]) {
         let retired = {
-            let book = &mut self.changing.lock().unwrap().book;
+            let mut changing = self.changing.lock().unwrap();
             // Its secrets went with the mesh it was in.
-            if book.has_left() {
+            if changing.book.has_left() {
                 return;
             }
-            book.retire(secrets)
+            changing.save(|changing| changing.book.retire(secrets))
         };
         match retired {
-            Ok(0) => {}
-            Ok(_) => self.changed(),
+            Ok(false) => {}
+            Ok(true) => self.changed(),
             Err(error) => error!("kept a former stealth secret: {error}"),
         }
     }
@@ -620,9 +625,12 @@ impl Inner {
         identity: &IdentityKey,
         overtaken_by: Option<u64>,
     ) -> Result<(), NodeError> {
-        let counter = changing
-            .book
-            .raise_counter(identity.node_id(), overtaken_by)?;
+        let counter = changing.save_with(|changing| {
+            let raised = changing
+                .book
+                .raise_counter(identity.node_id(), overtaken_by);
+            Ok::<_, NodeError>(raised?)
+        })?;
         let credentials = self
             .accepted
             .mesh
@@ -706,10 +714,10 @@ impl Inner {
         loop {
             tokio::time::sleep(TICK).await;
             let looked = {
-                let book = &mut self.changing.lock().unwrap().book;
+                let mut changing = self.changing.lock().unwrap();
                 // spec: MTRU#nodes-not-heard-from
-                book.look_for_dormant();
-                book.note_running()
+                changing.book.look_for_dormant();
+                changing.save(|changing| changing.book.note_running())
             };
             if let Err(error) = looked {
                 error!("could not save how long the node has been running: {error}");
@@ -745,8 +753,14 @@ impl Inner {
     // spec: MCON#finding-peers
     // spec: MWIR#announcements
     fn announce(&self, changing: &mut Changing) -> Result<(), NodeError> {
+        changing.save(|changing| self.announcement(changing))?;
+        changing.announced_at = Instant::now();
+        Ok(())
+    }
+
+    fn announcement(&self, changing: &Changing) -> Proposal {
         let Some(latest_secret) = changing.book.current_secret().map(HeldSecret::latest) else {
-            return Ok(());
+            return Proposal::default();
         };
         let Announces {
             names, description, ..
@@ -782,9 +796,7 @@ impl Inner {
                 )
             })
             .collect();
-        changing.book.hold_announcements(signed, None)?;
-        changing.announced_at = Instant::now();
-        Ok(())
+        changing.book.hold_announcements(signed, None)
     }
 
     /// Take in statements that a peer passed on, in the order they came.
@@ -843,14 +855,15 @@ impl Inner {
             let mut changing = self.changing.lock().unwrap();
             // spec: MWIR#kept-membership-statements
             // spec: MWIR#unknown-kinds
-            let changes = changing.book.new_among(heard);
-            if changes.is_empty() {
+            if !heard.iter().any(|signed| !changing.book.holds(signed.id())) {
                 return;
             }
-            changing.judge(Judging {
-                changes,
-                from: Some(connection.number()),
-                ..Judging::default()
+            changing.judge(|changing| {
+                Ok::<_, StateError>(Judging {
+                    changes: changing.book.new_among(heard.clone()),
+                    from: Some(connection.number()),
+                    ..Judging::default()
+                })
             })
         };
         match held {
@@ -862,17 +875,18 @@ impl Inner {
     fn hear_secret(&self, signed: Signed, said: SecretStatement, from: Option<ConnectionNumber>) {
         let understood = signed.statement.understood().is_some();
         let held = {
-            let book = &mut self.changing.lock().unwrap().book;
-            if understood {
+            let mut changing = self.changing.lock().unwrap();
+            changing.save(|changing| {
+                if !understood {
+                    return changing.book.hold_limited_secret(signed.clone(), from);
+                }
                 let held = HeldSecret {
                     number: said.number,
-                    secret: said.secret,
-                    signed: Some(signed),
+                    secret: said.secret.clone(),
+                    signed: Some(signed.clone()),
                 };
-                book.hold_secret(held, from, None)
-            } else {
-                book.hold_limited_secret(signed, from)
-            }
+                changing.book.hold_secret(held, from, None)
+            })
         };
         match held {
             Ok(true) if understood => self.secrets_changed(),
@@ -885,8 +899,8 @@ impl Inner {
     // spec: MWIR#secret-endings
     fn hear_ending(&self, signed: Signed, from: Option<ConnectionNumber>) {
         let held = {
-            let book = &mut self.changing.lock().unwrap().book;
-            book.hold_ending(signed, from, None)
+            let mut changing = self.changing.lock().unwrap();
+            changing.save(|changing| changing.book.hold_ending(signed.clone(), from, None))
         };
         match held {
             Ok(true) => {
@@ -898,16 +912,19 @@ impl Inner {
         }
     }
 
-    fn hear_announcements(&self, mut heard: Vec<Signed>, from: Option<ConnectionNumber>) {
+    fn hear_announcements(&self, heard: Vec<Signed>, from: Option<ConnectionNumber>) {
         let held = {
             let mut changing = self.changing.lock().unwrap();
-            heard.retain(|signed| {
-                let signer = signed.statement.signer();
-                // This node knows better where it is than any other does.
-                changing.identity(signer).is_none()
-                    && changing.book.standing(signer).trusted().is_some()
-            });
-            changing.book.hold_announcements(heard, from)
+            changing.save(|changing| {
+                let mut heard = heard.clone();
+                heard.retain(|signed| {
+                    let signer = signed.statement.signer();
+                    // This node knows better where it is than any other does.
+                    changing.identity(signer).is_none()
+                        && changing.book.standing(signer).trusted().is_some()
+                });
+                changing.book.hold_announcements(heard, from)
+            })
         };
         match held {
             Ok(true) => self.judged(),

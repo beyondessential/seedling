@@ -803,16 +803,7 @@ async fn a_route_waits_for_the_admission_of_its_node() {
             .map(|path| path.relays)
     };
     assert_eq!(to_four(), Err(None));
-    two.node
-        .inner
-        .changing
-        .lock()
-        .unwrap()
-        .judge(Judging {
-            changes: vec![Change::Statement(admission(1, 4, HOST_SIGNER))],
-            ..Judging::default()
-        })
-        .unwrap();
+    two.takes_in(admission(1, 4, HOST_SIGNER));
     two.node.inner.judged();
     settle().await;
     assert_eq!(to_four(), Ok(vec![id(2)]));

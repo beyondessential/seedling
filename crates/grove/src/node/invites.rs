@@ -103,7 +103,7 @@ impl Node {
                 expires_at: issued_at + offer.lasts,
                 held_for: None,
             };
-            changing.book.hold_invite(invite.clone(), asked_by)?;
+            changing.save(|changing| changing.book.hold_invite(invite.clone(), asked_by))?;
             (invite, ticket)
         };
         self.inner.changed();
@@ -124,7 +124,7 @@ impl Node {
         let cancelled = {
             let mut changing = self.inner.changing.lock().unwrap();
             changing.live_invites().any(|invite| invite.id == id)
-                && changing.book.end_invite(id, Some(asked_by))?
+                && changing.save(|changing| changing.book.end_invite(id, Some(asked_by)))?
         };
         self.inner.changed();
         Ok(cancelled)
@@ -156,14 +156,16 @@ impl Inner {
     /// Forget each invite that is over, with what to log should that fail.
     pub(super) fn forget_invites(&self, failing: &str, is_over: impl Fn(&Invite) -> bool) {
         let forgotten = {
-            let book = &mut self.changing.lock().unwrap().book;
-            let over = book.invites().filter(|invite| is_over(invite));
+            let mut changing = self.changing.lock().unwrap();
+            let over = changing.book.invites().filter(|invite| is_over(invite));
             let over: Vec<_> = over.map(|invite| invite.id).collect();
             if over.is_empty() {
                 return;
             }
-            over.into_iter()
-                .try_for_each(|id| book.end_invite(id, None).map(drop))
+            over.into_iter().try_for_each(|id| {
+                let ended = changing.save(|changing| changing.book.end_invite(id, None));
+                ended.map(drop)
+            })
         };
         if let Err(error) = forgotten {
             error!("{failing}: {error}");

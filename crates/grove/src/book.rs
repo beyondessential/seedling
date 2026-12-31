@@ -1,10 +1,10 @@
-//! What a node knows, kept in step with the state it has saved.
+//! What a node knows, and what it would change in that. Saving the changes is
+//! left to the node.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     net::SocketAddr,
     ops::Bound,
-    sync::Arc,
     time::{Duration, SystemTime},
 };
 
@@ -19,7 +19,7 @@ use crate::{
     secret::{SecretId, StealthSecret},
     state::{
         Asker, Change, Contact, Happening, Heard, HeldAnnouncement, HeldSecret, Invite,
-        LearnedAddress, ReachedAddress, RunningTime, Saved, State, StateError, announcement_number,
+        LearnedAddress, ReachedAddress, RunningTime, Saved, StateError, announcement_number,
     },
     statement::{
         Admission, Announcement, Content, LatestSecret, Membership, Reason, Removal, Signed,
@@ -57,11 +57,37 @@ const DORMANT_AFTER: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const LEARNED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug, Snafu)]
-pub enum BookError {
-    #[snafu(display("{source}"), context(false))]
-    State { source: StateError },
-    #[snafu(display("a counter has reached the highest number there is"))]
-    CounterSpent,
+#[snafu(display("a counter has reached the highest number there is"))]
+pub struct CounterSpent;
+
+/// Changes to a book, and what it comes to with them. They are to be saved
+/// before the book [takes them up](Book::take_up).
+#[derive(Debug, Default)]
+#[must_use = "it changes nothing until it is saved and taken up"]
+pub(crate) struct Proposal {
+    changes: Vec<Change>,
+    from: Option<ConnectionNumber>,
+    judged: Option<(Statements, View)>,
+    leaves: bool,
+}
+
+impl Proposal {
+    fn new(changes: Vec<Change>, from: Option<ConnectionNumber>) -> Self {
+        Self {
+            changes,
+            from,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn changes(&self) -> &[Change] {
+        &self.changes
+    }
+
+    /// Whether there is nothing to it.
+    pub(crate) fn is_nothing(&self) -> bool {
+        self.changes.is_empty() && self.judged.is_none()
+    }
 }
 
 /// A statement to pass on.
@@ -101,7 +127,6 @@ impl Set {
 }
 
 pub(crate) struct Book {
-    state: Arc<dyn State>,
     saved: Saved,
     statements: Statements,
     view: View,
@@ -142,8 +167,7 @@ pub(crate) fn mesh_after(previous: Option<NodeId>, node: NodeId, asked_by: &Aske
 }
 
 impl Book {
-    pub(crate) fn open(state: Arc<dyn State>) -> Result<Self, StateError> {
-        let saved = state.load()?;
+    pub(crate) fn open(saved: Saved) -> Result<Self, StateError> {
         if saved.identities.is_empty() {
             return Err(StateError::load("no mesh has been begun"));
         }
@@ -161,7 +185,6 @@ impl Book {
         }
 
         let mut book = Self {
-            state,
             statements: Statements::default(),
             view: View::default(),
             dormant: BTreeSet::new(),
@@ -213,38 +236,39 @@ impl Book {
         self.saved.identities[0]
     }
 
-    /// Save changes, and only then take them up.
+    /// Take up what has been saved.
     // spec: MPRC#mesh-directory-contents
-    fn commit(
-        &mut self,
-        changes: &[Change],
-        from: Option<ConnectionNumber>,
-    ) -> Result<(), StateError> {
-        if self.left {
-            return Err(StateError::save("the node has left this mesh"));
+    pub(crate) fn take_up(&mut self, proposal: Proposal) {
+        let Proposal {
+            changes,
+            from,
+            judged,
+            leaves,
+        } = proposal;
+        if leaves {
+            // What is saved is of another mesh now.
+            self.left = true;
+            return;
         }
-        if changes.is_empty() {
-            return Ok(());
+        for change in &changes {
+            self.apply(change, from);
         }
-        self.state.save(changes)?;
-        for change in changes {
-            self.take_up(change, from);
+        if let Some((statements, view)) = judged {
+            self.statements = statements;
+            self.view = view;
         }
-        Ok(())
     }
 
-    /// Go into a new mesh of one as `begun`. Nothing can be saved through this
-    /// book any longer.
+    /// Go into a new mesh of one as `begun`. Nothing can be saved of this book
+    /// any longer.
     // spec: MJN#leaving
-    pub(crate) fn leave(&mut self, begun: NodeId, asked_by: &Asker) -> Result<(), StateError> {
-        if self.left {
-            return Err(StateError::save("the node has left this mesh"));
-        }
+    pub(crate) fn leave(&self, begun: NodeId, asked_by: &Asker) -> Proposal {
         let mut changes = mesh_after(Some(self.primary()), begun, asked_by);
         changes.extend(self.cancelling(asked_by));
-        self.state.save(&changes)?;
-        self.left = true;
-        Ok(())
+        Proposal {
+            leaves: true,
+            ..Proposal::new(changes, None)
+        }
     }
 
     /// What cancels every invite there is.
@@ -259,7 +283,7 @@ impl Book {
         self.left
     }
 
-    fn take_up(&mut self, change: &Change, from: Option<ConnectionNumber>) {
+    fn apply(&mut self, change: &Change, from: Option<ConnectionNumber>) {
         match change {
             Change::Secret(held) => {
                 if let Some(signed) = &held.signed {
@@ -392,10 +416,10 @@ impl Book {
     // spec: MWIR#mesh-key-statements
     // spec: MIDN#counters
     pub(crate) fn raise_counter(
-        &mut self,
+        &self,
         identity: NodeId,
         overtaken_by: Option<u64>,
-    ) -> Result<u64, BookError> {
+    ) -> Result<(Proposal, u64), CounterSpent> {
         const LEAP: u64 = 1 << 32;
 
         let held = self.counter(identity);
@@ -405,8 +429,8 @@ impl Book {
             None => held.checked_add(step),
         }
         .context(CounterSpentSnafu)?;
-        self.commit(&[Change::Counter { identity, counter }], None)?;
-        Ok(counter)
+        let raised = vec![Change::Counter { identity, counter }];
+        Ok((Proposal::new(raised, None), counter))
     }
 
     pub(crate) fn counter(&self, identity: NodeId) -> u64 {
@@ -423,8 +447,8 @@ impl Book {
     }
 
     // spec: MIDN#counters
-    pub(crate) fn note_seen(&mut self, signed: Signed) -> Result<(), StateError> {
-        self.commit(&[Change::Seen(signed)], None)
+    pub(crate) fn note_seen(&self, signed: Signed) -> Proposal {
+        Proposal::new(vec![Change::Seen(signed)], None)
     }
 }
 
@@ -444,56 +468,51 @@ impl Book {
         self.secrets().iter().skip(1)
     }
 
-    /// Hold a stealth secret, and say whether that changed anything.
+    /// Hold a stealth secret, where that changes anything.
     pub(crate) fn hold_secret(
-        &mut self,
+        &self,
         held: HeldSecret,
         from: Option<ConnectionNumber>,
         asked_by: Option<&Asker>,
-    ) -> Result<bool, StateError> {
+    ) -> Proposal {
         if self.saved.retired.contains(&held.secret.id()) {
-            return Ok(false);
+            return Proposal::default();
         }
         let already = self
             .secrets()
             .iter()
             .find(|other| other.secret == held.secret);
         if already.is_some_and(|already| held.signed.is_none() || already.signed.is_some()) {
-            return Ok(false);
+            return Proposal::default();
         }
         let mut changes = vec![Change::Secret(held)];
         changes.extend(asked_by.map(|asker| Change::happened(Happening::SecretRotated, asker)));
-        self.commit(&changes, from)?;
-        Ok(true)
+        Proposal::new(changes, from)
     }
 
     /// Keep a secret's statement only to pass it on.
     // spec: MWIR#unknown-fields
     pub(crate) fn hold_limited_secret(
-        &mut self,
+        &self,
         signed: Signed,
         from: Option<ConnectionNumber>,
-    ) -> Result<bool, StateError> {
+    ) -> Proposal {
         if self.holds(signed.id()) {
-            return Ok(false);
+            return Proposal::default();
         }
         // spec: MWIR#stealth-secret-statements
         let mut kept = self.saved.limited_secrets.clone();
         kept.push(signed);
         kept.drain(..kept.len().saturating_sub(MAX_LIMITED_SECRETS));
-        self.commit(&[Change::LimitedSecrets(kept)], from)?;
-        Ok(true)
+        Proposal::new(vec![Change::LimitedSecrets(kept)], from)
     }
 
-    /// Stop accepting former secrets, and say how many that was. The current
-    /// one is never retired.
+    /// Stop accepting former secrets. The current one is never retired.
     // spec: MCON#rotation
-    pub(crate) fn retire(&mut self, listed: &[SecretId]) -> Result<usize, StateError> {
+    pub(crate) fn retire(&self, listed: &[SecretId]) -> Proposal {
         let former = self.former().map(|held| held.secret.id());
         let retired = former.filter(|id| listed.contains(id));
-        let changes: Vec<_> = retired.map(Change::Retired).collect();
-        self.commit(&changes, None)?;
-        Ok(changes.len())
+        Proposal::new(retired.map(Change::Retired).collect(), None)
     }
 
     fn endings(&self) -> impl Iterator<Item = (StatementId, &Vec<SecretId>)> {
@@ -518,13 +537,13 @@ impl Book {
     /// nothing held here make way.
     // spec: MWIR#secret-endings
     pub(crate) fn hold_ending(
-        &mut self,
+        &self,
         signed: Signed,
         from: Option<ConnectionNumber>,
         happened: Option<(usize, &Asker)>,
-    ) -> Result<bool, StateError> {
+    ) -> Proposal {
         if self.holds(signed.id()) {
-            return Ok(false);
+            return Proposal::default();
         }
         let mut done: Vec<_> = self
             .endings()
@@ -541,8 +560,7 @@ impl Book {
         changes.extend(happened.map(|(count, asker)| {
             Change::happened(Happening::FormerSecretsEnded { count }, asker)
         }));
-        self.commit(&changes, from)?;
-        Ok(true)
+        Proposal::new(changes, from)
     }
 
     pub(crate) fn retired(&self) -> &BTreeSet<SecretId> {
@@ -594,10 +612,10 @@ impl Book {
         self.ran_before + self.opened.elapsed()
     }
 
-    /// Save how long the node has been running.
+    /// Note how long the node has been running.
     // spec: MTRU#nodes-not-heard-from
-    pub(crate) fn note_running(&mut self) -> Result<(), StateError> {
-        self.commit(&[Change::Ran(self.ran())], None)
+    pub(crate) fn note_running(&self) -> Proposal {
+        Proposal::new(vec![Change::Ran(self.ran())], None)
     }
 
     /// The newest announcement by a node that can be acted on.
@@ -610,14 +628,13 @@ impl Book {
         }
     }
 
-    /// Hold announcements, each in place of any earlier one by its signer, and
-    /// say whether that changed anything.
+    /// Hold announcements, each in place of any earlier one by its signer.
     // spec: MCON#finding-peers
     pub(crate) fn hold_announcements(
-        &mut self,
+        &self,
         heard: Vec<Signed>,
         from: Option<ConnectionNumber>,
-    ) -> Result<bool, StateError> {
+    ) -> Proposal {
         let mut held: BTreeMap<NodeId, HeldAnnouncement> = BTreeMap::new();
         for signed in heard {
             let node = signed.statement.signer();
@@ -631,7 +648,7 @@ impl Book {
             held.insert(node, after);
         }
         if held.is_empty() {
-            return Ok(false);
+            return Proposal::default();
         }
 
         // spec: MTRU#nodes-not-heard-from
@@ -648,8 +665,7 @@ impl Book {
                 ]
             })
             .collect();
-        self.commit(&changes, from)?;
-        Ok(true)
+        Proposal::new(changes, from)
     }
 
     pub(crate) fn heard(&self, node: NodeId) -> Option<Heard> {
@@ -683,48 +699,38 @@ impl Book {
 
     /// Remember that a node was reached, and where if that leads back to it.
     // spec: MCON#finding-peers
-    pub(crate) fn note_met(
-        &mut self,
-        node: NodeId,
-        reached: Option<ReachedAddress>,
-    ) -> Result<(), StateError> {
+    pub(crate) fn note_met(&self, node: NodeId, reached: Option<ReachedAddress>) -> Proposal {
         let mut contact = self.contact(node).cloned().unwrap_or_default();
         if let Some(reached) = reached {
             contact = contact.and_at(reached);
         }
         contact.last_connected = Some(SystemTime::now());
         contact.idle = false;
-        self.commit(&[Change::Contact { node, contact }], None)
+        Proposal::new(vec![Change::Contact { node, contact }], None)
     }
 
     /// Note that the last connection with a node has closed.
-    pub(crate) fn note_apart(&mut self, node: NodeId, idle: bool) -> Result<(), StateError> {
+    pub(crate) fn note_apart(&self, node: NodeId, idle: bool) -> Proposal {
         let Some(contact) = self.contact(node) else {
-            return Ok(());
+            return Proposal::default();
         };
         let mut contact = contact.clone();
         contact.idle = idle;
         contact.last_connected = Some(SystemTime::now());
-        self.commit(&[Change::Contact { node, contact }], None)
+        Proposal::new(vec![Change::Contact { node, contact }], None)
     }
 
     /// Note that nodes were out of reach when there was a use for them.
-    pub(crate) fn note_unreached(
-        &mut self,
-        nodes: impl IntoIterator<Item = NodeId>,
-    ) -> Result<(), StateError> {
-        let changes: Vec<_> = nodes
-            .into_iter()
-            .filter_map(|node| {
-                let contact = self.contact(node).filter(|contact| contact.idle)?;
-                let contact = Contact {
-                    idle: false,
-                    ..contact.clone()
-                };
-                Some(Change::Contact { node, contact })
-            })
-            .collect();
-        self.commit(&changes, None)
+    pub(crate) fn note_unreached(&self, nodes: impl IntoIterator<Item = NodeId>) -> Proposal {
+        let changes = nodes.into_iter().filter_map(|node| {
+            let contact = self.contact(node).filter(|contact| contact.idle)?;
+            let contact = Contact {
+                idle: false,
+                ..contact.clone()
+            };
+            Some(Change::Contact { node, contact })
+        });
+        Proposal::new(changes.collect(), None)
     }
 
     /// Every other node known to be a host, whether it is still trusted or not.
@@ -741,7 +747,7 @@ impl Book {
     /// Hold the addresses that other nodes see this one at now, along with
     /// those seen lately, and say whether the addresses changed.
     // spec: MCON#learned-addresses
-    pub(crate) fn see_at(&mut self, seen: &[SocketAddr]) -> Result<bool, StateError> {
+    pub(crate) fn see_at(&self, seen: &[SocketAddr]) -> (Proposal, bool) {
         let (at, clock) = (self.ran(), SystemTime::now());
         let mut learned: Vec<_> = seen
             .iter()
@@ -759,14 +765,13 @@ impl Book {
         }
         learned.truncate(MAX_LEARNED);
         if learned == self.saved.learned {
-            return Ok(false);
+            return (Proposal::default(), false);
         }
         let addresses = |learned: &[LearnedAddress]| -> BTreeSet<_> {
             learned.iter().map(|held| held.address).collect()
         };
         let changed = addresses(&learned) != addresses(&self.saved.learned);
-        self.commit(&[Change::Learned(learned)], None)?;
-        Ok(changed)
+        (Proposal::new(vec![Change::Learned(learned)], None), changed)
     }
 }
 
@@ -776,31 +781,22 @@ impl Book {
         self.saved.invites.values()
     }
 
-    pub(crate) fn hold_invite(
-        &mut self,
-        invite: Invite,
-        issued_by: &Asker,
-    ) -> Result<(), StateError> {
+    pub(crate) fn hold_invite(&self, invite: Invite, issued_by: &Asker) -> Proposal {
         let what = Happening::InviteIssued {
             invite: invite.id,
             node_type: invite.node_type,
             expires_at: invite.expires_at,
         };
         let issued = Change::happened(what, issued_by);
-        self.commit(&[Change::Invite(invite), issued], None)
+        Proposal::new(vec![Change::Invite(invite), issued], None)
     }
 
-    /// Forget an invite, and say whether there was one.
-    pub(crate) fn end_invite(
-        &mut self,
-        id: InviteId,
-        cancelled: Option<&Asker>,
-    ) -> Result<bool, StateError> {
+    /// Forget an invite, where there is one.
+    pub(crate) fn end_invite(&self, id: InviteId, cancelled: Option<&Asker>) -> Proposal {
         if !self.saved.invites.contains_key(&id) {
-            return Ok(false);
+            return Proposal::default();
         }
-        self.commit(&ending(id, cancelled), None)?;
-        Ok(true)
+        Proposal::new(ending(id, cancelled), None)
     }
 }
 
@@ -866,14 +862,10 @@ impl Book {
             .collect()
     }
 
-    /// Save changes along with everything that follows from them for whom this
-    /// node trusts. `primary` is the identity it is to judge and sign as from
+    /// Changes along with everything that follows from them for whom this node
+    /// trusts. `primary` is the identity it is to judge and sign as from
     /// then on.
-    pub(crate) fn judge(
-        &mut self,
-        primary: &IdentityKey,
-        judging: Judging<'_>,
-    ) -> Result<(), StateError> {
+    pub(crate) fn judge(&self, primary: &IdentityKey, judging: Judging<'_>) -> Proposal {
         let Judging {
             mut changes,
             says,
@@ -930,10 +922,10 @@ impl Book {
         changes.extend(dropped.into_iter().map(Change::Dropped));
         changes.extend(self.followed(&view, me, asked_by));
 
-        self.commit(&changes, from)?;
-        self.statements = statements;
-        self.view = view;
-        Ok(())
+        Proposal {
+            judged: Some((statements, view)),
+            ..Proposal::new(changes, from)
+        }
     }
 
     /// The statements to let go of, the longest held first.
@@ -1035,12 +1027,12 @@ impl Book {
         happened.into_iter().map(tell).collect()
     }
 
-    pub(crate) fn dismiss(&mut self, node: NodeId, asked_by: &Asker) -> Result<(), StateError> {
-        let changes = [
+    pub(crate) fn dismiss(&self, node: NodeId, asked_by: &Asker) -> Proposal {
+        let changes = vec![
             Change::Dismissed(node),
             Change::happened(Happening::RemovalDismissed { node }, asked_by),
         ];
-        self.commit(&changes, None)
+        Proposal::new(changes, None)
     }
 
     pub(crate) fn position(&self) -> Position<'_> {

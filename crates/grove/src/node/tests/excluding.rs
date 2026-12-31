@@ -127,7 +127,8 @@ impl Running {
             latest_secret: changing.book.current_secret().unwrap().latest(),
         });
         let said = vec![Signed::by(&identity(other), said)];
-        changing.book.hold_announcements(said, None).unwrap();
+        let held = changing.save(|changing| changing.book.hold_announcements(said.clone(), None));
+        held.unwrap();
     }
 
     /// Try another node everywhere that it could be.

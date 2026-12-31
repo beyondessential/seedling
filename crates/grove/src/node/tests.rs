@@ -21,6 +21,7 @@ mod finding;
 mod joining;
 mod lists;
 mod relaying;
+mod saving;
 mod searching;
 mod services;
 mod viewing;
@@ -179,6 +180,18 @@ impl Running {
         self.node
             .remove(id(seed), &choices, &Asker::NOBODY, |_| true)
             .unwrap();
+    }
+
+    /// Have it hold a statement as though a peer had passed it on.
+    fn takes_in(&self, signed: Signed) {
+        let mut changing = self.node.inner.changing.lock().unwrap();
+        let judged = changing.judge(|_| {
+            Ok::<_, StateError>(Judging {
+                changes: vec![Change::Statement(signed.clone())],
+                ..Judging::default()
+            })
+        });
+        judged.unwrap();
     }
 
     fn holds(&self) -> usize {
@@ -893,7 +906,9 @@ async fn only_a_host_signer_rotates() {
         let signed = Signed::by(signer, content);
         let inner = &node.node.inner;
         let mut changing = inner.changing.lock().unwrap();
-        changing.book.hold_limited_secret(signed, None).unwrap();
+        let held =
+            changing.save(|changing| changing.book.hold_limited_secret(signed.clone(), None));
+        held.unwrap();
         drop(changing);
         inner.changed();
     }
@@ -1087,7 +1102,9 @@ async fn a_list_of_retired_secrets_counts_only_from_a_signer_to_a_member() {
                 signed: None,
             };
             let mut changing = to.node.inner.changing.lock().unwrap();
-            changing.book.hold_secret(held, None, None).unwrap();
+            let held =
+                changing.save(|changing| changing.book.hold_secret(held.clone(), None, None));
+            held.unwrap();
         }
         assert_eq!(to.holds(), 3);
         let unknown = StealthSecret::generate().id();

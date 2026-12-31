@@ -581,7 +581,7 @@ impl Inner {
                     table.unreached(*node);
                 }
             });
-            changing.book.note_unreached(nodes)
+            changing.save(|changing| changing.book.note_unreached(nodes.iter().copied()))
         };
         if let Err(error) = noted {
             error!("could not remember which nodes were out of reach: {error}");
@@ -664,6 +664,6 @@ impl Changing {
             .filter(|address| !excluded.holds(*address))
             .collect();
         let seen: Vec<_> = seen.into_iter().collect();
-        Ok(self.book.see_at(&seen)?)
+        self.save_with(|changing| Ok(changing.book.see_at(&seen)))
     }
 }

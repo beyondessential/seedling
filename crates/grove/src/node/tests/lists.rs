@@ -170,12 +170,7 @@ async fn nodes_that_hold_the_same_send_each_other_only_summaries() {
     }
 
     // One more is all that is sent.
-    let judging = Judging {
-        changes: vec![Change::Statement(admission(1, 9, DEVICE_MEMBER))],
-        ..Judging::default()
-    };
-    let judged = one.node.inner.changing.lock().unwrap().judge(judging);
-    judged.unwrap();
+    one.takes_in(admission(1, 9, DEVICE_MEMBER));
     mesh.network.forget();
     one.reach(&two).await.unwrap();
     settle().await;

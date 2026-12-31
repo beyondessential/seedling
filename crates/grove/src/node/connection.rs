@@ -17,7 +17,7 @@ use tokio::{
 use tracing::{debug, error, warn};
 
 use super::{
-    Event, Inner,
+    Changing, Event, Inner,
     held::{Asks, Buckets, Ends, Named, Summary},
     relaying::{Onwards, PathEnd},
     services::{LargePackets, Packets},
@@ -25,7 +25,7 @@ use super::{
 };
 use crate::{
     address::{MESH_PORT, canonical},
-    book::{Book, ConnectionNumber},
+    book::{ConnectionNumber, Proposal},
     certificate::Shown,
     handshake::{Handshake, Refused},
     id::NodeId,
@@ -274,20 +274,24 @@ impl Connection {
     /// Take the counter that the other end presented as the highest seen from
     /// it, and say whether it is no lower than that.
     // spec: MIDN#counters
-    pub(super) fn accept_counter(&self, book: &mut Book) -> Result<bool, StateError> {
+    pub(super) fn accept_counter(&self, changing: &mut Changing) -> Result<bool, StateError> {
         let peer = self.0.peer;
         let shown = match self.0.presented.statement.unlimited() {
             Content::MeshKey(said) => said.counter,
             _ => 0,
         };
-        let highest = book.highest_seen(peer).map(|(highest, _)| highest);
-        if highest.is_some_and(|highest| shown < highest) {
-            return Ok(false);
-        }
-        if highest != Some(shown) {
-            book.note_seen(self.0.presented.clone())?;
-        }
-        Ok(true)
+        changing.save_with(|changing| {
+            let highest = changing.book.highest_seen(peer);
+            let highest = highest.map(|(highest, _)| highest);
+            let proposal = match highest == Some(shown) {
+                true => Proposal::default(),
+                false => changing.book.note_seen(self.0.presented.clone()),
+            };
+            Ok(match highest.is_some_and(|highest| shown < highest) {
+                true => (Proposal::default(), false),
+                false => (proposal, true),
+            })
+        })
     }
 
     pub(super) fn received(&self, reception: Reception) {
@@ -682,7 +686,9 @@ impl Inner {
             changing.reached_by_relays.remove(&peer);
             match changing.book.has_left() {
                 true => Ok(()),
-                false => changing.book.note_met(peer, reached),
+                false => changing
+                    .save(|changing| changing.book.note_met(peer, reached))
+                    .map(drop),
             }
         };
         if let Err(error) = noted {
@@ -715,7 +721,8 @@ impl Inner {
                     changing.reached_by_relays.insert(peer);
                 }
                 if !changing.book.has_left()
-                    && let Err(error) = changing.book.note_apart(peer, idle)
+                    && let Err(error) =
+                        changing.save(|changing| changing.book.note_apart(peer, idle))
                 {
                     error!("could not remember when a node was last connected: {error}");
                 }
