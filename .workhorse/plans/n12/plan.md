@@ -50,7 +50,8 @@ the one address the last connection ran to. Today the memory of where a given
 name has led makes that address count as given. Without it, a peer given only by
 a name that leads over the tailnet would be left out there, and wait for the
 ordinary search. `reconnect` would try the names given for the node beside the
-address, so that they are looked up afresh and count as given.
+address, so that they are looked up afresh and count as given. Redeeming a ticket
+from a node that was given a name has the same need, so both go through `leads_to`.
 
 **Keeping to the same 16.** The choice belongs in `announceable_own`, after the
 excluded addresses are taken out, so that those use up none of the 16. Where more
@@ -71,80 +72,80 @@ it was entered.
 
 ### Before starting
 
-- [ ] Run `cargo clippy`, `cargo fmt --check` and both spec scripts. The only
+- [x] Run `cargo clippy`, `cargo fmt --check` and both spec scripts. The only
   failure to expect is `check-spec-citations`, on the citations above
 
 ### 1. The rule is only about dialling
 
 Grove:
 
-- [ ] `node/finding.rs`: have `learn_from` ask for the route of each report as
+- [x] `node/finding.rs`: have `learn_from` ask for the route of each report as
   above, and have `learn` stop filtering by `way_now`
-- [ ] `node/dial.rs`: have `reconnect` try the given names as well, and have
+- [x] `node/dial.rs`: have `reconnect` try the given names as well, and have
   `race` use `look_up` for every name
-- [ ] `node/finding.rs`: use `directly_connected` in place of
+- [x] `node/finding.rs`: use `directly_connected` in place of
   `connected_as_wanted`, in `look` and in `unanswered`, and take `is_excluded`
   out of the order in `first_with` and `needless`
-- [ ] `node/excluding.rs`: take out `Destination`, `LookedUp`, `Way`, `Found`,
+- [x] `node/excluding.rs`: take out `Destination`, `LookedUp`, `Way`, `Found`,
   `excluded_connections`, `way_now`, `is_all_told`, `is_excluded`,
   `connected_as_wanted`, `is_name_given`, `names_given`, `look_up_given`,
   `follow_routes`, `tell_ways`, `way_of`, `way_to` and the three constants.
-  `exclude`, the announcing functions and `lead_to` stay, with `is_given` going
-  by addresses alone
-- [ ] `node.rs` and `node/connection.rs`: take out `ways`, `looked_up`,
+  `exclude` and the announcing functions stay, `is_given` goes by addresses
+  alone, and `leads_to` takes the place of `lead_to`
+- [x] `node.rs` and `node/connection.rs`: take out `ways`, `looked_up`,
   `rerouted` and the task that ran `follow_routes`. `given_anew` and `left_out`
   stay, since the search uses both
-- [ ] `node/view.rs`: take out `Peer::excluded_at`
+- [x] `node/view.rs`: take out `Peer::excluded_at`
 
 Mesh process, protocol, runtime and CLI:
 
-- [ ] `crates/mesh/src/process/watching.rs` and
+- [x] `crates/mesh/src/process/watching.rs` and
   `crates/core/src/runtime/mesh/control.rs`: take out the `excluded` condition
   and `ExcludedConnection`. `REVISION` stays at 3, since each end ignores members
   it doesn't know
-- [ ] `crates/core/src/runtime/mesh/faults.rs`: take out `CONNECTION_EXCLUDED`
+- [x] `crates/core/src/runtime/mesh/faults.rs`: take out `CONNECTION_EXCLUDED`
   and its sync
-- [ ] `crates/protocol/src/mesh.rs`, `crates/mesh/src/process/answers.rs` and
+- [x] `crates/protocol/src/mesh.rs`, `crates/mesh/src/process/answers.rs` and
   `crates/ctl/src/mesh/show.rs`: take out `route_excluded` and its line in
   `mesh nodes`
-- [ ] `crates/core/src/runtime/mesh/stub.rs`: make the clinic an ordinary direct
+- [x] `crates/core/src/runtime/mesh/stub.rs`: make the clinic an ordinary direct
   peer, with no condition raised for it
 
 Tests:
 
-- [ ] `node/tests/excluding.rs`: remove those that test only the judging, which
+- [x] `node/tests/excluding.rs`: remove those that test only the judging, which
   are the two on a connection coming to be excluded or not, the one that gives
   way, and those from `a_name_whose_answers_rotate_…` to the end of the file.
   Take the `excluded_at` assertions out of the rest
-- [ ] There, add: a connection over the tailnet stays open and in use with no
+- [x] There, add: a connection over the tailnet stays open and in use with no
   further dial once the tailnet is excluded, whichever end opened it; it keeps a
   peer from counting as blocked, in place of
   `an_excluded_connection_does_not_hide_a_blocked_port`; and a peer given by a
   name that leads over the tailnet is reached again after a refused counter
-- [ ] There, change `nothing_is_learned_over_an_excluded_interface` so that a
+- [x] There, change `nothing_is_learned_over_an_excluded_interface` so that a
   later report over a clear route is learned, and add a case for a route that
   cannot be told
-- [ ] Remove `a_relayed_connection_is_judged_by_the_hop_it_leaves_on` in
+- [x] Remove `a_relayed_connection_is_judged_by_the_hop_it_leaves_on` in
   `node/tests/relaying.rs` and `an_excluded_connection_carries_only_…` in
   `node/tests/services.rs`
-- [ ] `crates/mesh/tests/two_processes.rs`: once the tailnet is excluded, the
+- [x] `crates/mesh/tests/two_processes.rs`: once the tailnet is excluded, the
   connection stays `direct`, no address there is announced, and this host's own
   tailnet address is still refused for the peer
-- [ ] Change the tests for the fault and the mark in
+- [x] Change the tests for the fault and the mark in
   `crates/core/src/runtime/mesh/tests.rs`, `crates/ctl/src/mesh/tests.rs` and
   `crates/protocol/src/mesh.rs`
-- [ ] See `check-spec-citations` pass
+- [x] See `check-spec-citations` pass
 
 ### 2. The limits
 
-- [ ] `crates/grove/src/address.rs`: add `MAX_OWN` at 16 and `MAX_LED_TO` at 8
+- [x] `crates/grove/src/address.rs`: add `MAX_OWN` at 16 and `MAX_LED_TO` at 8
   beside `MAX_LEARNED` and `MAX_NAMES`
-- [ ] `node/excluding.rs`: have `announceable_own` keep to the same 16 as above.
+- [x] `node/excluding.rs`: have `announceable_own` keep to the same 16 as above.
   Tickets take their addresses from it too
-- [ ] `statement.rs`: cut field 5 to its first 16 on reading, as field 9 is cut
-- [ ] `node/lookup.rs`: have `look_up` keep the first 8 distinct addresses, after
+- [x] `statement.rs`: cut field 5 to its first 16 on reading, as field 9 is cut
+- [x] `node/lookup.rs`: have `look_up` keep the first 8 distinct addresses, after
   leaving out those the node could not itself announce
-- [ ] Tests: 17 addresses in a statement are read as the first 16; a node with 20
+- [x] Tests: 17 addresses in a statement are read as the first 16; a node with 20
   announces 16, and the same ones after the kernel lists them in another order,
   after a restart, and with one gone, which one of the others replaces; excluded
   addresses use up none of the 16; a name with 12 answers is dialled at 8,
@@ -152,20 +153,20 @@ Tests:
 
 ### 3. The addresses left out, in the node list and the CLI
 
-- [ ] `node/view.rs`: make `Peer::left_out` the addresses, empty for a device and
+- [x] `node/view.rs`: make `Peer::left_out` the addresses, empty for a device and
   for a host with a direct connection
-- [ ] `crates/mesh/src/forms.rs` and `process/answers.rs`: name the text as it was
+- [x] `crates/mesh/src/forms.rs` and `process/answers.rs`: name the text as it was
   entered in every refusal of an address or name, the one for this host's own
   excluded address included
-- [ ] `crates/protocol/src/mesh.rs` and `process/answers.rs`: make
+- [x] `crates/protocol/src/mesh.rs` and `process/answers.rs`: make
   `addresses_left_out` a list of strings in the form `addresses` has, less those
   that check would refuse
-- [ ] `crates/core/src/runtime/mesh/stub.rs`: give Warehouse two addresses left
+- [x] `crates/core/src/runtime/mesh/stub.rs`: give Warehouse two addresses left
   out, and take off whichever have since been given
-- [ ] `crates/ctl/src/mesh/show.rs`: say that the addresses lead over a network
+- [x] `crates/ctl/src/mesh/show.rs`: say that the addresses lead over a network
   the mesh does not use by itself, list them, and show the command with those
   already given kept in it
-- [ ] Tests: in Grove, the list for a host left out, for one reached through
+- [x] Tests: in Grove, the list for a host left out, for one reached through
   relays and for one connected directly; in the mesh process, a link-local
   address left off and each refusal naming its text; in the CLI, the addresses
   and the command
@@ -176,21 +177,21 @@ Built to R10's mockups Mesh tailnet marks and Mesh peer addresses. The table of
 nodes not heard from in 30 days has no Addresses button drawn, and takes the one
 the host table has, since the spec has the control there too.
 
-- [ ] `lib/types.ts`: add `addresses_left_out: string[]` to `MeshNode`
-- [ ] Move the address field of `InviteDialog.tsx`, with its `Legend`, its
+- [x] `lib/types.ts`: add `addresses_left_out: string[]` to `MeshNode`
+- [x] Move the address field of `InviteDialog.tsx`, with its `Legend`, its
   fieldset style and the splitting of what is typed, into
   `components/mesh/addresses.tsx`, and use it from there in the New ticket dialog
-- [ ] `components/mesh/AddressesDialog.tsx`: on `ActionDialog` with `write`, the
+- [x] `components/mesh/AddressesDialog.tsx`: on `ActionDialog` with `write`, the
   given list with a control to take each away, the field, and the list left out
   with an Add button for each, which moves it to the given list. A refusal shows
   in the dialog
-- [ ] `components/mesh/NodeTables.tsx`: the Addresses… button beside Remove on
+- [x] `components/mesh/NodeTables.tsx`: the Addresses… button beside Remove on
   every host node, dormant ones included, and none on a device
-- [ ] There, the mark with its Add address… button under the route, and under
+- [x] There, the mark with its Add address… button under the route, and under
   when a dormant node was last heard from. Both open the dialog
-- [ ] `routes/Mesh.tsx`: hold the node whose dialog is open, and refresh once it
+- [x] `routes/Mesh.tsx`: hold the node whose dialog is open, and refresh once it
   is saved
-- [ ] `routes/Mesh.test.tsx`: the whole list is sent when one is added, taken away
+- [x] `routes/Mesh.test.tsx`: the whole list is sent when one is added, taken away
   or chosen from those left out; a name and an address with a port are both
   taken; a refusal shows its reason and keeps what was entered; a dormant host
   has the button and a device has none; nothing can be saved in `read`; a node
@@ -201,14 +202,14 @@ the host table has, since the spec has the control there too.
 
 ### 5. Guides and last checks
 
-- [ ] `docs/deploying.md`, under Tailscale: take out the fault and doing the same
+- [x] `docs/deploying.md`, under Tailscale: take out the fault and doing the same
   on the peer, and add the console's control and the two points above
-- [ ] `docs/networking.md`, under Interfaces the mesh does not use: say that an
+- [x] `docs/networking.md`, under Interfaces the mesh does not use: say that an
   open connection is used whichever way it leads, and give the two limits where
   it says how a peer is tried
-- [ ] `docs/skill/debugging-runtime.md`: take out the fault's row, and have the
+- [x] `docs/skill/debugging-runtime.md`: take out the fault's row, and have the
   row for an unreachable peer with no fault name the addresses `mesh nodes` lists
-- [ ] Search the repository for `excluded connection`, `route_excluded` and
+- [x] Search the repository for `excluded connection`, `route_excluded` and
   `mesh_connection_excluded`, and see that nothing is left
 - [ ] `cargo clippy`, `cargo fmt`, both spec scripts, the console's lint and type
   checks, and the tests of what changed in Grove, the mesh crate, core, the
