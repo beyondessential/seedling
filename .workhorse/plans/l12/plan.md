@@ -19,13 +19,13 @@ On 31 December 2026, on an i7-10750H, in a release build. The figures come from 
 
 **State held in memory,** for each mesh:
 
-| mesh | held | opened in |
-| --- | --- | --- |
-| 5 hosts | 84 KiB | 0.7 ms |
-| 20 hosts | 216 KiB | 2.6 ms |
-| 20 hosts and 1,000 devices | 10 MiB | 135 ms |
+| mesh | held | opened in | held once statements are read as needed |
+| --- | --- | --- | --- |
+| 5 hosts | 84 KiB | 0.7 ms | 23 KiB |
+| 20 hosts | 216 KiB | 2.6 ms | 34 KiB |
+| 20 hosts and 1,000 devices | 10 MiB | 135 ms | 2 MiB |
 
-Nearly all of it is signed statements as encoded: a signature is 3,309 bytes and the key beside it 1,952. They are read only to send to a peer. Three hundred meshes of 20 hosts come to about 65 MiB, which is no trouble. With 1,000 devices each they come to about 3 GiB, so devices are what makes this matter.
+Before that change, nearly all of it was signed statements as encoded: a signature is 3,309 bytes and the key beside it 1,952. They are read only to send to a peer. Three hundred meshes of 20 hosts came to about 65 MiB, which was no trouble. With 1,000 devices each they came to about 3 GiB, and now to about 600 MiB, so devices are what makes this matter.
 
 ## Several nodes on one endpoint
 
@@ -198,16 +198,16 @@ Each section leaves the workspace passing `cargo clippy`, `cargo fmt`, grove's a
 
 ### State read as it is needed
 
-- [ ] `state.rs`: make `Saved` generic over what it keeps of a statement, so that `apply` serves both the book, which keeps facts, and `MemoryState`, which keeps the whole statement
-- [ ] The facts are the statement's ID, its signer, what it says and whether it is limited. Move `Set::of`, `goes_first`, `membership` and `announcement_number` onto them
-- [ ] `state.rs`: have `Change::Announcement` say what becomes of the older announcement the node can act on: none, the one being replaced, or the one already kept
-- [ ] `state.rs`: `State::load` hands over one change at a time, and `State::signed` reads statements by ID, telling one that has gone from one that can't be read. Give it the signer and the kind as well, since announcements and mesh key statements are kept by node
-- [ ] `book.rs`: `passing_between`, `admissions_of` and `highest_seen` give IDs and facts
-- [ ] `node/streams.rs`: read in batches with the lock let go, pass over what has been dropped, and wait with the back-off above on what can't be read, with an `error!` each time
-- [ ] The places that send a few statements once: `Grant::to` in `node/admission/wire.rs`, and the removals and counter refusals in `node/connection.rs`. There a failed read fails the attempt, as a failed save does
-- [ ] `crates/mesh/src/store.rs`: the same for SQLite, which needs no migration. An announcement is read by node and its ID checked
-- [ ] Tests: a statement dropped between listing and reading, one that can't be read and then can, and the store handing back each kind by ID
-- [ ] Measure the three meshes under What was measured again, and put the figures beside the old ones
+- [x] `state.rs`: make `Saved` generic over what it keeps of a statement, so that `apply` serves both the book, which keeps facts, and `MemoryState`, which keeps the whole statement
+- [x] The facts are the statement's ID, its signer, what it says and whether it is limited. Move `Set::of`, `goes_first`, `membership` and `announcement_number` onto them
+- [x] `state.rs`: have `Change::Announcement` say what becomes of the older announcement the node can act on: none, the one being replaced, or the one already kept
+- [x] `state.rs`: `State::load` hands over one change at a time, and `State::signed` reads statements by ID, telling one that has gone from one that can't be read. Give it the signer and the kind as well, since announcements and mesh key statements are kept by node
+- [x] `book.rs`: `passing_between`, `admissions_of` and `highest_seen` give IDs and facts
+- [x] `node/streams.rs`: read in batches with the lock let go, pass over what has been dropped, and wait with the back-off above on what can't be read, with an `error!` each time
+- [x] The places that send a few statements once: `Grant::to` in `node/admission/wire.rs`, and the removals and counter refusals in `node/connection.rs`. There a failed read fails the attempt, as a failed save does
+- [x] `crates/mesh/src/store.rs`: the same for SQLite, which needs no migration. An announcement is read by node and its ID checked
+- [x] Tests: a statement dropped between listing and reading, one that can't be read and then can, and the store handing back each kind by ID
+- [x] Measure the three meshes under What was measured again, and put the figures beside the old ones
 
 ### First packets
 

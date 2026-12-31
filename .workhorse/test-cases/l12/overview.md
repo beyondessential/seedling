@@ -26,9 +26,9 @@ Automated scenarios for this card, from How it is tested in the plan.
 ## State and saving
 
 - [x] A change that can't be saved changes nothing (verifies spec: MPRC)
-- [ ] A statement that can't be read has nothing sent past it until it can, while a service on the same connection carries on
-- [ ] A statement dropped between listing and reading is passed over
-- [ ] The store gives back each kind of statement by its ID
+- [x] A statement that can't be read has nothing sent past it until it can, while a service on the same connection carries on
+- [x] A statement dropped between listing and reading is passed over
+- [x] The store gives back each kind of statement by its ID
 
 ## Limits
 
