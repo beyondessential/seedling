@@ -26,6 +26,7 @@ mod relaying;
 mod saving;
 mod searching;
 mod services;
+mod sharing;
 mod viewing;
 
 const HOST_SIGNER: NodeType = NodeType::HOST_SIGNER;
@@ -44,17 +45,21 @@ fn first_secret() -> StealthSecret {
 /// The state of a node that the one made from seed 1 has admitted along with
 /// these others, and that has admitted it in turn.
 fn admitted(seeds: &[u8], nodes: &[(u8, NodeType)]) -> Saved {
+    admitted_by(1, first_secret(), seeds, nodes)
+}
+
+fn admitted_by(first: u8, secret: StealthSecret, seeds: &[u8], nodes: &[(u8, NodeType)]) -> Saved {
     let mut saved = Saved::default();
     let mut changes = vec![
         Change::Identities(seeds.iter().copied().map(id).collect()),
         Change::Secret(HeldSecret {
             number: 0,
-            secret: first_secret(),
+            secret,
             signed: None,
         }),
     ];
-    let own = seeds.iter().map(|seed| (*seed, 1, HOST_SIGNER));
-    let by_first = nodes.iter().map(|(of, node_type)| (1, *of, *node_type));
+    let own = seeds.iter().map(|seed| (*seed, first, HOST_SIGNER));
+    let by_first = nodes.iter().map(|(of, node_type)| (first, *of, *node_type));
     for (by, of, node_type) in own.chain(by_first) {
         if by != of {
             changes.push(Change::Statement(admission(by, of, node_type)));
@@ -268,7 +273,9 @@ impl Running {
 /// Nodes with a network between them, who have all been told of each other.
 struct Mesh {
     network: Network,
+    /// The one that has admitted the others comes first.
     nodes: Vec<(u8, NodeType)>,
+    secret: StealthSecret,
 }
 
 impl Mesh {
@@ -277,6 +284,7 @@ impl Mesh {
         Self {
             network: Network::new(),
             nodes: (1..).zip(node_types.iter().copied()).collect(),
+            secret: first_secret(),
         }
     }
 
@@ -286,12 +294,14 @@ impl Mesh {
 
     /// A node that has been told only of these.
     fn setup_with(&self, seed: u8, nodes: &[(u8, NodeType)]) -> Setup {
+        let first = self.nodes.first().map_or(1, |(seed, _)| *seed);
+        let saved = admitted_by(first, self.secret.clone(), &[seed], nodes);
         Setup {
             seeds: vec![seed],
             host: seed,
             also: vec![],
             accepted: Accepted::default(),
-            state: Arc::new(MemoryState::new(admitted(&[seed], nodes))),
+            state: Arc::new(MemoryState::new(saved)),
             networks: vec![],
             finds_hosts: false,
             relaying: RelaySettings::default(),
@@ -309,8 +319,19 @@ impl Mesh {
     }
 
     fn start(&self, setup: Setup) -> Running {
-        let (node, events) = Node::start_accepting(
-            self.network.socket(address(setup.host)),
+        let socket = self.network.socket(address(setup.host));
+        let started = self.start_with(setup, |config, accepted| {
+            Node::start_accepting(socket, config, accepted)
+        });
+        started.unwrap()
+    }
+
+    fn start_with(
+        &self,
+        setup: Setup,
+        start: impl FnOnce(Config, Accepted) -> Result<(Node, Events), NodeError>,
+    ) -> Result<Running, NodeError> {
+        let (node, events) = start(
             Config {
                 identities: setup.seeds.into_iter().map(identity).collect(),
                 announces: Announces {
@@ -328,14 +349,13 @@ impl Mesh {
                 limits: setup.limits,
             },
             setup.accepted,
-        )
-        .unwrap();
-        Running {
+        )?;
+        Ok(Running {
             node,
             events,
             state: setup.state,
             host: setup.host,
-        }
+        })
     }
 
     fn node(&self, seed: u8) -> Running {

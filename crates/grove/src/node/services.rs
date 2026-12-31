@@ -435,7 +435,7 @@ impl Inner {
             return;
         }
         let inner = self.clone();
-        tokio::spawn(async move {
+        self.spawn(async move {
             match inner.connect_any_way(node).await {
                 Ok(connection) => inner.tell(Event::Connected(connection)).await,
                 Err(error) => {

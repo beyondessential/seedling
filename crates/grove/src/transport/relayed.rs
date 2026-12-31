@@ -13,15 +13,16 @@ use std::{
 
 use bytes::Bytes;
 
+use super::door::Seat;
 use crate::{
     address::{MESH_PORT, MESH_PREFIX},
     beacon::QUIC_BIT,
     service::Datagram,
 };
 
-/// How many packets wait to be read, over all paths together. What is past that
-/// is lost, as it would be at a socket.
-const MAX_WAITING: usize = 4096;
+/// How many packets wait to be read, over all the paths of one node together.
+/// What is past that is lost, as it would be at a socket.
+const MAX_WAITING: usize = 1024;
 
 /// What a hop has to have room for, to carry a packet of 1,200 bytes with its
 /// kind and the number of its path ahead of it.
@@ -61,33 +62,115 @@ impl Hop {
 #[derive(Debug, Default)]
 struct State {
     given: u64,
-    hops: HashMap<SocketAddr, Hop>,
-    arrived: VecDeque<(SocketAddr, Bytes)>,
+    hops: HashMap<SocketAddr, (Seat, Hop)>,
+    arrived: HashMap<Seat, VecDeque<(SocketAddr, Bytes)>>,
+    /// The nodes with something waiting, the one whose turn it is first.
+    turns: VecDeque<Seat>,
     reader: Option<Waker>,
 }
 
-/// The paths through relays that end at this node.
+impl State {
+    fn forget_arrived(&mut self, seat: Seat) {
+        self.arrived.remove(&seat);
+        self.turns.retain(|other| *other != seat);
+    }
+}
+
+/// The paths through relays that end at a port, each of which belongs to one of
+/// the nodes there.
+#[derive(Debug)]
+pub(super) struct Paths {
+    is_ipv6: bool,
+    state: Mutex<State>,
+}
+
+/// The paths through relays that end at one node.
 #[derive(Clone, Debug)]
 pub(crate) struct RelayedPaths {
-    is_ipv6: bool,
-    state: Arc<Mutex<State>>,
+    pub(super) paths: Arc<Paths>,
+    pub(super) seat: Seat,
 }
 
 impl RelayedPaths {
-    pub(super) fn new(is_ipv6: bool) -> Self {
-        Self {
-            is_ipv6,
-            state: Arc::default(),
+    /// Give a path an address, which no other has while this process runs.
+    pub(crate) fn open(&self, hop: Hop) -> SocketAddr {
+        let mut state = self.paths.state.lock().unwrap();
+        state.given += 1;
+        let address = self.paths.address(state.given);
+        state.hops.insert(address, (self.seat, hop));
+        address
+    }
+
+    pub(crate) fn close(&self, address: SocketAddr) {
+        let mut state = self.paths.state.lock().unwrap();
+        state.hops.remove(&address);
+        let Some(arrived) = state.arrived.get_mut(&self.seat) else {
+            return;
+        };
+        arrived.retain(|(from, _)| *from != address);
+        if arrived.is_empty() {
+            state.forget_arrived(self.seat);
         }
     }
 
-    /// Give a path an address, which no other has while this process runs.
-    pub(crate) fn open(&self, hop: Hop) -> SocketAddr {
-        let mut state = self.state.lock().unwrap();
-        state.given += 1;
-        let address = self.address(state.given);
-        state.hops.insert(address, hop);
-        address
+    /// Close every path of this node.
+    pub(super) fn close_all(&self) {
+        let mut state = self.paths.state.lock().unwrap();
+        state.hops.retain(|_, (seat, _)| *seat != self.seat);
+        state.forget_arrived(self.seat);
+    }
+
+    /// Where to send what is for the end of a path, if it is one of this node's.
+    pub(super) fn hop(&self, address: SocketAddr) -> Option<Hop> {
+        let state = self.paths.state.lock().unwrap();
+        let (seat, hop) = state.hops.get(&address)?;
+        (*seat == self.seat).then(|| hop.clone())
+    }
+
+    /// Take in a packet that came to the end of a path.
+    // spec: MWIR#relayed-packets
+    pub(crate) fn arrived(&self, address: SocketAddr, packet: Bytes) {
+        if !is_carried(&packet) {
+            return;
+        }
+        let state = &mut *self.paths.state.lock().unwrap();
+        let whose = state.hops.get(&address).map(|(seat, _)| *seat);
+        if whose != Some(self.seat) {
+            return;
+        }
+        let arrived = state.arrived.entry(self.seat).or_default();
+        if arrived.len() >= MAX_WAITING {
+            return;
+        }
+        if arrived.is_empty() {
+            state.turns.push_back(self.seat);
+        }
+        arrived.push_back((address, packet));
+        if let Some(reader) = state.reader.take() {
+            reader.wake();
+        }
+    }
+}
+
+/// A packet that came to the end of a path, and the node whose path it is.
+pub(super) struct Relayed {
+    pub(super) seat: Seat,
+    pub(super) from: SocketAddr,
+    pub(super) packet: Bytes,
+}
+
+impl Paths {
+    pub(super) fn new(is_ipv6: bool) -> Self {
+        Self {
+            is_ipv6,
+            state: Mutex::default(),
+        }
+    }
+
+    /// The node whose path has this address.
+    pub(super) fn seat_of(&self, address: SocketAddr) -> Option<Seat> {
+        let state = self.state.lock().unwrap();
+        state.hops.get(&address).map(|(seat, _)| *seat)
     }
 
     fn address(&self, nth: u64) -> SocketAddr {
@@ -105,40 +188,25 @@ impl RelayedPaths {
         (Ipv4Addr::new(240, b, c, d), port).into()
     }
 
-    pub(crate) fn close(&self, address: SocketAddr) {
-        let mut state = self.state.lock().unwrap();
-        state.hops.remove(&address);
-        state.arrived.retain(|(from, _)| *from != address);
-    }
-
-    pub(super) fn hop(&self, address: SocketAddr) -> Option<Hop> {
-        self.state.lock().unwrap().hops.get(&address).cloned()
-    }
-
-    /// Take in a packet that came to the end of a path.
-    // spec: MWIR#relayed-packets
-    pub(crate) fn arrived(&self, address: SocketAddr, packet: Bytes) {
-        if !is_carried(&packet) {
-            return;
-        }
-        let mut state = self.state.lock().unwrap();
-        if state.arrived.len() < MAX_WAITING && state.hops.contains_key(&address) {
-            state.arrived.push_back((address, packet));
-            if let Some(reader) = state.reader.take() {
-                reader.wake();
+    /// The next packet to be read, of each node with any in turn.
+    pub(super) fn poll_next(&self, cx: &mut Context<'_>) -> Poll<Relayed> {
+        let state = &mut *self.state.lock().unwrap();
+        while let Some(seat) = state.turns.pop_front() {
+            let Some(waiting) = state.arrived.get_mut(&seat) else {
+                continue;
+            };
+            let next = waiting.pop_front();
+            if waiting.is_empty() {
+                state.arrived.remove(&seat);
+            } else {
+                state.turns.push_back(seat);
+            }
+            if let Some((from, packet)) = next {
+                return Poll::Ready(Relayed { seat, from, packet });
             }
         }
-    }
-
-    pub(super) fn poll_next(&self, cx: &mut Context<'_>) -> Poll<(SocketAddr, Bytes)> {
-        let mut state = self.state.lock().unwrap();
-        match state.arrived.pop_front() {
-            Some(arrived) => Poll::Ready(arrived),
-            None => {
-                state.reader = Some(cx.waker().clone());
-                Poll::Pending
-            }
-        }
+        state.reader = Some(cx.waker().clone());
+        Poll::Pending
     }
 }
 
@@ -155,7 +223,7 @@ mod tests {
     #[test]
     fn addresses_of_paths_are_told_apart_from_any_that_a_node_has() {
         for is_ipv6 in [true, false] {
-            let paths = RelayedPaths::new(is_ipv6);
+            let paths = Paths::new(is_ipv6);
             let given: Vec<_> = [1, 2, 65_534, 65_535, 65_536, 1 << 30]
                 .into_iter()
                 .map(|nth| paths.address(nth))

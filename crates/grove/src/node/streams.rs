@@ -628,7 +628,7 @@ impl Inner {
                     // The end that opened the connection opens it again.
                     if !connection.is_opener() {
                         let (peer, address) = (connection.peer(), connection.remote_address());
-                        tokio::spawn(self.clone().reconnect(peer, address));
+                        self.spawn(self.clone().reconnect(peer, address));
                     }
                 }
                 connection.close_as(Closing::Refused);

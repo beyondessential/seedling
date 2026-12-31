@@ -17,6 +17,7 @@ use tokio::{
 };
 use tracing::debug;
 
+pub(crate) use self::queue::Backlog;
 use self::queue::{Carrier, Pair};
 use super::{
     Changing, Connection, Event, Inner, Node,
@@ -138,9 +139,9 @@ pub(super) struct Relaying {
 pub(super) type Meddling = Box<dyn FnMut(Bytes) -> Bytes + Send>;
 
 impl Relaying {
-    pub(super) fn new(settings: RelaySettings) -> Self {
+    pub(super) fn new(settings: RelaySettings, backlog: Arc<Backlog>) -> Self {
         Self {
-            carrier: Carrier::new(settings.limit),
+            carrier: Carrier::new(settings.limit, backlog),
             state: Mutex::default(),
             settings: watch::Sender::new(settings),
             told: watch::Sender::new(()),
@@ -722,7 +723,7 @@ impl Inner {
                     let (sender, receiver) = watch::channel(false);
                     hopping.insert(node, receiver.clone());
                     let inner = self.clone();
-                    tokio::spawn(async move {
+                    self.spawn(async move {
                         inner.open_hop_to(node).await;
                         let state = &mut inner.relaying.state.lock().unwrap();
                         state.hopping.remove(&node);

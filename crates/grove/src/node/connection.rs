@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use noq::{Connecting, ConnectionError, PathId};
+use noq::{ConnectionError, PathId};
 use snafu::Snafu;
 use tokio::{
     sync::watch,
@@ -33,7 +33,7 @@ use crate::{
     secret::SecretId,
     state::{ReachedAddress, StateError},
     statement::{Content, Signed, Statement},
-    transport::{Arrival, Closing, allow, is_relayed},
+    transport::{Arrival, Closing, Connecting, allow, is_relayed},
     trust::{NodeType, Standing},
 };
 
@@ -773,7 +773,7 @@ impl Inner {
     pub(super) async fn answer_everyone(self: Arc<Self>) {
         while let Some(arrival) = self.transport.next().await {
             let inner = self.clone();
-            tokio::spawn(async move {
+            self.spawn(async move {
                 let from = arrival.remote_address();
                 match inner.answer(arrival).await {
                     Ok(Some(connection)) => inner.tell(Event::Connected(connection)).await,

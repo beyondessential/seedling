@@ -1030,7 +1030,7 @@ async fn a_second_stream_of_routes_refused_in_a_row_waits_longer() {
 
 /// Send as fast as it goes for as long as the app is held, and count what
 /// arrives.
-fn floods(client: App, target: App) -> (tokio::task::JoinHandle<()>, Arc<AtomicU64>) {
+pub(super) fn floods(client: App, target: App) -> (tokio::task::JoinHandle<()>, Arc<AtomicU64>) {
     let arrived = Arc::new(AtomicU64::new(0));
     let counted = arrived.clone();
     let (mut from, mut to) = (client.stream, target.stream);

@@ -2,7 +2,10 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::Mutex,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -22,11 +25,67 @@ const TOO_LONG: Duration = Duration::from_millis(200);
 /// How much can wait for each pair, whatever its limit.
 const MAX_WAITING: usize = 4 << 20;
 
-/// How much can wait for every pair together, which a node has to hold in
-/// memory. Beyond it a packet goes nowhere, as one offered to a full socket
-/// does.
+/// How much can wait to be relayed over all the nodes of a port together, which
+/// has to be held in memory. Beyond it a packet goes nowhere, as one offered to
+/// a full socket does, unless its node has less waiting than its share.
 // spec: MWIR#relayed-packets
-const MAX_ALL: usize = 64 << 20;
+#[derive(Debug)]
+pub(crate) struct Backlog {
+    most: usize,
+    waiting: AtomicUsize,
+    nodes: AtomicUsize,
+}
+
+impl Backlog {
+    pub(crate) fn new(most: usize) -> Self {
+        Self {
+            most,
+            waiting: AtomicUsize::new(0),
+            nodes: AtomicUsize::new(0),
+        }
+    }
+}
+
+/// How much one node has waiting, for every pair together.
+struct Held {
+    size: usize,
+    backlog: Arc<Backlog>,
+}
+
+impl Held {
+    fn new(backlog: Arc<Backlog>) -> Self {
+        backlog.nodes.fetch_add(1, Ordering::Relaxed);
+        Self { size: 0, backlog }
+    }
+
+    /// Hold this much more, or say that there is no room for it.
+    fn take(&mut self, size: usize) -> bool {
+        let Backlog {
+            most,
+            waiting,
+            nodes,
+        } = &*self.backlog;
+        let share = most / nodes.load(Ordering::Relaxed).max(1);
+        if self.size + size > share && waiting.load(Ordering::Relaxed) + size > *most {
+            return false;
+        }
+        waiting.fetch_add(size, Ordering::Relaxed);
+        self.size += size;
+        true
+    }
+
+    fn give_back(&mut self, size: usize) {
+        self.backlog.waiting.fetch_sub(size, Ordering::Relaxed);
+        self.size -= size;
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.give_back(self.size);
+        self.backlog.nodes.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 /// How much a pair can send on each of its turns, which is a packet at least.
 const TURN: usize = 1_500;
@@ -161,8 +220,7 @@ struct Queues<H> {
     pairs: BTreeMap<Pair, Carried<H>>,
     /// The pairs with something waiting, the one whose turn it is first.
     turns: VecDeque<Pair>,
-    /// How much is waiting for every pair together.
-    size: usize,
+    held: Held,
     rate: Rate,
     /// How much each pair has had carried since that was last asked for.
     untaken: BTreeMap<Pair, u64>,
@@ -181,7 +239,7 @@ impl<H> Queues<H> {
             limit,
             pairs,
             turns,
-            size,
+            held,
             ..
         } = self;
         while let Some(pair) = turns.front().copied() {
@@ -189,7 +247,7 @@ impl<H> Queues<H> {
                 turns.pop_front();
                 continue;
             };
-            *size -= carried.expire(now);
+            held.give_back(carried.expire(now));
             let Some(len) = carried.waiting.front().map(|first| first.packet.len()) else {
                 carried.credit = 0;
                 turns.pop_front();
@@ -207,7 +265,7 @@ impl<H> Queues<H> {
             }
             carried.credit -= len;
             carried.size -= len;
-            *size -= len;
+            held.give_back(len);
             let first = carried.waiting.pop_front().expect("just looked at");
             return Next::Send(pair, first);
         }
@@ -231,14 +289,14 @@ pub(super) struct Carrier<H = Hop> {
 }
 
 impl<H: Sends> Carrier<H> {
-    pub(super) fn new(limit: Option<u64>) -> Self {
+    pub(super) fn new(limit: Option<u64>, backlog: Arc<Backlog>) -> Self {
         Self {
             queues: Mutex::new(Queues {
                 started: Instant::now(),
                 limit: limit.map(Limit::new),
                 pairs: BTreeMap::new(),
                 turns: VecDeque::new(),
-                size: 0,
+                held: Held::new(backlog),
                 rate: Rate::default(),
                 untaken: BTreeMap::new(),
             }),
@@ -258,7 +316,7 @@ impl<H: Sends> Carrier<H> {
                 limit,
                 pairs,
                 turns,
-                size,
+                held,
                 ..
             } = &mut *self.queues.lock().unwrap();
             if limit.is_some() || !turns.is_empty() {
@@ -269,15 +327,14 @@ impl<H: Sends> Carrier<H> {
                 // packets long after both ends have given up on them.
                 // spec: MWIR#relayed-packets
                 let now = Instant::now();
-                *size -= carried.expire(now);
-                if carried.size + packet.len() > MAX_WAITING || *size + packet.len() > MAX_ALL {
+                held.give_back(carried.expire(now));
+                if carried.size + packet.len() > MAX_WAITING || !held.take(packet.len()) {
                     return;
                 }
                 if carried.waiting.is_empty() && !turns.contains(&pair) {
                     turns.push_back(pair);
                 }
                 carried.size += packet.len();
-                *size += packet.len();
                 carried.waiting.push_back(Waiting {
                     packet,
                     hop: hop.clone(),
@@ -332,13 +389,13 @@ impl<H: Sends> Carrier<H> {
 
     pub(super) fn close(&self, pair: Pair, usage: PathUse) {
         let Queues {
-            pairs, turns, size, ..
+            pairs, turns, held, ..
         } = &mut *self.queues.lock().unwrap();
         if let Some(carried) = pairs.get_mut(&pair) {
             carried.paths -= 1;
             carried.in_use -= usize::from(usage == PathUse::InUse);
             if carried.paths == 0 {
-                *size -= carried.size;
+                held.give_back(carried.size);
                 pairs.remove(&pair);
                 turns.retain(|other| *other != pair);
             }
@@ -391,9 +448,15 @@ mod tests {
         [first, first + 1].map(|byte| NodeId::from_bytes([byte; NodeId::LEN]))
     }
 
+    const MOST: usize = 64 << 20;
+
+    fn sharing(backlog: &Arc<Backlog>) -> Carrier<Nowhere> {
+        Carrier::new(Some(1_000), backlog.clone())
+    }
+
     /// A carrier with a limit, so that everything offered to it waits.
     fn carrier() -> Carrier<Nowhere> {
-        Carrier::new(Some(1_000))
+        sharing(&Arc::new(Backlog::new(MOST)))
     }
 
     fn opened(carrier: &Carrier<Nowhere>, pair: Pair) {
@@ -402,7 +465,7 @@ mod tests {
 
     /// How much is waiting for every pair together.
     fn waiting(carrier: &Carrier<Nowhere>) -> usize {
-        carrier.queues.lock().unwrap().size
+        carrier.queues.lock().unwrap().held.size
     }
 
     // spec: MSHM#listing-what-is-relayed
@@ -475,7 +538,7 @@ mod tests {
         }
         assert_eq!(
             waiting(&carrier),
-            MAX_ALL,
+            MOST,
             "{} pairs offered more",
             pairs.len()
         );
@@ -483,6 +546,31 @@ mod tests {
         assert_eq!(first, MAX_WAITING, "the first pair filled its own share");
 
         carrier.close(pairs[0], PathUse::InUse);
-        assert_eq!(waiting(&carrier), MAX_ALL - MAX_WAITING);
+        assert_eq!(waiting(&carrier), MOST - MAX_WAITING);
+    }
+
+    // spec: MWIR#relayed-packets
+    #[tokio::test(start_paused = true)]
+    async fn a_node_that_fills_the_backlog_costs_no_other_its_share() {
+        let backlog = Arc::new(Backlog::new(1_000_000));
+        let (busy, quiet) = (sharing(&backlog), sharing(&backlog));
+        let packet = Bytes::from_static(&[0; 1_000]);
+        for carrier in [&busy, &quiet] {
+            opened(carrier, pair(1));
+        }
+        for _ in 0..2_000 {
+            busy.carry(pair(1), &Nowhere, packet.clone());
+        }
+        assert_eq!(waiting(&busy), 1_000_000);
+        for _ in 0..500 {
+            quiet.carry(pair(1), &Nowhere, packet.clone());
+        }
+        assert_eq!(waiting(&quiet), 500_000);
+        quiet.carry(pair(1), &Nowhere, packet.clone());
+        assert_eq!(waiting(&quiet), 500_000, "it has had its share");
+
+        drop(busy);
+        quiet.carry(pair(1), &Nowhere, packet);
+        assert_eq!(waiting(&quiet), 501_000);
     }
 }

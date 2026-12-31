@@ -14,6 +14,7 @@ mod handshake;
 pub mod id;
 pub mod key;
 pub mod node;
+pub mod port;
 mod relaying;
 pub mod secret;
 pub mod service;

@@ -17,7 +17,6 @@ use rustls::sign::CertifiedKey;
 use snafu::{OptionExt, ResultExt, Snafu, ensure};
 use tokio::{
     sync::{Semaphore, mpsc, watch},
-    task::AbortHandle,
     time::Instant,
 };
 use tracing::{debug, error};
@@ -29,17 +28,17 @@ use crate::{
     handshake::Credential,
     id::NodeId,
     key::{Accepted, IdentityKey, MeshKey},
+    port::Port,
     secret::{SecretId, StealthSecret},
     state::{Asker, HeldSecret, Saved, State, StateError},
     statement::{
         Announcement, AnnouncementNumber, Content, MeshKeyStatement, SecretEnding, SecretStatement,
         Signed, Statement,
     },
-    transport::{Closing, Transport},
+    transport::{Closing, NoPlace, Transport},
     trust::{NodeType, Standing},
 };
 
-pub(crate) use self::limits::Allowance;
 use self::{
     admission::Joining, beacons::Called, dial::ConnectError, finding::Silences,
     lookup::ROUTES_ASKED, relaying::Relaying, services::Services,
@@ -66,6 +65,7 @@ pub use self::{
     trusting::{ChangeError, Left},
     view::{About, HeldRemoval, Peer, RemovalState, Route},
 };
+pub(crate) use self::{limits::Allowance, relaying::Backlog};
 
 mod admission;
 mod beacons;
@@ -161,6 +161,10 @@ pub enum NodeError {
     Limits { source: LimitsError },
     #[snafu(display("the socket could not be used: {source}"))]
     Socket { source: io::Error },
+    #[snafu(display("another node on the port has the identity {node}"))]
+    IdentityTaken { node: NodeId },
+    #[snafu(display("the port is closed"))]
+    PortClosed,
     #[snafu(display("only a host signer rotates or ends a stealth secret"))]
     NotHostSigner,
     #[snafu(display("the mesh has no stealth secret yet"))]
@@ -259,14 +263,15 @@ struct Inner {
 /// Stops a node once nothing holds it any longer.
 struct Running {
     inner: Arc<Inner>,
-    tasks: Vec<AbortHandle>,
+    /// The port, where the node has one to itself.
+    port: Option<Port>,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
         self.inner.transport.close(Closing::Again);
-        for task in &self.tasks {
-            task.abort();
+        if let Some(port) = &self.port {
+            port.shut();
         }
     }
 }
@@ -275,18 +280,19 @@ impl Drop for Running {
 #[derive(Clone)]
 pub struct Node {
     inner: Arc<Inner>,
-    _running: Arc<Running>,
+    running: Arc<Running>,
 }
 
 impl Node {
-    /// Start a node on a UDP socket that is bound already, within a Tokio
-    /// runtime.
+    /// Start a node with a [port](Port) to itself, on a UDP socket that is bound
+    /// already, within a Tokio runtime.
     pub fn start_on(socket: UdpSocket, config: Config) -> Result<(Self, Events), NodeError> {
         let socket = TokioRuntime.wrap_udp_socket(socket).context(SocketSnafu)?;
         Self::start(socket, config)
     }
 
-    /// Start a node on any socket that `noq` can use, within a Tokio runtime.
+    /// Start a node with a [port](Port) to itself, on any socket that `noq` can
+    /// use, within a Tokio runtime.
     pub fn start(
         socket: Box<dyn AsyncUdpSocket>,
         config: Config,
@@ -296,6 +302,17 @@ impl Node {
 
     fn start_accepting(
         socket: Box<dyn AsyncUdpSocket>,
+        config: Config,
+        accepted: Accepted,
+    ) -> Result<(Self, Events), NodeError> {
+        let port = Port::open(socket).context(SocketSnafu)?;
+        Self::join(&port.clone(), Some(port), config, accepted)
+    }
+
+    /// Start a node on a port, which may be the node's own.
+    pub(crate) fn join(
+        port: &Port,
+        own: Option<Port>,
         config: Config,
         accepted: Accepted,
     ) -> Result<(Self, Events), NodeError> {
@@ -314,10 +331,21 @@ impl Node {
         let own_type = book.standing(book.identities()[0]).trusted();
         let is_host = own_type.is_some_and(|own| own.host);
         let (events, receiver) = mpsc::channel(EVENTS);
+        let transport = Transport::new(
+            port.endpoint.clone(),
+            book.identities().to_vec(),
+            is_host,
+            limits.for_strangers(),
+            limits.handshakes,
+        )
+        .map_err(|error| match error {
+            NoPlace::Taken(node) => NodeError::IdentityTaken { node },
+            NoPlace::Closed => NodeError::PortClosed,
+        })?;
+        transport.hear_beacons(!config.networks.is_empty());
         let inner = Arc::new(Inner {
             accepted,
-            transport: Transport::new(socket, is_host, limits.for_strangers())
-                .context(SocketSnafu)?,
+            transport,
             limits,
             handshakes: Semaphore::new(limits.handshakes.min(Semaphore::MAX_PERMITS)),
             connections_so_far: AtomicU64::new(0),
@@ -343,7 +371,7 @@ impl Node {
             silences: Mutex::default(),
             unreached: Default::default(),
             services: Mutex::default(),
-            relaying: Relaying::new(config.relaying),
+            relaying: Relaying::new(config.relaying, port.backlog.clone()),
             finds_hosts: config.finds_hosts,
             networks: watch::Sender::new(config.networks),
             excluded: watch::Sender::new(config.excluded),
@@ -356,31 +384,21 @@ impl Node {
         // spec: MIDN#mesh-keys
         inner.renew_mesh_keys()?;
         inner.judged();
-        let mut tasks = vec![
-            tokio::spawn(inner.clone().answer_everyone()).abort_handle(),
-            tokio::spawn(inner.clone().renew_from_time_to_time()).abort_handle(),
-            tokio::spawn(inner.clone().tick()).abort_handle(),
-            tokio::spawn(inner.clone().hear_beacons()).abort_handle(),
-            tokio::spawn(inner.clone().know_paths()).abort_handle(),
-            tokio::spawn(inner.clone().relay()).abort_handle(),
-        ];
+        inner.spawn(inner.clone().answer_everyone());
+        inner.spawn(inner.clone().renew_from_time_to_time());
+        inner.spawn(inner.clone().tick());
+        inner.spawn(inner.clone().hear_beacons());
+        inner.spawn(inner.clone().know_paths());
+        inner.spawn(inner.clone().relay());
         if config.finds_hosts {
-            tasks.extend([
-                tokio::spawn(inner.clone().find_hosts()).abort_handle(),
-                tokio::spawn(inner.clone().call_out()).abort_handle(),
-            ]);
+            inner.spawn(inner.clone().find_hosts());
+            inner.spawn(inner.clone().call_out());
         }
         let running = Arc::new(Running {
             inner: inner.clone(),
-            tasks,
+            port: own,
         });
-        Ok((
-            Self {
-                inner,
-                _running: running,
-            },
-            receiver,
-        ))
+        Ok((Self { inner, running }, receiver))
     }
 
     /// Every identity of the node, the primary one first.
@@ -505,10 +523,16 @@ impl Node {
         changing.live().cloned().collect()
     }
 
-    /// Close every connection, and wait for the other ends to hear of it.
+    /// Close every connection and stop the node, which does nothing from then
+    /// on. Another can take its place on its [port](Port) at once.
+    ///
+    /// Where the port is the node's own, this closes that as well, and waits for
+    /// the other ends to hear of it.
     pub async fn close(&self) {
         self.inner.transport.close(Closing::Again);
-        self.inner.transport.wait_idle().await;
+        if let Some(port) = &self.running.port {
+            port.close().await;
+        }
     }
 }
 
@@ -553,10 +577,23 @@ impl Changing {
 }
 
 impl Inner {
+    /// Do something apart from whatever began it, for as long as the node runs.
+    fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+        let closed = self.transport.closed();
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                () = closed => {}
+                () = task => {}
+            }
+        });
+    }
+
     /// Bring the rest of the node in line with a change to the book.
     fn changed(&self) {
         let changing = self.changing.lock().unwrap();
         self.transport.accept_secrets(
+            changing.book.identities().to_vec(),
             changing
                 .book
                 .secrets()
@@ -719,8 +756,14 @@ impl Inner {
     }
 
     async fn tell(&self, event: Event) {
-        if self.events.send(event).await.is_err() {
-            debug!("nobody is listening to what the node has to tell");
+        tokio::select! {
+            told = self.events.send(event) => {
+                if told.is_err() {
+                    debug!("nobody is listening to what the node has to tell");
+                }
+            }
+            // Nobody may be left to take it.
+            () = self.transport.closed() => {}
         }
     }
 

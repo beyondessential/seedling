@@ -143,6 +143,10 @@ impl Node {
     /// Take in a change to the addresses of this machine and the local networks
     /// it's on. Every connection that still works is kept. The same networks as
     /// before are no change.
+    ///
+    /// Where the node shares a [port](crate::port::Port) with others, the port
+    /// has to be [told as well](crate::port::Port::network_changed), once for
+    /// all of them.
     // spec: MPRC#network-changes
     pub fn network_changed(&self, networks: Vec<LocalAddress>) {
         let is_changed = self.inner.networks.send_if_modified(|now| {
@@ -153,7 +157,11 @@ impl Node {
         if !is_changed {
             return;
         }
-        self.inner.transport.network_changed();
+        let is_near_any = !self.inner.networks.borrow().is_empty();
+        self.inner.transport.hear_beacons(is_near_any);
+        if let Some(port) = &self.running.port {
+            port.network_changed();
+        }
     }
 
     /// Try these places as well for each node, in place of any given before.
@@ -323,7 +331,7 @@ impl Changing {
         let past = others.len() >= most;
         let order = |other: &&&Connection| {
             let unused = other.carries().load(Ordering::Relaxed) == 0;
-            (unused, self.is_excluded(other), place_in_order(other))
+            (unused, place_in_order(other))
         };
         let last = past.then(|| others.iter().max_by_key(order))?;
         last.copied().cloned()
@@ -566,7 +574,7 @@ impl Inner {
         match reached {
             Ok(connection) => {
                 let inner = self.clone();
-                tokio::spawn(async move { inner.tell(Event::Connected(connection)).await });
+                self.spawn(async move { inner.tell(Event::Connected(connection)).await });
             }
             Err(error) => debug!("could not reach a host: {error}"),
         }

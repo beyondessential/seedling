@@ -5,8 +5,8 @@ use std::{
     num::NonZeroUsize,
     pin::Pin,
     sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::{Context, Poll, ready},
 };
@@ -15,11 +15,10 @@ use noq::{
     AsyncUdpSocket, UdpSender,
     udp::{RecvMeta, Transmit},
 };
-use tokio::sync::mpsc;
 
 use super::{
-    door::Door,
-    relayed::{RelayedPaths, is_relayed},
+    door::{Door, Seat},
+    relayed::{Paths, Relayed, RelayedPaths, is_relayed},
 };
 use crate::{
     address::canonical,
@@ -27,6 +26,7 @@ use crate::{
 };
 
 /// A datagram that may be a beacon.
+#[derive(Clone)]
 pub(crate) struct Arrived {
     pub(crate) sealed: [u8; Beacon::LEN],
     pub(crate) from: SocketAddr,
@@ -38,8 +38,8 @@ pub(crate) struct Arrived {
 pub(super) struct HiddenSocket {
     socket: Box<dyn AsyncUdpSocket>,
     door: Arc<Door>,
-    beacons: mpsc::Sender<Arrived>,
-    relayed: RelayedPaths,
+    paths: Arc<Paths>,
+    calling: Arc<Calling>,
     /// Whether what came through relays is next to be read.
     relayed_first: bool,
     gave_responder: AtomicBool,
@@ -49,14 +49,14 @@ impl HiddenSocket {
     pub(super) fn new(
         socket: Box<dyn AsyncUdpSocket>,
         door: Arc<Door>,
-        beacons: mpsc::Sender<Arrived>,
-        relayed: RelayedPaths,
+        paths: Arc<Paths>,
+        calling: Arc<Calling>,
     ) -> Self {
         Self {
             socket,
             door,
-            beacons,
-            relayed,
+            paths,
+            calling,
             relayed_first: false,
             gave_responder: AtomicBool::new(false),
         }
@@ -81,11 +81,9 @@ impl HiddenSocket {
             for datagram in buffer[..meta.len].chunks(meta.stride.max(1)) {
                 if datagram[0] & QUIC_BIT != 0 {
                     is_quic = true;
-                    self.door.inspect(datagram);
+                    self.door.inspect(datagram, None);
                 } else if let Ok(sealed) = datagram.try_into() {
-                    // Where they come faster than they're looked at, the sender
-                    // sends another.
-                    let _ = self.beacons.try_send(Arrived {
+                    self.door.beacon(&Arrived {
                         sealed,
                         from: canonical(meta.addr),
                         interface: meta.interface_index,
@@ -108,14 +106,14 @@ impl HiddenSocket {
     ) -> Poll<io::Result<usize>> {
         let mut received = 0;
         while received < buffers.len().min(metas.len()) {
-            let Poll::Ready((from, packet)) = self.relayed.poll_next(cx) else {
+            let Poll::Ready(Relayed { seat, from, packet }) = self.paths.poll_next(cx) else {
                 break;
             };
             let Some(buffer) = buffers[received].get_mut(..packet.len()) else {
                 continue;
             };
             buffer.copy_from_slice(&packet);
-            self.door.inspect(&packet);
+            self.door.inspect(&packet, Some(seat));
             let mut meta = RecvMeta::default();
             meta.addr = from;
             meta.len = packet.len();
@@ -151,7 +149,10 @@ impl AsyncUdpSocket for HiddenSocket {
         if self.gave_responder.swap(true, Ordering::Relaxed) {
             Box::pin(Sender {
                 socket: self.socket.create_sender(),
-                relayed: self.relayed.clone(),
+                relayed: RelayedPaths {
+                    paths: self.paths.clone(),
+                    seat: self.calling.seat(),
+                },
             })
         } else {
             Box::pin(Nowhere)
@@ -193,7 +194,32 @@ impl AsyncUdpSocket for HiddenSocket {
     }
 }
 
-/// Sends to the socket, or to the first relay of a path.
+/// Which node a connection is being opened or accepted for. `noq` asks for the
+/// sender of a connection within that call, and doesn't say which it is.
+#[derive(Debug, Default)]
+pub(super) struct Calling {
+    turn: Mutex<()>,
+    seat: AtomicU64,
+}
+
+impl Calling {
+    pub(super) fn for_node<T>(&self, seat: Seat, call: impl FnOnce() -> T) -> T {
+        let _turn = self.turn.lock().unwrap();
+        self.seat.store(seat, Ordering::Relaxed);
+        call()
+    }
+
+    fn seat(&self) -> Seat {
+        self.seat.load(Ordering::Relaxed)
+    }
+}
+
+/// Sends to the socket, or to the first relay of a path that belongs to the node
+/// whose connection it is for.
+///
+/// `noq` finds a connection by its ID alone, so someone in one mesh could send
+/// it a packet of another's over a path of their own, and would otherwise be
+/// answered there.
 #[derive(Debug)]
 struct Sender {
     socket: Pin<Box<dyn UdpSender>>,
