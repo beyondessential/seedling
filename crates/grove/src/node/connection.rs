@@ -99,6 +99,9 @@ struct Shared {
     presented: Signed,
     /// The counter that this end presented.
     counter: u64,
+    /// Goes off when the other end has presented a higher counter on another
+    /// connection.
+    outdone: watch::Sender<()>,
     secret: SecretId,
     /// What the other end may have once it is trusted.
     allowance: Allowance,
@@ -282,6 +285,22 @@ impl Connection {
         match self.0.presented.statement.unlimited() {
             Content::MeshKey(said) => said.counter,
             _ => 0,
+        }
+    }
+
+    pub(super) fn outdone(&self) -> watch::Receiver<()> {
+        self.0.outdone.subscribe()
+    }
+
+    /// Have whatever waits on an older connection with the same peer look again,
+    /// now that this one can be used.
+    // spec: MWIR#connections-over-several-paths
+    pub(super) fn outdo(&self, changing: &Changing) {
+        let others = changing.connections.values();
+        for other in others.filter(|other| other.peer() == self.peer()) {
+            if other.peer_counter() < self.peer_counter() {
+                other.0.outdone.send_replace(());
+            }
         }
     }
 
@@ -525,6 +544,7 @@ impl Inner {
                 statement: shaken.shown.statement,
             },
             counter: shaken.counter,
+            outdone: watch::Sender::new(()),
             secret: shaken.secret,
             allowance: self.limits.for_peers(),
             first_address: shaken.address,

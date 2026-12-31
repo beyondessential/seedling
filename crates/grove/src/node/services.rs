@@ -244,7 +244,7 @@ async fn answer_no(
 }
 
 /// Why a stream that was asked something on said nothing.
-enum Silent {
+pub(super) enum Silent {
     /// The mesh connection was lost, or closed, before an answer came.
     Lost,
     /// The peer has opened or taken another since, under a higher counter.
@@ -382,15 +382,15 @@ impl Inner {
     /// that is the one to ask it on. A peer that was killed and is back answers
     /// nothing on the connections from before.
     // spec: MWIR#connections-over-several-paths
-    async fn until_outdone<T>(
+    pub(super) async fn until_outdone<T>(
         &self,
         connection: &Connection,
         asking: impl Future<Output = Result<T, Silent>>,
     ) -> Result<T, Silent> {
-        let mut stirred = self.stirred.subscribe();
+        let mut raised = connection.outdone();
         let outdone = async {
             loop {
-                stirred.borrow_and_update();
+                raised.borrow_and_update();
                 let is_outdone = {
                     let changing = self.changing.lock().unwrap();
                     let first = changing.first_with(connection.peer(), |_| true);
@@ -399,8 +399,8 @@ impl Inner {
                 if is_outdone {
                     return;
                 }
-                let stirred = stirred.changed().await;
-                stirred.expect("this node is what stirs it");
+                let raised = raised.changed().await;
+                raised.expect("it goes when the connection does");
             }
         };
         tokio::select! {

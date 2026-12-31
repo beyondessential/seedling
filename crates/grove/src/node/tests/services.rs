@@ -1,9 +1,9 @@
 //! Services carried from one node to another.
 
 use std::{
-    pin::Pin,
-    sync::atomic::{AtomicBool, Ordering},
-    task::{Context, Poll},
+    pin::{Pin, pin},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    task::{Context, Poll, Wake, Waker},
 };
 
 use rand::RngExt;
@@ -14,7 +14,7 @@ use tokio::{
 };
 
 use super::{
-    super::services::read_offered,
+    super::services::{Silent, read_offered},
     finding::{HOUR, minutes, reached},
     *,
 };
@@ -799,6 +799,46 @@ async fn a_request_stays_where_it_is_when_only_this_end_has_new_mesh_keys() {
     assert!(withdrawn.await.is_err());
     let _open = request.accept().await.unwrap();
     assert!(asking.await.unwrap().is_ok());
+}
+
+#[derive(Default)]
+struct Wakes(AtomicUsize);
+
+impl Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+// spec: MWIR#connections-over-several-paths
+#[tokio::test(start_paused = true)]
+async fn what_waits_for_an_answer_is_woken_only_by_the_peer_it_waits_on() {
+    let mesh = Mesh::new(&[HOST_SIGNER; 3]);
+    let (one, two, three) = (mesh.node(1), mesh.node(2), mesh.node(3));
+    let connection = one.reach(&two).await.unwrap();
+    one.reach(&three).await.unwrap();
+    settle().await;
+
+    let wakes = Arc::new(Wakes::default());
+    let waker = Waker::from(wakes.clone());
+    let context = &mut Context::from_waker(&waker);
+    let asking = std::future::pending::<Result<(), Silent>>();
+    let mut waiting = pin!(one.node.inner.until_outdone(&connection, asking));
+    assert!(waiting.as_mut().poll(context).is_pending());
+
+    // Another peer being back, or this one connecting again, is nothing to it.
+    three.node.inner.renew_mesh_keys().unwrap();
+    three.reach(&one).await.unwrap();
+    two.reach(&one).await.unwrap();
+    settle().await;
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
+
+    two.node.inner.renew_mesh_keys().unwrap();
+    two.reach(&one).await.unwrap();
+    settle().await;
+    assert!(wakes.0.load(Ordering::Relaxed) > 0);
+    let outdone = waiting.as_mut().poll(context);
+    assert!(matches!(outdone, Poll::Ready(Err(Silent::Outdone))));
 }
 
 // spec: MCON#open-connections

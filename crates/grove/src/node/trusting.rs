@@ -229,7 +229,10 @@ impl Inner {
             }
             // spec: MWIR#untrusted-nodes
             Standing::Trusted(peer_type) => match connection.accept_counter(changing) {
-                Ok(true) => connection.trust(peer_type),
+                Ok(true) => {
+                    connection.trust(peer_type);
+                    connection.outdo(changing);
+                }
                 Ok(false) => connection.close_as(Closing::Refused),
                 Err(error) => {
                     warn!("could not save the counter of a peer: {error}");
