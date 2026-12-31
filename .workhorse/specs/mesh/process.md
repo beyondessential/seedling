@@ -161,7 +161,7 @@ It MUST keep the connections it has open, and MUST use one that runs over an exc
 > Each of them works, and where the tailnet is the only route, cutting one would cut the two hosts off from each other.
 > Once it closes, the host's next attempt leaves the address out again.
 >
-> Two hosts whose only route is the tailnet need the address given on one of them, since the other accepts the connection.
+> Where the tailnet is the only route between two hosts, giving the address on one that leaves it out is enough, since the other accepts the connection.
 
 ### Reports
 

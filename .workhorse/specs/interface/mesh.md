@@ -119,7 +119,7 @@ The server MUST take an address that the host would send to by an [excluded inte
 
 > [!NOTE]
 > Giving a peer such an address is how an operator has the mesh use that route.
-> The peer accepts the connection, so the address is given on one of the two hosts and not on both.
+> The peer accepts the connection, so giving the address on one of the two hosts is enough, which has to be one that leaves the other's address out.
 
 ## Setting how the host relays
 
