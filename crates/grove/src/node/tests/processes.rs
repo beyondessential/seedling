@@ -427,6 +427,34 @@ async fn a_process_standing_by_is_silent_until_the_home_does_not_answer() {
     assert!(!home.node.connections().is_empty());
 }
 
+// spec: MCON#hiding
+#[tokio::test(start_paused = true)]
+async fn a_node_started_here_is_not_wanted_for_what_was_noticed_before() {
+    let mesh = Mesh::new(&[HOST_SIGNER; 3]);
+    let openers = [mesh.node(1), mesh.node(3)];
+    let (port, mut watching) = stands_by(&mesh);
+    let there = [address(SECOND)];
+    let _ = tokio::join!(
+        openers[0].node.connect(Some(id(2)), &there),
+        async {
+            settle().await;
+            openers[1].node.connect(Some(id(2)), &there).await
+        },
+        async {
+            assert!(watching.wanted().await);
+            // The second starts after that was seen, and runs out of patience
+            // with nobody waiting to hear of it.
+            settle().await;
+            settle().await;
+            let mut setup = mesh.setup(2);
+            setup.host = SECOND;
+            let started = mesh.start_with(setup, |config, _| port.add(config));
+            let _started = started.unwrap();
+            assert!(!watching.wanted().await);
+        },
+    );
+}
+
 // spec: MCON#stealth-secrets
 #[tokio::test(start_paused = true)]
 async fn a_node_standing_by_goes_by_the_secrets_it_is_given() {

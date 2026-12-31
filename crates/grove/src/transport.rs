@@ -402,7 +402,8 @@ impl Watching {
     /// Wait until somebody has had no answer for long enough, or say that it has
     /// lost its place.
     pub(crate) async fn wanted(&mut self) -> bool {
-        self.wanted.changed().await.is_ok()
+        // A notice not yet seen is still given out once its sender is gone.
+        self.wanted.changed().await.is_ok() && self.wanted.has_changed().is_ok()
     }
 }
 
