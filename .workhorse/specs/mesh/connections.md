@@ -129,7 +129,7 @@ To reach a peer, a node MUST try, at the same time, every address it holds for t
 An address is only a hint: a node MUST NOT take having reached an address as evidence of which node is there.
 A node that is trying to reach host nodes and is connected to none MUST also try the addresses and DNS names it holds for host nodes, those that have been removed and those that have departed included, with [no given node in mind](wire.md#first-packets), and MUST then judge the node that answers as it would any other.
 
-Whichever addresses it is trying, a host MUST leave out each one that its routes, as they stand when it tries, would have it send to by an [excluded interface](process.md#excluded-interfaces), whether it holds the address itself or found it from a DNS name.
+Whichever addresses it is trying, whether to open a connection or to [add a path](wire.md#connections-over-several-paths) to one, a host MUST leave out each one that its routes, as they stand when it tries, would have it send to by an [excluded interface](process.md#excluded-interfaces), whether it holds the address itself or found it from a DNS name.
 It MUST NOT leave out an address that an operator gave it for a peer, or that it found from a DNS name an operator gave it for one.
 A host MUST try an address whose route it cannot determine.
 
