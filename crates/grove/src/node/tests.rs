@@ -74,6 +74,8 @@ fn admitted(seeds: &[u8], nodes: &[(u8, NodeType)]) -> Saved {
 struct Setup {
     seeds: Vec<u8>,
     host: u8,
+    /// Its own addresses besides the one it is at.
+    also: Vec<SocketAddr>,
     accepted: Accepted,
     state: Arc<MemoryState>,
     networks: Vec<LocalAddress>,
@@ -101,23 +103,16 @@ impl Setup {
 #[derive(Default)]
 struct Names {
     pointed: Mutex<HashMap<String, Vec<SocketAddr>>>,
-    asked: AtomicUsize,
 }
 
 impl Names {
     fn point(&self, name: &str, at: impl Into<Vec<SocketAddr>>) {
         self.pointed.lock().unwrap().insert(name.into(), at.into());
     }
-
-    /// How often anything has been looked up here.
-    fn asked(&self) -> usize {
-        self.asked.load(Ordering::Relaxed)
-    }
 }
 
 impl Resolver for Names {
     fn look_up(&self, name: &NamedPort) -> Looking {
-        self.asked.fetch_add(1, Ordering::Relaxed);
         let names = self.pointed.lock().unwrap();
         let found = names.get(name.name.as_str()).cloned().unwrap_or_default();
         Box::pin(async move { found })
@@ -221,6 +216,7 @@ impl Mesh {
         Setup {
             seeds: vec![seed],
             host: seed,
+            also: vec![],
             accepted: Accepted::default(),
             state: Arc::new(MemoryState::new(admitted(&[seed], nodes))),
             networks: vec![],
@@ -244,7 +240,7 @@ impl Mesh {
             Config {
                 identities: setup.seeds.into_iter().map(identity).collect(),
                 announces: Announces {
-                    addresses: vec![address(setup.host)],
+                    addresses: [vec![address(setup.host)], setup.also].concat(),
                     names: setup.names,
                     ..Announces::default()
                 },

@@ -7,7 +7,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
 };
 
 use ipnet::IpNet;
@@ -30,7 +30,7 @@ use strum::VariantNames;
 /// the earlier form could not take, since members that one end doesn't know are
 /// ignored.
 // spec: MPRC#versions
-pub const REVISION: u32 = 3;
+pub const REVISION: u32 = 4;
 
 /// Whether this runtime can direct a mesh process of a revision.
 // spec: MPRC#versions
@@ -119,12 +119,17 @@ pub struct Told {
     /// Whether the runtime has a record of a mesh of one having been begun.
     // spec: MPRC#unreadable-state
     pub begun: bool,
-    /// Whichever interface has an address in one of these is excluded from the
-    /// mesh.
+    /// The networks of the runtime's own containers. Whichever interface has an
+    /// address in one of these is excluded from the mesh.
     // spec: MPRC#excluded-interfaces
     // A process takes up what an earlier one stored, under the name it had then.
-    #[serde(default, alias = "own_networks")]
-    pub excluded_networks: Vec<IpNet>,
+    #[serde(default, alias = "own_networks", alias = "excluded_networks")]
+    pub container_networks: Vec<IpNet>,
+    /// The host's own tailnet addresses. The interface that holds any of them is
+    /// excluded as well.
+    // spec: MPRC#excluded-interfaces
+    #[serde(default)]
+    pub tailnet_addresses: BTreeSet<IpAddr>,
     // spec: MRLY#relaying
     #[serde(default)]
     pub relaying: RelaySettings,
@@ -270,9 +275,6 @@ pub struct Conditions {
     pub mixed: Vec<NodeSummary>,
     #[serde(default)]
     pub blocked: Vec<Blocked>,
-    // spec: MPRC#excluded-interfaces
-    #[serde(default)]
-    pub excluded: Vec<ExcludedConnection>,
     // spec: MSVC#links
     #[serde(default)]
     pub refused: Vec<RefusedLink>,
@@ -304,16 +306,6 @@ pub struct RefusedLink {
 pub struct Blocked {
     pub node: NodeSummary,
     /// The address and port that do not answer.
-    pub address: String,
-}
-
-/// A peer that the host is connected to over an excluded interface, without an
-/// operator having asked for it.
-// spec: MPRC#excluded-interfaces
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExcludedConnection {
-    pub node: NodeSummary,
-    /// The address and port that the connection runs to.
     pub address: String,
 }
 

@@ -17,8 +17,8 @@ A [node type](../mesh/overview.md#node-type) is one of `host_signer`, `host_memb
 An address is an IP address, or an IP address and a UDP port written as `<IPv4 address>:<port>` or `[<IPv6 address>]:<port>`.
 Wherever a request takes an address, the server MUST also take a [DNS name](../mesh/connections.md#finding-peers), with or without a port in the same form.
 An address or name given without a port has the [mesh port](../mesh/connections.md#mesh-port).
-The server MUST refuse with `requirements_invalid` an address or name that the host itself may not [announce](../mesh/wire.md#announcements).
-Where that is because an [excluded interface](../mesh/process.md#excluded-interfaces) of the host holds the address, `message` MUST say that the mesh does not use that interface.
+The server MUST refuse with `requirements_invalid` an address or name that the host itself may not [announce](../mesh/wire.md#announcements), and `message` MUST name the one refused.
+Where that is because an [excluded interface](../mesh/process.md#excluded-interfaces) of the host holds the address, `message` MUST name the [network](../mesh/process.md#excluded-interfaces) it is on, and say that the mesh does not use the address.
 
 A node summary is an object with these members, which every object below that describes a node carries:
 
@@ -73,8 +73,7 @@ Each entry is a node summary that also has these members.
 | `mesh_address` | string | the node's [mesh address](../mesh/addresses.md#mesh-address) |
 | `route` | string | `direct` while a connection with the node is open that has a direct [path](../mesh/relaying.md#path) in use, `relayed` while one is open that has not, `idle` while none is because the last was closed for being [out of use](../mesh/connections.md#open-connections) and the host has not failed to reach the node since, otherwise `none` |
 | `relays` | array | a node summary of each relay on the path of lowest cost in use, in order from the host, empty unless `route` is `relayed` |
-| `route_excluded` | boolean | whether the host has an [excluded connection](../mesh/process.md#excluded-connection) with the node |
-| `addresses_left_out` | boolean | whether the node is a host node that the host has no direct connection with, and the host [leaves out](../mesh/connections.md#finding-peers) any address it holds for it because of an [excluded interface](../mesh/process.md#excluded-interfaces) |
+| `addresses_left_out` | array | for a host node that the host has no direct connection with, an object for each address that the host [leaves out](../mesh/connections.md#finding-peers) when it tries the node, because of an [excluded interface](../mesh/process.md#excluded-interfaces), those found from a DNS name included and those the server would [refuse](#shared-forms) left off, and empty for any other node. Each has `address`, a string, and `network`, the [network](../mesh/process.md#excluded-interfaces) of that interface, which is `tailscale` or `containers` |
 | `last_connected_at` | string or null | when a connection with the node was last open, `null` where none has been |
 | `last_heard_at` | string or null | when the host last [heard from](../mesh/trust.md#nodes-not-heard-from) the node, `null` where it has received no announcement by it |
 | `admitted_by` | object | a node summary of the node whose [admission](../mesh/trust.md#admission) of it the host goes by, which is the host's own where that is one |
@@ -120,6 +119,7 @@ The server MUST take an address that the host would send to by an [excluded inte
 
 > [!NOTE]
 > Giving a peer such an address is how an operator has the mesh use that route.
+> The peer accepts the connection, so giving the address on one of the two hosts is enough, which has to be one that leaves the other's address out.
 
 ## Setting how the host relays
 
@@ -227,7 +227,7 @@ It MUST refuse the request with `mesh_refused` where the other host or this one 
 A host member that trusts any other node MUST refuse to join a host unless the two already trust each other.
 It MUST refuse the request with `mesh_unreachable` where no address in the ticket answers, or the exchange is cut off.
 The `message` of a `mesh_unreachable` refusal MUST name the addresses tried and the port and protocol a firewall has to allow, and MUST say that a ticket which has expired or been used or cancelled gets no answer either.
-Where the host [left out](../mesh/connections.md#finding-peers) addresses in the ticket because of an excluded interface, the `message` MUST name them apart from those it tried.
+Where the host [left out](../mesh/connections.md#finding-peers) addresses in the ticket because of an excluded interface, the `message` MUST name them apart from those it tried, with the [network](../mesh/process.md#excluded-interfaces) that each leads over.
 Where the host left out addresses in the ticket because of an excluded interface, the `message` MUST say that the two hosts need another route to join.
 
 > [!NOTE]

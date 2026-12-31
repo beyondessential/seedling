@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { nameOf } from "../components/mesh/nodes";
 import { takenFrom } from "../components/mesh/ExposeDialog";
 import type {
   MeshExposedService,
@@ -40,6 +41,7 @@ const node = (id: string, members: Partial<MeshNode> = {}): MeshNode => ({
   admitted_by: own,
   admitted_by_revoked: false,
   addresses: [],
+  addresses_left_out: [],
   relays: [],
   ...members,
 });
@@ -460,6 +462,103 @@ describe("Mesh invites", () => {
       "/mesh/invites/cancel",
       { invite_id: "i" },
     );
+  });
+});
+
+// spec: UI#a-host-nodes-addresses
+// spec: MSHM#setting-a-peers-addresses
+describe("A host node's addresses", () => {
+  const leftOut: MeshNode["addresses_left_out"] = [
+    { address: "100.64.0.22", network: "tailscale" },
+    { address: "192.168.20.4", network: "tailscale" },
+  ];
+  const marked = node("warehouse", {
+    description: "Warehouse",
+    route: "none",
+    addresses: ["10.40.0.9"],
+    addresses_left_out: leftOut,
+  });
+  const SET = "/mesh/nodes/addresses";
+  const open = async (of: MeshNode, fixtures: Record<string, unknown> = { [SET]: {} }) => {
+    const shown = show({ nodes: [of] }, fixtures, "write");
+    await rowOf(nameOf(of));
+    fireEvent.click(button(`Addresses for ${nameOf(of)}…`));
+    return shown;
+  };
+
+  it("sends the whole list when one is added or taken away", async () => {
+    const { sent } = await open({ ...marked, addresses: ["10.40.0.9", "clinic.example:7000"] });
+    expect(dialog().getByText(/tries these for Warehouse whatever route/)).toBeTruthy();
+    press("Take away 10.40.0.9");
+    expect(dialog().queryByText("10.40.0.9")).toBeNull();
+    expect(document.activeElement).toBe(dialog().getByLabelText("Add an address or name"));
+    type("Add an address or name", "[2001:db8::9]:6400, warehouse.example");
+    press("Save");
+    const addresses = ["clinic.example:7000", "[2001:db8::9]:6400", "warehouse.example"];
+    await sent(SET, { node: "warehouse", addresses });
+    await closed();
+  });
+
+  it("marks a host whose addresses are left out, and adds one that is chosen", async () => {
+    const { sent } = show({ nodes: [marked, facility] }, { [SET]: {} }, "write");
+    const mark = "not tried over Tailscale";
+    expect((await rowOf("Warehouse")).textContent).toContain(mark);
+    expect((await rowOf("Warehouse")).textContent).not.toContain("containers");
+    expect((await rowOf("Facility C")).textContent).not.toContain(mark);
+    fireEvent.click(button("Add address for Warehouse…"));
+    press("Add 100.64.0.22");
+    expect(dialog().getByRole("button", { name: "Take away 100.64.0.22" })).toBeTruthy();
+    expect(dialog().queryByRole("button", { name: "Add 100.64.0.22" })).toBeNull();
+    // Taken away again, it is still there to choose.
+    press("Take away 100.64.0.22");
+    press("Add 100.64.0.22");
+    press("Save");
+    await sent(SET, { node: "warehouse", addresses: ["10.40.0.9", "100.64.0.22"] });
+    await closed();
+  });
+
+  it("offers no address that leads to the server's own containers", async () => {
+    await open({
+      ...marked,
+      addresses_left_out: [{ address: "10.89.0.5", network: "containers" }],
+    });
+    const row = (await rowOf("Warehouse")).textContent;
+    expect(row).toContain("address clashes with this server’s containers");
+    expect(row).not.toContain("Tailscale");
+    const group = dialog().getByRole("group", { name: /lead to this server’s own containers/ });
+    expect(within(group).getByText("10.89.0.5")).toBeTruthy();
+    expect(within(group).queryByRole("button")).toBeNull();
+    expect(dialog().queryByRole("group", { name: /Tailscale/ })).toBeNull();
+  });
+
+  it("says why one was refused, and keeps what was entered", async () => {
+    const message = '"127.0.0.1" means nothing to another host';
+    await open(marked, {
+      [SET]: { ok: false, error: { code: "requirements_invalid", message } },
+    });
+    press("Add 192.168.20.4");
+    type("Add an address or name", "127.0.0.1");
+    press("Save");
+    expect(await dialog().findByText(new RegExp(message))).toBeTruthy();
+    expect(dialog().getByDisplayValue("127.0.0.1")).toBeTruthy();
+    expect(dialog().getByRole("button", { name: "Take away 192.168.20.4" })).toBeTruthy();
+  });
+
+  it("can be set for a dormant host and not for a device", async () => {
+    show({ nodes: [{ ...marked, dormant: true }, facility, phone] }, {}, "write");
+    const quiet = await screen.findByRole("table", { name: "Not heard from in 30 days" });
+    expect(within(quiet).getByRole("button", { name: "Add address for Warehouse…" })).toBeTruthy();
+    expect(within(quiet).getByRole("button", { name: "Addresses for Warehouse…" })).toBeTruthy();
+    expect(button("Addresses for Facility C…")).toBeTruthy();
+    expect(button("Remove Front desk phone…")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Addresses for Front desk phone…" })).toBeNull();
+  });
+
+  it("cannot be set in read mode", async () => {
+    show({ nodes: [marked] }, {}, "read");
+    await rowOf("Warehouse");
+    expect(button("Addresses for Warehouse…").disabled).toBe(true);
+    expect(button("Add address for Warehouse…").disabled).toBe(true);
   });
 });
 

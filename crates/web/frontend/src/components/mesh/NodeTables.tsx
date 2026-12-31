@@ -1,10 +1,11 @@
 import BlockIcon from "@mui/icons-material/Block";
 import CancelIcon from "@mui/icons-material/Cancel";
+import EditIcon from "@mui/icons-material/Edit";
 import { Chip, Divider, Stack, TableCell, TableRow, Typography } from "@mui/material";
 import { useDialogAction } from "../../hooks/useDialogAction";
 import { formatRelative, formatUntil } from "../../lib/relative";
 import type { MeshInvite, MeshNode, MeshNodeSummary } from "../../lib/types";
-import { IconActionButton } from "../ActionButton";
+import { IconActionButton, PlainActionButton } from "../ActionButton";
 import { ConfirmDialog } from "../ConfirmDialog";
 import {
   isDevice,
@@ -51,6 +52,37 @@ function RouteCell({ node }: { node: MeshNode }) {
   );
 }
 
+/** That a host is not tried at some of its addresses, and the way to have it
+ *  tried there. */
+// spec: UI#mesh
+function LeftOut({ node, onAddresses }: { node: MeshNode; onAddresses: (n: MeshNode) => void }) {
+  if (node.addresses_left_out.length === 0) return null;
+  const leadsOver = (network: string) => node.addresses_left_out.some((at) => at.network === network);
+  return (
+    <>
+      {leadsOver("tailscale") && (
+        <Typography variant="caption" sx={{ ...secondary, display: "block" }}>
+          not tried over Tailscale
+        </Typography>
+      )}
+      {leadsOver("containers") && (
+        <Typography variant="caption" sx={{ ...secondary, display: "block" }}>
+          address clashes with this server’s containers
+        </Typography>
+      )}
+      <PlainActionButton
+        safety="write"
+        size="small"
+        sx={{ ml: -0.625, whiteSpace: "nowrap" }}
+        aria-label={`Add address for ${nameOf(node)}…`}
+        onClick={() => onAddresses(node)}
+      >
+        Add address…
+      </PlainActionButton>
+    </>
+  );
+}
+
 // spec: UI#mesh
 function LetInBy({ node }: { node: MeshNode }) {
   return (
@@ -65,9 +97,25 @@ function LetInBy({ node }: { node: MeshNode }) {
   );
 }
 
-function RemoveCell({ node, onRemove }: { node: MeshNode; onRemove: (n: MeshNodeSummary) => void }) {
+interface NodeActions {
+  onAddresses: (node: MeshNode) => void;
+  onRemove: (node: MeshNodeSummary) => void;
+}
+
+function ActionsCell({ node, onAddresses, onRemove }: { node: MeshNode } & NodeActions) {
   return (
-    <TableCell align="right">
+    <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
+      {/* spec: UI#a-host-nodes-addresses */}
+      {!isDevice(node) && (
+        <IconActionButton
+          safety="write"
+          tooltip="Addresses…"
+          aria-label={`Addresses for ${nameOf(node)}…`}
+          onClick={() => onAddresses(node)}
+        >
+          <EditIcon fontSize="small" />
+        </IconActionButton>
+      )}
       <IconActionButton
         safety="dangerous"
         tooltip="Remove…"
@@ -81,13 +129,7 @@ function RemoveCell({ node, onRemove }: { node: MeshNode; onRemove: (n: MeshNode
 }
 
 // spec: UI#mesh
-export function NodeTables({
-  nodes,
-  onRemove,
-}: {
-  nodes: MeshNode[];
-  onRemove: (node: MeshNodeSummary) => void;
-}) {
+export function NodeTables({ nodes, onAddresses, onRemove }: { nodes: MeshNode[] } & NodeActions) {
   const active = nodes.filter((n) => !n.dormant);
   const kinds = [
     { title: "Host nodes", reached: "Route", of: active.filter((n) => !isDevice(n)) },
@@ -103,7 +145,12 @@ export function NodeTables({
       {kinds
         .filter(({ of }) => of.length > 0)
         .map(({ title, reached, of }) => (
-          <TableSection key={title} title={title} columns={["Node", "Type", reached, "Let in by"]}>
+          <TableSection
+            key={title}
+            title={title}
+            columns={["Node", "Type", reached, "Let in by"]}
+            lastWidth={of.every(isDevice) ? undefined : 100}
+          >
             {of.map((node) => (
               <TableRow key={node.node_id}>
                 <TableCell>
@@ -112,11 +159,12 @@ export function NodeTables({
                 <TableCell>{typeIn(node)}</TableCell>
                 <TableCell>
                   <RouteCell node={node} />
+                  <LeftOut node={node} onAddresses={onAddresses} />
                 </TableCell>
                 <TableCell>
                   <LetInBy node={node} />
                 </TableCell>
-                <RemoveCell node={node} onRemove={onRemove} />
+                <ActionsCell node={node} onAddresses={onAddresses} onRemove={onRemove} />
               </TableRow>
             ))}
           </TableSection>

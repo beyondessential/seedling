@@ -110,27 +110,28 @@ A node MUST stop accepting each secret named as soon as it holds a later one.
 
 ## Finding peers
 
-A node MUST remember the addresses at which it has reached each peer it keeps a record of.
+A node MUST remember the last 8 addresses at which it has reached each peer it keeps a record of.
 A node MUST announce its own addresses to its peers, in a statement signed by its identity key, and nodes MUST pass these on as they do [membership statements](trust.md#passing-on-statements).
 Each announcement MUST carry a number higher than the node's last, and MUST replace every earlier one.
 A node MUST make a new announcement when what it announces changes, and whenever it is connected to a peer and its last is more than 7 days old.
 An operator MAY give a host further addresses for a peer.
 Wherever an operator gives an address, whether for a peer or for their own host to announce, they MAY give a DNS name instead.
 A node MUST look a DNS name up afresh each time it tries the peer, and MUST treat what it finds as any other address.
+It MUST NOT try more than 8 of the addresses that any one name leads to, wherever it has the name from, and MUST NOT count towards the 8 those that it [could not itself announce](wire.md#announcements).
 
 > [!NOTE]
 > A central server whose public address changes would otherwise be lost to every facility that knew only the old one, since none could reach it to be told the new.
 > The names are given ahead of time and announced, so nothing has to be done at each facility when the address changes.
+> Whoever answers for a name in DNS chooses how many addresses it leads to, so the limit holds for every name.
 > The weekly announcement is how nodes that never connect to one another know that each is [still there](trust.md#nodes-not-heard-from).
 
 To reach a peer, a node MUST try, at the same time, every address it holds for that peer from any of these, together with any [beacon](#beacons) answered on its local network.
 An address is only a hint: a node MUST NOT take having reached an address as evidence of which node is there.
 A node that is trying to reach host nodes and is connected to none MUST also try the addresses and DNS names it holds for host nodes, those that have been removed and those that have departed included, with [no given node in mind](wire.md#first-packets), and MUST then judge the node that answers as it would any other.
 
-Whichever addresses it is trying, a host MUST leave out each one that its routes, as they stand when it tries, would have it send to by an [excluded interface](process.md#excluded-interfaces), whether it holds the address itself or found it from a DNS name.
+Whichever addresses it is trying, whether to open a connection or to [add a path](wire.md#connections-over-several-paths) to one, a host MUST leave out each one that its routes, as they stand when it tries, would have it send to by an [excluded interface](process.md#excluded-interfaces), whether it holds the address itself or found it from a DNS name.
 It MUST NOT leave out an address that an operator gave it for a peer, or that it found from a DNS name an operator gave it for one.
 A host MUST try an address whose route it cannot determine.
-It MUST then judge whether the connection it opens there is an [excluded connection](process.md#excluded-connection), as [excluded interfaces](process.md#excluded-interfaces) sets out for any other.
 
 > [!NOTE]
 > A server that replaces another is a new node, and often has the old one's address or name.
@@ -139,7 +140,7 @@ It MUST then judge whether the connection it opens there is an [excluded connect
 > A tailnet can carry traffic for a whole site's network, so a peer's ordinary local address can lead over the tailnet as well as its tailnet one does.
 > Only the route tells.
 >
-> Leaving out an address for want of its route could cut a host off from its whole mesh over one failed query, and the judging of the open connection still catches a path that runs over an excluded interface.
+> Leaving out an address for want of its route could cut a host off from its whole mesh over one failed query.
 
 Finding peers MUST go on working without DNS and without DHCP, over link-local addresses where a node has no others.
 
@@ -151,13 +152,15 @@ A host MUST tell each trusted host node it has a direct connection with the addr
 
 A host MUST announce each address it learns in these ways that is not already its own, with the [mesh port](#mesh-port), and MUST mark it in the announcement as learned.
 It MUST stop announcing a learned address once 24 hours have passed in which no node it was connected to saw it there.
-It MUST NOT learn an address from a peer over a connection that runs over an [excluded interface](process.md#excluded-interfaces).
+It MUST NOT learn an address from a peer over a connection that runs over an [excluded interface](process.md#excluded-interfaces), going by its routes as they stand when the peer tells it the address.
+It MUST NOT learn one over a connection whose route it cannot determine.
 It MUST hold at most 8 learned addresses, and MUST discard first those it was told of longest ago.
 
 > [!NOTE]
 > A learned address is of use only where the site forwards the mesh port to the host, as it might for a central server, and is otherwise one more hint that leads nowhere.
 > The port a peer sees is not announced, because address translation can give each connection a different one.
 > A [Canopy node](joining.md#canopy-nodes) tells a host its public address as any other peer does.
+> Where the route is unknown, not learning an address costs one hint, while not trying one could cost the connection.
 > A host that has no peers yet cannot learn its address, so its operator adds it to the first [ticket](joining.md#invites).
 
 ### Beacons
@@ -211,6 +214,7 @@ When a host can reach an address that a trusted [host node](overview.md#host-nod
 While a host is [enrolled](../runtime/canopy.md#enrolled) in Canopy, the runtime MUST hold the same fault when the host can reach Canopy's API address, and for 15 minutes nothing has answered at the mesh port at any address or DNS name of a [Canopy node](joining.md#canopy-nodes) that the host trusts or holds a [ticket](joining.md#bringing-hosts-together) from.
 The runtime MUST count only attempts that the host made in that time, and MUST NOT count a peer as failing to answer because the two have [no connection open](#open-connections).
 An address that the host [leaves out](#finding-peers) because of an excluded interface MUST count as one it cannot reach.
+The runtime MUST NOT hold the fault for a peer that the host has a direct connection with, whichever end opened the connection and whichever interface it runs over.
 The fault MUST say that a firewall between the two may be blocking the port, and that the peer may instead have stopped its mesh, removed this host or stopped accepting the [stealth secret](#rotation) this host uses.
 
 > [!NOTE]

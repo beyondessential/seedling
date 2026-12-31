@@ -34,6 +34,7 @@ interface TextProps extends CommonProps {
   size?: ButtonProps["size"];
   type?: ButtonProps["type"];
   fullWidth?: boolean;
+  "aria-label"?: string;
   sx?: ButtonProps["sx"];
   children: ReactNode;
 }
@@ -105,11 +106,12 @@ function TextActionButton({
   size,
   type,
   fullWidth,
+  "aria-label": ariaLabel,
   sx,
   onClick,
   disabled,
   children,
-}: TextProps & { variant: "contained" | "outlined" }) {
+}: TextProps & { variant: "contained" | "outlined" | "text" }) {
   const guard = useGuard(safety);
   const forbidden = !guard.allowed;
   const spanSx = forbiddenSpanSx(safety, guard.allowed, disabled === true);
@@ -123,6 +125,7 @@ function TextActionButton({
           size={size}
           type={type}
           fullWidth={fullWidth}
+          aria-label={ariaLabel}
           sx={sx}
           onClick={onClick}
           disabled={disabled || forbidden}
@@ -143,6 +146,12 @@ export function SolidActionButton(props: TextProps) {
 /** Outlined button. Use for secondary actions in toolbars and tables. */
 export function OutlinedActionButton(props: TextProps) {
   return <TextActionButton variant="outlined" {...props} />;
+}
+
+/** Text with nothing drawn around it. Use for an action within other text, or
+ *  one repeated on each line of a list. */
+export function PlainActionButton(props: TextProps) {
+  return <TextActionButton variant="text" {...props} />;
 }
 
 /** Borderless icon button with circular hover. Use for compact row actions. */

@@ -17,7 +17,7 @@ use super::{
     beacons::shortened,
     connection::End,
     dial::{Lead, alone_for},
-    excluding::Way,
+    lookup::LeadsBy,
 };
 use crate::{
     address::{Excluded, LocalAddress, MESH_PORT, Place, can_be_announced, canonical},
@@ -154,8 +154,6 @@ impl Node {
             return;
         }
         self.inner.transport.network_changed();
-        // spec: MPRC#excluded-interfaces
-        self.inner.rerouted.send_replace(());
     }
 
     /// Try these places as well for each node, in place of any given before.
@@ -170,27 +168,18 @@ impl Node {
                 .iter()
                 .filter(|(node, now)| changing.given.get(node) != Some(now));
             changing.given_anew.extend(changed.map(|(node, _)| *node));
-            let names: BTreeSet<_> = Place::split(places.values().flatten().cloned())
-                .1
-                .into_iter()
-                .collect();
-            // spec: MPRC#excluded-connection
-            changing.looked_up.retain(|name, _| names.contains(name));
             changing.given = places;
         }
-        // spec: MPRC#excluded-interfaces
-        self.inner.rerouted.send_replace(());
         self.inner.stir();
     }
 
     /// The addresses that a host announces as its own, isn't known by any name
     /// for, and has not answered at since this node began to try them. A host
-    /// that is connected directly by a connection that isn't excluded, or
-    /// dormant, has none.
+    /// that is connected directly, or dormant, has none.
     // spec: MCON#blocked-port
     pub fn unanswered(&self) -> Vec<Unanswered> {
         let changing = self.inner.changing.lock().unwrap();
-        let connected = changing.connected_as_wanted();
+        let connected = changing.directly_connected();
         let silences = self.inner.silences.lock().unwrap();
         let book = &changing.book;
         book.other_hosts()
@@ -256,15 +245,7 @@ impl Changing {
         let primary = self.primary().node_id();
         self.live()
             .filter(|connection| connection.peer() == node && may(connection))
-            // spec: MPRC#excluded-interfaces
-            .min_by_key(|connection| {
-                let is_excluded = self.is_excluded(connection);
-                (
-                    connection.local() != primary,
-                    is_excluded,
-                    place_in_order(connection),
-                )
-            })
+            .min_by_key(|connection| (connection.local() != primary, place_in_order(connection)))
     }
 
     /// Everywhere a node could be.
@@ -312,10 +293,7 @@ impl Changing {
         let mut needless = Vec::new();
         let mut again = None;
         for mut open in open.into_values().filter(|open| open.len() > 1) {
-            // spec: MPRC#excluded-interfaces
-            open.sort_by_key(|connection| {
-                (self.is_excluded(connection), place_in_order(connection))
-            });
+            open.sort_by_key(|connection| place_in_order(connection));
             let newest = open.iter().map(|connection| connection.opened()).max();
             let settled = newest.expect("there are several") + BOTH_FOR;
             if settled <= Instant::now() {
@@ -426,11 +404,9 @@ impl Inner {
         let connected = changing.directly_connected();
         let hosts: Vec<_> = changing.book.other_hosts().collect();
         let reaches_none = !hosts.iter().any(|node| connected.contains(node));
-        // spec: MPRC#excluded-interfaces
-        let settled = changing.connected_as_wanted();
         let sought: BTreeSet<_> = hosts
             .into_iter()
-            .filter(|node| !settled.contains(node))
+            .filter(|node| !connected.contains(node))
             .filter(|node| !changing.book.contact(*node).is_some_and(|last| last.idle))
             .collect();
         search
@@ -636,7 +612,16 @@ impl Inner {
         let mut observed = connection.quic().observed_external_addr();
         while let Some(address) = observed.next().await {
             let ip = canonical(address).ip();
-            self.see(|seen| seen.insert(connection.number(), ip) != Some(ip));
+            // spec: MCON#learned-addresses
+            let is_clear = match connection.remote_address() {
+                Some(peer) => self.leads_by(peer).await == LeadsBy::Clear,
+                None => false,
+            };
+            // What it said before is of where this node was seen until now.
+            self.see(|seen| match is_clear {
+                true => seen.insert(connection.number(), ip) != Some(ip),
+                false => seen.remove(&connection.number()).is_some(),
+            });
         }
     }
 
@@ -670,16 +655,12 @@ impl Changing {
             .iter()
             .map(|address| address.ip())
             .collect();
-        // spec: MWIR#address-reports
-        // spec: MCON#learned-addresses
-        let clear = self.seen_at.iter().filter(|(number, _)| {
-            let connection = self.connections.get(number);
-            connection.is_some_and(|connection| self.way_now(connection) == Some(Way::Clear))
-        });
         // spec: MWIR#announcements
-        let seen: BTreeSet<_> = clear
-            .filter(|(_, ip)| can_be_announced(**ip) && !own.contains(ip))
-            .map(|(_, ip)| SocketAddr::new(*ip, MESH_PORT))
+        let seen: BTreeSet<_> = self
+            .seen_at
+            .values()
+            .filter(|ip| can_be_announced(**ip) && !own.contains(ip))
+            .map(|ip| SocketAddr::new(*ip, MESH_PORT))
             .filter(|address| !excluded.holds(*address))
             .collect();
         let seen: Vec<_> = seen.into_iter().collect();

@@ -10,7 +10,7 @@ use crate::{
 };
 
 const LAN: u32 = 2;
-const TAILNET: u32 = 7;
+pub(super) const TAILNET: u32 = 7;
 
 /// A further address of a host, by an interface that others leave out.
 pub(super) fn tailnet(host: u8) -> SocketAddr {
@@ -151,21 +151,6 @@ impl Running {
         connection.number()
     }
 
-    /// Have the way of its one connection stand as told for another address.
-    fn way_told_for(&self, address: SocketAddr, way: Way) {
-        let number = self.only_connection();
-        let changing = &mut *self.node.inner.changing.lock().unwrap();
-        changing.ways.insert(number, (Some(address.into()), way));
-    }
-
-    /// Take in a report of where the other end of its one connection sees it.
-    fn is_seen_at(&self, ip: IpAddr) {
-        let number = self.only_connection();
-        self.node
-            .inner
-            .see(|seen| seen.insert(number, ip) != Some(ip));
-    }
-
     fn runs_to(&self) -> Vec<SocketAddr> {
         let connections = self.node.connections().into_iter();
         connections.filter_map(|one| one.remote_address()).collect()
@@ -182,7 +167,6 @@ async fn connected_over_tailnet() -> (Mesh, Running, Running) {
     two.says_nothing_of_where_it_is();
     settle().await;
     assert_eq!(one.runs_to(), [tailnet(2)]);
-    assert_eq!(one.peer().excluded_at, None);
     one.node.exclude(without_tailnet()).unwrap();
     settle().await;
     (mesh, one, two)
@@ -199,15 +183,35 @@ async fn an_address_by_an_excluded_interface_is_tried_only_once_it_is_given() {
     minutes(10).await;
     assert_eq!(mesh.sent_to(tailnet(2)), 0);
     // spec: MSHM#listing-nodes
-    assert!(one.peer().left_out);
+    assert_eq!(one.peer().left_out, [(tailnet(2), TAILNET)].into());
     assert_eq!(one.peer().route, Route::None);
 
     one.gives(2, &[Place::Address(tailnet(2))]);
     settle().await;
     assert_eq!(one.runs_to(), [tailnet(2)]);
-    // spec: MPRC#excluded-connection
-    assert_eq!(one.peer().excluded_at, None);
-    assert!(!one.peer().left_out);
+    assert_eq!(one.peer().left_out, BTreeMap::new());
+}
+
+// spec: MSHM#listing-nodes
+#[tokio::test(start_paused = true)]
+async fn an_address_is_left_out_until_it_is_given_with_its_port() {
+    let mesh = Mesh::on_tailnet();
+    let forwarded = SocketAddr::new(tailnet(2).ip(), 7000);
+    let known = [reached(2, forwarded, false)];
+    let one = mesh.start(mesh.finder(1).knowing(known).keeping_off());
+    minutes(10).await;
+    assert_eq!(one.peer().left_out, [(forwarded, TAILNET)].into());
+
+    one.gives(2, &[Place::Address(tailnet(2))]);
+    minutes(10).await;
+    assert_eq!(mesh.sent_to(forwarded), 0);
+    assert_eq!(one.peer().left_out, [(forwarded, TAILNET)].into());
+
+    one.gives(2, &[Place::Address(forwarded)]);
+    assert_eq!(one.peer().left_out, BTreeMap::new());
+    minutes(10).await;
+    assert!(mesh.sent_to(forwarded) > 0);
+    assert_eq!(one.peer().left_out, BTreeMap::new());
 }
 
 // spec: MCON#finding-peers
@@ -232,9 +236,6 @@ async fn a_name_that_leads_by_an_excluded_interface_goes_by_who_gave_it() {
     let given = [dial::Lead { place, given: true }];
     let connected = one.node.inner.connect(Some(id(2)), &given).await.unwrap();
     assert_eq!(connected.remote_address(), Some(tailnet(2)));
-    settle().await;
-    // spec: MPRC#excluded-connection
-    assert_eq!(one.peer().excluded_at, None);
 }
 
 // spec: MCON#finding-peers
@@ -244,18 +245,11 @@ async fn an_address_is_tried_where_nobody_can_say_which_way_it_leads() {
     let routes = Arc::new(Table::default());
     routes.lead(tailnet(2), Err("no answer".into()));
     let one = mesh.start(Setup {
-        routes: routes.clone(),
+        routes,
         ..mesh.setup(1).keeping_off()
     });
     let _two = mesh.node(2);
     one.node.connect(Some(id(2)), &[tailnet(2)]).await.unwrap();
-    settle().await;
-    assert_eq!(one.peer().excluded_at, None);
-
-    // It is asked again, and nothing else has to happen first.
-    routes.lead(tailnet(2), Ok(Some(TAILNET)));
-    minutes(1).await;
-    assert_eq!(one.peer().excluded_at, Some(tailnet(2)));
 }
 
 /// Takes a while to say which way each address leads, and counts how many it
@@ -341,129 +335,133 @@ async fn an_address_is_announced_for_as_long_as_nothing_leaves_it_out() {
     assert_eq!(heard(), both);
 }
 
-// spec: MPRC#excluded-connection
 // spec: MPRC#excluded-interfaces
 #[tokio::test(start_paused = true)]
-async fn a_connection_comes_to_be_excluded_until_its_address_is_given() {
-    let (_mesh, one, _two) = connected_over_tailnet().await;
-    let excluded = || one.peer().excluded_at;
-    assert_eq!(excluded(), Some(tailnet(2)));
-    let all = one.node.excluded_connections();
-    assert_eq!(all, BTreeMap::from([(id(2), tailnet(2))]));
-
-    // The port isn't what the operator chose.
-    let given = SocketAddr::new(tailnet(2).ip(), 7000);
-    one.gives(2, &[Place::Address(given)]);
-    settle().await;
-    assert_eq!(excluded(), None);
-
-    one.gives(2, &[]);
-    settle().await;
-    assert_eq!(excluded(), Some(tailnet(2)));
-
-    minutes(30).await;
-    assert_eq!(one.runs_to(), [tailnet(2)]);
-}
-
-// spec: MPRC#excluded-connection
-#[tokio::test(start_paused = true)]
-async fn a_connection_is_not_excluded_once_a_name_that_leads_to_it_is_given() {
-    let mesh = Mesh::on_tailnet();
-    let names = Arc::new(Names::default());
-    let one = mesh.start(Setup {
-        resolver: names.clone(),
-        ..mesh.finder(1).routed()
-    });
-    let two = mesh.node(2);
-    two.says_nothing_of_where_it_is();
-    one.node.connect(Some(id(2)), &[tailnet(2)]).await.unwrap();
-    // While the name can't be looked up, it could be where this came from.
-    one.gives(2, &[Place::Name(name("two.example.org"))]);
-    one.node.exclude(without_tailnet()).unwrap();
-    minutes(4).await;
-    assert_eq!(one.peer().excluded_at, None);
-    minutes(3).await;
-    assert_eq!(one.peer().excluded_at, Some(tailnet(2)));
-
-    // The search for a path to the other host is what looks it up again.
-    names.point("two.example.org", [tailnet(2)]);
-    minutes(5).await;
-    assert_eq!(one.peer().excluded_at, None);
-    // It has led there, wherever it leads later.
-    names.point("two.example.org", [address(2)]);
-    let elsewhere = Place::Address(address(9));
-    one.gives(2, &[Place::Name(name("two.example.org")), elsewhere]);
-    minutes(1).await;
-    assert_eq!(one.peer().excluded_at, None);
-}
-
-// spec: MPRC#excluded-interfaces
-#[tokio::test(start_paused = true)]
-async fn an_excluded_connection_gives_way_to_one_by_another_interface() {
-    let (_mesh, one, two) = connected_over_tailnet().await;
-    let before = one.node.connections().remove(0);
-    minutes(10).await;
-    assert!(!before.is_closed());
-
+async fn an_open_connection_over_an_excluded_interface_is_one_like_any_other() {
+    let (mesh, one, two) = connected_over_tailnet().await;
+    let before = one.only_connection();
     two.node
         .announce(Announces {
             addresses: vec![address(2)],
             ..Announces::default()
         })
         .unwrap();
-    minutes(7).await;
-    assert_eq!(one.runs_to(), [address(2)]);
-    assert!(before.is_closed());
-    assert_eq!(one.peer().excluded_at, None);
+    minutes(30).await;
+    assert_eq!(one.only_connection(), before);
+    assert_eq!(one.runs_to(), [tailnet(2)]);
+    assert_eq!(mesh.sent_to(address(2)), 0, "it has no need of another");
+    assert_eq!(one.peer().route, Route::Direct);
+    assert_eq!(one.peer().left_out, BTreeMap::new());
+}
+
+// spec: MPRC#excluded-interfaces
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_the_other_host_opens_by_an_excluded_interface_is_used() {
+    let mesh = Mesh::on_tailnet();
+    let outside = SocketAddr::new(tailnet(2).ip(), 40000);
+    mesh.network.translate(address(2), outside, false);
+    let one = mesh.start(mesh.finder(1).keeping_off());
+    let two = mesh.node(2);
+    two.reach(&one).await.unwrap();
+    settle().await;
+    let before = one.only_connection();
+    minutes(30).await;
+    assert_eq!(one.only_connection(), before);
+    assert_eq!(one.runs_to(), [outside]);
+    assert_eq!(mesh.sent_to(address(2)), 0, "it has no need of another");
+    assert_eq!(one.peer().left_out, BTreeMap::new());
+}
+
+// spec: MCON#finding-peers
+// spec: MIDN#counters
+#[tokio::test(start_paused = true)]
+async fn a_node_given_only_by_name_is_connected_to_again_wherever_that_leads() {
+    let mesh = Mesh::on_tailnet();
+    let names = Arc::new(Names::default());
+    names.point("two.example.org", [tailnet(2)]);
+    let one = mesh.start(Setup {
+        resolver: names,
+        ..mesh.setup(1).keeping_off()
+    });
+    let _two = mesh.node(2);
+    let again = || {
+        let inner = one.node.inner.clone();
+        inner.reconnect(id(2), Some(tailnet(2)))
+    };
+    again().await;
+    assert_eq!(mesh.sent_to(tailnet(2)), 0);
+
+    one.gives(2, &[Place::Name(name("two.example.org"))]);
+    again().await;
+    assert_eq!(one.runs_to(), [tailnet(2)]);
 }
 
 // spec: MCON#learned-addresses
 // spec: MWIR#address-reports
 #[tokio::test(start_paused = true)]
 async fn nothing_is_learned_over_an_excluded_interface() {
-    let mesh = Mesh::on_tailnet();
-    let outside: SocketAddr = "203.0.113.7:40000".parse().unwrap();
-    mesh.network.translate(address(1), outside, false);
-    let one = mesh.start(mesh.setup(1).keeping_off());
-    let _two = mesh.node(2);
-    one.gives(2, &[Place::Address(tailnet(2))]);
-    let given = dial::Lead {
-        place: Place::Address(tailnet(2)),
-        given: true,
-    };
-    one.node.inner.connect(Some(id(2)), &[given]).await.unwrap();
-    settle().await;
-    let learned = || one.node.announced(id(1)).unwrap().learned;
-    assert_eq!(learned(), []);
+    let outside = |last| SocketAddr::from(([203, 0, 113, last], 40000));
+    let by_excluded = Ok(Some(TAILNET));
+    let not_told = Err("no answer".to_owned());
+    for by in [by_excluded, not_told] {
+        let mesh = Mesh::on_tailnet();
+        mesh.network.translate(address(1), outside(7), false);
+        let routes = Arc::new(Table::default());
+        routes.lead(tailnet(2), by.clone());
+        let one = mesh.start(Setup {
+            routes: routes.clone(),
+            ..mesh.setup(1).keeping_off()
+        });
+        let _two = mesh.node(2);
+        one.gives(2, &[Place::Address(tailnet(2))]);
+        let given = dial::Lead {
+            place: Place::Address(tailnet(2)),
+            given: true,
+        };
+        one.node.inner.connect(Some(id(2)), &[given]).await.unwrap();
+        settle().await;
+        let learned = || one.node.announced(id(1)).unwrap().learned;
+        assert_eq!(learned(), []);
 
-    one.node.exclude(Excluded::default()).unwrap();
-    settle().await;
-    assert_eq!(learned(), [SocketAddr::new(outside.ip(), MESH_PORT)]);
+        // The route is asked after again when the peer next says so.
+        routes.lead(tailnet(2), Ok(Some(LAN)));
+        mesh.network.translate(address(1), outside(8), false);
+        minutes(1).await;
+        let clear = SocketAddr::new(outside(8).ip(), MESH_PORT);
+        assert_eq!(learned(), [clear]);
+
+        // What it said before is of where this node was seen until then.
+        routes.lead(tailnet(2), by);
+        mesh.network.translate(address(1), outside(9), false);
+        minutes(1).await;
+        assert_eq!(learned(), [clear]);
+        assert!(one.node.inner.changing.lock().unwrap().seen_at.is_empty());
+    }
 }
 
 // spec: MCON#blocked-port
 #[tokio::test(start_paused = true)]
-async fn an_excluded_connection_does_not_hide_a_blocked_port() {
-    let (mesh, one, two) = connected_over_tailnet().await;
+async fn a_host_connected_over_an_excluded_interface_has_no_blocked_port() {
+    let mesh = Mesh::on_tailnet();
     mesh.network.rule(|datagram| match datagram.to {
         to if to == address(2) => Fate::Drop,
         _ => Fate::Deliver,
     });
-    two.node
-        .announce(Announces {
-            addresses: vec![address(2), tailnet(2)],
-            ..Announces::default()
-        })
-        .unwrap();
-    minutes(30).await;
+    let known = [reached(2, address(2), false)];
+    let one = mesh.start(mesh.finder(1).knowing(known).keeping_off());
+    let _two = mesh.start(mesh.setup(2));
+    one.hears_where(2, address(2), 1);
+    minutes(10).await;
+    let silent: Vec<_> = one.node.unanswered();
+    assert_eq!(
+        silent.iter().map(|at| at.address).collect::<Vec<_>>(),
+        [address(2)]
+    );
+
+    one.gives(2, &[Place::Address(tailnet(2))]);
+    minutes(1).await;
     assert_eq!(one.runs_to(), [tailnet(2)]);
-    let unanswered = one.node.unanswered();
-    // An address that isn't tried isn't silent.
-    let [silent] = &unanswered[..] else {
-        panic!("{unanswered:?}");
-    };
-    assert_eq!((silent.node, silent.address), (id(2), address(2)));
-    assert!(silent.lasting < HOUR);
+    assert_eq!(one.node.unanswered(), []);
 }
 
 // spec: MPRC#excluded-interfaces
@@ -743,215 +741,74 @@ async fn a_node_that_moves_all_the_time_adds_nothing_to_what_is_left_out() {
     }
 }
 
-// spec: MPRC#excluded-connection
+/// More of a host's own addresses than can be announced.
+fn many(count: u8) -> Vec<SocketAddr> {
+    (0..count)
+        .map(|nth| SocketAddr::from(([10, 1, 0, nth], MESH_PORT)))
+        .collect()
+}
+
+// spec: MWIR#announcements
 #[tokio::test(start_paused = true)]
-async fn a_name_whose_answers_rotate_leads_only_so_far_back() {
+async fn a_host_with_many_addresses_goes_on_announcing_the_same_ones() {
     let mesh = Mesh::on_tailnet();
-    let names = Arc::new(Names::default());
-    let one = mesh.start(Setup {
-        resolver: names.clone(),
-        ..mesh.setup(1).routed()
-    });
-    let rotating = name("many.example.org");
-    one.gives(2, &[Place::Name(rotating.clone())]);
-    for nth in 0..40 {
-        let at = SocketAddr::from(([10, 1, 0, nth], MESH_PORT));
-        names.point("many.example.org", [at]);
-        one.node.inner.look_up_given(&rotating).await;
-    }
-    let led = || {
-        let changing = one.node.inner.changing.lock().unwrap();
-        match &changing.looked_up[&rotating] {
-            LookedUp::LedTo(led) => led.clone(),
-            LookedUp::Failing(_) => panic!("it has led somewhere"),
-        }
-    };
-    assert!(led().len() <= 32, "{} addresses", led().len());
-    assert!(led().contains(&IpAddr::from([10, 1, 0, 39])));
-
-    // One answer can be longer than that by itself.
-    let many: Vec<_> = (0..40)
-        .map(|nth| SocketAddr::from(([10, 2, 0, nth], MESH_PORT)))
-        .collect();
-    names.point("many.example.org", many);
-    one.node.inner.look_up_given(&rotating).await;
-    assert_eq!(led().len(), 32);
-    let is_latest = |ip: &IpAddr| matches!(ip, IpAddr::V4(ip) if ip.octets()[1] == 2);
-    assert!(led().iter().all(is_latest));
-}
-
-// spec: MPRC#excluded-connection
-#[tokio::test(start_paused = true)]
-async fn whatever_a_given_name_is_tried_at_counts_as_given() {
-    let mesh = Mesh::on_tailnet();
-    let names = Arc::new(Names::default());
-    let one = mesh.start(Setup {
-        resolver: names.clone(),
-        ..mesh.setup(1).routed()
-    });
-    let many: Vec<_> = (0..40)
-        .map(|nth| SocketAddr::from(([10, 2, 0, nth], MESH_PORT)))
-        .collect();
-    names.point("many.example.org", many);
-    let name = name("many.example.org");
-    one.gives(2, &[Place::Name(name.clone())]);
-
-    let found = one.node.inner.look_up_given(&name).await;
-    assert_eq!(found.len(), 32);
-    let changing = one.node.inner.changing.lock().unwrap();
-    assert!(found.iter().all(|at| changing.is_given(id(2), *at)));
-}
-
-/// Finds the same for every name, but only after a while.
-struct Slow(Vec<SocketAddr>);
-
-impl Resolver for Slow {
-    fn look_up(&self, _name: &NamedPort) -> Looking {
-        let found = self.0.clone();
-        Box::pin(async move {
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            found
-        })
-    }
-}
-
-// spec: MPRC#excluded-connection
-#[tokio::test(start_paused = true)]
-async fn an_answer_that_comes_after_its_name_is_withdrawn_is_not_remembered() {
-    for answer in [vec![tailnet(2)], vec![]] {
-        let mesh = Mesh::on_tailnet();
-        let one = mesh.start(Setup {
-            resolver: Arc::new(Slow(answer.clone())),
-            ..mesh.setup(1).routed()
-        });
-        let name = name("two.example.org");
-        let given = [Place::Name(name.clone())];
-        one.gives(2, &given);
-        let withdraw = async {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            one.gives(2, &[]);
-        };
-        let (found, ()) = tokio::join!(one.node.inner.look_up_given(&name), withdraw);
-        assert_eq!(found, answer);
-
-        one.gives(2, &given);
-        let changing = one.node.inner.changing.lock().unwrap();
-        assert!(!changing.looked_up.contains_key(&name));
-        assert!(!changing.is_given(id(2), tailnet(2)));
-    }
-}
-
-// spec: MPRC#excluded-interfaces
-// spec: MWIR#address-reports
-#[tokio::test(start_paused = true)]
-async fn a_way_told_for_another_address_does_not_stand() {
-    let (_mesh, one, _two) = connected_over_tailnet().await;
-    assert_eq!(one.peer().excluded_at, Some(tailnet(2)));
-
-    // The connection runs to another address than the one it was told for.
-    one.way_told_for(address(2), Way::Excluded { unasked: true });
-    assert_eq!(one.peer().excluded_at, None);
-
-    one.way_told_for(address(2), Way::Clear);
-    let outside: SocketAddr = "203.0.113.7:40000".parse().unwrap();
-    one.is_seen_at(outside.ip());
-    assert_eq!(one.node.announced(id(1)).unwrap().learned, []);
-
-    // Nothing else has to happen for it to be told again.
-    tokio::time::sleep(Duration::from_secs(31)).await;
-    assert_eq!(one.peer().excluded_at, Some(tailnet(2)));
-
-    // Another port of the same address leads the same way.
-    let other_port = SocketAddr::new(tailnet(2).ip(), 7000);
-    one.way_told_for(other_port, Way::Excluded { unasked: true });
-    assert_eq!(one.peer().excluded_at, Some(tailnet(2)));
-}
-
-// spec: MPRC#excluded-interfaces
-#[tokio::test(start_paused = true)]
-async fn a_connection_that_moves_is_told_of_again() {
-    let mesh = Mesh::on_tailnet();
-    let (inside, outside) = (address(2), SocketAddr::new(tailnet(2).ip(), 40000));
-    mesh.network.translate(inside, outside, false);
     let one = mesh.start(mesh.setup(1).keeping_off());
-    let two = mesh.node(2);
-    let opened = two.reach(&one).await.unwrap();
-    settle().await;
-    assert_eq!(one.peer().excluded_at, Some(outside));
-
-    let rebound = SocketAddr::new(outside.ip(), 40001);
-    mesh.network.translate(inside, rebound, false);
-    for _ in 0..60 {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert_eq!(one.peer().excluded_at, one.runs_to().pop());
-    }
-    assert_eq!(one.runs_to(), [rebound]);
-
-    let elsewhere: SocketAddr = "203.0.113.7:40000".parse().unwrap();
-    for (moved, excluded_at) in [(elsewhere, None), (outside, Some(outside))] {
-        mesh.network.translate(inside, moved, false);
-        minutes(1).await;
-        assert_eq!(one.runs_to(), [moved]);
-        assert_eq!(one.peer().excluded_at, excluded_at);
-    }
-    assert!(!opened.is_closed());
-}
-
-/// Two hosts connected over the tailnet, which the first leaves out, with a
-/// name given for the second that cannot be looked up.
-async fn connected_under_a_name_that_fails(names: &Arc<Names>) -> (Mesh, Running, Running) {
-    let mesh = Mesh::on_tailnet();
-    let one = mesh.start(Setup {
-        resolver: names.clone(),
-        ..mesh.setup(1).routed()
-    });
-    let two = mesh.node(2);
-    one.node.connect(Some(id(2)), &[tailnet(2)]).await.unwrap();
-    one.gives(2, &[Place::Name(name("two.example.org"))]);
-    one.node.exclude(without_tailnet()).unwrap();
-    minutes(6).await;
-    assert_eq!(one.peer().excluded_at, Some(tailnet(2)));
-    (mesh, one, two)
-}
-
-// spec: MPRC#excluded-connection
-#[tokio::test(start_paused = true)]
-async fn a_name_that_has_been_failing_gives_a_new_connection_no_grace() {
-    let names = Arc::new(Names::default());
-    let (_mesh, one, _two) = connected_under_a_name_that_fails(&names).await;
-    one.node.connections().remove(0).close();
-    settle().await;
-
-    let given = dial::Lead {
-        place: Place::Address(tailnet(2)),
-        given: true,
+    let announces = |node: &Node, addresses: &[SocketAddr]| {
+        node.announce(Announces {
+            addresses: addresses.to_vec(),
+            ..Announces::default()
+        })
+        .unwrap();
+        let said = node.announced(id(1)).unwrap().addresses;
+        said.into_iter().collect::<BTreeSet<_>>()
     };
-    one.node.inner.connect(Some(id(2)), &[given]).await.unwrap();
-    settle().await;
-    assert_eq!(one.peer().excluded_at, Some(tailnet(2)));
+    // One that is left out is none of the 16.
+    let own = [vec![tailnet(1)], many(20)].concat();
+    let first: BTreeSet<_> = own[1..17].iter().copied().collect();
+    assert_eq!(announces(&one.node, &own), first);
+
+    let reversed: Vec<_> = own.iter().rev().copied().collect();
+    assert_eq!(announces(&one.node, &reversed), first);
+
+    let restarted = mesh.start(Setup {
+        state: Arc::new(MemoryState::new(one.state.snapshot())),
+        also: reversed.clone(),
+        ..mesh.setup(1).keeping_off()
+    });
+    let said = restarted.node.announced(id(1)).unwrap().addresses;
+    assert_eq!(said.into_iter().collect::<BTreeSet<_>>(), first);
+
+    // Only the one that is gone is replaced.
+    let gone = own[3];
+    let left: Vec<_> = reversed.into_iter().filter(|at| *at != gone).collect();
+    let now = announces(&restarted.node, &left);
+    assert_eq!(now.len(), 16);
+    assert_eq!(first.difference(&now).collect::<Vec<_>>(), [&gone]);
 }
 
-// spec: MPRC#excluded-connection
+// spec: MCON#finding-peers
 #[tokio::test(start_paused = true)]
-async fn a_name_that_cannot_be_looked_up_is_not_asked_after_for_ever() {
+async fn only_so_many_of_the_addresses_of_a_name_are_tried() {
+    let mesh = Mesh::on_tailnet();
     let names = Arc::new(Names::default());
-    let (_mesh, one, _two) = connected_under_a_name_that_fails(&names).await;
-    let asked = names.asked();
-
-    minutes(30).await;
-    assert_eq!(names.asked(), asked);
-    assert_eq!(one.peer().excluded_at, Some(tailnet(2)));
-}
-
-// spec: MPRC#excluded-connection
-#[tokio::test(start_paused = true)]
-async fn a_name_that_at_last_leads_to_where_a_connection_runs_makes_it_asked_for() {
-    let names = Arc::new(Names::default());
-    let (_mesh, one, _two) = connected_under_a_name_that_fails(&names).await;
-
-    names.point("two.example.org", [tailnet(2)]);
-    let name = name("two.example.org");
-    one.node.inner.look_up_given(&name).await;
-    settle().await;
-    assert_eq!(one.peer().excluded_at, None);
+    let loopback = SocketAddr::from(([127, 0, 0, 1], MESH_PORT));
+    // Neither what no node could be at nor what comes twice is counted.
+    let led_to = [vec![loopback, tailnet(1), address(2)], many(12), many(12)].concat();
+    names.point("many.example.org", led_to);
+    let one = mesh.start(Setup {
+        resolver: names,
+        ..mesh.setup(1).keeping_off()
+    });
+    let mut tried = vec![address(2)];
+    tried.extend(many(7));
+    for given in [false, true] {
+        mesh.network.forget();
+        let place = Place::Name(name("many.example.org"));
+        let lead = dial::Lead { place, given };
+        let connected = one.node.inner.connect(Some(id(2)), &[lead]).await;
+        connected.unwrap_err();
+        let sent = mesh.network.sent_by(address(1)).into_iter();
+        let sent: BTreeSet<_> = sent.map(|datagram| datagram.to).collect();
+        assert_eq!(sent, tried.iter().copied().collect(), "given: {given}");
+    }
 }

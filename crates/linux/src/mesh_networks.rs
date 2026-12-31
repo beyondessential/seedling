@@ -3,7 +3,7 @@
 //! excludes from the mesh. And which interface the host sends to an address by.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     pin::Pin,
 };
@@ -18,6 +18,7 @@ use rtnetlink::{
     },
 };
 use seedling_core::system::{mesh_link::MESH_LINK, translator::TRANSLATOR_LINK};
+use seedling_protocol::mesh::ExcludedNetwork;
 use tokio::task::JoinHandle;
 
 use crate::host_report::addresses::{Link, address_of, links};
@@ -30,13 +31,36 @@ pub struct HeldAddress {
     pub prefix: u8,
 }
 
-/// The interfaces that the mesh does not use by itself.
+/// What tells the excluded interfaces from the rest, other than their names.
+// spec: MPRC#excluded-interfaces
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExcludedBy {
+    /// Those with an address in one of these are the containers'.
+    pub container_networks: Vec<IpNet>,
+    /// The one that holds any of these is Tailscale's.
+    pub tailnet_addresses: BTreeSet<IpAddr>,
+}
+
+impl ExcludedBy {
+    fn network_of(&self, ip: &IpAddr) -> Option<ExcludedNetwork> {
+        let mut containers = self.container_networks.iter();
+        match self.tailnet_addresses.contains(ip) {
+            true => Some(ExcludedNetwork::Tailscale),
+            false => containers
+                .any(|network| network.contains(ip))
+                .then_some(ExcludedNetwork::Containers),
+        }
+    }
+}
+
+/// The interfaces that the mesh does not use by itself, with the network each is
+/// of.
 // spec: MPRC#excluded-interfaces
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Excluded {
-    pub interfaces: BTreeSet<u32>,
+    pub interfaces: BTreeMap<u32, ExcludedNetwork>,
     /// Every address they hold, for however long.
-    pub addresses: BTreeSet<IpAddr>,
+    pub addresses: BTreeMap<IpAddr, ExcludedNetwork>,
 }
 
 /// What a host's interfaces hold.
@@ -81,26 +105,25 @@ impl Listed {
     }
 }
 
-/// Tell the excluded interfaces from the rest: each with an address in one of
-/// `networks`, any that is a port of one, and those the runtime gives a name of
-/// its own.
+/// Tell the excluded interfaces from the rest: each that `by` tells by an address
+/// it has, any that is a port of one, and those the runtime gives a name of its
+/// own.
 // spec: MPRC#excluded-interfaces
-fn select(links: &[Link], listed: &[Listed], networks: &[IpNet]) -> Networks {
-    let is_told = |ip: &IpAddr| networks.iter().any(|network| network.contains(ip));
-    let mut interfaces: BTreeSet<u32> = listed
-        .iter()
-        .filter(|listed| is_told(&listed.held.ip))
-        .map(|listed| listed.held.interface)
-        .collect();
+fn select(links: &[Link], listed: &[Listed], by: &ExcludedBy) -> Networks {
+    let mut interfaces: BTreeMap<u32, ExcludedNetwork> = BTreeMap::new();
+    for Listed { held, .. } in listed {
+        if let Some(network) = by.network_of(&held.ip) {
+            interfaces.insert(held.interface, network);
+        }
+    }
     for link in links {
         if [TRANSLATOR_LINK, MESH_LINK].contains(&link.name.as_str()) {
-            interfaces.insert(link.index);
+            interfaces.insert(link.index, ExcludedNetwork::Containers);
         }
     }
     let ports: Vec<_> = links
         .iter()
-        .filter(|link| link.controller.is_some_and(|of| interfaces.contains(&of)))
-        .map(|link| link.index)
+        .filter_map(|link| Some((link.index, *interfaces.get(&link.controller?)?)))
         .collect();
     interfaces.extend(ports);
 
@@ -113,21 +136,24 @@ fn select(links: &[Link], listed: &[Listed], networks: &[IpNet]) -> Networks {
     let (excluded, rest): (Vec<_>, Vec<_>) = listed
         .iter()
         .filter(|listed| !loopbacks.contains(&listed.held.interface))
-        .partition(|listed| interfaces.contains(&listed.held.interface));
+        .partition(|listed| interfaces.contains_key(&listed.held.interface));
     let lasting = rest.into_iter().filter(|listed| listed.lasting);
     let addresses: BTreeSet<_> = lasting.map(|listed| listed.held).collect();
+    interfaces.retain(|interface, _| !loopbacks.contains(interface));
     Networks {
         addresses: addresses.into_iter().collect(),
         excluded: Excluded {
-            interfaces: &interfaces - &loopbacks,
-            addresses: excluded.iter().map(|listed| listed.held.ip).collect(),
+            addresses: excluded
+                .iter()
+                .map(|listed| (listed.held.ip, interfaces[&listed.held.interface]))
+                .collect(),
+            interfaces,
         },
     }
 }
 
-/// What the host's interfaces hold now, where those with an address in one of
-/// `networks` are excluded.
-pub async fn read(networks: &[IpNet]) -> Result<Networks, String> {
+/// What the host's interfaces hold now, where those that `by` tells are excluded.
+pub async fn read(by: &ExcludedBy) -> Result<Networks, String> {
     let links = links().await?;
     let handle = open("read the host's addresses")?;
     let listed: Vec<_> = handle
@@ -138,7 +164,7 @@ pub async fn read(networks: &[IpNet]) -> Result<Networks, String> {
         .try_collect()
         .await
         .map_err(|e| format!("cannot list the host's addresses: {e}"))?;
-    Ok(select(&links, &listed, networks))
+    Ok(select(&links, &listed, by))
 }
 
 fn open(what_for: &str) -> Result<rtnetlink::Handle, String> {
@@ -298,14 +324,22 @@ mod tests {
         ];
         addresses[3].lasting = false;
         addresses[5].lasting = false;
-        let told = ["fd12:3456:789a::/48".parse().unwrap()];
+        let told = ExcludedBy {
+            container_networks: vec!["fd12:3456:789a::/48".parse().unwrap()],
+            ..ExcludedBy::default()
+        };
         let networks = select(&links, &addresses, &told);
         assert_eq!(held(&networks), ["192.0.2.7", "fe80::7"]);
         let excluded = networks.excluded;
-        assert_eq!(excluded.interfaces, [3, 4, 5, 7].into());
+        let containers = ExcludedNetwork::Containers;
+        assert_eq!(
+            excluded.interfaces,
+            [3, 4, 5, 7].map(|index| (index, containers)).into()
+        );
         // One that it will not hold for long is one of them all the same.
-        assert!(excluded.addresses.contains(&"10.89.0.1".parse().unwrap()));
-        assert!(!excluded.addresses.contains(&"127.0.0.1".parse().unwrap()));
+        let held = |ip: &str| excluded.addresses.get(&ip.parse().unwrap());
+        assert_eq!(held("10.89.0.1"), Some(&containers));
+        assert_eq!(held("127.0.0.1"), None);
         assert_eq!(excluded.addresses.len(), 5);
     }
 
@@ -326,15 +360,20 @@ mod tests {
             listed(6, "fd7a:115c:a1e0::9", 128),
             listed(6, "fe80::6", 64),
         ];
-        let before = select(&links, &addresses, &[]);
+        let before = select(&links, &addresses, &ExcludedBy::default());
         assert_eq!(before.addresses.len(), 5);
         assert_eq!(before.excluded, Excluded::default());
 
-        let told = ["100.64.0.9/32".parse().unwrap()];
+        let told = ExcludedBy {
+            tailnet_addresses: ["100.64.0.9".parse().unwrap()].into(),
+            ..ExcludedBy::default()
+        };
         let after = select(&links, &addresses, &told);
         assert_eq!(held(&after), ["192.0.2.7", "100.72.0.4"]);
-        assert_eq!(after.excluded.interfaces, [6].into());
+        let tailscale = ExcludedNetwork::Tailscale;
+        assert_eq!(after.excluded.interfaces, [(6, tailscale)].into());
         assert_eq!(after.excluded.addresses.len(), 3);
+        assert!(after.excluded.addresses.values().all(|of| *of == tailscale));
     }
 
     // spec: MCON#finding-peers
@@ -359,7 +398,7 @@ mod tests {
     #[tokio::test]
     async fn the_kernel_can_be_asked_and_followed() {
         let _changes = Changes::follow().unwrap();
-        for held in read(&[]).await.unwrap().addresses {
+        for held in read(&ExcludedBy::default()).await.unwrap().addresses {
             assert!(!held.ip.is_loopback());
         }
     }

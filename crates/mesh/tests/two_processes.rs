@@ -375,7 +375,6 @@ async fn a_change_of_network_is_followed() {
 }
 
 // spec: MPRC#excluded-interfaces
-// spec: MPRC#excluded-connection
 #[tokio::test]
 async fn an_excluded_network_is_used_only_once_it_is_asked_for() {
     let Some(link) = Link::new() else { return };
@@ -387,7 +386,7 @@ async fn an_excluded_network_is_used_only_once_it_is_asked_for() {
             .extend(of.as_object().unwrap().clone());
         host.ask::<Value>("/process/tell", told).await;
     };
-    let excluded = json!({"excluded_networks": ["100.64.0.1/32"]});
+    let excluded = json!({"tailnet_addresses": ["100.64.0.1"]});
     tell(&a, excluded.clone()).await;
     link.tailnet();
     b.until("it announces its address there", async |host| {
@@ -409,27 +408,18 @@ async fn an_excluded_network_is_used_only_once_it_is_asked_for() {
         host.nodes().await[0].node.description.as_deref() == Some("Moved")
     })
     .await;
-    assert!(!a.nodes().await[0].route_excluded);
 
-    let conditions = async |host: &Host<'_>| {
-        let watched: Watched = host.ask(WATCH, json!({})).await;
-        watched.conditions.excluded
-    };
-    tell(&a, excluded.clone()).await;
-    a.until("it says so of the connection", async |host| {
-        !conditions(host).await.is_empty()
+    tell(&a, excluded).await;
+    a.until("it announces its address there no longer", async |host| {
+        own_addresses(host).await.is_empty()
     })
     .await;
-    let second = b.id().await;
-    let [only] = &conditions(&a).await[..] else {
-        panic!("expected one excluded connection");
-    };
-    assert_eq!(only.node.node_id, second);
-    assert_eq!(only.address, "100.64.0.2:6374");
-    let node = &a.nodes().await[0];
-    assert!(node.route_excluded && node.route == mesh::Route::Direct);
-    assert_eq!(own_addresses(&a).await, Vec::<String>::new());
+    // The connection that is open goes on being used as before.
+    let is_direct = async |host: &Host<'_>| host.nodes().await[0].route == mesh::Route::Direct;
+    assert!(is_direct(&a).await && is_direct(&b).await);
+    assert_eq!(a.nodes().await[0].addresses_left_out, []);
 
+    let second = b.id().await;
     // spec: MSHM#setting-a-peers-addresses
     let give = async |address: &str| {
         let params = json!({"node": second, "addresses": [address]});
@@ -437,14 +427,7 @@ async fn an_excluded_network_is_used_only_once_it_is_asked_for() {
     };
     assert!(give("100.64.0.1").await.is_err());
     let taken = give("100.64.0.2").await.unwrap();
-    let mut given = excluded;
-    given["addresses"] = json!({second.as_str(): taken["addresses"]});
-    tell(&a, given).await;
-    a.until("the connection is as was asked for", async |host| {
-        conditions(host).await.is_empty()
-    })
-    .await;
-    assert_eq!(a.nodes().await[0].route, mesh::Route::Direct);
+    assert_eq!(taken["addresses"], json!(["100.64.0.2"]));
 }
 
 /// Kill a process as it answers a request to leave, each time a little later

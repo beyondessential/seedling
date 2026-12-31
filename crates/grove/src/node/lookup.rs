@@ -11,7 +11,7 @@ use tokio::time::timeout;
 use tracing::{debug, warn};
 
 use super::Inner;
-use crate::address::{NamedPort, can_be_announced};
+use crate::address::{MAX_LED_TO, NamedPort, announceable};
 
 const LOOKUP_LIMIT: Duration = Duration::from_secs(10);
 
@@ -89,12 +89,15 @@ pub(super) enum LeadsBy {
 
 impl Inner {
     /// Look a name up, for the addresses that another node could be reached at.
+    /// Whoever answers for the name says how many there are, so only the first
+    /// few are taken.
     // spec: MCON#finding-peers
     // spec: MWIR#announcements
     pub(super) async fn look_up(&self, name: &NamedPort) -> Vec<SocketAddr> {
-        let mut found = self.resolver.look_up(name).await;
+        let mut found = announceable(self.resolver.look_up(name).await);
         let excluded = self.excluded.borrow().clone();
-        found.retain(|address| can_be_announced(address.ip()) && !excluded.holds(*address));
+        found.retain(|address| !excluded.holds(*address));
+        found.truncate(MAX_LED_TO);
         found
     }
 

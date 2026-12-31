@@ -8,7 +8,7 @@ use std::{
 
 use super::Node;
 use crate::{
-    address::{Description, MeshName},
+    address::{Description, MeshName, Place, canonical},
     id::NodeId,
     state::LearnedAddress,
     statement::{Environment, Reason},
@@ -52,13 +52,11 @@ pub struct Peer {
     /// Whether a signer that this node has revoked admitted it.
     // spec: MTRU#revoking-a-signer
     pub admitted_by_revoked: bool,
-    /// Where an excluded connection with it runs to.
-    // spec: MPRC#excluded-interfaces
-    pub excluded_at: Option<SocketAddr>,
-    /// Whether this node has no connection with it, and leaves out some of its
-    /// addresses for leading over an excluded interface.
+    /// The addresses at which this node doesn't try it, each with the index of
+    /// the excluded interface that it leads over. A device has none, and nor does
+    /// a host with a direct connection.
     // spec: MCON#finding-peers
-    pub left_out: bool,
+    pub left_out: BTreeMap<SocketAddr, u32>,
 }
 
 /// How the removal of a node stands with this one.
@@ -121,7 +119,6 @@ impl Node {
         let changing = self.inner.changing.lock().unwrap();
         let book = &changing.book;
         let connected = |node| changing.first_with(node, |_| true);
-        let mut excluded_at = changing.excluded_connections();
         book.others()
             .map(|(node, node_type)| {
                 let contact = book.contact(node);
@@ -154,8 +151,19 @@ impl Node {
                         .admitted_by(node)
                         .expect("a node is trusted by an admission"),
                     admitted_by_revoked: book.statements().admitters(node).any(is_revoked),
-                    excluded_at: excluded_at.remove(&node),
-                    left_out: node_type.host && !direct && changing.left_out.contains_key(&node),
+                    left_out: match changing.left_out.get(&node) {
+                        Some(left_out) if node_type.host && !direct => {
+                            // One given since is tried from then on, but at
+                            // no other port than it was given with.
+                            let given = changing.given.get(&node).into_iter().flatten();
+                            let given: BTreeSet<_> = given.collect();
+                            let mut left_out = left_out.clone();
+                            left_out
+                                .retain(|at, _| !given.contains(&Place::Address(canonical(*at))));
+                            left_out
+                        }
+                        _ => BTreeMap::new(),
+                    },
                 }
             })
             .collect()

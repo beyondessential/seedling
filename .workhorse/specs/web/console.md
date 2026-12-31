@@ -118,14 +118,16 @@ A console MUST start in the `read` safety mode.
 A console reloaded in the same browser tab MAY resume an elevation that has not expired.
 
 A control that changes host state MUST require at least the `write` mode.
-A control that removes, revokes, stops, cancels or clears something MUST require the `dangerous` mode, with two exceptions.
+A control that removes, revokes, stops, cancels or clears something MUST require the `dangerous` mode, with three exceptions.
 A control that clears [faults](../overview.md#fault) MUST require the `write` mode.
+A control that takes away an address given for a [host node](#a-host-nodes-addresses) MUST require the `write` mode.
 A control that rotates an app's seed MUST require the `dangerous` mode.
 Closing a shell the console itself opened, which stops it, MUST be available in every safety mode.
 A control that requires a mode above the console's current one MUST be disabled, and SHOULD show the mode it requires.
 
 > [!NOTE]
 > Clearing a fault removes only its record, and a fault whose condition still holds is filed again.
+> Taking away an address given for a node closes no connection, and the address can be given again.
 
 Elevating to `dangerous` MUST require the operator's confirmation.
 An elevation to `write` or `dangerous` MUST revert to `read` no later than ten minutes after it began, and the console SHOULD show the time remaining.
@@ -391,6 +393,8 @@ It MUST show a node that has [no connection open](../mesh/connections.md#open-co
 It MUST list [dormant](../mesh/trust.md#dormant-node) nodes apart from the others, each with when it was last heard from and, for a device node, when it [stops being trusted](../mesh/trust.md#devices-not-heard-from-for-a-year).
 While a former stealth secret is still accepted, it MUST say so, with the nodes not known to hold the current one.
 It MUST mark each node that was admitted by a [revoked](../mesh/trust.md#revoking-a-signer) signer.
+It MUST mark each host node that has addresses the host [leaves out](../interface/mesh.md#listing-nodes), naming the [network](../mesh/process.md#excluded-interfaces) that they lead over.
+The mark MUST lead to [setting the node's addresses](#a-host-nodes-addresses).
 It MUST show the [environment](../mesh/joining.md#canopy-nodes) the mesh is of, by the description of its Canopy node, where it has one.
 It MUST list the services the host exposes, each with its name, port, protocol, target, who can use it and whether its traffic is [compressed](../mesh/services.md#compression), marking one whose [target is missing](../mesh/services.md#exposed-services), and the [invites](../mesh/joining.md#invites) the host has issued that are neither used nor expired.
 While the host is in a [mesh of one](../mesh/joining.md#mesh-of-one), the page MUST offer issuing an invite and joining with a ticket in place of the lists of nodes.
@@ -405,6 +409,7 @@ The console MUST let the operator:
 | issue a ticket or an [invite link](../mesh/joining.md#invite-links), choosing the node type it admits | `write` |
 | redeem a ticket | `write` |
 | set the host's description, the DNS names it [announces](../mesh/connections.md#finding-peers) and how fast it relays, and turn its relaying and each [built-in service](../mesh/services.md#built-in-services) on | `write` |
+| set the [addresses given for a host node](#a-host-nodes-addresses) | `write` |
 | expose a service, let more nodes use one, and change its tags, its target or its compression | `write` |
 | turn relaying or a built-in service off, or let fewer nodes use a service | `dangerous` |
 | add an identity, and make one primary | `write` |
@@ -438,6 +443,21 @@ Where the node is a signer, the console MUST have the operator choose whether it
 It MUST offer the two as "Replaced or returned" and "Lost or stolen", each with what becomes of the nodes the signer let in.
 The Mesh page MUST name what happens to a node or a person, and SHOULD NOT rely on the operator knowing the terms of the [mesh trust rules](../mesh/trust.md).
 Where it is revoked, the console MUST list [the nodes it let in and the devices it removed](../mesh/trust.md#revoking-a-signer), and MUST let the operator keep or undo each, all at once or one by one.
+
+### A host node's addresses
+
+The console MUST let the operator set the [addresses given](../interface/mesh.md#setting-a-peers-addresses) for every host node that the Mesh page lists, those that are [dormant](../mesh/trust.md#dormant-node) included.
+It MUST show the addresses and DNS names given for the node, and MUST let the operator add one and take any of them away.
+It MUST say that the host tries the addresses given whatever route they take.
+Where the node has addresses that the host [leaves out](../interface/mesh.md#listing-nodes), the console MUST show those under the network that they lead over.
+It MUST let the operator add one that leads over Tailscale by choosing it, and MUST NOT offer one that leads to the host's own containers.
+It MUST show an address or name that the server refuses as refused, with the reason, and MUST keep what the operator has entered.
+It MUST take an address or a DNS name, with or without a port, in one control, as it does for the addresses added to a ticket.
+
+> [!NOTE]
+> A server that moved while it was out of reach is a main reason to give an address, and by then it can be dormant.
+>
+> An address that leads to the host's own containers would reach one of those and never the node, so the node needs another address.
 
 ### Connection log
 

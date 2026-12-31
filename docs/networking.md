@@ -1414,16 +1414,19 @@ others again.
 
 ### Interfaces the mesh does not use
 
-The daemon tells the mesh process a list of networks, and any interface with an address
-in one of them is excluded. The mesh process is not told why. The list has:
+The mesh does not use Tailscale or Seedling's own container networks by itself. The
+daemon tells the mesh process both, and any interface with an address in either is
+excluded:
 
-- the networks of Seedling's own containers;
-- each of the host's own tailnet addresses, as a network of one address. The daemon
-  reads them from the Tailscale daemon's local API and keeps the last answer in its
-  database, for when Tailscale is not up yet. It does not go by the range
-  `100.64.0.0/10`, which internet providers use for address translation as well.
+- the networks of Seedling's own containers. The NAT64 translator's interface and
+  `sdl-mesh` count as the containers' too, and are recognised by name;
+- the host's own tailnet addresses. The daemon reads them from the Tailscale daemon's
+  local API and keeps the last answer in its database, for when Tailscale is not up
+  yet. It does not go by the range `100.64.0.0/10`, which internet providers use for
+  address translation as well.
 
-The NAT64 translator's interface and `sdl-mesh` are excluded by name.
+Both are treated alike. The mesh process remembers which is which only to name it to
+an operator.
 
 The mesh process announces no address on an excluded interface, sends no beacon there
 and answers none. Before it tries an address for a peer, it asks the kernel which
@@ -1431,7 +1434,14 @@ interface the host would send by, as `ip route get` does, and leaves the address
 where that is an excluded one. This covers a peer's LAN address that is reached through
 a Tailscale subnet router. An address that an operator gave for the peer is tried
 whichever way it leads, and a connection that arrives on an excluded interface is
-accepted.
+accepted. The rule is only about dialling: an open connection is used like any other,
+whichever way it leads and whichever end opened it.
+
+A host tries every address it holds for a peer at once, and asks for a route to each,
+so there are limits on how many a peer can have. A host announces up to 16 addresses of
+its own, 8 that others see it at and 8 DNS names, and disregards more than that from
+another. It tries the first 8 addresses that a name leads to. Addresses on excluded
+interfaces are not counted. A host with more than 16 keeps announcing the same ones.
 
 ### Services over the mesh
 

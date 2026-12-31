@@ -124,7 +124,7 @@ impl Ticket {
             Ok::<_, crate::statement::Invalid>(Ticket {
                 node: fields.node(field::NODE)?,
                 addresses: fields
-                    .addresses(field::ADDRESSES)?
+                    .addresses(field::ADDRESSES, usize::MAX)?
                     .into_iter()
                     .filter(|address| can_be_announced(address.ip()))
                     .collect(),

@@ -3,7 +3,7 @@ use std::{path::PathBuf, process::ExitCode};
 use clap::Parser;
 use lloggs::LoggingArgs;
 use seedling_core::runtime::mesh::control::DIRECTORY;
-use seedling_linux::{mesh_control, mesh_link, tpm::Tpm};
+use seedling_linux::{mesh_control, mesh_link, mesh_networks::ExcludedBy, tpm::Tpm};
 use seedling_mesh::{
     connections::{ConnectionLog, system_clock},
     files::Directory,
@@ -96,7 +96,7 @@ async fn run(args: Args) -> std::io::Result<()> {
     // spec: MPRC#mesh-directory-contents
     let directory = Directory::new(args.data_dir.join(DIRECTORY), Box::new(Tpm))?;
     let listener = mesh_control::listen(&directory.socket()).await?;
-    let (excluded, excluded_follows) = watch::channel(Vec::new());
+    let (excluded, excluded_follows) = watch::channel(ExcludedBy::default());
     let (held, held_follows) = watch::channel(None);
     let (link, clients) = Link::start(mesh_link::attach)?;
     let log = ConnectionLog::start(directory.connection_log(), system_clock())?;

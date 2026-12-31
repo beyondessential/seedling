@@ -15,12 +15,13 @@ use grove::{
     key::IdentityKey,
     node::{Announces, Config, Event, Events, Node, RelaySettings, SystemResolver},
 };
-use ipnet::IpNet;
 use jiff::Timestamp;
 use seedling_core::runtime::{
     mesh::control::{Told, ToldResult},
     retry::Backoff,
 };
+use seedling_linux::mesh_networks::ExcludedBy;
+use seedling_protocol::mesh::ExcludedNetwork;
 use tokio::sync::{Notify, RwLock, mpsc, watch};
 use tracing::{debug, error, info, warn};
 
@@ -99,7 +100,7 @@ pub struct Process {
     told: Mutex<Option<Told>>,
     /// Nothing until they have been read.
     held: watch::Receiver<Option<Held>>,
-    excluded_networks: watch::Sender<Vec<IpNet>>,
+    excluded_by: watch::Sender<ExcludedBy>,
     /// Goes off when a node has started, for what changed while it was being
     /// made.
     owed: Notify,
@@ -124,6 +125,14 @@ pub struct Process {
     refused: Mutex<BTreeSet<LinkTo>>,
 }
 
+// spec: MPRC#excluded-interfaces
+fn excluded_by(told: &Told) -> ExcludedBy {
+    ExcludedBy {
+        container_networks: told.container_networks.clone(),
+        tailnet_addresses: told.tailnet_addresses.clone(),
+    }
+}
+
 /// Keeps the port open for as long as it lasts.
 struct Listening<'a>(&'a Process);
 
@@ -136,13 +145,13 @@ impl Drop for Listening<'_> {
 
 impl Process {
     /// Take up the node in a directory. `held` follows the host's addresses,
-    /// excluding interfaces on the networks that this hands to
-    /// `excluded_networks`. Containers' traffic comes and goes by `link`.
+    /// excluding the interfaces that this tells by `excluded_by`. Containers'
+    /// traffic comes and goes by `link`.
     pub fn new(
         directory: Directory,
         port: Port,
         held: watch::Receiver<Option<Held>>,
-        excluded_networks: watch::Sender<Vec<IpNet>>,
+        excluded_by: watch::Sender<ExcludedBy>,
         link: Link,
         log: ConnectionLog,
     ) -> Arc<Self> {
@@ -153,7 +162,7 @@ impl Process {
             state: watch::Sender::new(State::Waiting),
             told: Mutex::default(),
             held,
-            excluded_networks,
+            excluded_by,
             owed: Notify::new(),
             blocked: Mutex::default(),
             stirred: watch::Sender::new(()),
@@ -279,7 +288,7 @@ impl Process {
         };
         // What it first announces would otherwise be that it is nowhere.
         let mut held = self.held.clone();
-        let excluded = told.excluded_networks.clone();
+        let excluded = excluded_by(&told);
         self.hold(told);
         let read = held.wait_for(|held| {
             let held = held.as_ref();
@@ -294,9 +303,10 @@ impl Process {
 
     fn hold(&self, told: Told) {
         // spec: MPRC#excluded-interfaces
-        self.excluded_networks.send_if_modified(|excluded| {
-            let changed = *excluded != told.excluded_networks;
-            excluded.clone_from(&told.excluded_networks);
+        self.excluded_by.send_if_modified(|excluded| {
+            let now = excluded_by(&told);
+            let changed = *excluded != now;
+            *excluded = now;
             changed
         });
         *self.told.lock().unwrap() = Some(told);
@@ -572,6 +582,23 @@ impl Process {
                 prefix: held.prefix,
             })
             .collect()
+    }
+
+    /// The network that an interface is excluded for, where it still is.
+    // spec: MPRC#excluded-interfaces
+    fn network_of(&self, interface: u32) -> Option<ExcludedNetwork> {
+        let held = self.held.borrow();
+        let excluded = &held.as_ref()?.networks.excluded;
+        excluded.interfaces.get(&interface).copied()
+    }
+
+    /// The network of the excluded interface that holds an address, if one does.
+    // spec: MPRC#excluded-interfaces
+    fn network_holding(&self, address: SocketAddr) -> Option<ExcludedNetwork> {
+        let held = self.held.borrow();
+        let excluded = &held.as_ref()?.networks.excluded;
+        let ip = address.ip().to_canonical();
+        excluded.addresses.get(&ip).copied()
     }
 
     fn excluded(&self) -> Excluded {

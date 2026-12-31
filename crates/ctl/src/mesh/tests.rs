@@ -103,16 +103,25 @@ Clinic (n.mesh.internal)  host signer  idle, last connected 2026-12-25T10:00:00Z
 fn a_node_kept_off_a_network_comes_with_the_command_that_allows_it() {
     let shown = |route, change| written(|out| show::nodes(&[entry(route, change)], out));
     let command = "seedling-ctl mesh addresses n clinic.example <address>";
-    let left_out = shown("none", json!({"addresses_left_out": true}));
-    assert!(left_out.contains(command), "{left_out}");
-    assert!(!left_out.contains("connected over a network"), "{left_out}");
+    let over = |address: &str, network: &str| json!({"address": address, "network": network});
+    let tailscale = over("100.64.0.22", "tailscale");
+    let containers = over("[2001:db8::1]:7000", "containers");
+    let over_tailscale = "which lead over Tailscale\n        100.64.0.22\n";
+    let to_containers = "which lead to this server's own containers\n        [2001:db8::1]:7000\n";
 
-    let excluded = shown("direct", json!({"route_excluded": true}));
-    assert!(excluded.contains("connected over a network that the mesh does not use"));
-    assert!(!excluded.contains(command), "{excluded}");
+    let both = json!({"addresses_left_out": [containers, tailscale.clone()]});
+    let both = shown("none", both);
+    for said in [over_tailscale, to_containers, command] {
+        assert!(both.contains(said), "{said} in {both}");
+    }
 
-    let neither = shown("direct", json!({}));
-    assert!(!neither.contains("does not use"), "{neither}");
+    let one = shown("none", json!({"addresses_left_out": [tailscale]}));
+    assert!(one.contains(over_tailscale), "{one}");
+    assert!(!one.contains("containers"), "{one}");
+
+    let none = shown("none", json!({}));
+    assert!(!none.contains("not tried"), "{none}");
+    assert!(!none.contains("mesh addresses"), "{none}");
 }
 
 // spec: CLI#mesh

@@ -62,8 +62,7 @@ it, and the socket the daemon directs it through.
 | `mesh_identity_unreadable` | The file it names. The process runs but is out of its mesh until the file can be read, or an operator discards it |
 | `mesh_state_unusable` | The version it names, or the cause of the change that failed. Installing the right version loses nothing. The last resort, which costs the node its identity, is in [deploying.md](../deploying.md#the-mesh) |
 | `mesh_port_blocked` | The firewalls between the two hosts, for UDP 6374. A listing with `tcpdump -n udp port 6374` on each host shows which way the packets are lost |
-| `mesh_connection_excluded` | The mesh port on the route meant for the mesh, since the connection runs over the tailnet or another interface the mesh does not use by itself. The fault names the address. `ip route get <address>` shows the interface, and `tailscale status --json` lists the host's own tailnet addresses under `Self.TailscaleIPs` |
-| A peer that is `unreachable` with no fault | `mesh nodes`, which says whether some of its addresses are left out for leading over the tailnet. `ip route get <address>` on the host shows which way each goes. Then whether any address of the peer answers at all. A ticket that has expired and a node that has been removed get no answer either |
+| A peer that is `unreachable` with no fault | `mesh nodes`, which lists the addresses that are not tried because they lead over Tailscale, or to the host's own containers. `ip route get <address>` on the host shows which way each goes, and `tailscale status --json` lists the host's own tailnet addresses under `Self.TailscaleIPs`. Then whether any address of the peer answers at all. A ticket that has expired and a node that has been removed get no answer either |
 
 #### Which way a node is reached
 

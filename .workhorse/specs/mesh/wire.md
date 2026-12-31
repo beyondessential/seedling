@@ -223,13 +223,18 @@ A node's announcement of its [addresses](connections.md#finding-peers), and of t
 An address is an array of a byte string and an unsigned integer: the 4 bytes of an IPv4 address or the 16 bytes of an IPv6 address, and then the UDP port.
 A name is an array of a text string and an unsigned integer: a DNS name of at most 253 characters, and then the UDP port.
 A node MUST NOT announce a loopback address, a link-local address, an IPv4 address in 240.0.0.0/4, a [mesh address](addresses.md#mesh-address) or an address held by one of its [excluded interfaces](process.md#excluded-interfaces), in either address field.
+A node MUST NOT announce more than 16 addresses in field 5.
+A node with more than 16 that it may announce MUST go on announcing the same 16 for as long as it has them.
 A learned address MUST NOT also be in field 5, and its port MUST be the [mesh port](connections.md#mesh-port).
 Any of fields 5, 9 and 10 MAY be empty, and a node MUST act on an announcement that gives no address or name at all.
-A node MUST disregard all but the first 8 addresses in field 9, all but the first 8 names in field 10, and a name that is longer than that or that is not in the form of a DNS name.
+A node MUST disregard all but the first 16 addresses in field 5, all but the first 8 addresses in field 9, all but the first 8 names in field 10, and a name that is longer than that or that is not in the form of a DNS name.
 A node MUST disregard an address that a name resolves to and that the node could not itself announce.
 A node MUST NOT try to reach a peer at an address that it could not itself announce and that a peer announced or a ticket gave it.
 
 > [!NOTE]
+> A host tries every address it holds for a peer at once, so without these limits one trusted node that was broken or taken over could have every host of the mesh dial as many addresses as fit in a statement.
+> A host with several network interfaces often has an IPv4 and an IPv6 address on each, which 16 leaves room for.
+>
 > A name that resolves to a loopback or mesh address would otherwise have a node try to reach a peer on itself.
 > No network routes 240.0.0.0/4, which is reserved.
 > A host that has only link-local addresses has none to give.
@@ -437,7 +442,7 @@ A revision of this protocol that a node of the current revision cannot interoper
 
 A host node MUST offer, in its transport parameters, both to send and to receive address discovery reports, and a device node MUST offer neither.
 A node MAY send a report before its [connection checks](#connection-checks) have passed.
-A host node MUST act on a report only on a connection with a node it trusts as a host node, only once the connection checks have passed, and only where the report is of a path that goes through no [relay](relaying.md#relay) and does not run over an [excluded interface](process.md#excluded-interfaces).
+A host node MUST act on a report only on a connection with a node it trusts as a host node, only once the connection checks have passed, and only where the report is of a path that goes through no [relay](relaying.md#relay), does not run over an [excluded interface](process.md#excluded-interfaces), and has a route that the host can determine.
 It MUST disregard every other report.
 
 > [!NOTE]

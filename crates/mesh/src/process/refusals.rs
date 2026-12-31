@@ -1,10 +1,15 @@
 //! How what the node refuses is put to an operator.
 
+use std::net::SocketAddr;
+
 use grove::{
     node::{ChangeError, InviteError, JoinError, Node, NodeError, Refusal, Sought},
     trust::ReviewError,
 };
-use seedling_protocol::error::{ErrorCode, OiError};
+use seedling_protocol::{
+    error::{ErrorCode, OiError},
+    mesh::ExcludedNetwork,
+};
 
 use crate::{connections::LogError, forms::summary, store::StoreError};
 
@@ -120,13 +125,20 @@ pub(super) fn of_change(on: &Node, error: ChangeError) -> OiError {
 /// Say why a ticket came to nothing, and which of the two hosts it was that
 /// refused.
 // spec: MSHM#joining
-pub(super) fn of_join(error: JoinError) -> OiError {
+/// `network_of` tells the network that an interface is excluded for, where it
+/// still is.
+pub(super) fn of_join(
+    error: JoinError,
+    network_of: impl Fn(u32) -> Option<ExcludedNetwork>,
+) -> OiError {
     match error {
         JoinError::Own => OiError::invalid("this server issued that ticket itself"),
-        JoinError::NoAnswer { sought } => unreachable("nothing answered at", &sought),
-        JoinError::CutOff { sought } => {
-            unreachable("the exchange was cut off with the server at", &sought)
-        }
+        JoinError::NoAnswer { sought } => unreachable("nothing answered at", &sought, network_of),
+        JoinError::CutOff { sought } => unreachable(
+            "the exchange was cut off with the server at",
+            &sought,
+            network_of,
+        ),
         JoinError::RefusedByPeer { refusal } => {
             refused(format!("the other server refused: {}", why(refusal, "it")))
         }
@@ -147,17 +159,37 @@ pub(super) fn of_join(error: JoinError) -> OiError {
 }
 
 // spec: MSHM#joining
-fn unreachable(what: &str, Sought { tried, left_out }: &Sought) -> OiError {
+fn unreachable(
+    what: &str,
+    Sought { tried, left_out }: &Sought,
+    network_of: impl Fn(u32) -> Option<ExcludedNetwork>,
+) -> OiError {
     let mut said = Vec::new();
     if !tried.is_empty() {
         said.push(format!("{what} {}.", listed(tried)));
     }
+    // spec: MPRC#excluded-interfaces
+    for (network, why) in [
+        (
+            Some(ExcludedNetwork::Tailscale),
+            "which it reaches over Tailscale",
+        ),
+        (
+            Some(ExcludedNetwork::Containers),
+            "which leads to its own containers",
+        ),
+        (None, "since its networks were changing"),
+    ] {
+        let over = left_out
+            .iter()
+            .filter(|(_, by)| network_of(**by) == network);
+        let over: Vec<&SocketAddr> = over.map(|(address, _)| address).collect();
+        if !over.is_empty() {
+            said.push(format!("This server did not try {}, {why}.", listed(&over)));
+        }
+    }
     if !left_out.is_empty() {
-        said.push(format!(
-            "This server did not try {}, which it reaches by a network interface that the mesh \
-             does not use. The two servers need another route to join.",
-            listed(left_out)
-        ));
+        said.push("The two servers need another route to join.".into());
     }
     said.push(format!(
         "Any firewall on the way has to allow UDP port {}. \

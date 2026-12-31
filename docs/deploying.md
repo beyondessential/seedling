@@ -179,17 +179,22 @@ that is blocked. Two servers whose only route to each other is Tailscale therefo
 not connect, and joining two servers needs another route between them. A VPN that you
 set up between two sites, such as WireGuard, is used like any other network.
 
-- To have the mesh use the tailnet for one peer, give that peer its tailnet address
-  with `seedling-ctl mesh addresses <node> <address>`, and do the same on the peer,
-  which otherwise files the fault below. The addresses given replace any given for
-  the peer before.
-- `seedling-ctl mesh nodes` marks a peer that is out of reach while some of its
-  addresses are not tried for this reason, with the command to run.
-- A `mesh_connection_excluded` fault means that a connection runs over the tailnet
-  without anybody having asked for it, for example because the peer connected that way
-  or because Tailscale has since begun to carry the route to its address. The
-  connection keeps working. Check that UDP 6374 is open on the route meant for the
-  mesh, or give the peer that address if the tailnet is the route you want.
+- The console's Mesh page marks such a peer "not tried over Tailscale", and
+  `seedling-ctl mesh nodes` lists the addresses. No fault is filed. This includes a
+  peer's local address that is reached through a Tailscale subnet router.
+- A peer marked "address clashes with this server's containers" has an address in one
+  of this server's own container networks. Giving the peer that address would not
+  reach it, so give it another.
+- To have the mesh use the tailnet for one peer, give that peer its address there,
+  with Add address beside the mark or
+  `seedling-ctl mesh addresses <node> <address>`. The command's addresses replace any
+  given for the peer before. Doing this on one of the two servers is enough, since the
+  other accepts the connection. It has to be one that leaves the other's address out.
+- A connection that is already open is used whichever way it leads.
+
+**Moved servers.** To reach a server that has moved while it was out of reach, choose
+Addresses beside it on the Mesh page and add its new address or a DNS name, or use the
+same command. A server not heard from in 30 days can be given an address too.
 
 **Joining two servers.** On either of the two, choose New invite on the console's
 Mesh page, or run:

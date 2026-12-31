@@ -174,6 +174,25 @@ pub enum Route {
     None,
 }
 
+/// A network of the host's that the mesh does not use by itself.
+// spec: MPRC#excluded-interfaces
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExcludedNetwork {
+    Tailscale,
+    /// The host's own containers'.
+    Containers,
+}
+
+/// An address that a node is not tried at.
+// spec: MSHM#listing-nodes
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddressLeftOut {
+    pub address: String,
+    /// The one it leads over.
+    pub network: ExcludedNetwork,
+}
+
 /// An entry of `/mesh/nodes/list`.
 // spec: MSHM#listing-nodes
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,14 +209,10 @@ pub struct Node {
     pub admitted_by: NodeSummary,
     pub admitted_by_revoked: bool,
     pub addresses: Vec<String>,
-    /// Whether the host is connected to it over an interface that the mesh does
-    /// not use by itself, without an operator having asked for that.
+    /// For a host out of direct reach, the addresses it is not tried at. Each
+    /// can be given for it as it stands.
     #[serde(default)]
-    pub route_excluded: bool,
-    /// Whether it is a host out of direct reach, with addresses that the host
-    /// leaves out for leading over such an interface.
-    #[serde(default)]
-    pub addresses_left_out: bool,
+    pub addresses_left_out: Vec<AddressLeftOut>,
 }
 
 /// A member that has to be there, `null` or not.
@@ -567,21 +582,16 @@ mod tests {
             admitted_by: summary(),
             admitted_by_revoked: false,
             addresses: vec![],
-            route_excluded: false,
-            addresses_left_out: false,
+            addresses_left_out: vec![],
         };
         let mut wire = serde_json::to_value(&node).unwrap();
         assert_eq!(wire["node_type"], "host_member");
         assert_eq!(wire["route"], "none");
         assert_eq!(wire["admitted_by"]["mesh_name"], summary().mesh_name);
         // spec: MPRC#versions
-        // A mesh process of an earlier version says nothing of these.
-        for later in ["route_excluded", "addresses_left_out"] {
-            assert_eq!(
-                wire.as_object_mut().unwrap().remove(later),
-                Some(json!(false))
-            );
-        }
+        // A mesh process of an earlier version says nothing of this.
+        let later = wire.as_object_mut().unwrap().remove("addresses_left_out");
+        assert_eq!(later, Some(json!([])));
         assert_eq!(serde_json::from_value::<Node>(wire).unwrap(), node);
     }
 
