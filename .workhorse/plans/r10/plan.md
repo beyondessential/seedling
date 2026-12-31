@@ -16,6 +16,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [x] Link to the wire formats spec from the identity and connections specs, once #F11 has merged and the file is on this branch
 - [x] The crypto provider back in the protocol crate, before R10's first pull request (#K11)
 - [ ] Mesh messages that are arrays used as structs become maps, before the first release
+- [ ] What a stolen signer removed can still be undone after it signs its own departure, before the first release
 - [ ] Trust in a device that nobody has heard from for a year ends, before the first release
 - [ ] BES's own private enterprise number, as soon as Félix has registered it, out of order if need be
 - [x] Membership, and joining by ticket (#L11)
@@ -33,7 +34,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [ ] Follow-ups: taking over hostnames and IP addresses, and research into replacing the mesh process with no connection dropped
 - [ ] Optional: try the finished mesh through a FortiGate, if we get one
 
-**The first release comes part way through.** Félix's plan, from 1 January 2027: the private enterprise number is expected in the week after, and once its card has merged here, along with the two marked above as coming before the first release, what R10's branch holds goes to `main` and is released. Canopy's cards start then, and the rest of this list goes on after it, landing through later pull requests of R10's. From that release on there are nodes in use, so:
+**The first release comes part way through.** Félix's plan, from 1 January 2027: the private enterprise number is expected in the week after, and once its card has merged here, along with those marked above as coming before the first release, what R10's branch holds goes to `main` and is released. Canopy's cards start then, and the rest of this list goes on after it, landing through later pull requests of R10's. From that release on there are nodes in use, so:
 
 - A change to the wire formats has to work with nodes that don't have it, or say what happens with them. A message with fields is a map with numbered keys, and an array is only for a list or a plain pair, as Félix decided on 1 January 2027. MWIR leaves room for changes: unknown fields, items, kinds and results each have a rule, and a new field in the mesh key statement can tell a peer in the handshake what a node supports. Nothing should be worked out from what a peer leaves out, unless the first release leaves it out too and means the same by it.
 - `mesh.db` and `connections.db` hold real meshes, so a change to either is a migration.
@@ -492,6 +493,10 @@ They changed the design along the way:
 - Nodes have to compare secrets, and not only their numbers, since two operators who rotate at once make two secrets with one number. The announcements in the wire formats already carry both.
 
 Breaking a rule on purpose makes the matching check fail. `Secret-number-only.cfg` and `Phone-careless.cfg` are kept as examples of that.
+
+**A departure made a stolen signer's removals permanent (#Q12, 1 January 2027).** Every server takes over from a signer that leaves, and copied its removals along with its admissions. So whoever held a stolen phone could remove everyone and then leave, and revoking the phone later brought nobody back. The models missed it because none of them revokes a signer after it has left. A card before the first release fixes it: a departing signer's admissions are taken over as before, and its removals go on counting as its own until an operator removes it as retired or revoked.
+
+#Q12 suggested letting everything that a departed phone signed go on counting, and leaving servers as they are. This way covers a stolen server too, and leaves a departed signer's key able to remove devices but not to admit any. `.workhorse/working-docs/r10/prototypes/departures/` has the attack and the changed rules in Alloy. The other checks in `checks.als` still pass with those rules, and `Spreading.tla` has yet to be changed for them.
 
 Not modelled: the year limit and dormancy, which each node judges alone, the check for two environments, and a signer giving a node the wrong type.
 
