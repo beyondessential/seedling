@@ -11,20 +11,11 @@ Félix asked on 1 January 2027 for a review loop on how well the mesh protocol c
 - Maps with integer keys, and one rule for unknown fields in every map: settled by Félix.
 - A result of its own for a request refused for an unknown negative key: settled by Félix.
 
+- The device year limit, and a message asking a peer to connect anew: sent to R10 on 1 January 2027.
+- How a hop connection is marked, and the ports of built-in services: asked of R10, with the specs as written meanwhile.
+- A text in a refusal to join, and an upgraded node taking up kept statements: turned down.
+
 ## Rounds
 
-- Round 1: all five reviewers have reported. Nothing is triaged, confirmed, filed, fixed or reported with `report_round` yet.
-
-## Where it stands
-
-Paused for a restart of the client on 1 January 2027, with no agent or job running. The reviewers' brief, the planned work cards and the reports are in the card's work directory (`workhorse-local rig workdir`), as `brief.md`, `planned.md` and `r1/{futures,outer,messages,trust,code}.md`.
-
-What the reports claim, merged, none of it checked yet:
-
-- Critical, from three reviewers: only 64 statements of unknown kinds are kept, oldest out first, so three or more old nodes could pass them round without end. Two of them modelled it, and neither ran grove. One reviewer called the limit a suggestion.
-- Critical or suggestion: `MAX_SUMMARY` in the code is 8,200 bytes and a summary as a map is 8,203, so everything would be sent again on each connection.
-- The code reviewer's third critical is what converting the code to this card's spec has to cover: unknown path uses, relays passing on bytes, and results for a negative key.
-- Suggestions: MWIR's hop connection and multipath rules contradict what the first release does; statements by a signer with an unknown key algorithm are dropped; a limited admission has old nodes ignore the removals beside it; nodes whose admission can't be read; a counter that can't be recovered from a statement that can't be read; no way to tell an operator that a node's version is too old; unknown list items lose the good ones beside them; data after "nothing more"; refusing an unknown stream kind looks like any failure; statements sorted into different sets by old and new nodes; ports for built-in services; phones taking every announcement; the year limit on lost phones; moving peers off a process being replaced; a limited statement whose required fields changed is dropped.
-- The nits are in the reports.
-
-Next: read the five reports, confirm each finding against the spec and code, file and triage them, fix the specs, record what the code has to do in this card's plan, report round 1, then run round 2 with fresh reviewers.
+- Round 1: 3 critical, 16 suggestions, 6 nits. Specs fixed in c5ba4cce3, 69e602d98 and 6cc04fd49, and what the code has to do listed in the plan in 990482d6c. Two suggestions were sent to R10 and two nits skipped. The run ended when the client restarted, so this round isn't reported on the card.
+- Round 2: the first of a new run, also Medium with a cap of 3. Four fresh reviewers look at the changed rules: statements, versions meeting, whether it can be built, and a plain reading. They work from `brief2.md` and write to `r2/` in the card's work directory.
