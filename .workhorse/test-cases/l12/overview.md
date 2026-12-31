@@ -4,18 +4,18 @@ Automated scenarios for this card, from How it is tested in the plan.
 
 ## Several nodes on one port
 
-- [ ] Two nodes in different meshes on one port are each reached under their own secret, and neither shows any sign of the other (verifies spec: MWIR)
-- [ ] Two nodes on one port that hold the same secret are told apart by the node tag (verifies spec: MWIR)
-- [ ] A second node with an identity already on the port is refused
-- [ ] A node added, closed, and added again while a transfer runs on another, which carries on without a pause
-- [ ] A node that closes during a handshake leaves nothing open
+- [x] Two nodes in different meshes on one port are each reached under their own secret, and neither shows any sign of the other (verifies spec: MWIR)
+- [x] Two nodes on one port that hold the same secret are told apart by the node tag (verifies spec: MWIR)
+- [x] A second node with an identity already on the port is refused
+- [x] A node added, closed, and added again while a transfer runs on another, which carries on without a pause
+- [x] A node that closes during a handshake leaves nothing open
 
 ## Nothing passing between nodes
 
-- [ ] A packet relayed to one node and made under another's secret gets no answer (verifies spec: MWIR)
-- [ ] A packet recorded from one node's connection and sent over another node's path has nothing go out over that path
-- [ ] A flood under one mesh's secret leaves another mesh's node still taking connections
-- [ ] A node with a full relay queue doesn't cost a node beside it any packets
+- [x] A packet relayed to one node and made under another's secret gets no answer (verifies spec: MWIR)
+- [x] A packet recorded from one node's connection and sent over another node's path has nothing go out over that path
+- [x] A flood under one mesh's secret leaves another mesh's node still taking connections
+- [x] A node with a full relay queue doesn't cost a node beside it any packets
 
 ## First packets
 

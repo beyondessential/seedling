@@ -46,7 +46,7 @@ Each of these is shared by an endpoint, and has to be split or made fair:
 - **The door's list of recent openings,** 4,096 long with the oldest making way. Someone holding one mesh's leaked secret could push out the openings of every other mesh. Each node gets a share.
 - **Handshakes under way.** Each costs signatures and lasts up to 30 seconds. Each node has a cap, past which first packets are dropped and the opener tries again.
 - **Packets waiting to be read from paths,** 4,096 over all paths together, become a limit for each node.
-- **Arrivals that `noq` holds.** It keeps at most 1,024 that nobody has taken up yet, for the whole endpoint, and by default lets each buffer 10 MiB and all of them 100 MiB. A node's queue is a share of the 1,024, and the buffers come down to what a handshake needs.
+- **Arrivals that `noq` holds.** It keeps at most 1,024 that nobody has taken up yet, for the whole endpoint, and by default lets each buffer 10 MiB and all of them 100 MiB. Each node's queue holds 1,024 of its own and the endpoint 16,384 over them all, since a node takes them up as they come. An opener sends two packets, 2,400 bytes, before it has an answer, so each buffer comes down to 16 KiB and all of them to 4 MiB.
 - **Senders.** `noq` finds a connection by its ID alone, whichever way a packet came. Someone in one mesh who has recorded another mesh's traffic could send a packet of it over their own path, and the other node's connection would then answer over that path. They could do the same from the open network by faking an address, so it gives nothing away, but nothing should pass between nodes at all. `noq` asks for a connection's sender within the call that opens or accepts it, so the port can mark each sender with its node, and refuse it any other node's paths.
 - **Beacons.** A node with no local networks takes none, and a port with no such node drops them unread. Otherwise each would be tried against every mesh.
 
@@ -229,23 +229,23 @@ Each section leaves the workspace passing `cargo clippy`, `cargo fmt`, grove's a
 
 ### Several nodes on one port
 
-- [ ] `port.rs`: `Port`, holding the endpoint, the hidden socket and the door, with `add`, `network_changed` and `close`. `Node::start` makes a port, adds one node to it, and closes it along with the node
-- [ ] `transport.rs`: split into the port's part and a handle for each node, with the node's secrets, identities, arrivals, beacons and paths
-- [ ] `transport/door.rs`: keep secrets by node, and give the node along with the secret, by the rules above. Refuse a second node with an identity that is already there
-- [ ] One task takes arrivals and hands each to its node's queue
-- [ ] Give each node a signal that it is closing, which ends its handshakes, dials and every other task it has spawned. Close its connections with "connect again", a connection that finishes opening after that included
-- [ ] `node/finding.rs`: `Node::network_changed` tells the node its networks, and the port tells `noq` once
-- [ ] Tests: two nodes in different meshes, two nodes holding one secret told apart by their tags, a node added, closed and added again under a transfer on another, and one that closes during a handshake
+- [x] `port.rs`: `Port`, holding the endpoint, the hidden socket and the door, with `add`, `network_changed` and `close`. `Node::start` makes a port, adds one node to it, and closes it along with the node
+- [x] `transport.rs`: split into the port's part and a handle for each node, with the node's secrets, identities, arrivals, beacons and paths
+- [x] `transport/door.rs`: keep secrets by node, and give the node along with the secret, by the rules above. Refuse a second node with an identity that is already there
+- [x] One task takes arrivals and hands each to its node's queue
+- [x] Give each node a signal that it is closing, which ends its handshakes, dials and every other task it has spawned. Close its connections with "connect again", a connection that finishes opening after that included
+- [x] `node/finding.rs`: `Node::network_changed` tells the node its networks, and the port tells `noq` once
+- [x] Tests: two nodes in different meshes, two nodes holding one secret told apart by their tags, a node added, closed and added again under a transfer on another, and one that closes during a handshake
 
 ### Nothing passing between nodes
 
-- [ ] `transport/relayed.rs`: addresses given out by the port, each path belonging to a node, and a limit on waiting packets for each node, with nodes taking turns to be read
-- [ ] `transport/door.rs`: try a relayed packet against its own node's secrets alone, and give each node its share of the recent openings
-- [ ] `transport/socket.rs`: mark each connection's sender with its node, and refuse it another node's paths
-- [ ] Lower `noq`'s buffers for arrivals that nobody has taken up, after measuring what a handshake needs there
-- [ ] Take beacons only for nodes with local networks, and drop them unread where there are none
-- [ ] `node/relaying/queue.rs`: a limit for the port on what waits to be relayed. Past it, only a node holding more than its share loses packets
-- [ ] Tests: a packet for one node over another's path, both under the other's secret and as a recording of its connection, a flood under one mesh's secret while another still takes connections, and a node with a full relay queue beside one that relays
+- [x] `transport/relayed.rs`: addresses given out by the port, each path belonging to a node, and a limit on waiting packets for each node, with nodes taking turns to be read
+- [x] `transport/door.rs`: try a relayed packet against its own node's secrets alone, and give each node its share of the recent openings
+- [x] `transport/socket.rs`: mark each connection's sender with its node, and refuse it another node's paths
+- [x] Lower `noq`'s buffers for arrivals that nobody has taken up, after measuring what a handshake needs there
+- [x] Take beacons only for nodes with local networks, and drop them unread where there are none
+- [x] `node/relaying/queue.rs`: a limit for the port on what waits to be relayed. Past it, only a node holding more than its share loses packets
+- [x] Tests: a packet for one node over another's path, both under the other's secret and as a recording of its connection, a flood under one mesh's secret while another still takes connections, and a node with a full relay queue beside one that relays
 
 ### Connection IDs
 
