@@ -110,7 +110,7 @@ A node MUST stop accepting each secret named as soon as it holds a later one.
 
 ## Finding peers
 
-A node MUST remember the addresses at which it has reached each peer it keeps a record of.
+A node MUST remember the last 8 addresses at which it has reached each peer it keeps a record of.
 A node MUST announce its own addresses to its peers, in a statement signed by its identity key, and nodes MUST pass these on as they do [membership statements](trust.md#passing-on-statements).
 Each announcement MUST carry a number higher than the node's last, and MUST replace every earlier one.
 A node MUST make a new announcement when what it announces changes, and whenever it is connected to a peer and its last is more than 7 days old.
