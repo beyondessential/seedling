@@ -31,6 +31,12 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [ ] Follow-ups: taking over hostnames and IP addresses, and research into replacing the mesh process with no connection dropped
 - [ ] Optional: try the finished mesh through a FortiGate, if we get one
 
+**The first release comes part way through.** Félix's plan, from 1 January 2027: the private enterprise number is expected in the week after, and once its card has merged here, what R10's branch holds goes to `main` and is released. Canopy's cards start then, and the rest of this list goes on after it, landing through later pull requests of R10's. From that release on there are nodes in use, so:
+
+- A change to the wire formats has to work with nodes that don't have it, or say what happens with them.
+- `mesh.db` and `connections.db` hold real meshes, so a change to either is a migration.
+- The first upgrade to a release that can drain still drops every mesh connection once.
+
 Work in other repositories, such as Canopy and the Tamanu apps, can't merge into R10's branch and lands in its own repository. Each Canopy card has to be in service before the Seedling card after it is used.
 
 ### Canopy's side
@@ -497,7 +503,7 @@ None of this proves the design for a mesh of any size. Alloy and TLC try everyth
 
 ### Keeping them
 
-A spec change to any modelled rule changes its model in the same commit. Félix hasn't been asked where they should live for good. They would have to move out of this plan's folder before R10 merges, since the folder is emptied then.
+A spec change to any modelled rule changes its model in the same commit. They are in `crates/grove/models/`, outside the crate's package, and run on every pull request.
 
 ## Open questions
 

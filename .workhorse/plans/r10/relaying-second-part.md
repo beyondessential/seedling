@@ -12,7 +12,13 @@ If the release also has upstream pull request 936, the wrapper in grove's `trans
 
 ## Nodes from before and after this work
 
-MWIR has a node take any connection whose opener did not offer multipath to be a hop connection, which carries relayed packets and no routes or services. #G12 offers multipath on none, so a node with this work would take every connection from a node without it to be a hop connection, and the two could not work together. No release has the mesh, so nothing is needed while that stays so. If R10's work is to be released before this, settle with Félix first how the two get along.
+R10's first release goes out before this work, so meshes will have nodes from both sides of it. MWIR as it stands would break them: it has a node take any connection whose opener did not offer multipath to be a hop connection, which carries no routes or services, and #G12 offers multipath on none. Change MWIR first, so that:
+
+- The opener of a hop connection says that it is one, by something of its own on the connection. This work chooses what.
+- A connection without multipath and without that is an ordinary one that has a single path, as all of #G12's are.
+- A node opens a hop connection only to a peer that offers multipath. With any other, relayed packets go on the connection the two already have, as #G12 does it. Two that have no connection yet open an ordinary one first, which tells each what the other offers.
+
+A pair with an older node in it then goes on as #G12 left it, and its connections can't move until both are upgraded. An older relay still serves a newer pair in full: #G12's relays accept a path asked for as a backup and pass on a change of its use (`relay_path` and `next_use` in `crates/grove/src/node/relaying.rs`). So the first release needs nothing added for this.
 
 ## Nothing for the tailnet
 
@@ -54,7 +60,7 @@ The other connection kept all of its room, and 50 of 50 packets of 1,209 bytes a
 ### Turning multipath on
 
 - [ ] Take the `noq` release that fixes 904, once R10 says there is one, and run the upstream case against it. Unless it fixes 807 too, say beside the transport configuration that ACK frequency stays off and why
-- [ ] `transport.rs`: offer multipath with 8 paths. `node/relaying/hop.rs`: open hop connections without it, to the address of the direct path, and have `hop_with` use them. Close one that has had no path for a while
+- [ ] `transport.rs`: offer multipath with 8 paths. `node/relaying/hop.rs`: open hop connections without it and marked as such, to the address of the direct path and only to a peer that offers multipath, and have `hop_with` use them, or the ordinary connection with any other peer. Close one that has had no path for a while
 - [ ] Check that a connection holding a relayed backup still relays for others, at 1,252 bytes for each link
 
 ### Backups and moving
@@ -94,6 +100,8 @@ For automated tests, on grove's simulated network. They go in the card's own tes
 - [ ] Where only the acceptor can reach the opener directly, it opens a direct connection after 30 seconds, and an app already connected stays on the relay (verifies spec: MWIR)
 - [ ] Two neighbours that hold a relayed backup for each other still relay for a third node, over links of 1,252 bytes (verifies spec: MWIR)
 - [ ] Paths between other nodes go over a connection with one path, and routes and services never go on it (verifies spec: MWIR)
+- [ ] A node without this work and one with it connect either way round, use each other's services, and relay for each other (verifies spec: MWIR)
+- [ ] Two nodes with this work move a live transfer onto a backup through a relay without it, and back (verifies spec: MRLY)
 - [ ] A relay that is killed and is back within 30 seconds carries new paths at once, over a hop connection opened since (verifies spec: MWIR)
 - [ ] A change to the host's network leaves relayed paths that still work alone (verifies spec: MPRC)
 - [ ] Where traffic is shared across paths, two of similar cost carry more than the better one alone, and none goes through a device (verifies spec: MRLY)
