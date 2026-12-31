@@ -53,12 +53,15 @@ Each of these is shared by an endpoint, and has to be split or made fair:
 In this order, each step only for what passed the one before:
 
 1. Whether it is a first packet at all, which costs 21 ns.
-2. The cheap check against every secret, with its key made ready when the secret is accepted.
-3. Trial decryption, under the secret that matched.
+2. The secret mark against every secret, one AES block each, with the key made ready when the secret is accepted.
+3. Trial decryption, under the secret that matched and no other.
+4. The node tag, for which of the node's identities it is, or which node where two on the port hold the same secret.
 
-Step 2 depends on a Question to R10. An opener with no given node in mind sends 20 random bytes, which can't be told from rubbish, so the formats as they stand have every such packet tried under every secret. The Question proposes a 4-byte mark of the mesh in the connection ID, so that every real first packet passes one AES block for each secret and nothing else is ever decrypted.
+**The mark is a change to the formats,** which R10 agreed on 31 December 2026 and this card has made in MWIR. Before it, an opener with no given node in mind sent 20 random bytes, which couldn't be told from rubbish, so every such packet had to be tried under every secret. Nodes from before the change can't connect to nodes from after it, which costs nothing while no mesh is in use.
 
-If the answer is no, step 2 is the node tag with its HMAC key kept ready. Packets that match no tag go to a task away from the socket, with a budget of trial decryptions a second. **Nothing in step 2 is built until R10 answers.**
+**No budget for trial decryptions.** Someone who recorded a real first packet can put its connection ID on rubbish, and each packet then costs one trial decryption, 21 µs, however many meshes the node is in. That is what any rubbish costs a node of one mesh today. R10 left it open whether to bound this away from the socket, and it isn't worth the extra queue.
+
+Along with the code go the test vectors, the first packet decoder (which now takes only a 20-byte ID) and its fuzzing, and T10 in the threat model, which describes the tag in a first packet. Someone holding the secret learns nothing new from the mark.
 
 A node's former secrets and live invites are each a secret to check, so the cost follows the number of secrets rather than of meshes.
 
@@ -151,7 +154,6 @@ This comes first in the build, since reading statements as needed and the revisi
 
 ## Still to settle
 
-- [ ] R10's answer on the mesh mark, before the check for first packets is built
 - [ ] R10's answer on several mesh keys under one counter. Until then, the build assumes yes. If it is no, the processes share one private mesh key through storage, sealed as the stealth secrets are
 
 ## How it is tested
