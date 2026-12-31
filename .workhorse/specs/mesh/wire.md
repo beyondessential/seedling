@@ -178,6 +178,7 @@ A [mesh key statement](identity.md#mesh-key-statement) MUST have these fields as
 Each time a node raises its counter, it MUST raise it by an amount drawn at random from 1 to 65,536.
 A node that raises its counter because a peer [handed it](#counter-refusals) a higher one MUST start from that higher one, and MUST raise it by 4,294,967,296 more.
 A node with several [certificates](#node-certificates) MUST sign their statements together, all with the same counter.
+Where several processes run one node, each MUST sign the statements of the certificates it holds together, under the counter the processes share.
 
 > [!NOTE]
 > Two machines cloned from one another start from the same counter.
@@ -189,6 +190,7 @@ A node with several [certificates](#node-certificates) MUST sign their statement
 
 > [!NOTE]
 > A peer remembers one highest counter for each node, so statements with different counters would have it refuse one certificate after seeing another.
+> Where the processes of one node sign under a raised counter at different moments, a peer can refuse one that has not caught up, which recovers as [counters](identity.md#counters) sets out.
 
 ### Stealth secret statements
 
