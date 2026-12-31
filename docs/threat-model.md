@@ -573,6 +573,23 @@ traffic for others can do is under [relaying](#relaying).
 - **Nothing is answered unprompted.** A node sends no version negotiation,
   no retry and no stateless reset, each of which would answer someone who
   has proven nothing ([MWIR#unsent-packets](../.workhorse/specs/mesh/wire.md#unsent-packets)).
+- **Meshes that share a port are kept apart.** A Seedling runs one node, but
+  another program built on the same mesh library can run nodes of many meshes
+  on one port. The secret and the node ID that a connection is opened with
+  decide which node takes it, and what arrives through relays can only reach the
+  node whose relays they are. Each node has limits of its own on connections,
+  handshakes, streams and waiting packets, so someone who holds the secret of
+  one mesh cannot use up what another mesh needs. The nodes still share a
+  process, its processor time and memory, and the network link. The port's
+  address is the same for all of them, so someone watching the network can tell
+  that the sites connecting to it use the same service, but not which mesh each
+  is in.
+- **Several processes can run one node**, over storage they share, which then
+  holds the mesh's stealth secrets and has to be kept as securely as an identity
+  key. Each has its own mesh key, which never leaves it. A process that is only
+  standing by for a node answers nothing. Someone who holds the secret, or has
+  recorded a first packet and sends it again, can have the node started there,
+  where it runs beside the first and does no harm. A Seedling does none of this.
 - **One port, reserved.** UDP 6374 is held against any app's ingress
   claiming it, and TCP 6374 is reserved with nothing listening
   ([MCON#port-reservation](../.workhorse/specs/mesh/connections.md#port-reservation),

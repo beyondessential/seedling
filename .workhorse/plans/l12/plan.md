@@ -27,6 +27,19 @@ On 31 December 2026, on an i7-10750H, in a release build. The figures come from 
 
 Before that change, nearly all of it was signed statements as encoded: a signature is 3,309 bytes and the key beside it 1,952. They are read only to send to a peer. Three hundred meshes of 20 hosts came to about 65 MiB, which was no trouble. With 1,000 devices each they came to about 3 GiB, and now to about 600 MiB, so devices are what makes this matter.
 
+**A port with 300 nodes on it,** each in its own mesh, once this was built. The other ends were 300 nodes in another process on the same machine, which had other work to do at the time:
+
+| | measured |
+| --- | --- |
+| adding all 300 | 0.4 s, and 22 MiB between them |
+| idle with no connections | no processor time that could be measured |
+| each with one connection to a host | 136 MiB in all, or about 360 KiB more for each mesh |
+| idle with those open | 9 to 17 ms of processor time a second in all |
+| a rubbish packet that isn't a first packet | 6 to 10 µs, most of it to receive it at all |
+| a rubbish first packet | 17 to 26 µs, where trial decryption alone would have been 6.3 ms |
+
+The marks come to about 40 ns for each mesh rather than the 11 ns measured for one alone, since those of 300 nodes lie apart in memory. Rubbish would have to come at about 40,000 packets a second to keep a core busy.
+
 ## Several nodes on one endpoint
 
 - **A `Port` owns the socket and the `noq` endpoint,** and nodes are added to it. `Node::start` stays, as a port with one node on it, so the mesh process and the tests don't change.
@@ -288,7 +301,7 @@ Each section leaves the workspace passing `cargo clippy`, `cargo fmt`, grove's a
 
 ### Finishing
 
-- [ ] Measure a port with 300 nodes: memory, processor time while idle, and the cost of a rubbish packet. Put the figures in this plan
-- [ ] Review every new public item's documentation from the side of a program that isn't Seedling, `State` above all, since Canopy writes one of its own
-- [ ] Say in `docs/threat-model.md` that one program may run nodes of many meshes on one port, what keeps them apart, and what they share
-- [ ] Run `cargo fmt`, `cargo clippy --workspace --all-targets`, the scripts in `etc/ci` that cover what changed, and grove's and mesh's tests
+- [x] Measure a port with 300 nodes: memory, processor time while idle, and the cost of a rubbish packet. Put the figures in this plan
+- [x] Review every new public item's documentation from the side of a program that isn't Seedling, `State` above all, since Canopy writes one of its own
+- [x] Say in `docs/threat-model.md` that one program may run nodes of many meshes on one port, what keeps them apart, and what they share
+- [x] Run `cargo fmt`, `cargo clippy --workspace --all-targets`, the scripts in `etc/ci` that cover what changed, and grove's and mesh's tests

@@ -79,6 +79,10 @@ pub enum Since {
 /// It holds stealth secrets and the tokens of invites, which are to be kept as
 /// securely as the identity key.
 ///
+/// The node does nothing else while it waits for any of these but
+/// [`signed`](Self::signed), so they have to be quick. They are called within a
+/// Tokio runtime, and block the thread they are on.
+///
 /// # Several processes
 ///
 /// Several processes can run one node at once, at an address each, over state

@@ -100,6 +100,9 @@ impl Port {
     /// To send the peers home once that answers again, [close](Node::close) the
     /// node and stand by once more. They connect again, and the home is first to
     /// answer.
+    ///
+    /// The identities and secrets come out of the node's state, as
+    /// [`StandingBy::accept`] has it.
     pub fn stand_by(
         &self,
         identities: Vec<NodeId>,
@@ -154,8 +157,11 @@ impl Port {
 pub struct StandingBy(Watching);
 
 impl StandingBy {
-    /// Go by these from here on. The program has to give every stealth secret
-    /// that the node accepts, those of its invites among them.
+    /// Go by these from here on. A node accepts every [stealth
+    /// secret](crate::state::Change::Secret) in its state that isn't
+    /// [retired](crate::state::Change::Retired), and that of every
+    /// [invite](crate::state::Change::Invite) that hasn't ended, so these are the
+    /// ones to give, and to give again as they change.
     // spec: MCON#stealth-secrets
     pub fn accept(&self, identities: Vec<NodeId>, secrets: Vec<StealthSecret>) {
         self.0.accept(identities, secrets);
