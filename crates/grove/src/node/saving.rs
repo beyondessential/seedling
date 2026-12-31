@@ -50,9 +50,7 @@ impl Changing {
                 match self.state.save(proposal.changes(), Some(self.saved_at)) {
                     Ok(revision) => self.saved_at = revision,
                     Err(SaveError::Outdated) => {
-                        let caught_up = self.catch_up();
-                        self.others_saved.notify_one();
-                        caught_up?;
+                        self.catch_up()?;
                         continue;
                     }
                     Err(SaveError::Failed { source }) => return Err(source.into()),
@@ -93,7 +91,10 @@ impl Changing {
         if self.last_announced() != announced {
             self.announced_at = Instant::now();
         }
-        self.sort_keys()?;
+        let sorted = self.sort_keys();
+        // However it was come upon, and even where it can't be gone on from.
+        self.others_saved.notify_one();
+        sorted?;
         Ok(true)
     }
 

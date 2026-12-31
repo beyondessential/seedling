@@ -347,6 +347,34 @@ async fn a_process_with_no_key_for_any_identity_of_the_node_is_closed() {
     without.node.inner.transport.closed().await;
 }
 
+// spec: MIDN#several-identities
+#[tokio::test(start_paused = true)]
+async fn a_process_left_without_the_key_is_closed_however_it_comes_to_know() {
+    for is_handed_a_counter in [false, true] {
+        let mesh = Mesh::new(&[HOST_SIGNER]);
+        let state = mesh.setup(2).state;
+        let [with, without] = [2, SECOND].map(|host| process(&mesh, host, &[2], &state));
+        with.node.admit_own(identity(5), &Asker::NOBODY).unwrap();
+        with.node.make_primary(id(5), &Asker::NOBODY).unwrap();
+        if is_handed_a_counter {
+            let content = Content::MeshKey(MeshKeyStatement {
+                counter: without.counter() + 1,
+                key: MeshKey::generate(Algorithm::EcdsaP384).public,
+                mesh_algorithms: vec![],
+                identity_algorithms: vec![],
+            });
+            let higher = Statement::sign(&identity(2), content);
+            let inner = &without.node.inner;
+            assert!(!inner.hear_refusal(id(2), higher.encoded()).await);
+        } else {
+            tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+        }
+        let closed = without.node.inner.transport.closed();
+        let closed = tokio::time::timeout(Duration::from_secs(60), closed);
+        assert!(closed.await.is_ok(), "{is_handed_a_counter}");
+    }
+}
+
 // spec: MCON#hiding
 #[tokio::test(start_paused = true)]
 async fn a_process_standing_by_is_silent_until_the_home_does_not_answer() {

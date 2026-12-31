@@ -807,9 +807,7 @@ impl Inner {
             };
             // Another process of this node may have raised it. Where that can't
             // be found out, the peer hands the statement over again later.
-            if changing.catch_up()? {
-                changing.others_saved.notify_one();
-            }
+            changing.catch_up()?;
             if !self.renew(&mut changing, &identity, Some(counter))? {
                 return Ok(());
             }
