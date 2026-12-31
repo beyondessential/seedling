@@ -173,7 +173,7 @@ A node MUST ask all the host nodes of a search at the same time, and likewise al
 ### Nodes that could not be asked
 
 A node that a search was to ask could not be asked where it has not given a usable answer within 10 seconds of the search beginning to ask it, the time taken to reach it included.
-A host MUST also take a host node as one it cannot ask, without waiting, while it has no path to that node and is already [trying to reach it](connections.md#open-connections).
+A host MUST also take a host node as one it cannot ask, without waiting, while it has no path to that node and is already [trying to reach it](connections.md#open-connections), however long it leaves between attempts.
 A search that includes device nodes MUST take each [dormant](trust.md#dormant-node) one as a node it cannot ask, without trying to reach it.
 
 What a search reports MUST name each node that could not be asked, and MUST NOT present one as having no such service.
