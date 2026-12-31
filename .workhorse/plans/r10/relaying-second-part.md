@@ -14,7 +14,7 @@ If the release also has upstream pull request 936, the wrapper in grove's `trans
 
 R10's first release goes out before this work, so meshes will have nodes from both sides of it. MWIR as it stands would break them: it has a node take any connection whose opener did not offer multipath to be a hop connection, which carries no routes or services, and #G12 offers multipath on none. Change MWIR first, so that:
 
-- The opener of a hop connection says that it is one, by something of its own on the connection. This work chooses what.
+- The opener of a hop connection says that it is one, by something of its own on the connection. This work chooses what. A new field in the mesh key statement would do for saying that a node has this work, since older nodes ignore a field they don't know and both ends see the statement in the handshake. A connection without multipath from a node that says so is then a hop connection.
 - A connection without multipath and without that is an ordinary one that has a single path, as all of #G12's are.
 - A node opens a hop connection only to a peer that offers multipath. With any other, relayed packets go on the connection the two already have, as #G12 does it. Two that have no connection yet open an ordinary one first, which tells each what the other offers.
 
