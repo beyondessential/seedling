@@ -105,6 +105,8 @@ This card fixes it for every node:
 - **Three answers, and not two,** so that rubbish isn't passed around between processes.
 - **A packet for another process is handed to the program whole,** with the address it came from, the address it came to and its congestion mark. The port also takes in packets that another process hands over, as if they had come from the socket.
 - **Handshake packets count as well as those of open connections,** since after the first reply the opener uses the ID it was given. Only a packet that opens a connection has an ID the opener chose, and that goes to the door. An opening can take more than one packet before the first reply, so whatever shares an address out between processes has to send them all to the same one. The documentation for a maker says so.
+- **IDs are 8 to 19 bytes long.** An opener's own is 20, so the length alone says whether a packet goes to the door or to the maker.
+- **A packet handed over is never handed on again,** so nothing goes round between processes that disagree about whose it is.
 - **It is checked for each datagram.** One read from the socket can hold several, and two from the same address can be for different processes.
 - The documentation for a maker repeats MWIR's rule: nothing in an ID may let someone without the stealth secret recognise the node or the mesh. A process's mark has to be encrypted.
 - Draining the mesh process onto a newer version needs this too, along with a port that has stopped reading its socket and lives on what it is handed.
@@ -249,12 +251,12 @@ Each section leaves the workspace passing `cargo clippy`, `cargo fmt`, grove's a
 
 ### Connection IDs
 
-- [ ] `transport/connection_id.rs`: a public trait for a maker, which gives its length, makes an ID, and says whether one is this process's, another's or nobody's. The random maker stays as the default. Its documentation says that a process's mark has to be encrypted
-- [ ] `transport/socket.rs`: read the ID of each datagram and sort it by that answer, for handshake packets as well. Take what isn't this process's out of a read that holds several, closing the gap
-- [ ] `port.rs`: strays handed to the program whole, with both addresses and the congestion mark, through a queue that drops when full. Take in strays as a third source beside the socket and the paths
-- [ ] `port.rs`: stop reading the socket and live on what is handed over, while still sending through it
-- [ ] Fuzz the reading of IDs
-- [ ] Tests: two ports on one address, each passing on the other's packets through a whole connection, a mixed read, rubbish passed to nobody, and a port that has stopped reading and finishes its transfers
+- [x] `transport/connection_id.rs`: a public trait for a maker, which gives its length, makes an ID, and says whether one is this process's, another's or nobody's. The random maker stays as the default. Its documentation says that a process's mark has to be encrypted
+- [x] `transport/socket.rs`: read the ID of each datagram and sort it by that answer, for handshake packets as well. Take what isn't this process's out of a read that holds several, closing the gap
+- [x] `port.rs`: strays handed to the program whole, with both addresses and the congestion mark, through a queue that drops when full. Take in strays as a third source beside the socket and the paths
+- [x] `port.rs`: stop reading the socket and live on what is handed over, while still sending through it
+- [x] Fuzz the reading of IDs
+- [x] Tests: two ports on one address, each passing on the other's packets through a whole connection, a mixed read, rubbish passed to nobody, and a port that has stopped reading and finishes its transfers
 
 ### Several processes as one node
 

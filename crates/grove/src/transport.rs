@@ -9,7 +9,10 @@ use std::{
     io,
     net::{IpAddr, SocketAddr},
     pin::Pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -27,13 +30,14 @@ use crate::{
     secret::{OPENING_ID, StealthSecret},
 };
 
+pub use self::connection_id::{ConnectionIds, SharedAddress, Stray, Whose};
 use self::{
     congestion::Pacing,
-    connection_id::UnansweredConnectionIds,
+    connection_id::{ISSUED, UnansweredConnectionIds, Unshared},
     door::{Door, Knock, Place, Seat},
     relayed::Paths,
     session::{Answering, Opening},
-    socket::{Calling, HiddenSocket},
+    socket::{Calling, HiddenSocket, Sharing},
 };
 pub(crate) use self::{
     door::NoPlace,
@@ -50,9 +54,21 @@ mod session;
 mod socket;
 
 #[cfg(test)]
+pub(crate) use self::connection_id::testing::Marked;
+
+#[cfg(test)]
 mod tests;
 
 const QUIC_VERSION: u32 = 1;
+
+#[cfg(fuzzing)]
+pub(crate) fn read_connection_id(datagram: &[u8]) {
+    for len in ISSUED {
+        if let Some(connection_id::Named::Issued(id)) = connection_id::named(datagram, len) {
+            assert_eq!(id.len(), len);
+        }
+    }
+}
 
 #[cfg(fuzzing)]
 pub(crate) fn inspect_first_packet(datagram: &[u8]) {
@@ -102,6 +118,9 @@ const IDLE: Duration = Duration::from_secs(30);
 /// oldest is dropped.
 const DATAGRAMS_WAITING: usize = 128 << 10;
 
+/// Packets handed over by other processes and not read yet.
+const MAX_HANDED: usize = 1024;
+
 /// Beacons received and not looked at yet.
 const MAX_BEACONS: usize = 64;
 
@@ -142,15 +161,30 @@ pub(crate) struct Endpoint {
     calling: Arc<Calling>,
     is_ipv6: bool,
     sender: Mutex<Pin<Box<dyn UdpSender>>>,
+    handed: mpsc::Sender<Stray>,
+    left: Arc<AtomicBool>,
 }
 
 impl Endpoint {
-    pub(crate) fn new(socket: Box<dyn AsyncUdpSocket>) -> io::Result<Self> {
+    pub(crate) fn new(
+        socket: Box<dyn AsyncUdpSocket>,
+        shared: Option<SharedAddress>,
+    ) -> io::Result<Self> {
+        let (connection_ids, strays) = match shared {
+            Some(shared) => (shared.connection_ids, Some(shared.strays)),
+            None => (Arc::new(Unshared) as Arc<dyn ConnectionIds>, None),
+        };
+        if !ISSUED.contains(&connection_ids.bytes()) {
+            let why = "connection IDs are to be from 8 to 19 bytes long";
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        }
         let is_ipv6 = socket.local_addr()?.is_ipv6();
         let sender = Mutex::new(socket.create_sender());
         let door = Arc::new(Door::default());
         let paths = Arc::new(Paths::new(is_ipv6));
         let calling = Arc::new(Calling::default());
+        let (hand, handed) = mpsc::channel(MAX_HANDED);
+        let left = Arc::new(AtomicBool::new(false));
 
         let mut config = EndpointConfig::default();
         config
@@ -158,7 +192,10 @@ impl Endpoint {
             .supported_versions(vec![QUIC_VERSION])
             .grease_quic_bit(false)
             // spec: MWIR#unsent-packets
-            .cid_generator(Arc::new(|| Box::new(UnansweredConnectionIds)));
+            .cid_generator(Arc::new({
+                let connection_ids = connection_ids.clone();
+                move || Box::new(UnansweredConnectionIds(connection_ids.clone()))
+            }));
 
         // An endpoint that has no server configuration resets what it doesn't
         // recognise, so this is set even where no node accepts any secret.
@@ -176,6 +213,12 @@ impl Endpoint {
                 door.clone(),
                 paths.clone(),
                 calling.clone(),
+                Sharing {
+                    connection_ids,
+                    strays,
+                    handed,
+                    left: left.clone(),
+                },
             )),
             Arc::new(TokioRuntime),
         )?;
@@ -187,6 +230,8 @@ impl Endpoint {
             calling,
             is_ipv6,
             sender,
+            handed: hand,
+            left,
         })
     }
 
@@ -203,6 +248,17 @@ impl Endpoint {
     // spec: MPRC#network-changes
     pub(crate) fn network_changed(&self) {
         self.quic.handle_network_change(None);
+    }
+
+    /// Take in a packet that another process handed over. It is lost where they
+    /// come faster than they are read, as it would be at a socket.
+    pub(crate) fn take_in(&self, stray: Stray) {
+        let _ = self.handed.try_send(stray);
+    }
+
+    /// Leave what comes to the socket from here on.
+    pub(crate) fn stop_reading(&self) {
+        self.left.store(true, Ordering::Relaxed);
     }
 
     /// Close every node's connections, and take no other node.

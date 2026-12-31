@@ -150,7 +150,7 @@ async fn a_transfer_goes_through_three_relays_in_both_directions_at_once() {
 }
 
 /// Send as much each way at the same time, and check that all of it arrives.
-async fn both_ways(client: App, target: App, len: usize) {
+pub(super) async fn both_ways(client: App, target: App, len: usize) {
     let mut random = StdRng::seed_from_u64(len as u64);
     let mut bytes = || (0..len).map(|_| random.random()).collect::<Vec<u8>>();
     let (one, other) = (bytes(), bytes());

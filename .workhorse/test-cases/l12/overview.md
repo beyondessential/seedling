@@ -40,10 +40,10 @@ Automated scenarios for this card, from How it is tested in the plan.
 
 ## Connection IDs
 
-- [ ] Two ports on one address each pass on the other's packets through a whole connection
-- [ ] A read from the socket that holds packets for two processes is taken apart
-- [ ] A packet with an ID that is nobody's is passed to nobody
-- [ ] A port that has stopped reading its socket finishes its transfers on what it is handed
+- [x] Two ports on one address each pass on the other's packets through a whole connection
+- [x] A read from the socket that holds packets for two processes is taken apart
+- [x] A packet with an ID that is nobody's is passed to nobody
+- [x] A port that has stopped reading its socket finishes its transfers on what it is handed
 
 ## Several processes as one node
 

@@ -1,7 +1,7 @@
 use std::{
     fmt,
     io::{self, IoSliceMut},
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     num::NonZeroUsize,
     pin::Pin,
     sync::{
@@ -11,19 +11,32 @@ use std::{
     task::{Context, Poll, ready},
 };
 
+use bytes::Bytes;
 use noq::{
     AsyncUdpSocket, UdpSender,
-    udp::{RecvMeta, Transmit},
+    udp::{EcnCodepoint, RecvMeta, Transmit},
 };
+use tokio::sync::mpsc;
 
 use super::{
+    connection_id::{ConnectionIds, Named, Stray, Whose, named},
     door::{Door, Seat},
-    relayed::{Paths, Relayed, RelayedPaths, is_relayed},
+    relayed::{Paths, Relayed, RelayedPaths, is_carried, is_relayed},
 };
 use crate::{
     address::canonical,
     beacon::{Beacon, QUIC_BIT},
 };
+
+/// How the port's address is shared with other processes.
+pub(super) struct Sharing {
+    pub(super) connection_ids: Arc<dyn ConnectionIds>,
+    pub(super) strays: Option<mpsc::Sender<Stray>>,
+    /// What other processes hand over.
+    pub(super) handed: mpsc::Receiver<Stray>,
+    /// Whether what comes to the socket is left there for another process.
+    pub(super) left: Arc<AtomicBool>,
+}
 
 /// A datagram that may be a beacon.
 #[derive(Clone)]
@@ -40,8 +53,9 @@ pub(super) struct HiddenSocket {
     door: Arc<Door>,
     paths: Arc<Paths>,
     calling: Arc<Calling>,
-    /// Whether what came through relays is next to be read.
-    relayed_first: bool,
+    sharing: Sharing,
+    /// Which of the places that packets come from is read first.
+    turn: usize,
     gave_responder: AtomicBool,
 }
 
@@ -51,71 +65,135 @@ impl HiddenSocket {
         door: Arc<Door>,
         paths: Arc<Paths>,
         calling: Arc<Calling>,
+        sharing: Sharing,
     ) -> Self {
         Self {
             socket,
             door,
             paths,
             calling,
-            relayed_first: false,
+            sharing,
+            turn: 0,
             gave_responder: AtomicBool::new(false),
         }
     }
 }
 
-impl HiddenSocket {
-    fn poll_socket(
-        &mut self,
-        cx: &mut Context<'_>,
-        buffers: &mut [IoSliceMut<'_>],
-        meta: &mut [RecvMeta],
-    ) -> Poll<io::Result<usize>> {
-        let received = ready!(self.socket.poll_recv(cx, buffers, meta))?;
-        for (buffer, meta) in buffers.iter().zip(meta.iter_mut()).take(received) {
-            // Nothing outside has the address of a path.
-            if is_relayed(meta.addr) {
-                meta.len = 0;
-                continue;
-            }
-            let mut is_quic = false;
-            for datagram in buffer[..meta.len].chunks(meta.stride.max(1)) {
-                if datagram[0] & QUIC_BIT != 0 {
-                    is_quic = true;
-                    self.door.inspect(datagram, None);
-                } else if let Ok(sealed) = datagram.try_into() {
-                    self.door.beacon(&Arrived {
-                        sealed,
-                        from: canonical(meta.addr),
-                        interface: meta.interface_index,
-                    });
-                }
-            }
-            if !is_quic {
-                meta.len = 0;
-            }
+/// Where a packet came from, other than the socket.
+struct Source {
+    from: SocketAddr,
+    to: Option<IpAddr>,
+    congestion: Option<EcnCodepoint>,
+    /// The node whose path it came over.
+    over: Option<Seat>,
+}
+
+/// Keep only the datagrams that are wanted, of the several that one read can
+/// hold.
+fn keep(buffer: &mut [u8], meta: &mut RecvMeta, mut is_wanted: impl FnMut(&[u8]) -> bool) {
+    let (mut kept, mut next) = (0, 0);
+    while next < meta.len {
+        let end = meta.len.min(next + meta.stride.max(1));
+        if is_wanted(&buffer[next..end]) {
+            buffer.copy_within(next..end, kept);
+            kept += end - next;
         }
-        Poll::Ready(Ok(received))
+        next = end;
+    }
+    meta.len = kept;
+}
+
+impl HiddenSocket {
+    /// Whether `noq` is to have a packet. One that is for another process is
+    /// handed to `pass_on`.
+    fn takes(&self, packet: &[u8], over: Option<Seat>, pass_on: impl FnOnce()) -> bool {
+        let connection_ids = &self.sharing.connection_ids;
+        match named(packet, connection_ids.bytes()) {
+            Some(Named::Opening) => {
+                self.door.inspect(packet, over);
+                true
+            }
+            Some(Named::Issued(id)) => match connection_ids.whose(id) {
+                Whose::Ours => true,
+                Whose::Another => {
+                    pass_on();
+                    false
+                }
+                Whose::Nobodys => false,
+            },
+            None => false,
+        }
     }
 
-    // spec: MWIR#relayed-packets
-    fn poll_relayed(
+    fn poll_socket(
         &mut self,
         cx: &mut Context<'_>,
         buffers: &mut [IoSliceMut<'_>],
         metas: &mut [RecvMeta],
     ) -> Poll<io::Result<usize>> {
+        if self.sharing.left.load(Ordering::Relaxed) {
+            return Poll::Pending;
+        }
+        let received = ready!(self.socket.poll_recv(cx, buffers, metas))?;
+        for (buffer, meta) in buffers.iter_mut().zip(metas).take(received) {
+            let (from, to, congestion) = (meta.addr, meta.dst_ip, meta.ecn);
+            // Nothing outside has the address of a path.
+            if is_relayed(from) {
+                meta.len = 0;
+                continue;
+            }
+            let interface = meta.interface_index;
+            keep(buffer, meta, |datagram| {
+                if datagram[0] & QUIC_BIT == 0 {
+                    if let Ok(sealed) = datagram.try_into() {
+                        self.door.beacon(&Arrived {
+                            sealed,
+                            from: canonical(from),
+                            interface,
+                        });
+                    }
+                    return false;
+                }
+                self.takes(datagram, None, || {
+                    if let Some(strays) = &self.sharing.strays {
+                        let _ = strays.try_send(Stray {
+                            packet: Bytes::copy_from_slice(datagram),
+                            from,
+                            to,
+                            congestion,
+                        });
+                    }
+                })
+            });
+        }
+        Poll::Ready(Ok(received))
+    }
+
+    /// Give `noq` what `next` has, as though it had come to the socket.
+    fn fill(
+        &mut self,
+        buffers: &mut [IoSliceMut<'_>],
+        metas: &mut [RecvMeta],
+        mut next: impl FnMut(&mut Self) -> Poll<(Source, Bytes)>,
+    ) -> Poll<io::Result<usize>> {
         let mut received = 0;
         while received < buffers.len().min(metas.len()) {
-            let Poll::Ready(Relayed { seat, from, packet }) = self.paths.poll_next(cx) else {
+            let Poll::Ready((source, packet)) = next(self) else {
                 break;
             };
             let Some(buffer) = buffers[received].get_mut(..packet.len()) else {
                 continue;
             };
+            // What is for another process has either been handed over once
+            // already, or came over a path, which means nothing to any other.
+            if !self.takes(&packet, source.over, || {}) {
+                continue;
+            }
             buffer.copy_from_slice(&packet);
-            self.door.inspect(&packet, Some(seat));
             let mut meta = RecvMeta::default();
-            meta.addr = from;
+            meta.addr = source.from;
+            meta.dst_ip = source.to;
+            meta.ecn = source.congestion;
             meta.len = packet.len();
             meta.stride = packet.len();
             metas[received] = meta;
@@ -125,6 +203,50 @@ impl HiddenSocket {
             0 => Poll::Pending,
             _ => Poll::Ready(Ok(received)),
         }
+    }
+
+    // spec: MWIR#relayed-packets
+    fn poll_relayed(
+        &mut self,
+        cx: &mut Context<'_>,
+        buffers: &mut [IoSliceMut<'_>],
+        metas: &mut [RecvMeta],
+    ) -> Poll<io::Result<usize>> {
+        self.fill(buffers, metas, |socket| {
+            let Relayed { seat, from, packet } = ready!(socket.paths.poll_next(cx));
+            let source = Source {
+                from,
+                to: None,
+                congestion: None,
+                over: Some(seat),
+            };
+            Poll::Ready((source, packet))
+        })
+    }
+
+    fn poll_handed(
+        &mut self,
+        cx: &mut Context<'_>,
+        buffers: &mut [IoSliceMut<'_>],
+        metas: &mut [RecvMeta],
+    ) -> Poll<io::Result<usize>> {
+        self.fill(buffers, metas, |socket| {
+            loop {
+                let Some(stray) = ready!(socket.sharing.handed.poll_recv(cx)) else {
+                    return Poll::Pending;
+                };
+                if is_relayed(stray.from) || !is_carried(&stray.packet) {
+                    continue;
+                }
+                let source = Source {
+                    from: stray.from,
+                    to: stray.to,
+                    congestion: stray.congestion,
+                    over: None,
+                };
+                return Poll::Ready((source, stray.packet));
+            }
+        })
     }
 }
 
@@ -159,26 +281,23 @@ impl AsyncUdpSocket for HiddenSocket {
         }
     }
 
-    /// What came through relays and what came to the socket take turns to go
-    /// first, so that neither can keep the other waiting.
+    /// The socket, the paths through relays and what other processes hand over
+    /// take turns to go first, so that none can keep the others waiting.
     fn poll_recv(
         &mut self,
         cx: &mut Context<'_>,
         buffers: &mut [IoSliceMut<'_>],
-        meta: &mut [RecvMeta],
+        metas: &mut [RecvMeta],
     ) -> Poll<io::Result<usize>> {
-        self.relayed_first = !self.relayed_first;
-        let first = match self.relayed_first {
-            true => self.poll_relayed(cx, buffers, meta),
-            false => self.poll_socket(cx, buffers, meta),
-        };
-        if first.is_ready() {
-            return first;
+        let sources = [Self::poll_socket, Self::poll_relayed, Self::poll_handed];
+        self.turn = (self.turn + 1) % sources.len();
+        for nth in 0..sources.len() {
+            let read = sources[(self.turn + nth) % sources.len()](self, cx, buffers, metas);
+            if read.is_ready() {
+                return read;
+            }
         }
-        match self.relayed_first {
-            true => self.poll_socket(cx, buffers, meta),
-            false => self.poll_relayed(cx, buffers, meta),
-        }
+        Poll::Pending
     }
 
     fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -261,5 +380,97 @@ impl UdpSender for Nowhere {
         _: &mut Context<'_>,
     ) -> Poll<io::Result<()>> {
         Poll::Ready(Ok(()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::task::Waker;
+
+    use super::{super::connection_id::testing::Marked, *};
+
+    /// Has one read in it, of several datagrams.
+    #[derive(Debug)]
+    struct Once(Vec<u8>, usize);
+
+    impl AsyncUdpSocket for Once {
+        fn create_sender(&self) -> Pin<Box<dyn UdpSender>> {
+            Box::pin(Nowhere)
+        }
+
+        fn poll_recv(
+            &mut self,
+            _: &mut Context<'_>,
+            buffers: &mut [IoSliceMut<'_>],
+            metas: &mut [RecvMeta],
+        ) -> Poll<io::Result<usize>> {
+            buffers[0][..self.0.len()].copy_from_slice(&self.0);
+            metas[0].addr = ([10, 0, 0, 9], 9).into();
+            metas[0].dst_ip = Some([10, 0, 0, 1].into());
+            metas[0].ecn = Some(EcnCodepoint::Ce);
+            metas[0].len = self.0.len();
+            metas[0].stride = self.1;
+            Poll::Ready(Ok(1))
+        }
+
+        fn local_addr(&self) -> io::Result<SocketAddr> {
+            Ok(([10, 0, 0, 1], 1).into())
+        }
+    }
+
+    fn packet(number: u8, id: &[u8], len: usize) -> Vec<u8> {
+        let mut packet = [&[0x40][..], id].concat();
+        packet.resize(len, number);
+        packet
+    }
+
+    #[test]
+    fn a_read_that_holds_packets_for_two_processes_is_taken_apart() {
+        let id = |process| {
+            let mut id = [0; 10];
+            Marked(process).make(&mut id);
+            id
+        };
+        let mut rubbish = id(0);
+        rubbish[0] ^= 1;
+        let whole = [
+            packet(1, &id(1), 50),
+            packet(2, &id(0), 50),
+            vec![0; 50],
+            packet(3, &rubbish, 50),
+            packet(4, &id(1), 50),
+            packet(5, &id(0), 30),
+        ];
+        let (strays, mut passed_on) = mpsc::channel(8);
+        let mut socket = HiddenSocket::new(
+            Box::new(Once(whole.concat(), 50)),
+            Arc::default(),
+            Arc::new(Paths::new(false)),
+            Arc::default(),
+            Sharing {
+                connection_ids: Arc::new(Marked(0)),
+                strays: Some(strays),
+                handed: mpsc::channel(1).1,
+                left: Arc::default(),
+            },
+        );
+        let (mut buffer, mut meta) = ([0; 500], [RecvMeta::default()]);
+        let read = socket.poll_recv(
+            &mut Context::from_waker(Waker::noop()),
+            &mut [IoSliceMut::new(&mut buffer)],
+            &mut meta,
+        );
+        assert!(matches!(read, Poll::Ready(Ok(1))));
+        assert_eq!(buffer[..meta[0].len], [&whole[1][..], &whole[5]].concat());
+
+        for expected in [&whole[0], &whole[4]] {
+            let stray = passed_on.try_recv().unwrap();
+            assert_eq!(stray.packet, expected);
+            assert_eq!(stray.connection_id(10), Some(&expected[1..11]));
+            assert_eq!(stray.from, ([10, 0, 0, 9], 9).into());
+            assert_eq!(stray.to, Some([10, 0, 0, 1].into()));
+            assert_eq!(stray.congestion, Some(EcnCodepoint::Ce));
+        }
+        assert!(passed_on.try_recv().is_err());
     }
 }

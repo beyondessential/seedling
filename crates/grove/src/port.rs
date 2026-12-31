@@ -14,19 +14,24 @@ use crate::{
     transport::Endpoint,
 };
 
+pub use crate::transport::{ConnectionIds, SharedAddress, Stray, Whose};
+
 /// How a port is set up.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct PortConfig {
     /// How many bytes may wait to be relayed, over every node on the port. Once
     /// there are that many, a node loses packets only where it has more than its
     /// share of them.
     pub relayed_waiting: usize,
+    /// Where other processes have the same address as this one.
+    pub shared: Option<SharedAddress>,
 }
 
 impl Default for PortConfig {
     fn default() -> Self {
         Self {
             relayed_waiting: 64 << 20,
+            shared: None,
         }
     }
 }
@@ -56,9 +61,11 @@ impl Port {
         Self::open_with(socket, PortConfig::default())
     }
 
+    /// Open a port that is set up otherwise. It is an error for a maker of
+    /// connection IDs to make them of a length that they can't have.
     pub fn open_with(socket: Box<dyn AsyncUdpSocket>, config: PortConfig) -> io::Result<Self> {
         Ok(Self {
-            endpoint: Arc::new(Endpoint::new(socket)?),
+            endpoint: Arc::new(Endpoint::new(socket, config.shared)?),
             backlog: Arc::new(Backlog::new(config.relayed_waiting)),
         })
     }
@@ -84,6 +91,20 @@ impl Port {
     // spec: MPRC#network-changes
     pub fn network_changed(&self) {
         self.endpoint.network_changed();
+    }
+
+    /// Take in a packet that another process at this address was sent, as though
+    /// it had come here. It is dropped where it is for yet another, so that none
+    /// goes round and round, and lost where they come faster than they are read.
+    pub fn take_in(&self, stray: Stray) {
+        self.endpoint.take_in(stray);
+    }
+
+    /// Read nothing more from the socket, for another process to have it, and
+    /// live on what is [handed over](Self::take_in). This process can still
+    /// send, so its connections go on for as long as they are of use.
+    pub fn stop_reading(&self) {
+        self.endpoint.stop_reading();
     }
 
     /// Close every node here, and wait for the other ends of their connections

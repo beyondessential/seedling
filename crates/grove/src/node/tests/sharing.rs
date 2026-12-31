@@ -3,11 +3,15 @@
 use std::ops::Range;
 
 use super::{
-    relaying::floods,
+    relaying::{both_ways, floods},
     services::{joined, sync},
     *,
 };
-use crate::{port::Port, testing::Link};
+use crate::{
+    port::{Port, PortConfig, SharedAddress, Stray},
+    testing::{Datagram, Link},
+    transport::Marked,
+};
 
 /// Where the shared port is.
 const SHARED: u8 = 100;
@@ -177,5 +181,184 @@ async fn a_node_that_closes_during_a_handshake_leaves_nothing_open() {
         settle().await;
         assert_eq!(port.endpoint.open_connections(), 0, "after {after} ms");
         assert!(one.node.connections().is_empty());
+    }
+}
+
+/// Two processes at the shared address, and what each has been sent for the
+/// other and is to hand over.
+fn processes(
+    network: &Network,
+    sharer: impl FnMut(&Datagram) -> usize + Send + 'static,
+) -> [(Port, mpsc::Receiver<Stray>); 2] {
+    let mut sockets = network.sockets(address(SHARED), 2, sharer).into_iter();
+    [0, 1].map(|process| {
+        let (strays, passed_on) = mpsc::channel(1024);
+        let config = PortConfig {
+            shared: Some(SharedAddress {
+                connection_ids: Arc::new(Marked(process)),
+                strays,
+            }),
+            ..PortConfig::default()
+        };
+        let port = Port::open_with(sockets.next().unwrap(), config).unwrap();
+        (port, passed_on)
+    })
+}
+
+/// Hand over all that is passed on, and count it.
+fn hands_over(mut passed_on: mpsc::Receiver<Stray>, to: &Port) -> Arc<AtomicUsize> {
+    let count = Arc::new(AtomicUsize::new(0));
+    let (counted, to) = (count.clone(), to.clone());
+    tokio::spawn(async move {
+        while let Some(stray) = passed_on.recv().await {
+            counted.fetch_add(1, Ordering::Relaxed);
+            to.take_in(stray);
+        }
+    });
+    count
+}
+
+fn is_opening(datagram: &Datagram) -> bool {
+    datagram.bytes[0] & 0xf0 == 0xc0 && datagram.bytes[5] == 20
+}
+
+const TRANSFER: usize = 200_000;
+
+// spec: MWIR#first-packets
+#[tokio::test(start_paused = true)]
+async fn processes_at_one_address_pass_on_what_is_for_each_other() {
+    let mesh = Mesh::new(&[HOST_SIGNER; 2]);
+    let other_mesh = mesh.beside(11..13);
+    let mut turn = 0;
+    // Whoever is behind 10.0.0.2 opens connections with the first, and what
+    // follows goes to either.
+    let sharer = move |datagram: &Datagram| {
+        turn += 1;
+        match is_opening(datagram) {
+            true => usize::from(datagram.from != address(2)),
+            false => turn % 2,
+        }
+    };
+    let [(first, for_second), (second, for_first)] = processes(&mesh.network, sharer);
+    let counts = [
+        hands_over(for_second, &second),
+        hands_over(for_first, &first),
+    ];
+    let mut one = mesh.add(&first, 1).unwrap();
+    let mut eleven = other_mesh.add(&second, 11).unwrap();
+    let (mut two, twelve) = (mesh.node(2), other_mesh.node(12));
+
+    two.reach(&one).await.unwrap();
+    twelve.reach(&eleven).await.unwrap();
+    for (client, server) in [(&two, &mut one), (&twelve, &mut eleven)] {
+        server.node.offer(vec![sync()]);
+        let (client, target, _) = joined(client, server).await;
+        both_ways(client, target, TRANSFER).await;
+    }
+    for count in &counts {
+        assert!(count.load(Ordering::Relaxed) > 100);
+    }
+
+    // One that a process opens is answered at the address as well.
+    two.node.close().await;
+    two = mesh.node(2);
+    let outward = one.reach(&two).await.unwrap();
+    settle().await;
+    assert!(!outward.is_closed());
+}
+
+// spec: MWIR#packets
+#[tokio::test(start_paused = true)]
+async fn what_no_process_gave_out_is_passed_to_nobody() {
+    let network = Network::new();
+    let [(_first, mut for_second), (second, mut for_first)] = processes(&network, |_| 0);
+    let send = |bytes: Vec<u8>| {
+        network.send(Datagram {
+            from: address(9),
+            to: address(SHARED),
+            bytes,
+        });
+    };
+    for first in 0..=255 {
+        let mut rubbish = vec![0; 100];
+        rand::Rng::fill_bytes(&mut rand::rng(), &mut rubbish);
+        rubbish[0] = first;
+        // The sum in the mark is a byte, and this is one that it never is.
+        rubbish[10] = rubbish[1..9]
+            .iter()
+            .fold(8, |sum, byte| sum.wrapping_add(*byte));
+        send(rubbish);
+    }
+    settle().await;
+    assert!(for_second.try_recv().is_err());
+
+    // What is handed over goes no further, though it is for the other again.
+    let mut id = [0; 10];
+    crate::port::ConnectionIds::make(&Marked(0), &mut id);
+    second.take_in(Stray {
+        packet: [&[0x40][..], &id, &[0; 50]].concat().into(),
+        from: address(9),
+        to: None,
+        congestion: None,
+    });
+    settle().await;
+    assert!(for_first.try_recv().is_err());
+}
+
+// spec: MWIR#first-packets
+#[tokio::test(start_paused = true)]
+async fn a_port_that_has_stopped_reading_finishes_what_it_has_open() {
+    let mesh = Mesh::new(&[HOST_SIGNER; 3]);
+    let replaced = Arc::new(AtomicBool::new(false));
+    let is_replaced = replaced.clone();
+    let [(former, _), (latter, for_former)] = processes(&mesh.network, move |_| {
+        usize::from(is_replaced.load(Ordering::Relaxed))
+    });
+    hands_over(for_former, &former);
+    let mut one = mesh.add(&former, 1).unwrap();
+    one.node.offer(vec![sync()]);
+    let two = mesh.node(2);
+    let connection = two.reach(&one).await.unwrap();
+    let (client, target, _) = joined(&two, &mut one).await;
+
+    former.stop_reading();
+    replaced.store(true, Ordering::Relaxed);
+    let mut next = mesh.add(&latter, 1).unwrap();
+    both_ways(client, target, TRANSFER).await;
+    assert!(!connection.is_closed());
+
+    let three = mesh.node(3);
+    three.reach(&next).await.unwrap();
+    assert_eq!(next.connected().await.peer(), three.id());
+}
+
+#[tokio::test]
+async fn connection_ids_of_a_length_that_tells_nothing_are_refused() {
+    #[derive(Debug)]
+    struct Long(usize);
+
+    impl crate::port::ConnectionIds for Long {
+        fn bytes(&self) -> usize {
+            self.0
+        }
+
+        fn make(&self, _: &mut [u8]) {}
+
+        fn whose(&self, _: &[u8]) -> crate::port::Whose {
+            crate::port::Whose::Ours
+        }
+    }
+
+    let network = Network::new();
+    for (bytes, is_taken) in [(7, false), (8, true), (19, true), (20, false)] {
+        let config = PortConfig {
+            shared: Some(SharedAddress {
+                connection_ids: Arc::new(Long(bytes)),
+                strays: mpsc::channel(1).0,
+            }),
+            ..PortConfig::default()
+        };
+        let opened = Port::open_with(network.socket(address(SHARED)), config);
+        assert_eq!(opened.is_ok(), is_taken, "{bytes}");
     }
 }
