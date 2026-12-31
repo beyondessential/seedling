@@ -183,7 +183,7 @@ A beacon and its answer MUST carry nothing that identifies the node or the mesh,
 
 ## Open connections
 
-A connection is in use while it carries an app's connection to a [service](services.md), while a [service query](wire.md#service-queries) on it has not been answered, while it is part of a [path](relaying.md#path) that two other nodes are using or holding as a backup, or while either end has statements still to send on it.
+A connection is in use while it carries an app's connection to a [service](services.md), while a [service query](wire.md#service-queries) on it has not been answered, while it is part of a [path](relaying.md#path) that is in use or held as a backup, whether between two other nodes or from this one, or while either end has statements still to send on it.
 
 A host node MUST keep a path open to every trusted host node that is not [dormant](trust.md#dormant-node), whether direct or through relays, and MUST go on trying to reach each one it has no path to.
 A device node MUST open a connection when it has a use for one, and MUST close it once it has been out of use for 5 minutes.

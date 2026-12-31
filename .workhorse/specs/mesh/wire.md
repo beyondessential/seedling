@@ -594,13 +594,14 @@ A revision of this protocol that a node of the current revision cannot interoper
 
 An end MUST abort a handshake with the TLS alert `no_application_protocol`, `handshake_failure` or `protocol_version` for these reasons, and MUST NOT use any of the three for another:
 
-- the two have no ALPN identifier, key exchange or mesh key algorithm in common;
+- the two have no ALPN identifier, cipher suite, key exchange or mesh key algorithm in common;
 - the other end's identity key, or the mesh key in its statement, is of an algorithm the node does not know or accept;
 - the other end's mesh key statement has a field with a negative key that the node does not know.
 
 A node has met a version that does not work with its own where it aborts for one of these reasons, where it receives one of these alerts, even after its own handshake has finished, and where a connection is closed with [code 4](#closing-connections) by either end.
-A node that was trying to reach a given node MUST take the two to run versions that do not work together where that is the last it met of that node and it could open no connection with it at any address.
-It MUST take it so no longer once the two have a connection open.
+A node that was trying to reach a given node MUST take the two to run versions that do not work together where that is the last it met of that node at any address, and the other end has not taken a connection between the two since.
+The other end has taken a connection once it has opened a [statement stream](#statement-streams) on it or, for an [admission](#admission), once it has answered the request.
+The node MUST take the two to run such versions no longer once the other end has taken one.
 The runtime MUST [show its operator](../interface/mesh.md#listing-nodes) while it does.
 A node MUST NOT conclude anything of the kind from the refusal of a [hop connection](#hop-connections).
 
@@ -708,6 +709,9 @@ A node that refuses or resets a stream MUST do so with one of these application 
 | 2 | the node cannot decode what came on it, or it lacks a field it has to have |
 
 A node MUST take a code it does not know as 0.
+A node whose stream is refused with code 1 MUST NOT open another of that kind on the same connection.
+Where a [statement stream](#statement-streams) or a stream of [routes](#routes) is refused with any other code, the node MUST open another after a wait, which MUST start at no less than 1 second and double each time, up to 60 seconds.
+On a new statement stream it MUST go on with the statements it has not sent on that connection, and MUST give the key of each signer again.
 
 > [!NOTE]
 > Without the codes, a node could not tell a peer that is too old for what it asked from one that failed, and would go on trying.
@@ -715,7 +719,8 @@ A node MUST take a code it does not know as 0.
 ### Statement streams
 
 Nodes MUST send one another signed statements, other than those in certificates and counter refusals, on statement streams.
-A node MUST open one statement stream to each node it trusts once its [connection checks](#connection-checks) have passed, whether or not it has a statement to send.
+A node MUST open one statement stream on each connection with a node it trusts, once its [connection checks](#connection-checks) there have passed, whether or not it has a statement to send.
+The opener of a connection MAY close it with the [refusal code](#closing-connections) where the other end has opened no statement stream on it after 35 seconds.
 After its kind, a statement stream MUST hold any number of CBOR arrays in deterministic encoding, each of the signer's public identity key and then a signed statement.
 A node MUST ignore what an array holds after those two.
 The key MUST be a byte string the first time a signer appears on the stream, and null each time after.
@@ -744,7 +749,7 @@ A node MUST refuse the rest of a stream that is not CBOR in deterministic encodi
 
 ### Held statements
 
-Once its [connection checks](#connection-checks) have passed, a node MUST compare with each node it trusts the statements that each holds to pass on, so that each sends the other only what it lacks.
+Once its [connection checks](#connection-checks) on a connection have passed, a node MUST compare there with a node it trusts the statements that each holds to pass on, so that each sends the other only what it lacks.
 The statements compared are its membership statements, [stealth secret statements](#stealth-secret-statements), [secret endings](#secret-endings), statements of [unknown kinds](#unknown-kinds), and the latest announcement by each node that it trusts or that is an [unread node](trust.md#unread-node) to it.
 A node MUST NOT pass on an announcement by any other node.
 They are taken in two sets, and the member set is made of:
@@ -936,14 +941,14 @@ The other end MUST then do the same.
 
 A client's node MUST hold at least the first packet its client sends until it has the answer.
 Where the answer is not 0, it MUST drop the packets it holds, and MUST wait at least one second before it asks again for the same address and port of a client.
-A node MUST carry each packet, in either direction, in one of these:
+A node MUST carry each packet, in either direction, on the connection that has the UDP connection's stream, in one of these:
 
 | packet | carried in |
 | --- | --- |
 | one that fits | a [service datagram](#service-datagrams) of kind 1 |
 | a larger one | a stream of kind 8, which holds, after its kind, the connection's number as a CBOR unsigned integer, then the packet's payload, and nothing more |
 
-A node MUST drop a packet whose number is not that of a UDP connection open between the two nodes.
+A node MUST drop a packet whose number is not that of a UDP connection open on the connection it came on.
 A node MUST refuse a stream of kind 8 whose payload is longer than 65,527 bytes.
 
 ### Service datagrams
@@ -1035,7 +1040,7 @@ It MUST NOT use a route that leads to or through a node it does not trust, but M
 It MUST take a route to cost no less than the [default relay costs](relaying.md#path-choice) of the relays on it, and the sender's relay cost to be no less than the default for its kind of node.
 What a path through the sender costs the receiver is the hop between them, the sender's relay cost and the route's cost together.
 
-A node MUST forget the routes a node has sent once it has no connection with that node, unless the last was closed for being [out of use](connections.md#open-connections).
+A node MUST forget the routes a node has sent once it has no connection with that node other than a [hop connection](#hop-connections), unless the last was closed for being [out of use](connections.md#open-connections).
 It MUST keep them then until that node opens another stream of routes, which takes the place of every one before it, or until it fails to reach that node.
 A node MUST refuse the rest of a stream that it cannot decode, on which one map is longer than 1,048,576 bytes, or whose routes come to more than 16,777,216 bytes together, and MUST then forget the routes it had from it.
 
@@ -1051,7 +1056,7 @@ A node MUST refuse the rest of a stream that it cannot decode, on which one map 
 
 A node opens a path by opening a stream of kind 10 to the first relay on it, and each relay opens one to the node after it.
 Where both nodes of a hop support [hop connections](#hop-connections), its stream MUST be on one, which the node opening the stream MUST open first where the two have none.
-Otherwise, and where a hop connection cannot be opened, the stream MUST be on another connection between the two that has a direct path.
+Otherwise, and where a hop connection is not open after 3 seconds, the stream MUST be on another connection between the two that has a direct path.
 A node MUST take a request for a path on a connection of either sort.
 After the kind, it MUST send a request, which is a CBOR map with these fields:
 
@@ -1084,6 +1089,7 @@ The receiver MUST answer on the same stream with a CBOR map with these fields:
 
 A relay MUST answer 0 only once the node after it has.
 A relay that is given an answer MUST pass back the bytes it received, whatever is in it, and MUST take the path to be open only where it can decode the answer and the result is 0.
+A node MUST finish the stream after any other answer that it sends or passes back, and a relay MUST then end its stream to the next node.
 It MUST answer 2 where it cannot connect to the next node, or loses its hop to that node before the answer comes.
 The node the path starts at MUST reset its stream where it has no answer after 10 seconds, and a relay MUST NOT set a limit of its own on the wait.
 A node MUST answer 3 to a request that names any node twice, or that does not name it after the node the path starts at.
@@ -1141,7 +1147,7 @@ A packet between the two ends of a path MUST be carried over each hop as one QUI
 A relay MUST pass on the packet unchanged.
 A node MUST carry a packet over a hop alone, and never through a further relay.
 A relay MUST NOT look at what is in the packet.
-A node MUST drop a packet whose number is not that of a path open on that hop, and one too large for the next hop.
+A node MUST drop a packet whose number is not that of a path open on the connection it came on, and one too large for the next hop.
 The node at the end of the path MUST drop one whose first byte has the QUIC bit clear.
 A relay MUST drop what it cannot send on in time, or within its own [limit](relaying.md#relaying), and MUST NOT tell either end that it has.
 
@@ -1222,6 +1228,7 @@ Everything on an admission stream after its kind MUST be in deterministic encodi
 An end MUST refuse a map there that it cannot decode or that is longer than 1,048,576 bytes.
 An end MUST give an admission up when 30 seconds pass with nothing arriving that it waits for.
 An end that gives an admission up, or that refuses what it receives, MUST change nothing about its own mesh.
+It MUST close the connection with [code 4](#closing-connections) where that is because of a field or an item it does not know, and it has no answer to give that says so.
 
 ### Admission request
 
