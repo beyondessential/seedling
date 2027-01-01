@@ -533,15 +533,12 @@ impl View {
         let Removed {
             signer, removal, ..
         } = removed;
-        let signer_type = self.trusted.get(signer).copied();
-        *signer != removal.node
-            && (*signer == me
-                || match self.type_of(removal) {
-                    GivenType::Known(NodeType::DEVICE_MEMBER) | GivenType::Unknown(_) => true,
-                    GivenType::Known(known) => {
-                        !known.host && signer_type.is_some_and(|own| own.host)
-                    }
-                })
+        let counts_for_others = || {
+            let given = self.type_of(removal);
+            let own = self.trusted.get(signer);
+            !given.is_host() && own.is_some_and(|own| own.may_remove(given))
+        };
+        *signer != removal.node && (*signer == me || counts_for_others())
     }
 
     /// The type of a node that is trusted or [unread](Self::unread).
