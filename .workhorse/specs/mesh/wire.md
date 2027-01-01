@@ -53,7 +53,7 @@ A value that names a [stealth secret](connections.md#stealth-secret) without dis
 
 ### Statement ID
 
-A value that names a signed statement by what it says.
+A value that names a signed statement by what it says and by its signature.
 
 ### Hop
 
@@ -77,7 +77,7 @@ Nodes MUST write these values in these forms:
 | [node ID](identity.md#node-id) | the 32 bytes of the SHA-256 digest of the public identity key's SubjectPublicKeyInfo | 64 lowercase hexadecimal digits |
 | stealth secret | 32 bytes | none |
 | [secret ID](#secret-id) | 16 bytes, [derived from the secret](#keys-derived-from-a-stealth-secret) | none |
-| [statement ID](#statement-id) | the 32 bytes of the SHA-256 digest of the statement's [body](#signed-statements) | 64 lowercase hexadecimal digits |
+| [statement ID](#statement-id) | the 32 bytes of the SHA-256 digest of the statement's [body](#signed-statements) followed by its signature | 64 lowercase hexadecimal digits |
 | algorithm | its signature scheme | none |
 
 An ML-DSA key MUST be encoded as [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881) specifies, and a P-384 key as [RFC 5480](https://www.rfc-editor.org/rfc/rfc5480) specifies with its point uncompressed.
@@ -86,6 +86,11 @@ A node MUST refuse a public key encoded in any other way.
 > [!NOTE]
 > A key with two accepted encodings would have two node IDs.
 > The SubjectPublicKeyInfo names the algorithm, so keys of different algorithms never share a node ID.
+
+> [!NOTE]
+> A node keeps some statements that it [cannot check](#unknown-kinds).
+> If the ID left out the signature, whoever knew what a statement says could give such a node a copy with a false signature, and the node would then take the real one for one that it already holds.
+> A node that can check a statement has to give it the same ID as one that cannot, or each would take what the other holds for something else.
 
 ## Algorithms
 
@@ -275,8 +280,9 @@ Where there are more, it MUST keep those that come first in the order of these v
 >
 > The value for a statement with a number stays the same as later ones take its place.
 > If it changed each time, a statement could be let go of and an earlier one taken back.
-> A statement that cannot be checked could have been made up by the node that passed it on, and could push out the real one.
-> Only a trusted node can do that, and nothing is acted on where it does.
+> A statement that cannot be checked could have been made up by the trusted node that passed it on.
+> It is kept beside the real one, and pushes that out only where enough others that come first fill the limit, or where the two are about the same thing and it gives a number at least as high.
+> A node that could check the real one would then have to get it from another peer.
 
 ### Mesh key statements
 

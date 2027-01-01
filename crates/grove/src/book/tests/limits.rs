@@ -495,25 +495,22 @@ fn of_an_unknown_kind_about_one_thing_the_highest_number_is_kept() {
     assert!(kept.holds(newer.id()) && !kept.holds(long.id()));
 
     // Which are kept stays the same as later ones take their place.
-    let of = |number: u64| -> Vec<_> {
+    let [ones, twos] = [1, 2].map(|number| -> Vec<_> {
         let about = 0..MAX_UNKNOWN as u8 + 20;
         about
             .map(|about| renewed(&identity(50), about, number, 0))
             .collect()
-    };
+    });
     let mut book = book();
-    book.hear_of(of(1));
-    let held = |book: &Kept, number| -> Vec<bool> {
-        of(number)
-            .iter()
-            .map(|signed| book.holds(signed.id()))
-            .collect()
+    book.hear_of(ones.clone());
+    let held = |book: &Kept, all: &[Signed]| -> Vec<bool> {
+        all.iter().map(|signed| book.holds(signed.id())).collect()
     };
-    let first = held(&book, 1);
+    let first = held(&book, &ones);
     assert_eq!(first.iter().filter(|held| **held).count(), MAX_UNKNOWN);
-    book.hear_of(of(2));
-    assert_eq!(held(&book, 2), first);
-    assert!(!held(&book, 1).contains(&true));
+    book.hear_of(twos.clone());
+    assert_eq!(held(&book, &twos), first);
+    assert!(!held(&book, &ones).contains(&true));
 }
 
 /// That a signer has admitted one that it has since removed doesn't make that one's

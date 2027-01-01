@@ -885,12 +885,13 @@ mod tests {
                 Content::Secret(SecretStatement { number, secret }),
             )
         };
-        let announced = |number, older| Change::Announcement {
-            signed: signed(number),
+        let announced = |signed: &Signed, older| Change::Announcement {
+            signed: signed.clone(),
             older,
         };
         let state = MemoryState::default();
         state.load(&mut |change| panic!("{change:?}")).unwrap();
+        let [third, fifth] = [3, 5].map(signed);
         let changes = [
             Change::Identities(vec![node]),
             Change::Counter {
@@ -905,9 +906,9 @@ mod tests {
             }),
             Change::Retired(SecretId::from_bytes([2; 16])),
             Change::LimitedSecrets(vec![signed(2)]),
-            announced(3, Older::None),
-            announced(4, Older::Replaced),
-            announced(5, Older::Kept),
+            announced(&third, Older::None),
+            announced(&signed(4), Older::Replaced),
+            announced(&fifth, Older::Kept),
             Change::Statement(signed(7)),
             Change::Statement(signed(6)),
             Change::Dismissed(node),
@@ -918,8 +919,8 @@ mod tests {
             assert_eq!(Saved::load(&state).unwrap(), state.snapshot());
         }
         let held = &state.snapshot().announcements[&node];
-        assert_eq!(held.newest.id(), signed(5).id());
-        assert_eq!(held.understood.as_ref().unwrap().id(), signed(3).id());
+        assert_eq!(held.newest.id(), fifth.id());
+        assert_eq!(held.understood.as_ref().unwrap().id(), third.id());
     }
 
     // spec: MPRC#unreadable-state

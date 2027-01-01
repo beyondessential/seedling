@@ -23,14 +23,21 @@ fn id(seed: u8) -> NodeId {
     identity(seed).node_id()
 }
 
+/// The same statement each time.
 fn admission(of: u8) -> Signed {
-    let mut said = Membership::default();
-    said.admits.push(Admission {
-        node: id(of),
-        node_type: NodeType::HOST_MEMBER,
-        invited_by: None,
+    static SIGNED: Mutex<BTreeMap<u8, Signed>> = Mutex::new(BTreeMap::new());
+
+    let mut signed = SIGNED.lock().unwrap();
+    let signed = signed.entry(of).or_insert_with(|| {
+        let mut said = Membership::default();
+        said.admits.push(Admission {
+            node: id(of),
+            node_type: NodeType::HOST_MEMBER,
+            invited_by: None,
+        });
+        Signed::by(&identity(1), Content::Membership(said))
     });
-    Signed::by(&identity(1), Content::Membership(said))
+    signed.clone()
 }
 
 fn secret(number: u64, bytes: [u8; 32]) -> HeldSecret {
@@ -559,13 +566,12 @@ fn a_kept_statement_that_this_version_disregards_is_passed_over() {
 
 /// A peer can have made up the signature of a statement before this version
 /// could check it.
+// spec: MWIR#keys-and-identifiers
 #[test]
-fn a_good_statement_takes_the_place_of_one_passed_over() {
+fn a_false_copy_that_is_passed_over_does_not_keep_the_real_statement_out() {
     let store = store_with([]);
     let good = admission(3);
-    let change = "INSERT INTO statement (id, signed_ciphertext) VALUES (?1, ?2)";
-    let bad = store.seal(&spoilt(&good)).unwrap();
-    put(&store, change, params![&good.id().as_bytes()[..], bad]);
+    put_statement(&store, 1, &spoilt(&good));
     assert!(loaded(&store).statements.is_empty());
 
     store

@@ -869,6 +869,8 @@ mod tests {
     fn a_key_counts_for_the_rest_of_a_stream_whatever_it_came_with() {
         let key = identity(1).public().clone();
         let good = by(1, 2);
+        // A copy with a false signature takes nothing from the real one.
+        // spec: MWIR#keys-and-identifiers
         let altered = {
             let mut bytes = good.statement.encoded().to_vec();
             *bytes.last_mut().unwrap() ^= 1;

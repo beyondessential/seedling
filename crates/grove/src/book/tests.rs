@@ -520,9 +520,10 @@ async fn an_unread_node_is_heard_from_and_holds_up_the_end_of_a_secret() {
         assert!(book.hear_one(has_latest(signer)));
     }
     assert_eq!(book.outdated(), []);
-    assert!(book.hear_one(has_latest(70)));
+    let of_unread = has_latest(70);
+    assert!(book.hear_one(of_unread.clone()));
     assert_eq!(book.outdated(), [secret(1).id()]);
-    assert!(book.passing(0).contains(&has_latest(70).id()));
+    assert!(book.passing(0).contains(&of_unread.id()));
 
     // It goes dormant as any other would.
     let after = announcement(&identity(70), 2, latest(0, 1));
@@ -630,7 +631,7 @@ fn a_book_catches_up_with_what_another_process_has_saved() {
     };
     let removal = Signed::by(&identity(3), Content::Membership(removal));
     let mut ahead = book();
-    let (mut behind, mut reloading) = (book(), book());
+    let (mut behind, mut reloading) = (ahead.again(), ahead.again());
     let before = ahead.saved.clone();
     let mut changes = Vec::new();
     for proposal in [

@@ -2,6 +2,7 @@
 //! them to watch and interfere with.
 
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet, VecDeque},
     fmt,
     io::{self, IoSliceMut},
@@ -43,9 +44,19 @@ pub(crate) fn admits(node: NodeId, node_type: NodeType) -> Membership {
     }
 }
 
+thread_local! {
+    static ADMISSIONS: RefCell<HashMap<(u8, u8, NodeType), Signed>> = RefCell::default();
+}
+
+/// The same statement each time, as all of the nodes in a test are to hold.
 pub(crate) fn admission(by: u8, of: u8, node_type: NodeType) -> Signed {
-    let said = admits(id(of), node_type);
-    Signed::by(&identity(by), Content::Membership(said))
+    ADMISSIONS.with_borrow_mut(|signed| {
+        let signed = signed.entry((by, of, node_type)).or_insert_with(|| {
+            let said = admits(id(of), node_type);
+            Signed::by(&identity(by), Content::Membership(said))
+        });
+        signed.clone()
+    })
 }
 
 /// A statement with this body, whatever is in it.

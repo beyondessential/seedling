@@ -610,21 +610,9 @@ impl Deref for Statement {
 
 impl Statement {
     pub fn sign(identity: &IdentityKey, content: Content) -> Self {
-        let body = encode_body(identity.node_id(), &content);
-        let encoded = sign_body(identity, &body);
-        let fields = Fields::decode_even_limited(&body).expect("a node can read what it writes");
-        Self {
-            facts: Arc::new(Facts {
-                id: statement_id(&body),
-                signer: identity.node_id(),
-                content,
-                limited: false,
-                len: encoded.len(),
-                named: fields.named(),
-                concerns: fields.concerns(identity.node_id()).into(),
-            }),
-            encoded: encoded.into(),
-        }
+        let encoded = sign_body(identity, &encode_body(identity.node_id(), &content));
+        let signed = Unverified::decode(&encoded).expect("a node can read what it writes");
+        signed.holding(content)
     }
 
     pub fn verify(encoded: &[u8], key: &PublicKey) -> Result<Self, Invalid> {
@@ -702,7 +690,7 @@ impl Signed {
     pub(crate) fn named_in(encoded: &[u8]) -> Option<(StatementId, NodeId)> {
         let (_, statement) = decode_passed(encoded)?;
         let statement = Unverified::decode(statement).ok()?;
-        Some((statement_id(statement.body), statement.signer))
+        Some((statement.id(), statement.signer))
     }
 }
 
@@ -784,6 +772,13 @@ impl<'a> Unverified<'a> {
         self.signer
     }
 
+    // spec: MWIR#statement-id
+    // spec: MWIR#keys-and-identifiers
+    fn id(&self) -> StatementId {
+        let digest = digest::digest(&digest::SHA256, &[self.body, self.signature].concat());
+        StatementId::from_bytes(digest.as_ref().try_into().expect("SHA-256 gives 32 bytes"))
+    }
+
     // spec: MWIR#signed-statements
     pub(crate) fn verify(self, key: &PublicKey) -> Result<Statement, Invalid> {
         if key.node_id() != self.signer {
@@ -846,7 +841,7 @@ impl<'a> Unverified<'a> {
         Statement {
             encoded: self.encoded.into(),
             facts: Arc::new(Facts {
-                id: statement_id(self.body),
+                id: self.id(),
                 signer: self.signer,
                 content,
                 limited,
@@ -1094,12 +1089,6 @@ impl<'a> Fields<'a> {
     }
 }
 
-// spec: MWIR#statement-id
-fn statement_id(body: &[u8]) -> StatementId {
-    let digest = digest::digest(&digest::SHA256, body);
-    StatementId::from_bytes(digest.as_ref().try_into().expect("SHA-256 gives 32 bytes"))
-}
-
 // spec: MWIR#membership-statements
 fn encode_admission(out: &mut Writer<'_>, said: &Admission) -> Encoding {
     out.map(2 + u64::from(said.invited_by.is_some()))?;
@@ -1318,19 +1307,42 @@ mod tests {
         }
     }
 
-    // The ID of each is the hash of everything it says. That of a mesh key is
-    // left out, being another each time.
-    // spec: MWIR#signed-statements
+    fn sha256(bytes: &[u8]) -> String {
+        let digest = digest::digest(&digest::SHA256, bytes);
+        StatementId::from_bytes(digest.as_ref().try_into().unwrap()).to_string()
+    }
+
     // spec: MWIR#statement-id
+    // spec: MWIR#keys-and-identifiers
+    #[test]
+    fn an_id_is_of_what_is_said_and_of_the_signature_over_it() {
+        let identity = identity();
+        let content = || contents()[1].clone();
+        let (one, other) = [(); 2]
+            .map(|()| Statement::sign(&identity, content()))
+            .into();
+        assert_ne!(one.id(), other.id());
+        for statement in [one, other] {
+            let Unverified {
+                body, signature, ..
+            } = Unverified::decode(statement.encoded()).unwrap();
+            assert_eq!(body, encode_body(identity.node_id(), &content()));
+            let id = statement.id().to_string();
+            assert_eq!(id, sha256(&[body, signature].concat()));
+        }
+    }
+
+    // That of a mesh key is left out, being another each time.
+    // spec: MWIR#signed-statements
     #[test]
     fn what_is_said_is_written_in_the_same_bytes_as_ever() {
-        let identity = identity();
+        let signer = identity().node_id();
         let said = contents().into_iter().skip(1);
-        let ids: Vec<_> = said
-            .map(|content| Statement::sign(&identity, content).id().to_string())
+        let digests: Vec<_> = said
+            .map(|content| sha256(&encode_body(signer, &content)))
             .collect();
         assert_eq!(
-            ids,
+            digests,
             [
                 "feb9eaecee95a2fe5719646d6300dcb018b19a59d27c4fbc39952fddd05ef764",
                 "97b96b7aefefb94a5ec6afdf03b0b523cd8868e5b62982b0a99f459ba02a1b6f",

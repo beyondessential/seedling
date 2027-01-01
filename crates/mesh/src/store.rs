@@ -566,22 +566,11 @@ impl Unlocked {
                 )?;
             }
             Change::Statement(signed) => {
-                let id = signed.id();
-                let id = &id.as_bytes()[..];
-                let query = "SELECT signed_ciphertext FROM statement WHERE id = ?1";
-                let held: Option<Vec<u8>> = transaction
-                    .query_row(query, [id], |row| row.get(0))
-                    .optional()?;
-                // One that was passed over can have the same ID, which leaves
-                // out the signature.
-                if held.is_none_or(|sealed| self.open_signed(&sealed).is_err()) {
-                    transaction.execute(
-                        "INSERT INTO statement (id, signed_ciphertext) VALUES (?1, ?2)
-                         ON CONFLICT (id) DO UPDATE SET
-                             signed_ciphertext = excluded.signed_ciphertext",
-                        params![id, self.seal_signed(signed)?],
-                    )?;
-                }
+                transaction.execute(
+                    "INSERT INTO statement (id, signed_ciphertext) VALUES (?1, ?2)
+                     ON CONFLICT (id) DO NOTHING",
+                    params![&signed.id().as_bytes()[..], self.seal_signed(signed)?],
+                )?;
             }
             Change::Dropped(id) => {
                 transaction.execute("DELETE FROM statement WHERE id = ?1", [&id.as_bytes()[..]])?;

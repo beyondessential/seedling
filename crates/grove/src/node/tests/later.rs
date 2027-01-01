@@ -1,8 +1,9 @@
 //! What nodes make of statements that a later version signs, and pass on.
 
-use super::{finding::minutes, *};
-use crate::testing::{
-    admission_of_later_type, ending, limited_secret, renewed, signed_body, unknown,
+use super::{finding::minutes, versions::of_another_algorithm, *};
+use crate::{
+    key::node_id_of,
+    testing::{admission_of_later_type, ending, limited_secret, renewed, signed_body, unknown},
 };
 
 /// How many statements have been sent over each of these nodes' connections.
@@ -196,4 +197,46 @@ async fn a_signer_is_revoked_whatever_else_the_statement_says() {
             assert_eq!(node.node.standing(id(7)).trusted(), None, "{whole}");
         }
     }
+}
+
+// spec: MWIR#keys-and-identifiers
+// spec: MWIR#unknown-kinds
+// spec: MWIR#held-statements
+#[tokio::test(start_paused = true)]
+async fn a_false_copy_does_not_stand_in_for_a_statement_that_cannot_be_checked() {
+    let mesh = Mesh::new(&[HOST_SIGNER; 3]);
+    let key = of_another_algorithm(identity(5).public().encoded());
+    let signer = node_id_of(&key);
+    let body = cbor::encode(|out| {
+        out.map(4)?.u8(1)?.u8(4)?;
+        out.u8(3)?.bytes(signer.as_bytes())?;
+        out.u8(4)?.array(0)?.u8(5)?.array(1)?.map(2)?;
+        out.u8(1)?.bytes(id(3).as_bytes())?.u8(2)?.u8(1).map(drop)
+    });
+    let [false_copy, removal] = [&b"made up"[..], b"real"].map(|signature| {
+        let statement = cbor::encode(|out| out.array(2)?.bytes(&body)?.bytes(signature).map(drop));
+        Signed::decode(&encode_passed(Some(&key), &statement)).unwrap()
+    });
+    assert_ne!(false_copy.id(), removal.id());
+
+    let knowing = [
+        Change::Statement(Signed::by(
+            &identity(1),
+            Content::Membership(admits(signer, HOST_SIGNER)),
+        )),
+        Change::Statement(false_copy.clone()),
+    ];
+    let [one, two] = [1, 2].map(|seed| mesh.start(mesh.setup(seed).knowing(knowing.clone())));
+    let three = mesh.node(3);
+    let both = [false_copy, removal.clone()];
+    one.takes_in(removal);
+    assert_eq!(one.holds_of(&both).len(), 2);
+    assert_eq!(two.holds_of(&both).len(), 1);
+    // The one that it holds the same as is not to keep the other back.
+    one.reach(&two).await.unwrap();
+    settle().await;
+    assert_eq!(two.holds_of(&both).len(), 2);
+    two.reach(&three).await.unwrap();
+    settle().await;
+    assert_eq!(three.holds_of(&both).len(), 2);
 }
