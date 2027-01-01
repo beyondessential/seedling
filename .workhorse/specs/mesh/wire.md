@@ -159,6 +159,7 @@ An array that holds a fixed number of different things, such as an address and i
 
 A later version of this protocol MUST NOT change the type or the meaning of a field, nor give a number in any table of this spec another meaning, and MUST use a new key or number instead.
 It MUST put each statement in the [set](#held-statements) in which this version puts it.
+It MUST NOT give a field of a [removal](#membership-statements) an effect that depends on a host signer having written it.
 
 What a node supports beyond this version of the spec, it MUST say in a new field of its [mesh key statement](#mesh-key-statements).
 A node MUST take what a mesh key statement says of that as true of the connection it was presented on, and of no other.
@@ -169,6 +170,9 @@ A node MAY also say in a new field of its [announcements](#announcements) what i
 > Both ends hold the other's mesh key statement before either sends anything else, and a node signs a new one each time it starts.
 > Several processes can run one node, and while one takes over from another they can be of different versions.
 > A mesh key statement without the field is that of a node of an earlier version.
+>
+> A host copies the fields of a removal that it does not know into its own, whichever signer wrote them.
+> What a stolen phone wrote can so come to be signed by a host signer of an older version.
 
 ## Signed statements
 
