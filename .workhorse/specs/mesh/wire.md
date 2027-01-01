@@ -1135,10 +1135,11 @@ It MUST ask again for a path it has passed over only once a route it depends on 
 Once the path is open, the node it starts at MUST send a change of use on the stream each time the use of the path changes, which is a CBOR map with the new use in field 2, as in the request.
 A node MUST leave the use as it was where that map has no field 2.
 Each relay MUST pass on, in both directions, the bytes of every map that comes on the stream once the path is open, whatever is in it.
-A relay that is at its [limit](relaying.md#relaying) MUST read no more from the stream until it has room for what it has read, and MUST NOT drop any of it for being over the limit.
+A relay that is at its [limit](relaying.md#relaying) MUST read no more from the stream until it has room for what it has read, and MUST NOT drop any of it for being over the limit while the path is open.
 The two ends of the path MUST ignore one that they make nothing of.
 Any node on the path MAY close it, by finishing or resetting its streams of the path.
 A relay that sees one of its two streams end MUST end the other.
+It MAY drop what it has still to pass on 3 seconds after one of the two was finished, or as soon as the connection that either is on closes.
 A relay MUST close a path when its relaying is turned off, when it loses the hop on either side, and when it stops trusting the next node or a node at either end.
 
 > [!NOTE]
