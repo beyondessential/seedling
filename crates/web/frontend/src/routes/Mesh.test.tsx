@@ -156,7 +156,7 @@ describe("Mesh", () => {
     const hosts = await screen.findByRole("table", { name: "Host nodes" });
     expect(within(hosts).queryByText("Front desk phone")).toBeNull();
     const gone = await rowOf("Facility C");
-    expect(gone.textContent).toContain("unreachable3d ago");
+    expect(gone.textContent).toContain("3d agounreachable");
     const devices = screen.getByRole("table", { name: "Device nodes" });
     expect(devices.textContent).toContain("idle1h ago");
     expect(devices.textContent).not.toContain("unreachable");
@@ -200,7 +200,7 @@ describe("Mesh", () => {
       ],
     });
     const idle = await rowOf("Backup central");
-    expect(idle.textContent).toContain("idleincompatible version1h ago");
+    expect(idle.textContent).toContain("idle1h agoincompatible version");
     expect((await rowOf("Facility C")).textContent).toContain("60d agoincompatible version");
   });
 

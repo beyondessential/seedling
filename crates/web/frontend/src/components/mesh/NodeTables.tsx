@@ -71,6 +71,11 @@ function RouteCell({ node }: { node: MeshNode }) {
   return (
     <>
       {reached()}
+      {!node.dormant && (node.route === "idle" || noRoute) && lastConnected && (
+        <Typography variant="caption" sx={{ ...secondary, display: "block" }}>
+          {lastConnected}
+        </Typography>
+      )}
       {mark && (
         <Chip
           size="small"
@@ -79,11 +84,6 @@ function RouteCell({ node }: { node: MeshNode }) {
           label={mark}
           sx={{ display: "flex", width: "fit-content" }}
         />
-      )}
-      {!node.dormant && (node.route === "idle" || noRoute) && lastConnected && (
-        <Typography variant="caption" sx={{ ...secondary, display: "block" }}>
-          {lastConnected}
-        </Typography>
       )}
     </>
   );
