@@ -476,6 +476,10 @@ impl Statements {
     pub(crate) fn taking_over(&self, view: &View, me: NodeId, signers: &[NodeId]) -> Membership {
         let mut admits: BTreeMap<NodeId, Admission> = BTreeMap::new();
         let mut removals = Vec::new();
+        let may_be_hosts = match signers {
+            [] => BTreeSet::new(),
+            _ => self.may_be_hosts(me),
+        };
         for signer in signers {
             for said in self.counted_admissions(view, *signer) {
                 let own = self
@@ -488,15 +492,41 @@ impl Statements {
                         .or_insert(said);
                 }
             }
-            // Of a type that is known, what it removed is a device.
             let counted = self.counted_removals(view, *signer).into_iter();
-            removals.extend(counted.filter(|removal| removal.node_type.known().is_some()));
+            removals.extend(counted.filter(|removal| {
+                removal.node_type.known().is_some() && !may_be_hosts.contains(&removal.node)
+            }));
         }
         Membership {
             admits: admits.into_values().collect(),
             removes: self.copies_of(removals, me),
             ..Membership::default()
         }
+    }
+
+    /// Every node that is a host for all that `me` can judge, as an admission gives
+    /// it the type of one or a type not known here. That is by `me`, or by another
+    /// of these that `me` hasn't removed. Whom another has removed still counts,
+    /// since that may be undone and what `me` signs can't be.
+    // spec: MTRU#taking-over
+    fn may_be_hosts(&self, me: NodeId) -> BTreeSet<NodeId> {
+        let removed: BTreeSet<_> = self.removals_by(me).map(|own| own.removal.node).collect();
+        let (mut found, mut signers) = (BTreeSet::new(), BTreeSet::from([me]));
+        let mut next = vec![me];
+        while let Some(signer) = next.pop() {
+            for (node, given) in self.by(signer).flat_map(|(_, said)| said.all_admitted()) {
+                let known = given.known();
+                if known.is_some_and(|known| !known.host) {
+                    continue;
+                }
+                found.insert(node);
+                let may_sign = known.is_none_or(|known| known.signer) && !removed.contains(&node);
+                if may_sign && signers.insert(node) {
+                    next.push(node);
+                }
+            }
+        }
+        found
     }
 
     /// What `me` has yet to say to remove each of these nodes as others have,
