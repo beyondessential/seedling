@@ -28,6 +28,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [ ] In Canopy: relaying, and serving its API over the mesh
 - [ ] Canopy calls over the mesh, and journal copies
 - [ ] Draining the mesh process onto a newer version on upgrade
+- [ ] Servers vouching for when they first held each statement
 - [x] Service discovery (#M12)
 - [ ] In Canopy: the join page, with the mesh app to install
 - [ ] Phones and laptops
@@ -494,9 +495,33 @@ They changed the design along the way:
 
 Breaking a rule on purpose makes the matching check fail. `Secret-number-only.cfg` and `Phone-careless.cfg` are kept as examples of that.
 
-**A departure made a stolen signer's removals permanent (#Q12, 1 January 2027).** Every server takes over from a signer that leaves, and copied its removals along with its admissions. So whoever held a stolen phone could remove everyone and then leave, and revoking the phone later brought nobody back. The models missed it because none of them revokes a signer after it has left. A card before the first release fixes it: a departing signer's admissions are taken over as before, and its removals go on counting as its own until an operator removes it as retired or revoked.
+**A departure made a stolen signer's removals permanent (#Q12, 1 January 2027).** Every server takes over from a signer that leaves, and copied its removals along with its admissions. So whoever held a stolen phone could remove everyone and then leave, and revoking the phone later brought nobody back. The models missed it because none of them revokes a signer after it has left.
 
-#Q12 suggested letting everything that a departed phone signed go on counting, and leaving servers as they are. This way covers a stolen server too, and leaves a departed signer's key able to remove devices but not to admit any. `.workhorse/working-docs/r10/prototypes/departures/` has the attack and the changed rules in Alloy. The other checks in `checks.als` still pass with those rules, and `Spreading.tla` has yet to be changed for them.
+Félix proposed the fix the same day, and the models bear it out: **what a server signs when it takes over from a signer says on whose word it stands.** Revoking that signer then cancels the copies as well, on every server that goes by the revocation. A signer leaving or being retired cancels nothing. A card before the first release builds it, since servers sign copies by themselves and unmarked ones could never be told apart later. It replaces an earlier plan, in which a departed signer's removals were left uncopied and its key could go on removing devices.
+
+- **A copy names signers, and not the statement it was copied from.** What gets revoked is a signer, and a node may not hold the original, which would leave it unable to tell whose word the copy stood on.
+- **A copy of a copy names everyone in the chain.** Naming only the first signer, as first suggested, leaves a hole: a thief signs something as a copy from somebody else and then leaves, and it outlasts the revocation.
+- **A copy can do no more than each signer it names could.** One that stands on a phone says nothing of servers or other signers. No copy removes a server, since that is for each server's own operator.
+- **What two signers each did is copied for each,** so that revoking one leaves the other's word standing. A server leaves out only what it has already said plainly, or on the word of some of the same signers and nobody else.
+- **The review has to offer signers that have already left or been retired.** A stolen server can let in a phone that acts and then leaves. Revoking the server alone leaves that phone's work standing.
+- **What an operator keeps or removes while revoking is their own decision,** and isn't marked.
+
+`.workhorse/working-docs/r10/prototypes/departures/` has the attack on today's rules, and in `marked/` the changed rules with everything the current models check:
+
+| model | what holds | size |
+| --- | --- | --- |
+| `checks.als` | once signers are revoked, nothing they signed changes anything, nor does any copy standing on their word, however deep, whoever made it, and whether they left before or after | 5 nodes, 5 statements |
+| `checks.als` | the key of a signer that has left or been retired changes nothing, and neither event changes who else is trusted | 5 nodes, 5 or 6 statements |
+| `checks.als` | the earlier checks on reach, agreement and joining | 5 nodes, 4 or 5 statements |
+| `Spreading.tla` | the same with statements arriving in any order, and after a snapshot is restored. Every device that an honest server let in, and nobody honest removed, is trusted again once the thief is revoked | 2 or 3 servers, 1 to 3 devices, 3 or 4 statements |
+
+Two attacks in `holes.als` and two TLC runs, `Spreading-unmarked` and `Spreading-puppet-kept`, leave a part of this out and are meant to fail, and do.
+
+**When each statement was first held (Félix, 1 January 2027).** The second half of the proposal has servers vouch for what they have already seen, so that an operator revoking a signer can tell last year's admissions from last night's. It guides the operator and never decides who is trusted, so clocks can't make servers disagree, and there was nothing in it to model.
+
+- **In the first release,** each server records when it first held each statement, and the review shows it. That is a column in `mesh.db`, and no message changes.
+- **After it,** servers share signed records of those times. This can wait without losing any history, since a record can give times from before records existed. #Q12 had thought it couldn't. It matters to a server that joined later or was rebuilt, which has only seen old statements arrive all at once.
+- **Records are signed sparingly.** At one a day from each of 20 servers they could come to about 25 MB a year. A server has nothing to add where two others have already vouched for the same statements, which brings the most down to about 4 MB, however many servers there are.
 
 **The secret goes with the server that rotated it (#Q12).** A node takes a new stealth secret only from a host signer it trusts, so a site that was offline refuses it once the server that signed it has left or been removed. It stays on the former secret, which every signer then goes on accepting. The same card has any host signer sign the current secret again once it no longer trusts the one that did. Until then, rotating again puts it right, and the console names the nodes that are behind. `Secret.tla` leaves out who signs a secret, so it doesn't show this.
 
