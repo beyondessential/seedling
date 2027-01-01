@@ -648,7 +648,7 @@ impl Signed {
     /// One that this version disregards still has that counter, and is still
     /// what the peer is to be handed where it presents a lower one.
     // spec: MIDN#counters
-    pub fn decode_seen(encoded: &[u8]) -> Result<Self, Invalid> {
+    pub(crate) fn decode_seen(encoded: &[u8]) -> Result<Self, Invalid> {
         let why = match Self::decode(encoded) {
             Err(why) => why,
             read => return read,
@@ -668,7 +668,7 @@ impl Signed {
     /// Which statement this is and whose it says it is, whether or not it is
     /// one to disregard. Nothing where it isn't in the form that
     /// [`encode`](Self::encode) gives.
-    pub fn named_in(encoded: &[u8]) -> Option<(StatementId, NodeId)> {
+    pub(crate) fn named_in(encoded: &[u8]) -> Option<(StatementId, NodeId)> {
         let (_, statement) = decode_passed(encoded)?;
         let statement = Unverified::decode(statement).ok()?;
         Some((statement_id(statement.body), statement.signer))

@@ -19,9 +19,9 @@ use grove::{
     service::Protocol,
     state::{
         Asker, Change, Contact, Heard, HeldSecret, Invite, Kind, LearnedAddress, Older,
-        ReachedAddress, Revision, SaveError, Since, State, StateError, Wanted,
+        ReachedAddress, ReadBack, Revision, SaveError, Since, State, StateError, Wanted,
     },
-    statement::{Invalid, Signed},
+    statement::Signed,
     ticket::Token,
     trust::NodeType,
 };
@@ -101,47 +101,28 @@ impl Table {
         }
     }
 
-    fn decode(self, encoded: &[u8]) -> Result<Signed, Invalid> {
+    /// What its statements were saved as. Those of the last kind are encrypted, and
+    /// would not have been decrypted if they had been damaged.
+    const fn kind(self) -> Kind {
         match self {
-            Self::Seen => Signed::decode_seen(encoded),
-            _ => Signed::decode(encoded),
+            Self::Seen => Kind::MeshKey,
+            Self::Announcement => Kind::Announcement,
+            Self::StealthSecret | Self::LimitedSecret | Self::Statement => Kind::Other,
         }
     }
 
-    /// Whether a statement here that can't be read for this is as it was
-    /// written, so that another version may be able to read it.
-    ///
-    /// What is encrypted would not have been decrypted if it had been damaged.
-    /// Of the rest, only the signature tells.
-    const fn is_intact(self, why: Invalid) -> bool {
-        match self {
-            // No node with such a key can connect to this version, so there is
-            // no lower counter for it to present.
-            // spec: MIDN#counters
-            Self::Seen => matches!(why, Invalid::Algorithm),
-            Self::Announcement => matches!(why, Invalid::Field),
-            Self::StealthSecret | Self::LimitedSecret | Self::Statement => {
-                !matches!(why, Invalid::Encoding)
-            }
-        }
-    }
-
-    /// Read a statement that is kept here. Gives nothing, and says so in the
-    /// log, for one that is intact and that this version disregards. One by any
-    /// of these `own` identities is an error, since nothing that a node says
-    /// itself is ever to be disregarded.
+    /// Read a statement that is kept here, for a node with these `own` identities.
+    /// Gives nothing, and says so in the log, for one that this version
+    /// disregards.
     // spec: MPRC#unreadable-state
     fn read(self, encoded: &[u8], own: &[NodeId]) -> Result<Option<Signed>> {
-        let why = match self.decode(encoded) {
-            Ok(signed) => return Ok(Some(signed)),
-            Err(why) => why,
-        };
-        match Signed::named_in(encoded) {
-            Some((statement, signer)) if self.is_intact(why) && !own.contains(&signer) => {
-                warn!(table = self.name(), %statement, %signer, "passing over a kept statement that this version disregards: {why}");
+        let read = self.kind().read(encoded, own);
+        match read.map_err(garbled("statements"))? {
+            ReadBack::Good(signed) => Ok(Some(signed)),
+            ReadBack::Disregarded { id, signer, why } => {
+                warn!(table = self.name(), statement = %id, %signer, "passing over a kept statement that this version disregards: {why}");
                 Ok(None)
             }
-            _ => Err(garbled("statements")(why)),
         }
     }
 }
@@ -889,12 +870,13 @@ impl Unlocked {
         };
         let mut query = connection.prepare_cached(query)?;
         let held: Option<Vec<u8>> = query.query_row([&key[..]], |row| row.get(0)).optional()?;
-        let signed = held.map(|held| match wanted.kind {
-            Kind::Other => self.open_signed(&held),
-            Kind::MeshKey => Table::Seen.decode(&held).map_err(garbled("statements")),
-            Kind::Announcement => Table::Announcement
-                .decode(&held)
-                .map_err(garbled("statements")),
+        let signed = held.map(|held| {
+            let encoded = match wanted.kind {
+                Kind::Other => self.open(&held)?,
+                Kind::MeshKey | Kind::Announcement => held.into(),
+            };
+            let signed = wanted.kind.decode(&encoded);
+            signed.map_err(garbled("statements"))
         });
         // Those kept by their signer may have made way for a later one.
         Ok(signed
