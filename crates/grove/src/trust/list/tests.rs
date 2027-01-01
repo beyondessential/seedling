@@ -1453,3 +1453,26 @@ fn an_unread_node_is_a_signer_if_any_host_that_admits_it_says_so() {
         assert_eq!(central.view.known_type(later), None);
     }
 }
+
+// spec: MWIR#membership-statements
+// spec: MTRU#departure
+#[test]
+fn an_unread_node_that_has_left_is_still_one_that_is_known_of() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY]);
+    let later = node(21);
+    mesh.sign(FACILITY, admits_unread(later, 9));
+    mesh.sign(later, Membership::departure(later, NodeType::DEVICE_SIGNER));
+    mesh.sign(
+        FRIEND,
+        Membership::departure(FRIEND, NodeType::DEVICE_SIGNER),
+    );
+    let central = &mut servers[0];
+    mesh.tell(central);
+    let refused = |node| central.plan(node, &Choices::default()).unwrap_err();
+    assert_eq!(refused(later), ReviewError::Gone { node: later });
+    assert!(central.view.knows(later));
+    assert!(central.view.known().any(|node| node == later));
+    // Nobody ever said that this one belonged.
+    assert_eq!(refused(FRIEND), ReviewError::UnknownNode { node: FRIEND });
+    assert!(!central.view.knows(FRIEND));
+}

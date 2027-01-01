@@ -99,9 +99,7 @@ impl Position<'_> {
             Some(trusted) => GivenType::Known(trusted),
             None => match self.view.unread().get(&node) {
                 Some(unread) => unread.node_type,
-                None if self.view.known_type(node).is_some()
-                    || !self.view.removed(node).is_empty() =>
-                {
+                None if self.view.knows(node) || !self.view.removed(node).is_empty() => {
                     return GoneSnafu { node }.fail();
                 }
                 None => return UnknownNodeSnafu { node }.fail(),

@@ -68,6 +68,8 @@ pub(crate) struct View {
     // spec: MTRU#removing-a-host-node
     unconfirmed: BTreeMap<NodeId, Vec<Removed>>,
     unread: BTreeMap<NodeId, Unread>,
+    /// Those that would be unread if they hadn't left.
+    unread_departed: BTreeSet<NodeId>,
     /// The type first given to each node that is unread, or would be if nothing had
     /// been removed.
     unread_types: BTreeMap<NodeId, GivenType>,
@@ -370,9 +372,12 @@ impl Statements {
             }
             view.unread_types.insert(node, node_type);
             let mut removals = removals.get(&node).into_iter().flatten();
-            let is_gone = is_by_gone
-                || view.departed.contains(&node)
-                || removals.any(|removed| view.counts(removed, me));
+            let has_departed = view.departed.contains(&node);
+            let is_removed = is_by_gone || removals.any(|removed| view.counts(removed, me));
+            let is_gone = is_removed || has_departed;
+            if has_departed && !is_removed && !view.types.contains_key(&node) {
+                view.unread_departed.insert(node);
+            }
             if !is_gone {
                 let found = Unread {
                     node_type,
@@ -741,14 +746,17 @@ impl View {
     }
 
     /// Every node that an admission gone by here is of, whether or not that can
-    /// be read.
+    /// be read, those that have left among them.
     pub(crate) fn known(&self) -> impl Iterator<Item = NodeId> {
-        self.types.keys().chain(self.unread.keys()).copied()
+        let known = self.types.keys().chain(self.unread.keys());
+        known.chain(&self.unread_departed).copied()
     }
 
     /// Whether it is one of those [known](Self::known).
     pub(crate) fn knows(&self, node: NodeId) -> bool {
-        self.types.contains_key(&node) || self.unread.contains_key(&node)
+        self.types.contains_key(&node)
+            || self.unread.contains_key(&node)
+            || self.unread_departed.contains(&node)
     }
 
     /// Whether any admission gone by gives the node a type.
