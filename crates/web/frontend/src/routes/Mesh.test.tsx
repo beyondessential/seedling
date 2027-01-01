@@ -920,6 +920,39 @@ describe("Removing", () => {
     expect(group.getAttribute("aria-describedby")).toBe(said.id);
   });
 
+  // spec: MTRU#retired-and-revoked-signers
+  it("says that a newer server can settle what a node did that cannot be read here", async () => {
+    const signer = { description: "Ward display", node_type: "device_signer", unread: true } as const;
+    show(
+      { nodes: [node("unknown", { unread: true, node_type: null }), node("display", signer), phone] },
+      { "/mesh/removals/review": reviewed },
+    );
+    const said = /^What it let in and removed isn’t settled here\. A server on a newer version/;
+    const removes = async (name: string) => {
+      await rowOf(name);
+      fireEvent.click(button(`Remove ${name}…`));
+    };
+    const choose = async (name: string, reason: string) => {
+      fireEvent.click(dialog().getByRole("radio", { name }));
+      await waitFor(() => {
+        const review = dialog().getByRole("radio", { name }) as HTMLInputElement;
+        expect(review.checked && !review.disabled, reason).toBe(true);
+      });
+    };
+    for (const name of ["Ward display", "unknown.mesh.internal"]) {
+      await removes(name);
+      await choose("Lost or stolen", name);
+      expect(dialog().getByText(said)).toBeTruthy();
+      await choose("Replaced or returned", name);
+      expect(dialog().queryByText(said)).toBeNull();
+      press("Cancel");
+      await closed();
+    }
+    await removes("Front desk phone");
+    await choose("Lost or stolen", "phone");
+    expect(dialog().queryByText(said)).toBeNull();
+  });
+
   it("says that a server is cut off elsewhere only as its operators confirm", async () => {
     show();
     await rowOf("Facility C");

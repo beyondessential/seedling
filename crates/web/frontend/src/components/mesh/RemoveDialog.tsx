@@ -2,6 +2,7 @@ import { Alert, Box, Button, LinearProgress, TableCell, TableRow, Typography } f
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useOiAction } from "../../hooks/useOiAction";
 import type {
+  MeshNode,
   MeshNodeSummary,
   MeshNodeType,
   MeshRemoval,
@@ -163,6 +164,10 @@ function ChoiceButton({
   );
 }
 
+/** A node to remove, and whether it was let in by a version that the host cannot
+ *  read. */
+export type RemovedNode = MeshNodeSummary & Partial<Pick<MeshNode, "unread">>;
+
 /** Removes a node once the operator has seen everything that would follow. */
 // spec: UI#mesh
 // spec: MTRU#revoking-a-signer
@@ -173,7 +178,7 @@ export function RemoveDialog({
   onRemoved,
   onClose,
 }: {
-  node: MeshNodeSummary;
+  node: RemovedNode;
   /** The host's own node type. */
   by: MeshNodeType | null;
   /** Another host's removal of the node, whose choices are where to start. */
@@ -291,6 +296,15 @@ export function RemoveDialog({
           If you choose neither, it counts as lost or stolen.
         </Typography>
       )}
+      {/* spec: UI#mesh */}
+      {choices &&
+        choices.reason !== "retired" &&
+        (node.node_type === null || (node.unread && isSigner(node.node_type))) && (
+          <Typography variant="body2">
+            What it let in and removed isn’t settled here. A server on a newer version can settle it,
+            so remove it there instead if you have one.
+          </Typography>
+        )}
       {/* spec: MSHM#listing-removals */}
       {removal && removal.choices_unlisted > 0 && (
         <Typography variant="body2" sx={{ color: "text.secondary" }}>

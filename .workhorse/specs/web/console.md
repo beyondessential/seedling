@@ -448,6 +448,7 @@ Where the node is a signer, the console MUST have the operator choose whether it
 It MUST offer the two as "Replaced or returned" and "Lost or stolen", each with what becomes of the nodes the signer let in.
 The Mesh page MUST name what happens to a node or a person, and SHOULD NOT rely on the operator knowing the terms of the [mesh trust rules](../mesh/trust.md).
 Where the host does not know the node's type, the console MUST offer the same choice and MUST NOT require one.
+Where the node is an [unread node](../mesh/trust.md#unread-node) that is not known to be a [member](../mesh/overview.md#signer-and-member), the console MUST say, unless the operator has chosen that it is retired, that removing it here does [not settle what it let in and removed](../mesh/trust.md#retired-and-revoked-signers), and that a server running a newer version can settle it.
 Before a signer is removed, the console MUST list each [unread node that would stop being one](../mesh/trust.md#retired-and-revoked-signers), saying what it takes for the node to stay.
 Where it is revoked, the console MUST list [the nodes it let in and the removals the operator can undo](../mesh/trust.md#revoking-a-signer), and MUST let the operator keep or undo each, all at once or one by one.
 Where such a list [leaves nodes out](../interface/mesh.md#long-lists), the console MUST say what becomes of them, and MUST NOT offer the nodes it does list as all of them.

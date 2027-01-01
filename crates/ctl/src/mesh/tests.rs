@@ -375,7 +375,7 @@ fn a_review_shows_what_becomes_of_everything_in_it() {
             undo: vec!["c".into(), "d".into()],
         };
         let by = Some(NodeType::HostSigner);
-        written(|out| show::review(review, by, &choices, out))
+        written(|out| show::review(review, by, &choices, false, out))
     };
     assert_eq!(
         shown(&review, &["a"]),
@@ -427,7 +427,8 @@ fn a_node_of_unknown_type_with_no_reason_given_is_said_to_count_as_lost_or_stole
             reason,
             ..Choices::default()
         };
-        written(|out| show::review(&review, Some(NodeType::HostSigner), &choices, out))
+        let by = Some(NodeType::HostSigner);
+        written(|out| show::review(&review, by, &choices, false, out))
     };
     let counts = "It counts as lost or stolen unless --retired is given.";
     let alone = "o node that this server trusts goes with it.\n";
@@ -452,24 +453,64 @@ fn a_node_of_unknown_type_with_no_reason_given_is_said_to_count_as_lost_or_stole
     }
 }
 
+// spec: CLI#mesh
+// spec: MTRU#retired-and-revoked-signers
+#[test]
+fn what_a_node_that_cannot_be_read_did_is_said_to_be_settled_elsewhere() {
+    let signer = Some(NodeType::DeviceSigner);
+    let (retired, revoked) = (Some(Reason::Retired), Some(Reason::Revoked));
+    for (node_type, is_unread, reason, is_said) in [
+        (None, true, revoked, true),
+        (None, true, None, true),
+        (None, true, retired, false),
+        (signer, true, revoked, true),
+        (signer, true, retired, false),
+        (signer, false, revoked, false),
+        (Some(NodeType::DeviceMember), true, None, false),
+    ] {
+        let review = Review {
+            node: NodeSummary {
+                node_type,
+                ..node("n", None)
+            },
+            ..review_of_nothing()
+        };
+        let choices = Choices {
+            reason,
+            ..Choices::default()
+        };
+        let by = Some(NodeType::HostSigner);
+        let shown = written(|out| show::review(&review, by, &choices, is_unread, out));
+        let said = "not settled here. A server on a newer version can settle it";
+        assert_eq!(shown.contains(said), is_said, "{shown}");
+    }
+}
+
+fn review_of_nothing() -> Review {
+    Review {
+        review: "r".into(),
+        node: node("n", None),
+        unread: vec![],
+        unread_unlisted: 0,
+        admitted: vec![],
+        admitted_unlisted: 0,
+        removed: vec![],
+        removed_unlisted: 0,
+    }
+}
+
 // spec: UI#mesh
 #[test]
 fn what_a_removal_does_depends_on_who_removes_what() {
     let shown = |of: NodeType, by| {
         let review = Review {
-            review: "r".into(),
             node: NodeSummary {
                 node_type: Some(of),
                 ..node("n", None)
             },
-            unread: vec![],
-            unread_unlisted: 0,
-            admitted: vec![],
-            admitted_unlisted: 0,
-            removed: vec![],
-            removed_unlisted: 0,
+            ..review_of_nothing()
         };
-        written(|out| show::review(&review, Some(by), &Choices::default(), out))
+        written(|out| show::review(&review, Some(by), &Choices::default(), false, out))
     };
     let device = shown(NodeType::DeviceMember, NodeType::HostSigner);
     assert!(device.contains("from the whole mesh"), "{device}");

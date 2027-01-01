@@ -423,11 +423,14 @@ fn consequence(of: &NodeSummary, by: Option<NodeType>) -> String {
     }
 }
 
+/// Everything that a removal would do, of a node that the server may not be able
+/// to read.
 // spec: CLI#mesh
 pub(super) fn review(
     review: &Review,
     by: Option<NodeType>,
     choices: &Choices,
+    is_unread: bool,
     out: &mut impl Write,
 ) -> io::Result<()> {
     let of = &review.node;
@@ -455,6 +458,16 @@ pub(super) fn review(
              trusts goes with it."
         )?,
         None => {}
+    }
+    // A member has neither let any node in nor removed one, and is given no reason.
+    // spec: CLI#mesh
+    let is_signer = of.node_type.is_none() || reason.is_some();
+    if (is_unread || of.node_type.is_none()) && is_signer && reason != Some(Reason::Retired) {
+        writeln!(
+            out,
+            "What it let in and removed is not settled here. A server on a newer version can \
+             settle it, so remove it there instead if you have one."
+        )?;
     }
     // Who let a node in, or removed it, is said where that isn't the node being
     // removed.

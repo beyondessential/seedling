@@ -4,7 +4,7 @@ import EditIcon from "@mui/icons-material/Edit";
 import { Chip, Divider, Stack, TableCell, TableRow, Typography } from "@mui/material";
 import { useDialogAction } from "../../hooks/useDialogAction";
 import { formatRelative, formatUntil } from "../../lib/relative";
-import type { MeshInvite, MeshNode, MeshNodes, MeshNodeSummary } from "../../lib/types";
+import type { MeshInvite, MeshNode, MeshNodes } from "../../lib/types";
 import { IconActionButton, PlainActionButton } from "../ActionButton";
 import { ConfirmDialog } from "../ConfirmDialog";
 import {
@@ -143,7 +143,7 @@ function LetInBy({ node }: { node: MeshNode }) {
 
 interface NodeActions {
   onAddresses: (node: MeshNode) => void;
-  onRemove: (node: MeshNodeSummary) => void;
+  onRemove: (node: MeshNode) => void;
 }
 
 function ActionsCell({ node, onAddresses, onRemove }: { node: MeshNode } & NodeActions) {

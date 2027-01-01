@@ -445,6 +445,7 @@ For a node that a review would remove or leave removed unless it is chosen, that
 These commands MUST send the request that makes the change only when given `--yes`: `mesh services unexpose`, `mesh services change` where it takes a service away from any node, `mesh relaying off`, `mesh invites cancel`, `mesh remove`, `mesh removals dismiss`, `mesh leave`, `mesh identities give-up`, `mesh discard`, `mesh replace-process` and `mesh end-former-secrets`.
 Without it, the CLI MUST send no request that changes anything, and MUST report the consequence.
 For `mesh remove`, the CLI MUST ask for the [review](mesh.md#reviewing-a-removal) with the choices given, and MUST report, with or without `--yes`, everything it shows.
+Where the node is an [unread node](../mesh/trust.md#unread-node) that is not known to be a [member](../mesh/overview.md#signer-and-member), and is not being removed as retired, the CLI MUST also say that this does [not settle what the node admitted and removed](../mesh/trust.md#retired-and-revoked-signers), and that a host running a newer version can settle it.
 Given `--yes`, it MUST also be given `--review <review>`, the `review` value that the report without `--yes` showed, and MUST pass that value on.
 
 A `<target>` is `_site/<name>` for a site service and `<app>/<service>` for an app's exported service.
