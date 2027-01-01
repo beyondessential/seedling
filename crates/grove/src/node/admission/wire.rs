@@ -323,6 +323,8 @@ pub(super) struct Grant {
     /// With its statement, where it has to have one.
     pub(super) secret: Option<HeldSecret>,
     pub(super) statements: Vec<Signed>,
+    /// The signers of the statements of a secret in it that can't be read.
+    pub(super) unread_secrets: BTreeSet<NodeId>,
 }
 
 /// A grant that is to be given, with its statements still in storage.
@@ -380,6 +382,7 @@ impl Grant {
 
         let mut signers = Signers::default();
         let mut statements = Vec::new();
+        let mut unread_secrets = BTreeSet::new();
         loop {
             let next = timeout(SILENCE, signers.next(stream)).await;
             let Ok(Ok(next)) = next else {
@@ -407,12 +410,19 @@ impl Grant {
                     held.signed = Some(signed);
                 }
                 (Content::Membership(_), _) => statements.push(signed),
+                _ if signed.statement.is_unread_secret() => {
+                    unread_secrets.insert(signed.statement.signer());
+                }
                 _ => {}
             }
         }
         let whole = admitting.is_none() || !statements.is_empty();
         whole
-            .then_some(Self { secret, statements })
+            .then_some(Self {
+                secret,
+                statements,
+                unread_secrets,
+            })
             .ok_or(Unread::Undecodable)
     }
 

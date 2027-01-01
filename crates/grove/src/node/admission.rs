@@ -452,18 +452,28 @@ impl Changing {
     }
 
     /// Whether the statement that came with a secret is one that the nodes of
-    /// this mesh will go by.
+    /// this mesh will go by. Where it isn't, it is [`Unread::Limited`] if a
+    /// signer that is trusted stated it in a way that can't be read here.
     // spec: MWIR#admission-grants
-    fn is_stated(&self, secret: &HeldSecret, peer: NodeId, peer_type: NodeType) -> bool {
-        let signer = secret
-            .signed
-            .as_ref()
-            .filter(|signed| signed.statement.understood().is_some())
-            .map(|signed| signed.statement.signer());
-        signer.is_some_and(|signer| {
+    fn check_stated(
+        &self,
+        secret: &HeldSecret,
+        unread: &BTreeSet<NodeId>,
+        peer: NodeId,
+        peer_type: NodeType,
+    ) -> Result<(), Unread> {
+        let is_trusted = |signer| {
             let standing = self.book.standing(signer).trusted();
             standing.or((signer == peer).then_some(peer_type)) == Some(NodeType::HOST_SIGNER)
-        })
+        };
+        let signed = secret.signed.as_ref();
+        match signed.filter(|signed| is_trusted(signed.statement.signer())) {
+            Some(signed) if signed.statement.understood().is_some() => Ok(()),
+            Some(_) => Err(Unread::Limited),
+            // spec: MWIR#admission
+            None if unread.iter().copied().any(is_trusted) => Err(Unread::Limited),
+            None => Err(Unread::Undecodable),
+        }
     }
 }
 
@@ -906,8 +916,12 @@ impl Changing {
         let theirs_is_taken = |theirs: &&HeldSecret| ours.is_alone() || goes_ahead(theirs, &own);
         let secret = match given.secret.as_ref().filter(theirs_is_taken) {
             Some(theirs) => {
-                if both_have_others && !self.is_stated(theirs, peer, node_type) {
-                    return Err(Failure::NoAnswer);
+                if both_have_others {
+                    let stated = self.check_stated(theirs, &given.unread_secrets, peer, node_type);
+                    stated.map_err(|unread| match unread {
+                        Unread::Limited => Failure::Incompatible,
+                        Unread::Undecodable => Failure::NoAnswer,
+                    })?;
                 }
                 theirs.clone()
             }
@@ -1004,6 +1018,7 @@ impl Changing {
         theirs: &Side,
     ) -> Result<Option<HeldSecret>, JoinError> {
         let mispoke = UnacceptableSnafu { reason: MISPOKE };
+        let unread = &given.unread_secrets;
         let given = given.secret.as_ref().context(mispoke)?;
         let Some(own) = &sent.secret else {
             return Ok(Some(given.clone()));
@@ -1011,13 +1026,12 @@ impl Changing {
         if (given.number, &given.secret) == (own.number, &own.secret) {
             return Ok(None);
         }
-        ensure!(
-            !theirs.is_alone()
-                && goes_ahead(given, own)
-                && self.is_stated(given, peer, NodeType::HOST_SIGNER),
-            mispoke
-        );
-        Ok(Some(given.clone()))
+        ensure!(!theirs.is_alone() && goes_ahead(given, own), mispoke);
+        match self.check_stated(given, unread, peer, NodeType::HOST_SIGNER) {
+            Ok(()) => Ok(Some(given.clone())),
+            Err(Unread::Limited) => IncompatibleSnafu.fail(),
+            Err(Unread::Undecodable) => mispoke.fail(),
+        }
     }
 
     /// Admit the node that issued a ticket, once it has admitted this one, and

@@ -505,6 +505,12 @@ impl Facts {
         &self.content
     }
 
+    /// Whether it states a stealth secret in a way that can't be read here.
+    // spec: MWIR#unknown-kinds
+    pub(crate) fn is_unread_secret(&self) -> bool {
+        matches!(&self.content, Content::Unknown(said) if said.kind == kind::STEALTH_SECRET)
+    }
+
     /// Whether nodes decide from it whom they trust.
     pub(crate) fn is_membership(&self) -> bool {
         matches!(self.content, Content::Membership(_))

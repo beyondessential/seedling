@@ -50,7 +50,7 @@ fn presents(node: &Running, holding: impl Fn(&MeshKey) -> (Vec<u8>, Vec<u8>)) {
 }
 
 /// The key made from `seed`, as though of an algorithm that no version here has.
-fn of_another_algorithm(encoded: &[u8]) -> Vec<u8> {
+pub(super) fn of_another_algorithm(encoded: &[u8]) -> Vec<u8> {
     let oid = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03];
     let at = encoded.windows(oid.len()).position(|at| at == oid);
     let mut encoded = encoded.to_vec();
