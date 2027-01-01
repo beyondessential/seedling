@@ -225,7 +225,7 @@ impl Book {
         }
         // Another version can have known the algorithm of its signer's key. The
         // signer's next takes its place.
-        // spec: MWIR#unknown-kinds
+        // spec: MPRC#unreadable-state
         saved.announcements.retain(|node, held| {
             let is_unread = matches!(held.newest.regardless_of_limits(), Content::Unknown(_))
                 && !saved.identities.contains(node);

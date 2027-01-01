@@ -517,7 +517,7 @@ fn store_with(changes: impl IntoIterator<Item = Change>) -> Unlocked {
     store
 }
 
-// spec: MWIR#unknown-kinds
+// spec: MPRC#unreadable-state
 #[test]
 fn a_kept_statement_that_this_version_disregards_is_passed_over() {
     let good = [3, 4].map(admission);
