@@ -250,7 +250,11 @@ impl Inner {
             if let Some(node) = node.filter(|_| !is_through_relays) {
                 self.note_left_out(node, is_everywhere, &raced);
             }
-            if let Some((node, is_incompatible)) = node.zip(raced.is_incompatible) {
+            // The last that was met of the node is the connection, where there is one.
+            // spec: MWIR#versions-that-do-not-work-together
+            if raced.outcome.is_err()
+                && let Some((node, is_incompatible)) = node.zip(raced.is_incompatible)
+            {
                 self.note_versions(node, !is_incompatible);
             }
             let connection = match raced.outcome {

@@ -5,6 +5,7 @@ use crate::{
     certificate,
     key::MeshKey,
     node::{connection::End, dial::ConnectError},
+    testing::Link,
 };
 
 /// Whether the node takes itself and another to run versions that don't work
@@ -194,6 +195,34 @@ async fn another_node_at_the_address_says_nothing_of_versions() {
         assert!(matches!(failed, ConnectError::Refused { .. }), "{failed}");
         assert!(!is_apart(&one, &two));
     }
+}
+
+// spec: MWIR#versions-that-do-not-work-together
+#[tokio::test(start_paused = true)]
+async fn another_version_at_one_address_says_nothing_once_another_address_answers() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);
+    let (one, two) = (mesh.node(1), mesh.node(2));
+    let _three = {
+        let mut setup = mesh.setup(3);
+        setup.accepted = only_weaker();
+        mesh.start(setup)
+    };
+    let slow = Link {
+        delay: Duration::from_secs(1),
+        ..Link::default()
+    };
+    mesh.network.link(address(1), address(2), slow);
+    let asking = tokio::spawn({
+        let node = one.node.clone();
+        async move { node.connect(Some(id(2)), &[address(3), address(2)]).await }
+    });
+    // Not even for as long as the other end takes to show that it has taken it.
+    while !asking.is_finished() {
+        assert!(!is_apart(&one, &two));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    asking.await.unwrap().unwrap();
+    assert!(!is_apart(&one, &two));
 }
 
 // spec: MWIR#versions-that-do-not-work-together
