@@ -252,20 +252,24 @@ impl Inner {
     /// Announce that some identities are leaving, and find which peers hear.
     // spec: MTRU#departure
     async fn depart(&self, identities: &[NodeId]) -> Result<Vec<NodeId>, StateError> {
-        let (departures, peers) = {
+        let (mut departures, held, peers) = {
             let mut changing = self.changing.lock().unwrap();
-            let departures: Vec<_> = changing
-                .identities
-                .iter()
-                .filter(|identity| identities.contains(&identity.node_id()))
-                .map(|identity| {
-                    let node = identity.node_id();
-                    let known = changing.book.view().known_type(node);
-                    let departure =
-                        Membership::departure(node, known.unwrap_or(NodeType::HOST_SIGNER));
-                    Signed::by(identity, Content::Membership(departure))
-                })
-                .collect();
+            let book = &changing.book;
+            let (mut departures, mut held) = (Vec::new(), Vec::new());
+            let leaving = changing.identities.iter();
+            for identity in leaving.filter(|leaving| identities.contains(&leaving.node_id())) {
+                let node = identity.node_id();
+                // It can have been stopped before it was done with this.
+                // spec: MWIR#signed-statements
+                let before = book.statements().departure_of(node);
+                if let Some(before) = before.and_then(|id| book.statement(id)) {
+                    held.push(before);
+                    continue;
+                }
+                let known = book.view().known_type(node);
+                let departure = Membership::departure(node, known.unwrap_or(NodeType::HOST_SIGNER));
+                departures.push(Signed::by(identity, Content::Membership(departure)));
+            }
             changing.judge(|_| {
                 let changes = departures.iter().cloned().map(Change::Statement);
                 Ok::<_, StateError>(Judging {
@@ -278,9 +282,14 @@ impl Inner {
                 .filter(|connection| connection.is_trusted())
                 .cloned()
                 .collect();
-            (departures, peers)
+            (departures, held, peers)
         };
         self.changed();
+        let signed_before = self.read(&held)?;
+        if signed_before.len() < held.len() {
+            return Err(StateError::load("a departure that was saved is gone"));
+        }
+        departures.extend(signed_before);
 
         let mut telling = JoinSet::new();
         for connection in peers {

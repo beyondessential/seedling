@@ -527,8 +527,11 @@ impl Node {
                 let former = changing.book.former();
                 let secrets: Vec<_> = former.map(|held| held.secret.id()).collect();
                 let count = secrets.len();
-                if count == 0 {
-                    return Ok((Proposal::default(), 0));
+                // Those it has ended already have only to be retired.
+                // spec: MWIR#signed-statements
+                let ended = changing.book.ended();
+                if secrets.iter().all(|secret| ended.contains(secret)) {
+                    return Ok((Proposal::default(), count));
                 }
                 let signed = changing.sign(Content::SecretEnding(SecretEnding { secrets }));
                 let happened = Some((count, asked_by));

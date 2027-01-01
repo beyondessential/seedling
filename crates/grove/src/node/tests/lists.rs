@@ -467,3 +467,55 @@ async fn a_connected_node_announces_itself_each_week() {
     tokio::time::sleep(3 * TICK).await;
     assert!(number() > before);
 }
+
+// spec: MWIR#signed-statements
+// spec: MTRU#departure
+#[tokio::test(start_paused = true)]
+async fn an_identity_that_was_leaving_already_signs_its_departure_no_second_time() {
+    let mesh = Mesh::new(&[HOST_SIGNER; 3]);
+    let said = Membership::departure(id(2), HOST_SIGNER);
+    let departure = Signed::by(&identity(2), Content::Membership(said.clone()));
+    let several = {
+        let mut setup = mesh.setup(3);
+        setup.seeds = vec![3, 2];
+        setup.state = Arc::new(MemoryState::new(admitted(&[3, 2], &mesh.nodes)));
+        mesh.start(setup.knowing([Change::Statement(departure.clone())]))
+    };
+    let one = mesh.node(1);
+    several.reach(&one).await.unwrap();
+    let left = several.node.give_up(id(2), true, &Asker::NOBODY).await;
+    assert_eq!(left.unwrap().told, Some(vec![id(1)]));
+    settle().await;
+    for node in [&several, &one] {
+        let held = node.state.snapshot().statements.into_values();
+        let held = held.map(|(_, signed)| signed);
+        let departures = held.filter(|signed| signed.statement.membership() == Some(&said));
+        assert_eq!(departures.collect::<Vec<_>>(), [departure.clone()]);
+    }
+}
+
+// spec: MWIR#signed-statements
+// spec: MCON#rotation
+#[tokio::test(start_paused = true)]
+async fn secrets_that_have_been_ended_are_not_ended_again() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_MEMBER]);
+    let one = mesh.node(1);
+    one.node.rotate_secret(&Asker::NOBODY).unwrap();
+    // It has been saved, and the secret hasn't gone yet.
+    let secrets = vec![first_secret().id()];
+    let ending = Signed::by(
+        &identity(1),
+        Content::SecretEnding(SecretEnding { secrets }),
+    );
+    one.takes_in(ending.clone());
+    assert_eq!(one.holds(), 2);
+    assert_eq!(one.node.end_former_secrets(&Asker::NOBODY).unwrap(), 1);
+    assert_eq!(one.holds(), 1);
+    let held = one.state.snapshot().statements.into_values();
+    let is_ending = |signed: &Signed| {
+        let content = signed.statement.regardless_of_limits();
+        matches!(content, Content::SecretEnding(_))
+    };
+    let endings = held.map(|(_, signed)| signed).filter(is_ending);
+    assert_eq!(endings.collect::<Vec<_>>(), [ending]);
+}

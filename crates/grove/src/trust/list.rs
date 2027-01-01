@@ -130,6 +130,20 @@ impl Statements {
             .flat_map(|(id, said)| said.admits.iter().map(move |admission| (id, admission)))
     }
 
+    /// The statement by which a node says just this, where there is one.
+    pub(crate) fn said_by(&self, node: NodeId, what: &Membership) -> Option<StatementId> {
+        let said = self.by(node).find(|(_, said)| *said == what);
+        said.map(|(id, _)| id)
+    }
+
+    /// The statement by which a node has left for good.
+    // spec: MTRU#departure
+    pub(crate) fn departure_of(&self, node: NodeId) -> Option<StatementId> {
+        let mut own = self.removals_by(node);
+        let left = own.find(|own| own.removal.node == node);
+        left.map(|own| own.statement)
+    }
+
     /// Every node that a signer admits, whether or not that can be gone by.
     pub(crate) fn all_admitted_by(&self, signer: NodeId) -> impl Iterator<Item = NodeId> {
         self.by(signer)
@@ -199,10 +213,7 @@ impl Statements {
             view.departed = self
                 .by
                 .keys()
-                .filter(|node| {
-                    self.removals_by(**node)
-                        .any(|own| own.removal.node == **node)
-                })
+                .filter(|node| self.departure_of(**node).is_some())
                 .copied()
                 .collect();
         }

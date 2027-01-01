@@ -999,6 +999,17 @@ fn ending(id: InviteId, cancelled: Option<&Asker>) -> Vec<Change> {
     [Change::InviteEnded(id)].into_iter().chain(told).collect()
 }
 
+/// The one of these by which `node` says just what `said` does.
+fn said_again<'a>(
+    mut all: impl Iterator<Item = &'a Signed>,
+    node: NodeId,
+    said: &Membership,
+) -> Option<&'a Signed> {
+    all.find(|signed| {
+        signed.statement.signer() == node && signed.statement.membership() == Some(said)
+    })
+}
+
 /// Trust.
 impl Book {
     pub(crate) fn standing(&self, node: NodeId) -> Standing {
@@ -1091,15 +1102,22 @@ impl Book {
             asked_by,
         } = judging;
         let me = primary.node_id();
-        let says = says.into_iter().filter(|said| !said.is_empty());
-        let says: Vec<_> = says
-            .map(|said| Signed::by(primary, Content::Membership(said)))
-            .collect();
         let heard = changes.iter().filter_map(|change| match change {
             Change::Statement(signed) if !self.holds(signed.id()) => Some(signed),
             _ => None,
         });
         let heard: Vec<_> = heard.collect();
+        // spec: MWIR#signed-statements
+        let is_to_say = |said: &Membership| {
+            !said.is_empty()
+                && self.statements.said_by(me, said).is_none()
+                && said_again(heard.iter().copied(), me, said).is_none()
+        };
+        let says: Vec<_> = says
+            .into_iter()
+            .filter(is_to_say)
+            .map(|said| Signed::by(primary, Content::Membership(said)))
+            .collect();
         // Nothing is made of what isn't to be kept, which could be a great deal and
         // come again and again.
         // spec: MWIR#signed-statements
@@ -1145,13 +1163,13 @@ impl Book {
         }
     }
 
-    /// What the node makes of what it holds once it has heard all of these and has
+    /// What the node makes of what it holds once it has heard all it is `given` and has
     /// said what it `says`, apart from those that are `over` the limits. With it is
     /// everything that the node signs, in the order that others are to have it.
     fn hear(
         &self,
         primary: &IdentityKey,
-        heard: &[&Signed],
+        given: &[&Signed],
         says: &[Signed],
         over: &BTreeSet<StatementId>,
     ) -> (Statements, View, Vec<Signed>) {
@@ -1173,6 +1191,12 @@ impl Book {
         let mut signed = Vec::new();
         let mut hear = |heard: Vec<_>, signed: &mut Vec<Signed>| {
             let mut sign = |said: &Membership| {
+                // A host restored from a copy can be given back what it signed then.
+                // spec: MWIR#signed-statements
+                let all = given.iter().copied().chain(says);
+                if let Some(again) = said_again(all, me, said) {
+                    return again.id();
+                }
                 let said = Signed::by(primary, Content::Membership(said.clone()));
                 let id = said.id();
                 signed.push(said);
@@ -1180,7 +1204,7 @@ impl Book {
             };
             statements.hear(heard, me, &mut view, &mut sign);
         };
-        let kept = heard.iter().filter(|signed| !over.contains(&signed.id()));
+        let kept = given.iter().filter(|signed| !over.contains(&signed.id()));
         hear(
             kept.filter_map(|signed| said(signed)).collect(),
             &mut signed,

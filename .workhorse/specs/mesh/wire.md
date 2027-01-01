@@ -225,6 +225,13 @@ A host with [several identities](identity.md#several-identities) MUST sign its m
 A node that passes on a signed statement MUST pass on the bytes it received.
 A node MUST NOT pass on a statement that it does not keep, other than a [secret ending](#secret-endings) that it has just acted on.
 
+Where a node would sign a [membership statement](#membership-statements) or a secret ending with the same body as one of its own that it holds, it MUST go by the one that it holds, and MUST NOT sign another.
+In the same way, it MUST NOT sign a [departure](trust.md#departure) of an identity where it holds one already.
+
+> [!NOTE]
+> Two signatures over one body differ, so the same thing signed twice is two statements with two [IDs](#statement-id), and every node would keep both.
+> A host that was restored from an old snapshot can still have signed something before a peer gives back what it had signed then.
+
 > [!NOTE]
 > Each limit on how many statements a node keeps goes by what the statements are, and never by when they came, so nodes that are given the same ones keep the same ones.
 > Otherwise a statement that one node had let go of would be new to it each time a peer sent it back, and a few nodes could go on passing the same statements round without end.

@@ -7,8 +7,8 @@ use crate::{
     state::MemoryState,
     statement::{AnnouncementNumber, SecretEnding, SecretStatement},
     testing::{
-        admission, admission_of_later_type, ending, id, identity, limited_secret, signed_body,
-        unknown,
+        admission, admission_of_later_type, admits, ending, id, identity, limited_secret,
+        signed_body, unknown,
     },
 };
 
@@ -679,4 +679,55 @@ async fn how_long_a_node_has_been_running_never_goes_back() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     book.catch_up(&[Change::Ran(Duration::from_secs(300))]);
     assert_eq!(book.ran(), Duration::from_secs(5_001));
+}
+
+// spec: MWIR#signed-statements
+#[test]
+fn what_a_node_holds_of_its_own_is_not_signed_again() {
+    let own = |book: &Kept| -> BTreeSet<_> {
+        let held = book.saved.statements.values();
+        let held = held.filter(|(_, signed)| signed.statement.signer() == id(100));
+        held.map(|(_, signed)| signed.clone().id()).collect()
+    };
+    let one = |said| Signed::by(&identity(1), Content::Membership(said));
+    let said = one(Membership {
+        removes: vec![Removal::new(id(6), NodeType::DEVICE_MEMBER)],
+        ..admits(id(5), NodeType::DEVICE_MEMBER)
+    });
+    let left = one(Membership::departure(id(1), NodeType::HOST_SIGNER));
+    let before = book();
+    let mut ahead = before.again();
+    ahead.hear_of(vec![said.clone()]);
+    ahead.hear_of(vec![left.clone()]);
+    let taken: Vec<_> = own(&ahead).difference(&own(&before)).copied().collect();
+    let [taken] = taken[..] else {
+        panic!("{taken:?}");
+    };
+    let taken = ahead.saved.statements[&taken].1.clone();
+
+    // Restored from a copy, it is given back what it signed since.
+    for given in [
+        vec![said.clone(), left.clone(), taken.clone()],
+        vec![taken.clone(), said, left],
+    ] {
+        let mut restored = before.again();
+        restored.hear_of(given);
+        assert_eq!(own(&restored), own(&ahead));
+    }
+
+    for (book, changes) in [
+        (&ahead, vec![]),
+        (&before, vec![Change::Statement(taken.clone())]),
+    ] {
+        let given = changes.len();
+        let judging = Judging {
+            changes,
+            says: vec![taken.statement.membership().unwrap().clone()],
+            ..Judging::default()
+        };
+        let proposal = book.judge(&identity(100), judging);
+        let changes = proposal.changes().iter();
+        let statements = changes.filter(|change| matches!(change, Change::Statement(_)));
+        assert_eq!(statements.count(), given);
+    }
 }
