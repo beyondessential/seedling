@@ -113,6 +113,21 @@ What #G12 found measuring BBR3 on a simulated network, which the mesh works arou
 - **Both are dealt with in upstream pull request 936,** a maintainer's draft that reworks BBR3 and brings in the fork's fix for the second. It was still a draft on 29 December 2026, so BES has nothing to report. R10 watches it and 873, beside 904 and 807.
 - **The workaround has to come out in the same change that takes a `noq` release with 936 in it.** As the draft stands, BBR3 is marked as having little to send only through a new `Controller` method, `on_app_limited`, which does nothing by default. A wrapper that doesn't pass it on would still compile, and would leave BBR3 never told.
 
+**A congestion controller of our own is possible, and isn't needed for these two faults.** Félix asked on 1 January 2027 about plugging in C4 (`draft-huitema-ccwg-c4-spec`) without ECN. `noq` takes any controller through its public `Controller` trait, and which one a node uses never shows on the wire, so it can change in any release. What was found:
+
+- **C4 would fit.** The trait gives send times, losses, round trips and whether the application had little to send, and takes a window and a pacing rate. It says that packets were marked for congestion but not how many, so C4's own use of ECN can't be built. `noq` has no setting to stop marking packets as ECN-capable, so a mark still has to be taken as congestion.
+- **C4 is still moving.** The draft lets a slow connection lose far more than 2% before backing off. The code in `picoquic` has backed off above 2% at any speed since 6 December 2026, and the changes went on through December. The only Rust port found is for `quinn` and follows an older draft.
+- **The gap worth closing is loss above 2%,** which is where BBR3 takes a loss for congestion (`LOSS_THRESH`). Raising that one constant to 20% made most of the difference on a simulated 10 Mbit/s link with 30 ms each way, using the nested prototype. Medians of three 8-second runs over one link, nested, in Mbit/s:
+
+| loss | Cubic, not nested | BBR3 as it is | BBR3, limit at 20% |
+| --- | --- | --- | --- |
+| 1% | 1.8 | 7.4 | 8.2 |
+| 3% | 1.1 | 5.7 | 7.2 |
+| 5% | 0.9 | 2.5 | 6.5 |
+| 8% | 0.7 | 1.0 | 4.0 |
+
+Two of the 12 runs over two links with the limit raised carried nothing, which hasn't been looked into. A raised limit also takes more from others on the same line: somebody testing pull request 936 found a Cubic connection left with 90 KB/s beside it, against 700 beside an unchanged one. `noq` has no setting for the limit, and that person has asked for one there.
+
 What #F11 found building grove, which later cards have to keep true:
 
 - **Never call `noq`'s `rebind`** with a new socket wrapper. `noq` takes the sender it answers strangers with from the socket when the endpoint is made, and a new wrapper would hand it one that sends. Swap the socket underneath the wrapper instead, which matters to whatever handles a host's network changing.
