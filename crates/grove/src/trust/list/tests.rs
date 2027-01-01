@@ -1111,7 +1111,7 @@ fn no_device_says_what_a_node_of_a_later_type_is() {
 /// Newer hosts refuse what a phone may not remove, and would go by it from a host.
 // spec: MTRU#taking-over
 #[test]
-fn a_devices_removal_of_a_node_of_a_later_type_is_not_signed_by_a_host() {
+fn no_removal_of_a_node_of_a_later_type_is_taken_over() {
     let (later, its_own, tablet) = (node(21), node(22), node(23));
     let member = GivenType::from(NodeType::DEVICE_MEMBER);
     let retires = removes(PHONE, NodeType::DEVICE_SIGNER, Some(Reason::Retired));
@@ -1170,24 +1170,60 @@ fn a_devices_removal_of_a_node_of_a_later_type_is_not_signed_by_a_host() {
             assert_eq!(removed_by_it(&mesh, before), expected);
         }
 
-        // A host signer may remove a node of any type.
+        // A host signer may remove a node of any type, and that is the same.
+        mesh.sign(FACILITY, admits_unread(later, 9));
         mesh.sign(CLINIC, removes(later, called, None));
+        mesh.sign(CLINIC, removes(tablet, member, None));
         mesh.tell(central);
-        let before = mesh.0.len();
-        mesh.sign(
-            FACILITY,
-            Membership {
-                removes: vec![Removal {
-                    reason: Some(Reason::Retired),
-                    ..Removal::new(CLINIC, NodeType::HOST_SIGNER)
-                }],
-                ..Membership::default()
-            },
-        );
+        for is_retired in [false, true] {
+            let (mut mesh, mut central) = (Mesh(mesh.0.clone()), central.clone());
+            let before = mesh.0.len();
+            let mut expected = vec![(tablet, member)];
+            if is_retired {
+                mesh.remove(&mut central, CLINIC, &retired()).unwrap();
+                expected.push((CLINIC, NodeType::HOST_SIGNER.into()));
+            } else {
+                mesh.sign(CLINIC, Membership::departure(CLINIC, NodeType::HOST_SIGNER));
+                mesh.tell(&mut central);
+            }
+            assert_eq!(removed_by_it(&mesh, before), expected);
+        }
+    }
+}
+
+// spec: MTRU#taking-over
+#[test]
+fn a_host_that_is_upgraded_has_cut_off_no_host_whose_removal_it_could_not_judge() {
+    let later = node(21);
+    for is_retired in [false, true] {
+        let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY, CLINIC]);
+        mesh.sign(FACILITY, admits_unread(later, 9));
+        mesh.sign(CLINIC, removes(later, GivenType::Unknown(9), None));
+        let central = &mut servers[0];
         mesh.tell(central);
-        mesh.remove(central, CLINIC, &retired()).unwrap();
-        let removed = removed_by_it(&mesh, before);
-        assert!(removed.contains(&(later, GivenType::Unknown(9))));
+        assert_eq!(central.view.standing(later), Standing::Removed);
+        if is_retired {
+            mesh.remove(central, CLINIC, &retired()).unwrap();
+        } else {
+            mesh.sign(CLINIC, Membership::departure(CLINIC, NodeType::HOST_SIGNER));
+            mesh.tell(central);
+        }
+
+        // The same statements, as a version reads them that knows the type.
+        let mut upgraded = Statements::default();
+        for (id, signer, mut said) in mesh.0 {
+            for unread in std::mem::take(&mut said.unread) {
+                let admission = Admission::new(unread.node, NodeType::HOST_SIGNER);
+                said.admits.push(admission);
+            }
+            for removal in &mut said.removes {
+                let known = removal.node_type.known();
+                removal.node_type = known.unwrap_or(NodeType::HOST_SIGNER).into();
+            }
+            upgraded.insert(id, signer, said);
+        }
+        let standing = upgraded.seen_by(CENTRAL).standing(later);
+        assert_eq!(standing, Standing::Trusted(NodeType::HOST_SIGNER));
     }
 }
 

@@ -102,13 +102,12 @@ The host MUST NOT remove any of those along with the signer.
 A host takes over from a signer by signing a membership statement that:
 
 - admits each node that the signer admitted, with the same type;
-- removes each node that the signer removed, other than one that the host knows to be a host node.
+- removes each node that the signer removed and that the host knows to be a [device node](overview.md#host-node-and-device-node).
 
 It MUST leave out:
 
 - each admission and each removal that it knows not to have counted for it, which is everything that an [unread node](#unread-node) signed;
-- the admission of each node that it does not trust;
-- where the signer is a device signer, the removal of each node whose [node type](overview.md#node-type) it does not know.
+- the admission of each node that it does not trust.
 
 Where that would come to more than [one statement can hold](wire.md#membership-statements), the host MUST sign as many as it needs.
 It MUST then sign and pass on every admission ahead of any removal, and a removal of each [member](overview.md#signer-and-member) ahead of any of a signer, and of each device signer ahead of any of a host signer, except where the two are in one statement.
@@ -122,9 +121,10 @@ It MUST do so before it goes by that statement.
 >
 > A host puts its own name only to what it went by and is able to judge.
 > A field of an admission that it does not know is not carried over for that reason.
-> Nor is a phone's removal of a node of a later type, which may be one that a phone is not allowed to remove.
-> Newer hosts would refuse that from a stolen phone, and go by it once an older host had signed it.
-> The hosts that know the type take over what counted for them.
+> Nor is the removal of a node whose [type](overview.md#node-type) it does not know, whoever made it.
+> The hosts that know the type can judge that, and each takes over what counted for it.
+> They would refuse such a removal from a stolen phone that is not allowed to make it, and go by it once an older host had signed it.
+> A node always goes by its own removals, so the older host would also find, once it was upgraded, that it had cut off a server with no operator asked.
 >
 > Each host takes over what it knew of, so what one had not yet heard is kept by another that had.
 > A host that lost its latest statements to a restored snapshot takes over again once they come back to it from a peer.

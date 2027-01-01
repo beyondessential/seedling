@@ -488,10 +488,9 @@ impl Statements {
                         .or_insert(said);
                 }
             }
-            let is_host = view.trusted.get(signer).is_some_and(|own| own.host);
+            // Of a type that is known, what it removed is a device.
             let counted = self.counted_removals(view, *signer).into_iter();
-            removals
-                .extend(counted.filter(|removal| is_host || removal.node_type.known().is_some()));
+            removals.extend(counted.filter(|removal| removal.node_type.known().is_some()));
         }
         Membership {
             admits: admits.into_values().collect(),

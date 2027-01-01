@@ -652,6 +652,10 @@ others have signed. There is no server that decides, and no vote.
   trusting any server. It cannot cut two other servers off from each other, since
   each server goes on trusting a host until its own operator confirms its removal
   ([MTRU#removing-a-host-node](../.workhorse/specs/mesh/trust.md#removing-a-host-node)).
+  An older server goes by its removal of a server of a type that came later, as it
+  can't tell that it is one, but never signs that again as its own unless an operator
+  who revokes the compromised server leaves it standing
+  ([MTRU#taking-over](../.workhorse/specs/mesh/trust.md#taking-over)).
   Removing it takes an operator at every other server, and what it lets in counts
   at each until then.
 - **A removal cannot be held back by a relay**, only delayed. Every server passes on
