@@ -19,7 +19,7 @@ use crate::{
     cbor::{self, Encoding, Writer},
     fields::{Encoded, Fields, decode_array, encode_addresses, encode_names},
     id::{NodeId, StatementId},
-    key::{Algorithm, IdentityKey, PublicKey, SignerKey, Usage},
+    key::{Algorithm, IdentityKey, PublicKey, SignerKey, Usage, is_of_unknown_algorithm},
     secret::{SecretId, StealthSecret},
     trust::{GivenType, NodeType},
 };
@@ -106,6 +106,10 @@ pub enum Invalid {
     Algorithm,
     #[snafu(display("the signature does not verify"))]
     Signature,
+    #[snafu(display("it is limited in a way not known here"))]
+    Limited,
+    #[snafu(display("it is about a key of an algorithm not known here"))]
+    OtherAlgorithm,
 }
 
 /// Which mesh key a node secures its connections with.
@@ -713,7 +717,14 @@ impl<'a> Unverified<'a> {
         if key.node_id() != self.signer {
             return Err(Invalid::WrongKey);
         }
-        let content = self.fields.content()?;
+        let content = match self.fields.content() {
+            // What is made of these depends on its being the signer's.
+            Err(why @ (Invalid::Limited | Invalid::OtherAlgorithm)) => {
+                self.check(key)?;
+                return Err(why);
+            }
+            read => read?,
+        };
         self.check(key)?;
         Ok(self.holding(content))
     }
@@ -949,8 +960,11 @@ impl Fields<'_> {
         let kind = self.unsigned(field::KIND)?;
         let read = self.content_of(kind);
         // spec: MWIR#unknown-kinds
-        if read.is_ok() || !self.is_limited() || kind == kind::MESH_KEY {
+        if read.is_ok() || !self.is_limited() {
             return read;
+        }
+        if kind == kind::MESH_KEY {
+            return Err(Invalid::Limited);
         }
         let number = self.announcement_number(field::ANNOUNCEMENT_NUMBER);
         Ok(match (kind, number) {
@@ -969,12 +983,21 @@ impl Fields<'_> {
         })
     }
 
+    fn mesh_key(&self) -> Result<PublicKey, Invalid> {
+        let encoded = self.bytes(field::MESH_KEY)?;
+        PublicKey::decode(Usage::Mesh, encoded).map_err(|_| {
+            match is_of_unknown_algorithm(encoded) {
+                true => Invalid::OtherAlgorithm,
+                false => Invalid::Field,
+            }
+        })
+    }
+
     fn content_of(&self, kind: u64) -> Result<Content, Invalid> {
         Ok(match kind {
             kind::MESH_KEY => Content::MeshKey(MeshKeyStatement {
                 counter: self.unsigned(field::COUNTER)?,
-                key: PublicKey::decode(Usage::Mesh, self.bytes(field::MESH_KEY)?)
-                    .map_err(|_| Invalid::Field)?,
+                key: self.mesh_key()?,
                 mesh_algorithms: self.algorithms(field::MESH_ALGORITHMS)?,
                 identity_algorithms: self.algorithms(field::IDENTITY_ALGORITHMS)?,
             }),
@@ -1441,7 +1464,7 @@ mod tests {
             assert_eq!(unknown(&made(kind, 1, limit).unwrap()).kind, kind);
             assert_eq!(made(kind, 0, |_| Ok(())), Err(Invalid::Field));
         }
-        assert_eq!(made(1, 1, limit), Err(Invalid::Field));
+        assert_eq!(made(1, 1, limit), Err(Invalid::Limited));
         assert_eq!(unknown(&made(3, 1, limit).unwrap()).number, None);
 
         // An announcement takes its place by its number, whatever it lacks.

@@ -14,7 +14,7 @@ use tracing::debug;
 
 use super::{
     Event, Inner,
-    connection::{ADMISSIONS_LIMIT, Connection, Failure, Opened, Reception, Shaken},
+    connection::{ADMISSIONS_LIMIT, Connection, End, Failure, Opened, Reception, Shaken},
     lookup::LeadsBy,
 };
 use crate::{
@@ -72,6 +72,10 @@ pub(super) struct Raced<T> {
     /// where one of the addresses it led to was, or where it led to none.
     // spec: MSHM#joining
     pub(super) places: Vec<Place>,
+    /// Whether the last that was met of the node to reach was a version that
+    /// doesn't work with this one's. Nothing where nothing was met of it.
+    // spec: MWIR#versions-that-do-not-work-together
+    pub(super) is_incompatible: Option<bool>,
 }
 
 /// How long to try to reach a node directly before trying through relays as
@@ -95,6 +99,8 @@ pub(super) enum ConnectError {
     Refused { reason: String },
     #[snafu(display("the node that answered refused this one"))]
     RefusedByPeer,
+    #[snafu(display("the two nodes run versions that do not work together"))]
+    Incompatible,
     #[snafu(display("{node} is not trusted"))]
     NotTrusted { node: NodeId },
     #[snafu(display("{source}"), context(false))]
@@ -244,6 +250,9 @@ impl Inner {
             if let Some(node) = node.filter(|_| !is_through_relays) {
                 self.note_left_out(node, is_everywhere, &raced);
             }
+            if let Some((node, is_incompatible)) = node.zip(raced.is_incompatible) {
+                self.note_versions(node, !is_incompatible);
+            }
             let connection = match raced.outcome {
                 Ok(opened) => opened.take(),
                 Err(Failure::CounterBehind { .. }) => continue,
@@ -252,7 +261,13 @@ impl Inner {
             match timeout(WELCOME_LIMIT, connection.reception()).await {
                 Ok(Reception::Welcome) => return Ok(connection),
                 Ok(Reception::CounterRefused) => connection.close_as(Closing::Refused),
-                Ok(Reception::Waiting) => return RefusedByPeerSnafu.fail(),
+                Ok(Reception::Waiting) => match connection.closed().await {
+                    End::Incompatible => {
+                        self.note_versions(connection.peer(), false);
+                        return IncompatibleSnafu.fail();
+                    }
+                    _ => return RefusedByPeerSnafu.fail(),
+                },
                 Err(_) => {
                     connection.close_as(Closing::Refused);
                     return NoAnswerSnafu.fail();
@@ -334,6 +349,7 @@ impl Inner {
         let mut led_to = HashMap::new();
         let mut open = Vec::new();
         let mut failed = Failure::NoAnswer;
+        let mut is_incompatible = None;
         let (outcome, is_through) = loop {
             for (address, given) in found.drain(..) {
                 // A path through relays leads only to the relay it begins at.
@@ -362,6 +378,9 @@ impl Inner {
                 self.note_silence(silent.filter(|address| !is_relayed(*address)));
                 break (Err(failed), true);
             };
+            if let Ok(Step::Tried(_, Err(failure))) = &step {
+                is_incompatible = failure.is_of_versions().or(is_incompatible);
+            }
             match step {
                 Ok(Step::Found(name, addresses, given)) => {
                     found.extend(addresses.iter().map(|address| (*address, given)));
@@ -405,6 +424,7 @@ impl Inner {
             places: places.cloned().collect(),
             tried,
             left_out,
+            is_incompatible,
         }
     }
 
@@ -447,6 +467,21 @@ impl Inner {
 }
 
 impl Failure {
+    /// Whether it comes of two versions that don't work together, or nothing
+    /// where it says nothing of the node that was to be reached.
+    // spec: MWIR#versions-that-do-not-work-together
+    fn is_of_versions(&self) -> Option<bool> {
+        match self {
+            Self::Incompatible => Some(true),
+            Self::Lost { .. } | Self::CounterBehind { .. } | Self::NotTrusted { .. } => Some(false),
+            Self::NoAnswer
+            | Self::NoRoom
+            | Self::Certificate { .. }
+            | Self::Itself { .. }
+            | Self::State { .. } => None,
+        }
+    }
+
     /// Whether it says as much of every other way to reach the node.
     fn is_final(&self, node: Option<NodeId>) -> bool {
         match self {
@@ -471,11 +506,10 @@ impl From<Failure> for ConnectError {
             Failure::NotTrusted { peer } => Self::NotTrusted { node: peer },
             Failure::State { source } => source.into(),
             Failure::CounterBehind { .. } => Self::Counter,
-            Failure::Certificate { .. } | Failure::Incompatible | Failure::Itself { .. } => {
-                Self::Refused {
-                    reason: failure.to_string(),
-                }
-            }
+            Failure::Incompatible => Self::Incompatible,
+            Failure::Certificate { .. } | Failure::Itself { .. } => Self::Refused {
+                reason: failure.to_string(),
+            },
         }
     }
 }

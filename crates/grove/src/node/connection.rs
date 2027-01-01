@@ -8,7 +8,8 @@ use std::{
     time::Duration,
 };
 
-use noq::{ConnectionError, PathId};
+use noq::{ConnectionError, PathId, TransportErrorCode};
+use rustls::AlertDescription;
 use snafu::Snafu;
 use tokio::{
     sync::watch,
@@ -375,6 +376,19 @@ impl Connection {
     }
 }
 
+/// Whether a handshake was broken off with an alert that says that the two ends
+/// have too little in common.
+// spec: MWIR#versions-that-do-not-work-together
+fn is_of_versions(code: TransportErrorCode) -> bool {
+    [
+        AlertDescription::NoApplicationProtocol,
+        AlertDescription::HandshakeFailure,
+        AlertDescription::ProtocolVersion,
+    ]
+    .into_iter()
+    .any(|alert| code == TransportErrorCode::crypto(alert.into()))
+}
+
 /// A connection, for what is not to keep hold of it.
 pub(super) struct WeakConnection(Weak<Shared>);
 
@@ -389,6 +403,13 @@ impl End {
         let code = match error {
             ConnectionError::LocallyClosed => return Self::Here,
             ConnectionError::ApplicationClosed(closed) => closed.error_code,
+            // spec: MWIR#versions-that-do-not-work-together
+            ConnectionError::ConnectionClosed(closed) if is_of_versions(closed.error_code) => {
+                return Self::Incompatible;
+            }
+            ConnectionError::TransportError(broken) if is_of_versions(broken.code) => {
+                return Self::Incompatible;
+            }
             _ => return Self::Lost,
         };
         match Closing::ALL
@@ -521,7 +542,14 @@ impl Inner {
         let quic = match timeout(HANDSHAKE_LIMIT, connecting).await {
             Err(_) | Ok(Err(ConnectionError::TimedOut)) => return Err(Failure::NoAnswer),
             Ok(Err(source)) => {
-                return Err(match handshake.refused() {
+                let refused = handshake.refused();
+                if End::of(&source) == End::Incompatible {
+                    if let Some(refused) = refused {
+                        debug!(%address, "broke a handshake off: {refused}");
+                    }
+                    return Err(Failure::Incompatible);
+                }
+                return Err(match refused {
                     Some(source) => Failure::Certificate { source },
                     None => Failure::Lost { source },
                 });
@@ -637,6 +665,9 @@ impl Inner {
             Ok(true) => {
                 self.met(&connection);
                 Ok(opened)
+            }
+            Ok(false) if connection.closed().await == End::Incompatible => {
+                Err(Failure::Incompatible)
             }
             Ok(false) | Err(_) => refuse(),
         }
@@ -774,6 +805,22 @@ impl Inner {
         });
     }
 
+    /// Remember whether this node and another run versions that work together, as
+    /// far as the last that was met of it shows.
+    // spec: MWIR#versions-that-do-not-work-together
+    pub(super) fn note_versions(&self, node: NodeId, work_together: bool) {
+        let is_changed = {
+            let incompatible = &mut self.changing.lock().unwrap().incompatible;
+            match work_together {
+                true => incompatible.remove(&node),
+                false => incompatible.insert(node),
+            }
+        };
+        if is_changed {
+            self.stir();
+        }
+    }
+
     /// Go on from a connection having opened with a node that is trusted.
     fn met(&self, connection: &Connection) {
         let (peer, address) = (connection.peer(), connection.remote_address());
@@ -814,6 +861,9 @@ impl Inner {
     /// Go on from the end of a connection.
     fn parted(&self, connection: &Connection, end: End) {
         let peer = connection.peer();
+        if end == End::Incompatible && connection.is_opener() {
+            self.note_versions(peer, false);
+        }
         {
             let changing = &mut *self.changing.lock().unwrap();
             changing.connections.remove(&connection.number());

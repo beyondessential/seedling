@@ -30,6 +30,7 @@ mod searching;
 mod services;
 mod sharing;
 mod streams;
+mod versions;
 mod viewing;
 
 const HOST_SIGNER: NodeType = NodeType::HOST_SIGNER;
@@ -604,9 +605,14 @@ async fn a_weaker_mesh_key_than_both_accept_is_refused() {
             .shown
             .retain(|held| held.algorithm == Algorithm::EcdsaP256);
     }
-    assert!(weak.reach(&honest).await.is_err());
-    let refused = honest.reach(&weak).await.unwrap_err();
-    assert!(matches!(refused, ConnectError::Refused { .. }), "{refused}");
+    // spec: MWIR#closing-connections
+    // Either end closes it for the version.
+    for (from, to) in [(&weak, &honest), (&honest, &weak)] {
+        let refused = from.reach(to).await.unwrap_err();
+        assert!(matches!(refused, ConnectError::Incompatible), "{refused}");
+        let peers = from.node.peers();
+        assert!(peers.iter().all(|peer| peer.incompatible));
+    }
     settle().await;
     assert!(honest.told().is_empty());
 }
@@ -1164,7 +1170,11 @@ async fn a_stream_that_cannot_be_read_is_refused_and_the_connection_goes_on() {
     ] {
         let stream = send_stream(&connection, &parts).await;
         let stopped = tokio::time::timeout(Duration::from_secs(5), stream.stopped()).await;
-        assert_eq!(stopped.expect(what).unwrap(), Some(VarInt::from_u32(code)), "{what}");
+        assert_eq!(
+            stopped.expect(what).unwrap(),
+            Some(VarInt::from_u32(code)),
+            "{what}"
+        );
     }
     for (what, code, begun) in [
         ("a kind of one direction", 0, &b"\x01"[..]),

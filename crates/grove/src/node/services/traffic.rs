@@ -14,9 +14,7 @@ use tokio::{
     time::Instant,
 };
 
-use super::{
-    Carrying, Connection, Counted, LastUsed, PRIORITY, Reader, TakesPackets, Use, Why,
-};
+use super::{Carrying, Connection, Counted, LastUsed, PRIORITY, Reader, TakesPackets, Use, Why};
 use crate::{
     cbor,
     service::{

@@ -54,14 +54,31 @@ pub(crate) enum Refused {
     Certificate { source: CertificateError },
     #[snafu(display("its identity key is of an algorithm not accepted here"))]
     IdentityAlgorithm,
-    #[snafu(display("it is {found}, and not the node this connection is for"))]
-    OtherNode { found: NodeId },
+    #[snafu(display("its mesh key is of an algorithm not accepted here"))]
+    MeshAlgorithm,
+    #[snafu(display("it accepts no mesh key that this node has"))]
+    NoneInCommon,
+}
+
+impl Refused {
+    /// Whether it comes of the two ends running versions that don't work
+    /// together.
+    // spec: MWIR#versions-that-do-not-work-together
+    fn is_of_versions(&self) -> bool {
+        match self {
+            Self::Certificate { source } => source.is_of_versions(),
+            Self::IdentityAlgorithm | Self::MeshAlgorithm | Self::NoneInCommon => true,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
 struct Learnt {
     /// The algorithm of the mesh key this end presented, and its counter.
     presented: Option<(Algorithm, u64)>,
+    /// Whether the other end asked for a mesh key and accepts none that this end
+    /// has.
+    none_in_common: bool,
     shown: Option<Shown>,
     refused: Option<Refused>,
 }
@@ -159,7 +176,10 @@ impl Handshake {
             .copied()
             .filter_map(Algorithm::from_scheme)
             .collect();
-        let algorithm = strongest(&ours, &theirs)?;
+        let Some(algorithm) = strongest(&ours, &theirs) else {
+            self.learnt.lock().unwrap().none_in_common = true;
+            return None;
+        };
         let credential = self
             .credentials
             .iter()
@@ -170,13 +190,18 @@ impl Handshake {
 
     // spec: MWIR#handshake-checks
     fn judge(&self, certificate: &CertificateDer<'_>) -> Result<Shown, Refused> {
-        let shown = certificate::read(certificate)?;
+        // The other end has asked for a certificate by the time it shows its
+        // own. Giving it none would say only that this end has none.
+        // spec: MWIR#versions-that-do-not-work-together
+        if self.learnt.lock().unwrap().none_in_common {
+            return Err(Refused::NoneInCommon);
+        }
+        let shown = certificate::read(certificate, self.node)?;
         if !self.accepted.identity.contains(&shown.identity.algorithm()) {
             return Err(Refused::IdentityAlgorithm);
         }
-        let found = shown.identity.node_id();
-        if self.node.is_some_and(|node| node != found) {
-            return Err(Refused::OtherNode { found });
+        if !self.accepted.mesh.contains(&shown.mesh_key.key.algorithm()) {
+            return Err(Refused::MeshAlgorithm);
         }
         Ok(shown)
     }
@@ -190,9 +215,16 @@ impl Handshake {
                 Ok(())
             }
             Err(refused) => {
+                let is_of_versions = refused.is_of_versions();
                 learnt.refused = Some(refused);
-                // The other end is told only that its certificate was refused.
-                Err(rustls::CertificateError::ApplicationVerificationFailure.into())
+                // The other end is told only that its certificate was refused,
+                // or, with the alert `handshake_failure`, that the two can't
+                // work together.
+                // spec: MWIR#versions-that-do-not-work-together
+                Err(match is_of_versions {
+                    true => rustls::PeerIncompatible::NoSignatureSchemesInCommon.into(),
+                    false => rustls::CertificateError::ApplicationVerificationFailure.into(),
+                })
             }
         }
     }
@@ -236,7 +268,11 @@ impl fmt::Debug for Handshake {
 
 impl ResolvesServerCert for Handshake {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        // Without a certificate the other end would be told that it was denied
+        // access. With one that it doesn't accept, it is told why.
+        // spec: MWIR#versions-that-do-not-work-together
         self.present(hello.signature_schemes())
+            .or_else(|| Some(self.credentials.first()?.certified.clone()))
     }
 }
 

@@ -261,7 +261,7 @@ pub(crate) fn node_id_of(key: &[u8]) -> NodeId {
 /// Whether this is a SubjectPublicKeyInfo of an algorithm that isn't any of
 /// those here. One that is, and isn't in its one encoding, is no key at all.
 // spec: MWIR#keys-and-identifiers
-fn is_of_unknown_algorithm(encoded: &[u8]) -> bool {
+pub(crate) fn is_of_unknown_algorithm(encoded: &[u8]) -> bool {
     let Ok((rest, key)) = SubjectPublicKeyInfo::from_der(encoded) else {
         return false;
     };

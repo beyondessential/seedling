@@ -726,6 +726,8 @@ impl Inner {
             }
             Some(kind::STATEMENTS) => {
                 connection.received(Reception::Welcome);
+                // spec: MWIR#versions-that-do-not-work-together
+                self.note_versions(connection.peer(), true);
                 self.receive_statements(connection, stream).await;
             }
             Some(kind::HELD_STATEMENTS) => self.receive_held(connection, stream).await,

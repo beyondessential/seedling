@@ -97,13 +97,13 @@ pub fn statement(data: &[u8]) {
 }
 
 pub fn certificate(data: &[u8]) {
-    let _ = certificate::read(data);
+    let _ = certificate::read(data, None);
 }
 
 pub fn certificate_extension(data: &[u8]) {
     let read = |extension| {
         let certificate = certificate::holding(&MESH_KEY, extension);
-        let _ = certificate::read(&certificate);
+        let _ = certificate::read(&certificate, None);
     };
     read(data.to_vec());
     if let Some(signed) = signed(data) {
