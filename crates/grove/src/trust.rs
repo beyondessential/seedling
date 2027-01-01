@@ -46,10 +46,17 @@ impl NodeType {
     }
 
     /// Whether it may remove another than itself. What a host member removes
-    /// counts for that host alone.
+    /// counts for that host alone. Any that may remove some other may remove one
+    /// of a type not known here.
     // spec: MESH#node-types
-    pub fn may_remove(self, other: Self) -> bool {
-        self.host || (self.signer && other == Self::DEVICE_MEMBER)
+    // spec: MTRU#removing-a-node
+    pub fn may_remove(self, other: impl Into<GivenType>) -> bool {
+        self.host
+            || (self.signer
+                && match other.into() {
+                    GivenType::Known(other) => other == Self::DEVICE_MEMBER,
+                    GivenType::Unknown(_) => true,
+                })
     }
 
     /// The type of a node that some admissions give as this, and others as
@@ -129,13 +136,13 @@ impl GivenType {
         }
     }
 
-    /// Whether what it removes counts for others, unless it is known not to.
+    /// Whether its removal of a node of another type counts for other nodes,
+    /// unless it is known not to.
     // spec: MTRU#taking-over
-    pub(crate) fn may_remove(self, other: Self) -> bool {
-        match (self, other) {
-            (Self::Known(own), Self::Known(other)) => own.signer && own.may_remove(other),
-            (Self::Known(own), Self::Unknown(_)) => own.signer,
-            (Self::Unknown(_), _) => true,
+    pub(crate) fn removal_counts_for_others(self, other: Self) -> bool {
+        match self {
+            Self::Known(own) => own.signer && own.may_remove(other),
+            Self::Unknown(_) => true,
         }
     }
 }

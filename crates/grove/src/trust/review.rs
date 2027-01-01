@@ -108,10 +108,7 @@ impl Position<'_> {
             },
         };
         let mine = self.view.standing(self.me()).trusted();
-        let is_allowed = mine.is_some_and(|mine| match node_type {
-            GivenType::Known(known) => mine.may_remove(known),
-            GivenType::Unknown(_) => mine.host || mine.signer,
-        });
+        let is_allowed = mine.is_some_and(|mine| mine.may_remove(node_type));
         ensure!(is_allowed, NotAllowedSnafu { node });
         // spec: MTRU#retired-and-revoked-signers
         // spec: MSHM#reviewing-a-removal

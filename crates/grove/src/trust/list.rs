@@ -314,7 +314,7 @@ impl Statements {
             })
             .filter(|removal| {
                 !removal.node_type.is_host()
-                    && signer_type.may_remove(removal.node_type)
+                    && signer_type.removal_counts_for_others(removal.node_type)
                     && removal.node != signer
             })
             .collect()
@@ -495,10 +495,7 @@ impl Statements {
             .flat_map(|(signer, signer_type)| {
                 self.removals_by(*signer).filter(move |removed| {
                     removed.removal.node == node
-                        && match view.type_of(&removed.removal) {
-                            GivenType::Known(known) => signer_type.may_remove(known),
-                            GivenType::Unknown(_) => true,
-                        }
+                        && signer_type.may_remove(view.type_of(&removed.removal))
                 })
             })
             .collect()
