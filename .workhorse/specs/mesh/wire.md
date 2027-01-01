@@ -254,6 +254,7 @@ A node MUST take the [number of an announcement](#announcements) that it takes f
 A node MUST keep at most 1,024 statements of kinds it does not know by each signer that it would trust, or that would be an [unread node](trust.md#unread-node) to it because a signer had admitted it, if nothing were removed and it had heard from every device.
 For each such unread node, it MUST also keep at most 1,024 by all the nodes together whose [membership statements](#kept-membership-statements) share a limit for it, and MUST keep a statement that is within the limit for any one of them.
 It MUST keep at most 64 by all other signers together.
+It MUST take a node for a device signer here wherever it does for the limits on [kept membership statements](#kept-membership-statements).
 It MUST NOT keep one longer than 65,536 bytes.
 It MUST NOT count a statement by one of its own identities against any of these limits.
 Where there are more, it MUST keep those that come first in the order of these values, byte by byte:
@@ -479,7 +480,8 @@ Under either of these two limits, it MUST NOT keep a statement that admits and r
 It MUST choose the statements under the second limit one at a time, each time taking the first in the same order of those whose signer is admitted by a statement that it keeps by the unread node or has already chosen.
 It MUST keep a statement that it chooses for any one unread node.
 It MUST work out which limit each signer is under only from the statements that it keeps.
-For these limits, where only an admission that it [cannot read](#membership-statements) would keep it from taking a node for a device signer if nothing were removed, it MUST take that node for one, and MUST NOT count what the node signs against any of them.
+For these limits, a node that it or a host signer would admit as a device signer if nothing were removed MUST be taken for one, and what that node admits MUST be gone by, whatever type any other admission gives it and whether or not that one [can be read](#membership-statements).
+It MUST NOT count what such a node signs against any of them.
 A node MUST NOT keep one longer than 65,536 bytes that any of these limits counts.
 It MUST NOT count a statement by one of its own identities against any of them, whatever node type the statements that it keeps give it.
 
@@ -488,7 +490,8 @@ It MUST NOT count a statement by one of its own identities against any of them, 
 > Without a limit, any node of the mesh could pass on as many statements by made-up signers as it liked.
 > A device member has nothing to say in one but that it has left, and a stolen phone could otherwise fill the disk of every host.
 > An admission by a stolen device can have a host take itself for a device member, and no other node may hold what that host has signed.
-> A host that every other has removed can still sign an admission that they cannot read, and would otherwise have them let go of what a device signer that they trust has signed.
+> A host that every other has removed can still sign that a device signer they trust is a host member, or is of some type that they cannot read.
+> They would otherwise let go of what that signer has signed, or of the departure of a phone that it let in.
 >
 > An unread node can be a device of a later type, and just as easily stolen.
 > It can make up any number of others and admit them, so those share one limit.

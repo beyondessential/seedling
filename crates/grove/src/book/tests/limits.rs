@@ -153,24 +153,30 @@ fn a_host_that_is_unread_is_not_kept_to_few_statements_by_a_device() {
     Kept::hear_in_any_order(&all, all.len(), trusting);
 }
 
+/// This node's own removal of the first of the hosts.
+fn revocation_of_host() -> Signed {
+    let removal = Removal {
+        reason: Some(Reason::Revoked),
+        ..Removal::new(id(1), NodeType::HOST_SIGNER)
+    };
+    let said = Membership {
+        removes: vec![removal],
+        ..Membership::default()
+    };
+    Signed::by(&identity(100), Content::Membership(said))
+}
+
 /// What a host that has been removed calls a device signer takes nothing from what
 /// that signer has to say.
 // spec: MWIR#kept-membership-statements
 #[test]
 fn a_removed_host_puts_no_limit_on_what_a_device_signer_says() {
-    let removal = Membership {
-        removes: vec![Removal {
-            reason: Some(Reason::Revoked),
-            ..Removal::new(id(1), NodeType::HOST_SIGNER)
-        }],
-        ..Membership::default()
-    };
     let trusting = || {
         let mut book = book();
         book.hear_of(vec![
             admission(100, 60, NodeType::DEVICE_SIGNER),
             limited_admission(&identity(1), 60),
-            Signed::by(&identity(100), Content::Membership(removal.clone())),
+            revocation_of_host(),
         ]);
         assert_eq!(
             book.standing(id(60)),
@@ -182,6 +188,67 @@ fn a_removed_host_puts_no_limit_on_what_a_device_signer_says() {
         .map(|node| admission_by(&identity(60), node))
         .collect();
     Kept::hear_in_any_order(&all, all.len(), trusting);
+}
+
+/// What a host that has been removed calls a device signer takes nothing from what
+/// those that it let in have to say either.
+// spec: MWIR#kept-membership-statements
+#[test]
+fn a_removed_host_puts_no_limit_on_those_that_a_device_signer_let_in() {
+    let (signer, unread) = (identity(60), identity(200));
+    // What strangers say all sorts ahead of it, so it would be let go of with theirs.
+    let departures = (61..71).map(|phone| {
+        let departure = Membership::departure(id(phone), NodeType::DEVICE_MEMBER);
+        let signed = Signed::by(&identity(phone), Content::Membership(departure));
+        (phone, signed)
+    });
+    let (phone, departure) = departures.max_by_key(|(_, signed)| signed.id()).unwrap();
+    let of_signer: Vec<_> = (0..MAX_BY_MEMBER as u32 + 10)
+        .map(|node| admission_by(&signer, node))
+        .collect();
+    let strangers: Vec<_> = (0..)
+        .map(|node| admission_by(&identity(50), node))
+        .filter(|said| said.id() < departure.id())
+        .take(MAX_UNVOUCHED + 10)
+        .collect();
+    let kept = first_ids(&strangers, MAX_UNVOUCHED);
+    let of_unread = (0..).map(|node| admission_by(&unread, node));
+    let of_unread = of_unread.filter(|said| said.id() > departure.id());
+    let of_unread: Vec<_> = of_unread.take(1).collect();
+
+    let called = [
+        admission(1, 60, NodeType::HOST_MEMBER),
+        limited_admission(&identity(1), 60),
+    ];
+    for called in called {
+        let mut all = vec![
+            admission(100, 60, NodeType::DEVICE_SIGNER),
+            called,
+            revocation_of_host(),
+            admission(60, phone, NodeType::DEVICE_MEMBER),
+            admission_of_later_type(&signer, 200),
+            departure.clone(),
+        ];
+        let first = all.len();
+        all.extend(of_signer.iter().chain(&of_unread).cloned());
+        let others = all.len();
+        all.extend(strangers.iter().cloned());
+        let (mut together, mut forwards, mut backwards) = (book(), book(), book());
+        together.hear_of(all.clone());
+        for some in all.chunks(50) {
+            forwards.hear_of(some.to_vec());
+        }
+        for some in all.rchunks(70) {
+            backwards.hear_of(some.to_vec());
+        }
+        // What was let go of before its signer was heard of is sent again.
+        backwards.hear_of(all.clone());
+        for book in [together, forwards, backwards] {
+            assert_eq!(book.held_of(&all[..first]).len(), first);
+            assert_eq!(book.held_of(&all[first..others]).len(), others - first);
+            assert_eq!(book.held_of(&strangers), kept);
+        }
+    }
 }
 
 /// What `signer` says to admit all of these.

@@ -132,9 +132,9 @@ impl Statements {
         self.view(me, true)
     }
 
-    /// What `me` would make of them if nothing had been removed, where nothing that
-    /// can't be read keeps a node from being a device signer. Of those that would be
-    /// unread, this finds only the ones that a signer admits.
+    /// What `me` would make of them if nothing had been removed, going by what each
+    /// node admits that a host signer calls a device signer, whatever another calls
+    /// it. Of those that would be unread, this finds only the ones that a signer admits.
     // spec: MWIR#kept-membership-statements
     pub(crate) fn vouched_for(&self, me: NodeId) -> View {
         self.view(me, false)
@@ -196,18 +196,24 @@ impl Statements {
         for step in [NodeType::DEVICE_SIGNER, NodeType::DEVICE_MEMBER] {
             let refused = removed_by(&signers);
             // A host that has been removed could otherwise have the statements of a
-            // device signer be let go of.
+            // device signer, and of those it let in, be let go of.
             // spec: MWIR#kept-membership-statements
-            let passes_over_unread = heeds_removals || !step.signer;
+            let goes_by_any = step.signer && !heeds_removals;
             for signer in signers.clone() {
                 for (_, said) in self.admissions_by(signer) {
+                    if said.node_type != step {
+                        continue;
+                    }
+                    if goes_by_any && !signers.contains(&said.node) {
+                        signers.push(said.node);
+                    }
                     let known = view.types.get(&said.node);
-                    if said.node_type != step || known.is_some_and(|known| *known != step) {
+                    if known.is_some_and(|known| *known != step) {
                         continue;
                     }
                     // spec: MWIR#membership-statements
                     let first = unread_steps.get(&said.node);
-                    if passes_over_unread && first.is_some_and(|first| *first < step.step()) {
+                    if !goes_by_any && first.is_some_and(|first| *first < step.step()) {
                         continue;
                     }
                     view.note_type(said);
@@ -228,7 +234,7 @@ impl Statements {
         view.trusted
             .insert(me, own_type.unwrap_or(NodeType::HOST_SIGNER));
         view.admitted_by.remove(&me);
-        self.find_unread(&mut view, me, &signers, heeds_removals);
+        self.find_unread(&mut view, me, &hosts, &signers, heeds_removals);
 
         if heeds_removals {
             self.sort_removals(&mut view, me, &hosts, &signers);
@@ -249,10 +255,24 @@ impl Statements {
     /// Find the nodes that only something not known here keeps from being
     /// trusted.
     // spec: MWIR#membership-statements
-    fn find_unread(&self, view: &mut View, me: NodeId, signers: &[NodeId], heeds_removals: bool) {
+    fn find_unread(
+        &self,
+        view: &mut View,
+        me: NodeId,
+        hosts: &[NodeId],
+        signers: &[NodeId],
+        heeds_removals: bool,
+    ) {
         let mut next: VecDeque<(NodeId, NodeId, GivenType)> = VecDeque::new();
         for signer in signers {
-            let own_type = GivenType::from(view.trusted[signer]);
+            // A device signer can have been trusted as a host member.
+            let is_host = hosts.contains(signer);
+            let own_type = if is_host {
+                view.trusted[signer]
+            } else {
+                NodeType::DEVICE_SIGNER
+            };
+            let own_type = GivenType::from(own_type);
             let unread = self.by(*signer).flat_map(|(_, said)| &said.unread);
             let counted = unread.filter(|said| *signer == me || own_type.may_admit(said.node_type));
             next.extend(counted.map(|said| (said.node, *signer, said.node_type)));
