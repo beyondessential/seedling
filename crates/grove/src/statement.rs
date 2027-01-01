@@ -1082,23 +1082,25 @@ fn encode_admission(out: &mut Writer<'_>, said: &Admission) -> Encoding {
 
 // spec: MWIR#membership-statements
 fn encode_removal(out: &mut Writer<'_>, said: &Removal) -> Encoding {
-    let known = 2 + u64::from(said.reason.is_some());
-    let unknown = &said.unknown.0;
-    // Key 0 is the only one that can come before those known here.
-    let (first, last): (Vec<_>, Vec<_>) = unknown.iter().partition(|(key, _)| ***key == [0]);
-    out.map(known + unknown.len() as u64)?;
-    for (key, held) in first {
-        out.writer_mut().extend_from_slice(key);
-        out.writer_mut().extend_from_slice(held);
-    }
-    out.i64(field::NODE)?.bytes(said.node.as_bytes())?;
-    out.i64(field::NODE_TYPE)?.u64(said.node_type.number())?;
+    // The order of the encoded keys is that of the fields.
+    let mut fields = Encoded::clone(&said.unknown.0);
+    let mut give = |field: i64, value: &dyn Fn(&mut Writer<'_>) -> Encoding| {
+        let key = cbor::encode(|out| out.i64(field).map(drop));
+        fields.insert(key.into(), cbor::encode(value).into());
+    };
+    give(field::NODE, &|out| {
+        out.bytes(said.node.as_bytes()).map(drop)
+    });
+    give(field::NODE_TYPE, &|out| {
+        out.u64(said.node_type.number()).map(drop)
+    });
     if let Some(reason) = said.reason {
-        out.i64(field::REASON)?.u64(reason as u64)?;
+        give(field::REASON, &|out| out.u64(reason as u64).map(drop));
     }
-    for (key, held) in last {
-        out.writer_mut().extend_from_slice(key);
-        out.writer_mut().extend_from_slice(held);
+    out.map(fields.len() as u64)?;
+    for (key, value) in fields {
+        out.writer_mut().extend_from_slice(&key);
+        out.writer_mut().extend_from_slice(&value);
     }
     Ok(())
 }
