@@ -490,7 +490,10 @@ async fn an_identity_that_was_leaving_already_signs_its_departure_no_second_time
         let held = node.state.snapshot().statements.into_values();
         let held = held.map(|(_, signed)| signed);
         let departures = held.filter(|signed| signed.statement.membership() == Some(&said));
-        assert_eq!(departures.collect::<Vec<_>>(), [departure.clone()]);
+        assert_eq!(
+            departures.collect::<Vec<_>>(),
+            std::slice::from_ref(&departure)
+        );
     }
 }
 
