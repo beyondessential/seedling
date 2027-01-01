@@ -20,7 +20,9 @@ R10's first release goes out before this work, so meshes will have nodes from bo
 
 Go by the ordinary connection that is open now, since a peer can come back on an older release. A hop connection that such a peer refuses for its identifier says nothing of the peer: relayed packets go on the ordinary connection, and the peer isn't shown as `incompatible`.
 
-A pair with an older node in it then goes on as #G12 left it, and its connections can't move until both are upgraded. An older relay still serves a newer pair in full: #G12's relays accept a path asked for as a backup and pass on a change of its use (`relay_path` and `next_use` in `crates/grove/src/node/relaying.rs`). So the first release needs nothing added for this.
+A pair with an older node in it then goes on as #G12 left it, and its connections can't move until both are upgraded. An older relay still serves a newer pair in full: #G12's relays accept a path asked for as a backup and pass on a change of its use (`relay_path` and `pass_on_said` in `crates/grove/src/node/relaying.rs`). Since #Q12 they pass on the bytes they received, so a newer pair can also say things on a path that the relay doesn't know. So the first release needs nothing added for this.
+
+#Q12 left one question to this work. MWIR gives a hop connection no statement stream, so settle whether it needs one, and whether two nodes with only a hop connection open count as keeping a path between them.
 
 ## Nothing for the tailnet
 

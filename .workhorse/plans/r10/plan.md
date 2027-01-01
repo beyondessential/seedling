@@ -15,7 +15,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [x] Hidden, encrypted connections between two nodes (#F11)
 - [x] Link to the wire formats spec from the identity and connections specs, once #F11 has merged and the file is on this branch
 - [x] The crypto provider back in the protocol crate, before R10's first pull request (#K11)
-- [ ] Mesh messages that are arrays used as structs become maps, before the first release
+- [x] Mesh messages that are arrays used as structs become maps, and room for later versions, before the first release (#Q12)
 - [ ] What a stolen signer removed can still be undone after it signs its own departure, before the first release
 - [ ] Servers vouching to each other for when they first held each statement, before the first release
 - [ ] Trust in a device that nobody has heard from for a year ends, before the first release
@@ -43,6 +43,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 
 - A change to the wire formats has to work with nodes that don't have it, or say what happens with them. A message with fields is a map with numbered keys, and an array is only for a list or a plain pair, as Félix decided on 1 January 2027. MWIR leaves room for changes: unknown fields, items, kinds and results each have a rule, and a new field in the mesh key statement can tell a peer in the handshake what a node supports. Nothing should be worked out from what a peer leaves out, unless the first release leaves it out too and means the same by it.
 - `mesh.db` and `connections.db` hold real meshes, so a change to either is a migration.
+- A version that adds a node type, a kind of statement or an identity key algorithm has to have an upgraded server take up what it kept and couldn't read until then. #Q12 has an older server keep such statements, and leaves taking them up to the version that can read them. Announcements and secrets kept that way are in the `statement` table, and have to move to their own.
 - The first upgrade to a release that can drain still drops every mesh connection once.
 
 Work in other repositories, such as Canopy and the Tamanu apps, can't merge into R10's branch and lands in its own repository. Each Canopy card has to be in service before the Seedling card after it is used.
@@ -626,6 +627,7 @@ Félix proposed the fix the same day, and the models bear it out: **what a serve
 - **What two signers each did is copied for each,** so that revoking one leaves the other's word standing. A server leaves out only what it has already said plainly, or on the word of some of the same signers and nobody else.
 - **The review has to offer signers that have already left or been retired.** A stolen server can let in a phone that acts and then leaves. Revoking the server alone leaves that phone's work standing.
 - **Each node judges a copy by what it knows now of the node it is about,** and not by what was known when it was signed, the server that signed it included. #Q12 found that a stolen server can admit a server of a later version as a device, remove it and leave, and that an older server then takes over the removal. Judged this way, newer servers disregard the copy, and so does the older one once it is upgraded. No rule for guessing at the type while taking over is needed.
+- **A named signer whose type a node doesn't know doesn't limit the copy or cancel it.** The copy then goes as far as the signer that made it could, and revoking the named one still cancels it. #Q12 lets a server of a later type be unread at older servers. When one is replaced, newer servers take over from it, and the older ones have to go by those copies or they would never come to trust the nodes it let in. A thief gains nothing by naming signers that nobody knows, since a copy never goes further than whoever signed it, and falls when they are revoked.
 - **What an operator keeps or removes while revoking is their own decision,** and isn't marked.
 
 `.workhorse/working-docs/r10/prototypes/departures/` has the attack on today's rules, and in `marked/` the changed rules with everything the current models check:
@@ -647,7 +649,7 @@ Two attacks in `holes.als` and two TLC runs, `Spreading-unmarked` and `Spreading
 
 **The secret goes with the server that rotated it (#Q12).** A node takes a new stealth secret only from a host signer it trusts, so a site that was offline refuses it once the server that signed it has left or been removed. It stays on the former secret, which every signer then goes on accepting. The same card has any host signer sign the current secret again once it no longer trusts the one that did. Until then, rotating again puts it right, and the console names the nodes that are behind. `Secret.tla` leaves out who signs a secret, so it doesn't show this.
 
-Not modelled: the year limit and dormancy, which each node judges alone, the check for two environments, and a signer giving a node the wrong type.
+Not modelled: the year limit and dormancy, which each node judges alone, the check for two environments, and a signer giving a node the wrong type. Nor are two things that #Q12 added. Nodes that a server can't read are not in the models, which have every node know every type. And the models sign everything a server has to say at once, while grove now splits it over several statements, of at most 64 nodes each. A review of #Q12 found a fault in the order of those: a server that had only the first of them trusted a removed device again. The trust spec (MTRU) now gives the order, under Taking over.
 
 ### Which tool for what
 
