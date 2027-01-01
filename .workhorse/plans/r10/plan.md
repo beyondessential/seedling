@@ -625,6 +625,7 @@ Félix proposed the fix the same day, and the models bear it out: **what a serve
 - **A copy can do no more than each signer it names could.** One that stands on a phone says nothing of servers or other signers. No copy removes a server, since that is for each server's own operator.
 - **What two signers each did is copied for each,** so that revoking one leaves the other's word standing. A server leaves out only what it has already said plainly, or on the word of some of the same signers and nobody else.
 - **The review has to offer signers that have already left or been retired.** A stolen server can let in a phone that acts and then leaves. Revoking the server alone leaves that phone's work standing.
+- **Each node judges a copy by what it knows now of the node it is about,** and not by what was known when it was signed, the server that signed it included. #Q12 found that a stolen server can admit a server of a later version as a device, remove it and leave, and that an older server then takes over the removal. Judged this way, newer servers disregard the copy, and so does the older one once it is upgraded. No rule for guessing at the type while taking over is needed.
 - **What an operator keeps or removes while revoking is their own decision,** and isn't marked.
 
 `.workhorse/working-docs/r10/prototypes/departures/` has the attack on today's rules, and in `marked/` the changed rules with everything the current models check:
