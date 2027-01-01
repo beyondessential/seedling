@@ -86,7 +86,7 @@ The person removing a signer MUST choose whether the signer is retired or revoke
 The removal of a [member](overview.md#signer-and-member) carries no such choice.
 
 Before an operator removes a signer, either way, the runtime MUST show them each [unread node](#unread-node) that would stop being one, and MUST say that such a node stays in the mesh only where another host lets it in again or, for a signer that is retired, can take it over.
-The statement that removes the signer MUST NOT remove any of those but the signer.
+The host MUST NOT remove any of those along with the signer.
 
 > [!NOTE]
 > A replaced phone or a rebuilt server is retired, and nobody it let in notices.
@@ -101,12 +101,15 @@ A host takes over from a signer by signing a membership statement that:
 
 It MUST leave out each admission and each removal that it knows not to have counted for it, and the admission of each node that it does not trust.
 Where that would come to more than [one statement can hold](wire.md#membership-statements), the host MUST sign as many as it needs.
+It MUST then sign and pass on every admission ahead of any removal, and a removal of each [member](overview.md#signer-and-member) ahead of any of a signer, and of each device signer ahead of any of a host signer, except where the two are in one statement.
 
 A host that removes a signer as retired MUST take over from it in the same statement, or in ones that it signs and passes on ahead of it where one is not enough.
 Every other host MUST take over from a signer, without anyone asking, when a statement naming that signer has it stop trusting the signer, and that statement either retires the signer or is the signer's own [departure](#departure).
 It MUST do so before it goes by that statement.
 
 > [!NOTE]
+> A node that has received only the first of several statements would otherwise stop going by a signer before it had another removal of whatever that signer had removed, and would trust it again.
+>
 > A field of an admission that the host does not know is not carried over, since the host cannot put its own name to what it cannot read.
 > Each host takes over what it knew of, so what one had not yet heard is kept by another that had.
 > A host that lost its latest statements to a restored snapshot takes over again once they come back to it from a peer.
@@ -120,8 +123,14 @@ Before an operator revokes a signer, or confirms doing so, the runtime MUST show
 - each node that the signer removed, other than one that the host knows to be a host node, or one that the host knows the signer's [node type](overview.md#node-types) does not let it remove.
 
 It MUST let them choose, all at once or one by one, which of those nodes to keep and which of those removals to undo.
-The statement that revokes the signer MUST admit each node they keep that would otherwise stop being trusted, remove each that they do not, and remove each node whose removal they do not undo.
+The host MUST then sign a membership statement that:
+
+- revokes the signer;
+- admits each node they keep that would otherwise stop being trusted, and removes each that they do not keep;
+- removes each node whose removal they do not undo.
+
 Where a node they do not keep is itself a signer, it MUST be revoked in the same way and at the same time.
+Where all of that would come to more than [one statement can hold](wire.md#membership-statements), the host MUST sign as many as it needs, in the order that [taking over](#taking-over) has them in, and MUST sign the removal of the signer being revoked last.
 
 A node MUST go on showing which of the nodes it trusts were admitted by a signer it has revoked, including those it first hears of later.
 

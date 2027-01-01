@@ -589,6 +589,70 @@ fn only_what_was_kept_of_a_revoked_signer_counts_and_a_signer_not_kept_goes_with
     );
 }
 
+/// Have a server hear what was signed after the first `from` a statement at a time,
+/// and never come to trust a node that it didn't before.
+fn hears_in_parts(mesh: &mut Mesh, server: &Server, from: usize) {
+    let mut server = server.clone();
+    let before = server.others();
+    let parts = mesh.0[from..].to_vec();
+    assert!(parts.len() > 1);
+    for (nth, said) in parts.into_iter().enumerate() {
+        mesh.tell_one(&mut server, said);
+        let mut trusted = server.others().into_iter();
+        let anew = trusted.find(|node| !before.contains(node));
+        assert_eq!(anew, None, "after the first {}", nth + 1);
+    }
+}
+
+// spec: MTRU#revoking-a-signer
+// spec: MTRU#taking-over
+#[test]
+fn nobody_is_trusted_anew_by_whoever_has_only_some_of_what_revokes_a_signer() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY, CLINIC]);
+    mesh.sign(CLINIC, admits(PHONE, NodeType::DEVICE_SIGNER));
+    for device in (100..170).map(node) {
+        mesh.sign(CLINIC, admits(device, NodeType::DEVICE_MEMBER));
+    }
+    for device in [LAPTOP, node(200)] {
+        mesh.sign(CENTRAL, admits(device, NodeType::DEVICE_MEMBER));
+        mesh.sign(PHONE, removes(device, NodeType::DEVICE_MEMBER, None));
+    }
+    for server in &mut servers {
+        mesh.tell(server);
+    }
+    let before = mesh.0.len();
+    let choices = revoked(&[FACILITY], &[]);
+    mesh.remove(&mut servers[0], CLINIC, &choices).unwrap();
+    assert!(!servers[0].trusts(PHONE) && !servers[0].trusts(LAPTOP));
+    hears_in_parts(&mut mesh, &servers[1], before);
+}
+
+// spec: MTRU#taking-over
+#[test]
+fn nobody_is_trusted_anew_by_whoever_has_only_some_of_what_takes_over() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY, CLINIC]);
+    mesh.sign(CENTRAL, admits(PHONE, NodeType::DEVICE_SIGNER));
+    for device in (100..170).map(node) {
+        mesh.sign(CENTRAL, admits(device, NodeType::DEVICE_MEMBER));
+        mesh.sign(PHONE, removes(device, NodeType::DEVICE_MEMBER, None));
+    }
+    for server in &mut servers {
+        mesh.tell(server);
+    }
+    // One has yet to hear that the phone was revoked, and by whom.
+    let behind = servers[1].clone();
+    mesh.remove(&mut servers[2], PHONE, &revoked(&[], &[]))
+        .unwrap();
+    mesh.tell(&mut servers[0]);
+    mesh.tell(&mut servers[1]);
+    let before = mesh.0.len();
+    mesh.remove(&mut servers[0], CLINIC, &retired()).unwrap();
+    assert!(!servers[0].trusts(PHONE) && !servers[0].trusts(node(169)));
+    for server in [&servers[1], &behind] {
+        hears_in_parts(&mut mesh, server, before);
+    }
+}
+
 // spec: MSHM#listing-removals
 #[test]
 fn an_operator_who_confirms_starts_from_what_the_first_one_chose() {

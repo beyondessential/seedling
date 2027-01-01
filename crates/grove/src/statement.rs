@@ -218,6 +218,7 @@ impl Membership {
     /// What to sign to say this and then the removals in `last`, in as few
     /// statements as can hold it. None of them removes a node twice, and no
     /// other comes after the first of those in `last` but the rest of them.
+    /// Whoever has only the first of them trusts nobody whom a signer that they remove had removed.
     // spec: MWIR#membership-statements
     // spec: MSHM#removing-a-node
     pub(crate) fn in_parts(self, last: Vec<Removal>) -> Vec<Self> {
@@ -246,7 +247,14 @@ impl Membership {
                 (*times, removal)
             })
             .collect();
-        removes.sort_by_key(|(times, _)| *times);
+        // Whatever a signer had removed is trusted again once the signer isn't, unless
+        // another has removed it too.
+        // spec: MTRU#taking-over
+        removes.sort_by_key(|(times, removal)| {
+            let known = removal.node_type.known();
+            let is_signer = removal.reason.is_some() || known.is_some_and(|known| known.signer);
+            (*times, is_signer, removal.node_type.is_host())
+        });
 
         let admits = self.admits.into_iter().map(|admission| {
             let len = cbor::encode(|out| encode_admission(out, &admission)).len();
