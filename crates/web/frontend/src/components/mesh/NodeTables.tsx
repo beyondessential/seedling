@@ -60,7 +60,13 @@ function RouteCell({ node }: { node: MeshNode }) {
   // One kept apart by its version is not said to be out of reach.
   // spec: UI#mesh
   const never = node.incompatible ? null : "never reached";
-  const lastConnected = node.last_connected_at ? <At at={node.last_connected_at} /> : never;
+  const lastConnected = node.last_connected_at ? (
+    <>
+      last connected <At at={node.last_connected_at} />
+    </>
+  ) : (
+    never
+  );
   const reached = () => {
     if (node.dormant) return node.last_heard_at ? <At at={node.last_heard_at} /> : "never";
     if (node.route === "direct") return "direct";
