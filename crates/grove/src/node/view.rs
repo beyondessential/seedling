@@ -137,7 +137,8 @@ impl Node {
     // spec: MTRU#unread-node
     pub fn is_unread(&self, node: NodeId) -> bool {
         let changing = self.inner.changing.lock().unwrap();
-        changing.book.view().unread().contains_key(&node)
+        let book = &changing.book;
+        !book.is_own(node) && book.view().unread().contains_key(&node)
     }
 
     /// Every node this one trusts but its own identities, and every unread one,
@@ -147,8 +148,8 @@ impl Node {
         let book = &changing.book;
         let connected = |node| changing.first_with(node, |_| true);
         let trusted = book.others().map(|(node, of)| (node, Some(of), false));
-        let unread = book.view().unread().iter();
-        let unread = unread.map(|(node, unread)| (*node, unread.node_type.known(), true));
+        let unread = book.unread_others();
+        let unread = unread.map(|(node, of)| (node, of.known(), true));
         let mut peers: Vec<_> = trusted.chain(unread).collect();
         peers.sort_by_key(|(node, ..)| *node);
         let view = book.view();

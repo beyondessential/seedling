@@ -172,7 +172,8 @@ impl Position<'_> {
     fn no_longer_unread(&self, removed: NodeId, after: &View) -> Vec<NodeId> {
         let before = self.view.unread().keys();
         before
-            .filter(|node| **node != removed && !after.unread().contains_key(*node))
+            .filter(|node| **node != removed && !self.own.contains(node))
+            .filter(|node| !after.unread().contains_key(*node))
             .copied()
             .collect()
     }

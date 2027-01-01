@@ -25,7 +25,7 @@ use crate::{
         LearnedAddress, Older, ReachedAddress, RunningTime, Saved, StateError,
     },
     statement::{Announcement, Content, Facts, LatestSecret, Membership, Reason, Removal, Signed},
-    trust::{NodeType, Position, Removed, Standing, Statements, UNSIGNED, View},
+    trust::{GivenType, NodeType, Position, Removed, Standing, Statements, UNSIGNED, View},
 };
 
 mod limits;
@@ -1023,8 +1023,18 @@ impl Book {
     /// read all that it holds.
     // spec: MTRU#unread-node
     pub(crate) fn others_and_unread(&self) -> impl Iterator<Item = NodeId> {
-        let unread = self.view.unread().keys().copied();
+        let unread = self.unread_others().map(|(node, _)| node);
         self.others().map(|(node, _)| node).chain(unread)
+    }
+
+    /// Every unread node that isn't this one.
+    // spec: MTRU#unread-node
+    pub(crate) fn unread_others(&self) -> impl Iterator<Item = (NodeId, GivenType)> {
+        self.view
+            .unread()
+            .iter()
+            .filter(|(node, _)| !self.is_own(**node))
+            .map(|(node, unread)| (*node, unread.node_type))
     }
 
     pub(crate) fn other_hosts(&self) -> impl Iterator<Item = NodeId> {

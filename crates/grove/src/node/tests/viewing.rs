@@ -1,5 +1,5 @@
 use super::*;
-use crate::address::MeshName;
+use crate::{address::MeshName, testing::admission_of_later_type};
 
 fn seen(running: &Running, seed: u8) -> Peer {
     let peers = running.node.peers();
@@ -120,4 +120,33 @@ async fn a_node_is_found_by_its_name_and_described() {
         assert!(!about.dormant);
     }
     assert_eq!(one.node.about(id(9)), About::default());
+}
+
+// spec: MSHM#listing-nodes
+// spec: MTRU#unread-node
+#[tokio::test(start_paused = true)]
+async fn another_identity_of_a_node_is_no_unread_peer_of_it() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let mut saved = admitted(&[1, 5], &mesh.nodes);
+    for of in [5, 6] {
+        let admission = admission_of_later_type(&identity(2), of);
+        saved.apply(&Change::Statement(admission));
+    }
+    let mut setup = mesh.setup(1);
+    setup.seeds = vec![1, 5];
+    setup.state = Arc::new(MemoryState::new(saved));
+    let one = mesh.start(setup);
+
+    let peers: BTreeSet<_> = one.node.peers().iter().map(|peer| peer.node).collect();
+    assert_eq!(peers, [id(2), id(6)].into());
+    assert!(one.node.is_unread(id(6)) && !one.node.is_unread(id(5)));
+    let behind: BTreeSet<_> = one.node.nodes_behind().into_iter().collect();
+    assert_eq!(behind, [id(2), id(6)].into());
+
+    let removed = Choices {
+        reason: Some(Reason::Revoked),
+        ..Choices::default()
+    };
+    let review = one.node.review(id(2), &removed).unwrap();
+    assert_eq!(review.unread, [id(6)]);
 }
