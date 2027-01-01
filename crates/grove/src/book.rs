@@ -1152,7 +1152,8 @@ impl Book {
         });
         let all: BTreeMap<_, _> = held.chain(new).map(|facts| (facts.id(), facts)).collect();
         let vouched = || statements.vouched_for(me);
-        let dropped = limits::over_limits(all.into_values(), vouched, self.identities());
+        let own = [self.identities(), &[me]].concat();
+        let dropped = limits::over_limits(all.into_values(), vouched, &own);
         for id in &dropped {
             statements.remove(*id);
         }

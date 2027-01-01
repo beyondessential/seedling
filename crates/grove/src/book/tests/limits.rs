@@ -299,3 +299,57 @@ fn of_an_unknown_kind_about_one_thing_the_highest_number_is_kept() {
     assert_eq!(held(&book, 2), first);
     assert!(!held(&book, 1).contains(&true));
 }
+
+/// That a signer has admitted one that it has since removed doesn't make that one's
+/// admission of it count, apart from in working out what to keep.
+// spec: MWIR#kept-membership-statements
+#[test]
+fn a_host_that_a_removed_device_calls_a_device_keeps_all_that_it_has_said() {
+    let mut saved = Saved::default();
+    saved.apply(&Change::Identities(vec![id(100)]));
+    let book = opened(&saved).unwrap();
+    let mut book = Kept { saved, book };
+
+    let own = identity(100);
+    let removal = Membership {
+        removes: vec![Removal {
+            reason: Some(Reason::Revoked),
+            ..Removal::new(id(60), NodeType::DEVICE_SIGNER)
+        }],
+        ..Membership::default()
+    };
+    let mut all: Vec<_> = (0..68).map(|node| admission_by(&own, node)).collect();
+    all.push(admission(100, 60, NodeType::DEVICE_SIGNER));
+    all.push(Signed::by(&own, Content::Membership(removal)));
+    book.hear_of(all.clone());
+    book.hear_of(vec![admission(60, 100, NodeType::DEVICE_MEMBER)]);
+    assert_eq!(book.held_of(&all).len(), 70);
+    assert_eq!(
+        book.standing(id(100)),
+        Standing::Trusted(NodeType::HOST_SIGNER)
+    );
+}
+
+// spec: MWIR#kept-membership-statements
+// spec: MWIR#unknown-kinds
+#[test]
+fn what_any_identity_of_a_node_has_signed_is_under_no_limit() {
+    let mut saved = saved(2);
+    saved.apply(&Change::Identities(vec![id(100), id(101)]));
+    let book = opened(&saved).unwrap();
+    let mut book = Kept { saved, book };
+
+    let made_up = (0..2_000_u16).map(|node| {
+        let mut of = [8; 32];
+        of[..2].copy_from_slice(&node.to_be_bytes());
+        NodeId::from_bytes(of)
+    });
+    let other = identity(101);
+    let long = admission_of_all(&other, made_up);
+    assert!(long.statement.len() > MAX_LIMITED_LEN);
+    let mut all = vec![long, unknown(&other, 0, MAX_LIMITED_LEN)];
+    all.extend((0..MAX_UNKNOWN_EACH as u32 + 1).map(|number| unknown(&other, number, 0)));
+    all.extend((0..MAX_UNVOUCHED as u32 + 1).map(|node| admission_by(&other, node)));
+    book.hear_of(all.clone());
+    assert_eq!(book.held_of(&all).len(), all.len());
+}

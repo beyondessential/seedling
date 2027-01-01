@@ -46,7 +46,8 @@ pub(super) const MAX_LIMITED_LEN: usize = 65_536;
 
 /// Which of these statements are more than a node keeps. `vouched` gives what the
 /// node makes of them [if nothing is removed](crate::trust::Statements::vouched_for),
-/// and `own` are its identities.
+/// and `own` are its identities, none of whose statements is ever one of these but
+/// for a later one.
 // spec: MWIR#signed-statements
 pub(super) fn over_limits<'a>(
     held: impl IntoIterator<Item = &'a Arc<Facts>>,
@@ -54,7 +55,11 @@ pub(super) fn over_limits<'a>(
     own: &[NodeId],
 ) -> BTreeSet<StatementId> {
     let mut over = BTreeSet::new();
-    let by = by_signer(held, &mut over);
+    let mut by = by_signer(held, own, &mut over);
+    // What it makes of its own type can change with what others say.
+    // spec: MWIR#kept-membership-statements
+    // spec: MWIR#unknown-kinds
+    by.retain(|signer, _| !own.contains(signer));
     // Whom a node would trust takes work to find, and is no use to know while
     // none of the limits could have been reached.
     if !may_be_over(&by) {
@@ -65,7 +70,7 @@ pub(super) fn over_limits<'a>(
         mut members,
         mut unread,
         mut others,
-    } = Signers::sort(by, &vouched(), own);
+    } = Signers::sort(by, &vouched());
 
     // spec: MWIR#kept-membership-statements
     let limited = members.iter_mut().chain(&mut unread);
@@ -113,8 +118,7 @@ struct Said<'a> {
 /// What each signer has said, by the limits that it is under.
 #[derive(Default)]
 struct Signers<'a> {
-    /// The node itself, and those it would trust but for
-    /// [device members](Self::members).
+    /// All but [device members](Self::members).
     trusted: Vec<Said<'a>>,
     members: Vec<Said<'a>>,
     /// Those that a signer admits and that would be unread.
@@ -124,13 +128,12 @@ struct Signers<'a> {
 
 impl<'a> Signers<'a> {
     // spec: MWIR#kept-membership-statements
-    fn sort(by: BTreeMap<NodeId, Said<'a>>, vouched: &View, own: &[NodeId]) -> Self {
+    fn sort(by: BTreeMap<NodeId, Said<'a>>, vouched: &View) -> Self {
         let mut signers = Self::default();
         for (signer, said) in by {
             match vouched.standing(signer).trusted() {
                 Some(NodeType::DEVICE_MEMBER) => signers.members.push(said),
                 Some(_) => signers.trusted.push(said),
-                None if own.contains(&signer) => signers.trusted.push(said),
                 None if vouched.is_unread_by_signer(signer) => signers.unread.push(said),
                 None => {
                     signers.others.insert(signer, said);
@@ -141,11 +144,12 @@ impl<'a> Signers<'a> {
     }
 }
 
-/// What each signer has said, without the statements of unknown kinds that are
-/// over the limits whoever it is.
+/// What each signer has said, without the statements of unknown kinds that are too
+/// long or that a later one takes the place of.
 // spec: MWIR#unknown-kinds
 fn by_signer<'a>(
     held: impl IntoIterator<Item = &'a Arc<Facts>>,
+    own: &[NodeId],
     over: &mut BTreeSet<StatementId>,
 ) -> BTreeMap<NodeId, Said<'a>> {
     let mut by: BTreeMap<NodeId, Said<'_>> = BTreeMap::new();
@@ -153,7 +157,7 @@ fn by_signer<'a>(
         match facts.regardless_of_limits() {
             Content::Membership(_) => by.entry(facts.signer()).or_default().membership.push(facts),
             // It takes the place of none that could be kept.
-            Content::Unknown(_) if is_long(facts) => {
+            Content::Unknown(_) if is_long(facts) && !own.contains(&facts.signer()) => {
                 over.insert(facts.id());
             }
             Content::Unknown(_) => by.entry(facts.signer()).or_default().unknown.push(facts),
