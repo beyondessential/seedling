@@ -177,6 +177,41 @@ async fn more_signers_than_a_stream_may_name_go_on_another() {
     assert_eq!(signers.len(), 30, "none is named twice");
 }
 
+// spec: MWIR#closing-connections
+#[tokio::test(start_paused = true)]
+async fn what_had_arrived_when_a_connection_closed_is_still_acted_on() {
+    // Which of two things a node sees to first can be left to chance.
+    for _ in 0..12 {
+        let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+        let (one, two) = (mesh.node(1), mesh.node(2));
+        let far = Far::connect(&two, &one).await;
+        settle().await;
+
+        // What is sent over the slow link holds up what comes after it, so that
+        // the two arrive together.
+        let between = |delay| {
+            let link = Link {
+                delay: Duration::from_millis(delay),
+                ..Link::default()
+            };
+            mesh.network.link(address(1), address(2), link);
+        };
+        between(50);
+        let departure = Membership::departure(id(2), HOST_SIGNER);
+        let departure = Signed::by(&identity(2), Content::Membership(departure));
+        let passed = encode_passed(Some(departure.key.encoded()), departure.statement.encoded());
+        let mut stream = far.quic.open_uni().await.unwrap();
+        let said = [encode_kind(kind::STATEMENTS), passed].concat();
+        stream.write_all(&said).await.unwrap();
+        stream.finish().unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        between(0);
+        far.quic.close(VarInt::from_u32(3), b"");
+        settle().await;
+        assert_eq!(one.node.standing(id(2)), Standing::Departed);
+    }
+}
+
 // spec: MWIR#streams
 #[tokio::test(start_paused = true)]
 async fn what_cannot_be_read_ahead_of_a_refusal_or_an_admission_is_refused() {

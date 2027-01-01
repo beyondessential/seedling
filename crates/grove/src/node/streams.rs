@@ -683,6 +683,9 @@ impl Inner {
     pub(super) async fn receive_streams(self: &Arc<Self>, connection: &Connection) {
         let turns = Arc::new(Turns::new());
         let mut streams = tokio::task::JoinSet::new();
+        // What had arrived when the connection ended is still to be had from it,
+        // and ends the loop only once there is no more.
+        // spec: MWIR#closing-connections
         loop {
             tokio::select! {
                 stream = connection.quic().accept_uni() => {
@@ -692,8 +695,7 @@ impl Inner {
                     streams.spawn(async move { inner.receive(&connection, stream, &turns).await });
                 }
                 // spec: MWIR#streams
-                stream = connection.quic().accept_bi() => {
-                    let Ok((send, receive)) = stream else { break };
+                Ok((send, receive)) = connection.quic().accept_bi() => {
                     let inner = self.clone();
                     let connection = connection.clone();
                     streams.spawn(async move {
