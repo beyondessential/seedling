@@ -235,13 +235,24 @@ impl Signers {
     }
 
     /// Read the next statement of a stream, or nothing at its end.
-    pub(super) async fn next(&mut self, stream: &mut Reader) -> Result<Option<Heard>, Why> {
+    pub(super) async fn next(&mut self, stream: &mut Reader) -> Result<Option<Heard>, Unheard> {
         match cbor::read_item(stream, MAX_PASSED).await {
-            Ok(Some(passed)) => self.read(&passed).map(Some),
+            Ok(Some(passed)) => self.read(&passed).map(Some).map_err(Unheard::Refused),
             Ok(None) => Ok(None),
-            Err(error) => Err(Why::of(&error)),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                Err(Unheard::Refused(Why::Undecodable))
+            }
+            Err(error) => Err(Unheard::Lost(error)),
         }
     }
+}
+
+/// How a statement stream came to be read no further.
+pub(super) enum Unheard {
+    /// For what it held.
+    Refused(Why),
+    /// It was reset, or broke off.
+    Lost(io::Error),
 }
 
 /// A statement of a stream, or nothing for one to disregard.
@@ -815,21 +826,19 @@ async fn read_statements(
 ) {
     let mut signers = Signers::default();
     let why = loop {
-        match cbor::read_item(&mut stream, MAX_PASSED).await {
-            Ok(Some(passed)) => match signers.read(&passed) {
-                Ok(Some(signed)) => {
-                    if verified.send(signed).await.is_err() {
-                        break Why::Other;
-                    }
+        match signers.next(&mut stream).await {
+            Ok(Some(Some(signed))) => {
+                if verified.send(signed).await.is_err() {
+                    break Why::Other;
                 }
-                Ok(None) => {}
-                Err(why) => {
-                    warn!(peer = %connection.peer(), "refused the rest of a statement stream");
-                    break why;
-                }
-            },
+            }
+            Ok(Some(None)) => {}
             Ok(None) => return,
-            Err(error) => {
+            Err(Unheard::Refused(why)) => {
+                warn!(peer = %connection.peer(), ?why, "refused the rest of a statement stream");
+                break why;
+            }
+            Err(Unheard::Lost(error)) => {
                 debug!(peer = %connection.peer(), "a statement stream ended: {error}");
                 break Why::of(&error);
             }
