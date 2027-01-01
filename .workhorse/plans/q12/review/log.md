@@ -49,4 +49,4 @@ A review loop over the card's whole change, started 1 January 2027 at Medium: ca
 - Round 1, at 4cd745c1f, with fresh reviewers for every lens: 1 critical, 6 suggestions, 5 nits. The critical: revoking a stolen device that this version can't read would by default have removed every node that its thief named. R10 is asked whether revoking an unread node is to settle nothing of what it signed, which is assumed meanwhile.
   Sent to R10: whether both sides of a join are to say which hosts they can't read.
   Skipped: splitting `statement.rs`, until R10's other cards that change it have merged.
-  Fixes in flight.
+  Fixed in 35ab58702 to 7e875d473. The passing on of what is said on a path was reworked and not patched, as it had given findings four times.
