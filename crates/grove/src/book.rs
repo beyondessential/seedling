@@ -13,6 +13,7 @@ use std::{
 use rand::RngExt;
 use snafu::{OptionExt, Snafu};
 use tokio::time::Instant;
+use tracing::warn;
 
 use crate::{
     address::MAX_LEARNED,
@@ -242,15 +243,28 @@ impl Book {
 
     /// Hold all of this in place of what is held, with whatever is held already
     /// keeping its place among what is passed on.
-    fn hold(&mut self, saved: Saved<Arc<Facts>>) -> Result<(), StateError> {
+    fn hold(&mut self, mut saved: Saved<Arc<Facts>>) -> Result<(), StateError> {
         if saved.identities.is_empty() {
             return Err(StateError::load("no mesh has been begun"));
         }
         for seen in saved.seen.values() {
-            if !matches!(seen.regardless_of_limits(), Content::MeshKey(_)) {
+            let content = seen.regardless_of_limits();
+            if !matches!(content, Content::MeshKey(_) | Content::UnreadMeshKey(_)) {
                 return Err(StateError::load("not a mesh key statement"));
             }
         }
+        // Another version can have known the algorithm of its signer's key. The
+        // signer's next takes its place.
+        // spec: MWIR#unknown-kinds
+        saved.announcements.retain(|node, held| {
+            let is_unread = matches!(held.newest.regardless_of_limits(), Content::Unknown(_))
+                && !saved.identities.contains(node);
+            if is_unread {
+                let statement = held.newest.id();
+                warn!(%node, %statement, "passing over a kept announcement that this version can't read");
+            }
+            !is_unread
+        });
         if saved
             .announcements
             .values()
@@ -604,6 +618,7 @@ impl Book {
         let seen = self.saved.seen.get(&peer)?;
         match seen.regardless_of_limits() {
             Content::MeshKey(said) => Some((said.counter, seen)),
+            Content::UnreadMeshKey(counter) => Some((*counter, seen)),
             _ => None,
         }
     }

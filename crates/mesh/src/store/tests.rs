@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use aws_lc_rs::signature::{ML_DSA_65_SIGNING, PqdsaKeyPair};
 use grove::{
     key::IdentityKey,
     state::{Asker, Happening, MemoryState, Saved},
@@ -7,6 +8,7 @@ use grove::{
 };
 use seedling_core::runtime::secrets::key_file::generate;
 use seedling_protocol::events::mesh::MeshChange;
+use sha2::{Digest, Sha256};
 
 use super::*;
 
@@ -145,6 +147,93 @@ fn everything() -> Vec<Change> {
             clock: at(99),
         }]),
     ]
+}
+
+/// A public key of elliptic curve P-521, which is an algorithm not known here
+/// for either use.
+fn key_of_later_algorithm() -> Vec<u8> {
+    let mut key = vec![0x30, 0x81, 0x9b, 0x30, 0x10];
+    key.extend([0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]);
+    key.extend([0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x23]);
+    key.extend([0x03, 0x81, 0x86, 0x00, 0x04]);
+    key.extend([7; 132]);
+    key
+}
+
+/// A byte string in deterministic CBOR.
+pub(crate) fn byte_string(held: &[u8]) -> Vec<u8> {
+    let len = u16::try_from(held.len()).unwrap();
+    let head = match len {
+        ..24 => vec![0x40 | len as u8],
+        24..256 => vec![0x58, len as u8],
+        _ => [&[0x59][..], &len.to_be_bytes()].concat(),
+    };
+    [&head[..], held].concat()
+}
+
+/// A statement as it is kept, with these fields after its kind and signer,
+/// whatever a node of this version would make of it.
+fn kept_by(
+    key: &[u8],
+    (kind, fields): (u8, &[Vec<u8>]),
+    sign: impl Fn(&[u8]) -> Vec<u8>,
+) -> Vec<u8> {
+    let mut body = vec![0xa2 + fields.len() as u8, 1, kind, 3];
+    body.extend(byte_string(&Sha256::digest(key)));
+    body.extend(fields.concat());
+    let signature = sign(&[b"bes.grove/1 statement\0", &body[..]].concat());
+    [
+        &[0x82][..],
+        &byte_string(key),
+        &[0x82],
+        &byte_string(&body),
+        &byte_string(&signature),
+    ]
+    .concat()
+}
+
+/// One with a good signature by the key made from `seed`.
+pub(crate) fn signed_as(seed: u8, kind: u8, fields: &[Vec<u8>]) -> Vec<u8> {
+    let pair = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &[seed; 32]).unwrap();
+    kept_by(identity(seed).public().encoded(), (kind, fields), |said| {
+        let mut signature = vec![0; ML_DSA_65_SIGNING.signature_len()];
+        pair.sign(said, &mut signature).unwrap();
+        signature
+    })
+}
+
+/// One by a signer whose key is of an algorithm not known here.
+fn signed_by_later(kind: u8, fields: &[Vec<u8>]) -> Vec<u8> {
+    let key = key_of_later_algorithm();
+    kept_by(&key, (kind, fields), |_| b"?".to_vec())
+}
+
+/// This statement with its signature spoilt.
+fn spoilt(signed: &Signed) -> Vec<u8> {
+    let mut encoded = signed.encode();
+    *encoded.last_mut().unwrap() ^= 1;
+    encoded
+}
+
+/// Write to the store past everything that looks after it.
+fn put(store: &Unlocked, change: &str, params: impl Params) {
+    let connection = store.store.connection.lock().unwrap();
+    assert!(connection.execute(change, params).unwrap() > 0);
+}
+
+fn put_statement(store: &Unlocked, id: u8, encoded: &[u8]) {
+    let change = "INSERT INTO statement (id, signed_ciphertext) VALUES (?1, ?2)";
+    put(
+        store,
+        change,
+        params![&[id; 32][..], store.seal(encoded).unwrap()],
+    );
+}
+
+fn count(store: &Unlocked, table: &str) -> u32 {
+    let connection = store.store.connection.lock().unwrap();
+    let query = format!("SELECT count(*) FROM {table}");
+    connection.query_row(&query, [], |row| row.get(0)).unwrap()
 }
 
 struct Files {
@@ -417,4 +506,183 @@ fn what_the_runtime_said_is_kept() {
         store.hold_told(&told).unwrap();
         assert_eq!(store.told().unwrap(), Some(told));
     }
+}
+
+/// A store of the node made from seed 9, which holds these statements too.
+fn store_with(changes: impl IntoIterator<Item = Change>) -> Unlocked {
+    let store = Files::new().open();
+    let own = Change::Identities(vec![id(9)]);
+    let changes: Vec<_> = [own].into_iter().chain(changes).collect();
+    store.save(&changes, None).unwrap();
+    store
+}
+
+// spec: MWIR#unknown-kinds
+#[test]
+fn a_kept_statement_that_this_version_disregards_is_passed_over() {
+    let good = [3, 4].map(admission);
+    let store = store_with(good.clone().map(Change::Statement));
+    let mut secret = secret(5, [5; 32]);
+    let change = Change::Secret(secret.clone());
+    store.save(&[change], None).unwrap();
+
+    // Its signature is no good, it lacks a field, and its key is no key.
+    let no_secret = signed_as(1, 2, &[]);
+    let mut no_key = signed_as(1, 2, &[]);
+    no_key.splice(..5, [0x82, 0x59, 0x07, 0xb6, 0x31]);
+    let bad = [spoilt(&admission(5)), no_secret.clone(), no_key];
+    for (number, encoded) in (1..).zip(&bad) {
+        Signed::decode(encoded).unwrap_err();
+        put_statement(&store, number, encoded);
+    }
+    let change = "INSERT INTO limited_secret (position, signed_ciphertext) VALUES (0, ?1)";
+    put(&store, change, [store.seal(&no_secret).unwrap()]);
+    let change = "UPDATE stealth_secret SET signed_ciphertext = ?1";
+    put(&store, change, [store.seal(&no_secret).unwrap()]);
+
+    let held = loaded(&store);
+    let ids: BTreeSet<_> = held.statements.into_keys().collect();
+    assert_eq!(ids, good.iter().map(Signed::id).collect());
+    assert!(held.limited_secrets.is_empty());
+    secret.signed = None;
+    assert_eq!(held.secrets, [secret.clone()], "the secret is still held");
+
+    // Another version may make something of them.
+    store.save(&[Change::LimitedSecrets(vec![])], None).unwrap();
+    assert_eq!(count(&store, "limited_secret"), 1);
+    let kept = Change::LimitedSecrets(vec![good[0].clone()]);
+    store.save(&[kept], None).unwrap();
+    assert_eq!(loaded(&store).limited_secrets, good[..1]);
+    assert_eq!(count(&store, "limited_secret"), 2);
+    assert_eq!(count(&store, "statement"), 5);
+}
+
+/// A peer can have made up the signature of a statement before this version
+/// could check it.
+#[test]
+fn a_good_statement_takes_the_place_of_one_passed_over() {
+    let store = store_with([]);
+    let good = admission(3);
+    let change = "INSERT INTO statement (id, signed_ciphertext) VALUES (?1, ?2)";
+    let bad = store.seal(&spoilt(&good)).unwrap();
+    put(&store, change, params![&good.id().as_bytes()[..], bad]);
+    assert!(loaded(&store).statements.is_empty());
+
+    store
+        .save(&[Change::Statement(good.clone())], None)
+        .unwrap();
+    let wanted = Wanted {
+        id: good.id(),
+        signer: good.statement.signer(),
+        kind: Kind::Other,
+    };
+    assert_eq!(store.signed(&[wanted]).unwrap(), [Some(good.clone())]);
+    assert!(loaded(&store).statements.contains_key(&good.id()));
+}
+
+// spec: MWIR#announcements
+#[test]
+fn an_announcement_that_this_version_disregards_is_passed_over() {
+    let store = store_with([]);
+    // It gives no addresses.
+    let numbered = [vec![4, 0x82, 1, 2]];
+    let lacking = signed_as(1, 3, &numbered);
+    let change = "INSERT INTO announcement (node, newest, understood) VALUES (?1, ?2, ?3)";
+    let node = |seed| id(seed).as_bytes().to_vec();
+    let good = admission(3);
+    put(
+        &store,
+        change,
+        params![node(1), lacking, Some(good.encode())],
+    );
+    assert!(loaded(&store).announcements.is_empty());
+    assert_eq!(count(&store, "announcement"), 1);
+
+    // The next that can be read takes its place.
+    let next = announced(4, Older::None);
+    store.save(&[next], None).unwrap();
+    let held = &loaded(&store).announcements[&id(1)];
+    assert_eq!(held.newest.id(), admission(4).id());
+    assert_eq!(held.understood, None);
+}
+
+// spec: MIDN#counters
+#[test]
+fn the_highest_counter_of_a_peer_is_held_whatever_key_it_came_with() {
+    let store = store_with([]);
+    let change = "INSERT INTO seen (node, signed) VALUES (?1, ?2)";
+    let key = [&[5][..], &byte_string(&key_of_later_algorithm())].concat();
+    let fields = [vec![4, 0x18, 77], key, vec![6, 0x80], vec![7, 0x80]];
+    let of_later_key = signed_as(1, 1, &fields);
+    Signed::decode(&of_later_key).unwrap_err();
+    put(
+        &store,
+        change,
+        params![&id(1).as_bytes()[..], of_later_key.clone()],
+    );
+    // A node with such an identity key can't connect to this version at all.
+    let of_later_node = signed_by_later(1, &fields);
+    let node = Sha256::digest(key_of_later_algorithm()).to_vec();
+    put(&store, change, params![node, of_later_node]);
+
+    let seen = loaded(&store).seen;
+    assert_eq!(seen.keys().collect::<Vec<_>>(), [&id(1)]);
+    let signed = &seen[&id(1)];
+    assert_eq!(signed.encode(), of_later_key);
+    assert_eq!(signed.statement.understood(), None);
+    let wanted = Wanted::from(&**signed.statement.facts());
+    assert_eq!(wanted.kind, Kind::MeshKey);
+    assert_eq!(store.signed(&[wanted]).unwrap(), [Some(signed.clone())]);
+    assert_eq!(count(&store, "seen"), 2);
+}
+
+// spec: MPRC#unreadable-state
+#[test]
+fn what_cannot_be_told_from_damage_makes_the_state_unreadable() {
+    let fails = |what: &str, spoil: &dyn Fn(&Unlocked)| {
+        let store = store_with([Change::Statement(admission(3))]);
+        loaded(&store);
+        spoil(&store);
+        assert!(Saved::<Signed>::load(&store).is_err(), "{what}");
+    };
+    fails("what cannot be decrypted", &|store| {
+        put(store, "UPDATE statement SET signed_ciphertext = x'00'", []);
+    });
+    fails("what is no statement", &|store| {
+        put_statement(store, 1, b"nonsense");
+    });
+    let cut = |encoded: &[u8]| encoded[..encoded.len() - 1].to_vec();
+    fails("part of a statement", &|store| {
+        put_statement(store, 1, &cut(&admission(4).encode()));
+    });
+    fails("one of its own", &|store| {
+        put_statement(store, 1, &signed_as(9, 2, &[]));
+    });
+
+    // Nothing but the signature tells whether these are as they were written.
+    let bad = spoilt(&admission(4));
+    for table in [
+        "seen (node, signed)",
+        "announcement (node, newest)",
+        "announcement (node, understood, newest)",
+    ] {
+        let good = match table.contains("understood") {
+            true => ", ?2",
+            false => "",
+        };
+        let change = format!("INSERT INTO {table} VALUES (x'00', ?1{good})");
+        fails(table, &|store| match good {
+            "" => put(store, &change, [&bad]),
+            _ => put(store, &change, [&bad, &admission(4).encode()]),
+        });
+    }
+    fails("an announcement of its own", &|store| {
+        let lacking = signed_as(9, 3, &[vec![4, 0x82, 1, 2]]);
+        let change = "INSERT INTO announcement (node, newest) VALUES (x'00', ?1)";
+        put(store, change, [lacking]);
+    });
+    fails("a mesh key statement without a counter", &|store| {
+        let change = "INSERT INTO seen (node, signed) VALUES (x'00', ?1)";
+        put(store, change, [signed_as(1, 1, &[])]);
+    });
 }

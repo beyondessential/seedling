@@ -340,6 +340,33 @@ fn what_came_by_a_connection_is_not_sent_back_on_it() {
     assert_eq!(book.passing_between(book.revision(), u64::MAX, Some(8)), []);
 }
 
+// spec: MWIR#unknown-kinds
+#[test]
+fn a_kept_announcement_that_cannot_be_read_is_passed_over() {
+    let announced = |signer: u8| {
+        let mut saved = saved(2);
+        for (signer, signed) in [
+            (signer, unknown(&identity(signer), 1, 0)),
+            (2, announcement(&identity(2), 1, latest(1, 1))),
+        ] {
+            let held = HeldAnnouncement::after(None, signed, Older::None);
+            saved.announcements.insert(id(signer), held);
+        }
+        saved
+    };
+    let mut book = Kept {
+        saved: announced(1),
+        book: opened(&announced(1)).unwrap(),
+    };
+    assert_eq!(book.passing(0).len(), 1);
+    assert!(book.announced(id(1)).is_none() && book.announced(id(2)).is_some());
+    let next = announcement(&identity(1), 1, latest(1, 1));
+    assert!(book.hear_one(next));
+    assert!(book.again().announced(id(1)).is_some());
+
+    assert!(opened(&announced(100)).is_err(), "it is the node's own");
+}
+
 #[test]
 fn state_that_makes_no_sense_is_an_error() {
     let misplaced = || admission(100, 1, NodeType::HOST_SIGNER);

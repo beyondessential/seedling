@@ -5884,6 +5884,7 @@ dependencies = [
 name = "seedling-mesh"
 version = "0.26.1"
 dependencies = [
+ "aws-lc-rs",
  "bytes",
  "clap",
  "grove",

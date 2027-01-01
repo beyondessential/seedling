@@ -110,6 +110,13 @@ pub trait State: Send + Sync + 'static {
     /// is there and can't be read is an error, whatever was handed over before
     /// it.
     ///
+    /// Another version of the node can have saved a statement that this one
+    /// disregards. That is to be left out, and kept for a version that can read
+    /// it, except where one of the node's own identities signed it: that is an
+    /// error. What was last [seen](Change::Seen) of a peer is read with
+    /// [`Signed::decode_seen`], and is left out only where its signer's key is
+    /// of an algorithm not known here.
+    ///
     /// Identities go ahead of their counters, and statements in the order they
     /// were saved. An announcement with an older one kept beside it is two
     /// changes, of which the second has the first [replaced](Older::Replaced).
@@ -353,7 +360,7 @@ impl From<&Facts> for Wanted {
             id: facts.id(),
             signer: facts.signer(),
             kind: match facts.regardless_of_limits() {
-                Content::MeshKey(_) => Kind::MeshKey,
+                Content::MeshKey(_) | Content::UnreadMeshKey(_) => Kind::MeshKey,
                 Content::Announcement(_) | Content::UnreadAnnouncement(_) => Kind::Announcement,
                 _ => Kind::Other,
             },

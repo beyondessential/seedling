@@ -151,6 +151,28 @@ async fn an_identity_key_of_an_unknown_algorithm_is_of_another_version() {
     assert!(!is_apart(&one, &two));
 }
 
+// spec: MIDN#counters
+#[tokio::test(start_paused = true)]
+async fn a_counter_seen_with_a_mesh_key_it_cannot_use_still_counts() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let two = mesh.node(2);
+    let before = two.counter();
+    let said = mesh_key_said(2, before + (1 << 20), &on_another_curve(), false);
+    let key = identity(2).public().encoded().to_vec();
+    let seen = Signed::decode_seen(&encode_passed(Some(&key), &said)).unwrap();
+    let mut saved = mesh.setup(1).state.snapshot();
+    saved.apply(&Change::Seen(seen));
+    let one = mesh.restored(1, saved);
+    let highest = || one.state.snapshot().seen[&id(2)].clone();
+
+    // It is refused for its counter, goes past the one it is handed, and
+    // connects again.
+    two.reach(&one).await.unwrap();
+    settle().await;
+    assert!(two.counter() > before + (1 << 32));
+    assert!(highest().statement.understood().is_some());
+}
+
 // spec: MWIR#counter-refusals
 // spec: MIDN#counters
 #[tokio::test(start_paused = true)]

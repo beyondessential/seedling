@@ -21,7 +21,7 @@ use grove::{
         Asker, Change, Contact, Heard, HeldSecret, Invite, Kind, LearnedAddress, Older,
         ReachedAddress, Revision, SaveError, Since, State, StateError, Wanted,
     },
-    statement::Signed,
+    statement::{Invalid, Signed},
     ticket::Token,
     trust::NodeType,
 };
@@ -38,7 +38,7 @@ use seedling_core::runtime::{
 use serde_json::Value;
 use snafu::{ResultExt, Snafu};
 use tokio::sync::watch;
-use tracing::error;
+use tracing::{error, warn};
 use zeroize::Zeroizing;
 
 use crate::{forms, relaying::Pair};
@@ -78,6 +78,72 @@ pub struct Store {
     connection: Mutex<Connection>,
     /// Goes off when there is another report to take.
     reported: watch::Sender<()>,
+}
+
+/// Where a statement is kept.
+#[derive(Clone, Copy, Debug)]
+enum Table {
+    Seen,
+    StealthSecret,
+    LimitedSecret,
+    Announcement,
+    Statement,
+}
+
+impl Table {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Seen => "seen",
+            Self::StealthSecret => "stealth_secret",
+            Self::LimitedSecret => "limited_secret",
+            Self::Announcement => "announcement",
+            Self::Statement => "statement",
+        }
+    }
+
+    fn decode(self, encoded: &[u8]) -> Result<Signed, Invalid> {
+        match self {
+            Self::Seen => Signed::decode_seen(encoded),
+            _ => Signed::decode(encoded),
+        }
+    }
+
+    /// Whether a statement here that can't be read for this is as it was
+    /// written, so that another version may be able to read it.
+    ///
+    /// What is encrypted would not have been decrypted if it had been damaged.
+    /// Of the rest, only the signature tells.
+    const fn is_intact(self, why: Invalid) -> bool {
+        match self {
+            // No node with such a key can connect to this version, so there is
+            // no lower counter for it to present.
+            // spec: MIDN#counters
+            Self::Seen => matches!(why, Invalid::Algorithm),
+            Self::Announcement => matches!(why, Invalid::Field),
+            Self::StealthSecret | Self::LimitedSecret | Self::Statement => {
+                !matches!(why, Invalid::Encoding)
+            }
+        }
+    }
+
+    /// Read a statement that is kept here. Gives nothing, and says so in the
+    /// log, for one that is intact and that this version disregards. One by any
+    /// of these `own` identities is an error, since nothing that a node says
+    /// itself is ever to be disregarded.
+    // spec: MPRC#unreadable-state
+    fn read(self, encoded: &[u8], own: &[NodeId]) -> Result<Option<Signed>> {
+        let why = match self.decode(encoded) {
+            Ok(signed) => return Ok(Some(signed)),
+            Err(why) => why,
+        };
+        match Signed::named_in(encoded) {
+            Some((statement, signer)) if self.is_intact(why) && !own.contains(&signer) => {
+                warn!(table = self.name(), %statement, %signer, "passing over a kept statement that this version disregards: {why}");
+                Ok(None)
+            }
+            _ => Err(garbled("statements")(why)),
+        }
+    }
 }
 
 /// The store along with its key, which a node keeps its state in.
@@ -404,7 +470,7 @@ impl Unlocked {
     }
 
     fn open_signed(&self, sealed: &[u8]) -> Result<Signed> {
-        read_signed(&self.open(sealed)?)
+        Signed::decode(&self.open(sealed)?).map_err(garbled("statements"))
     }
 
     fn make(&self, transaction: &Transaction, change: &Change) -> Result<()> {
@@ -487,11 +553,18 @@ impl Unlocked {
                 )?;
             }
             Change::LimitedSecrets(kept) => {
+                let query = "SELECT signed_ciphertext FROM limited_secret ORDER BY position";
+                let mut before: Vec<Vec<u8>> = rows(transaction, query, [], |row| Ok(row.get(0)?))?;
+                // The node doesn't know of those that were passed over, and so
+                // can't mean to let go of them.
+                before.retain(|sealed| self.open_signed(sealed).is_err());
+                let kept = kept.iter().map(|signed| self.seal_signed(signed));
+                let kept = kept.collect::<Result<Vec<_>>>()?;
                 transaction.execute("DELETE FROM limited_secret", [])?;
-                for (position, signed) in kept.iter().enumerate() {
+                for (position, sealed) in kept.iter().chain(&before).enumerate() {
                     transaction.execute(
                         "INSERT INTO limited_secret (position, signed_ciphertext) VALUES (?1, ?2)",
-                        params![number(position as u64)?, self.seal_signed(signed)?],
+                        params![number(position as u64)?, sealed],
                     )?;
                 }
             }
@@ -512,11 +585,22 @@ impl Unlocked {
                 )?;
             }
             Change::Statement(signed) => {
-                transaction.execute(
-                    "INSERT INTO statement (id, signed_ciphertext) VALUES (?1, ?2)
-                     ON CONFLICT (id) DO NOTHING",
-                    params![&signed.id().as_bytes()[..], self.seal_signed(signed)?],
-                )?;
+                let id = signed.id();
+                let id = &id.as_bytes()[..];
+                let query = "SELECT signed_ciphertext FROM statement WHERE id = ?1";
+                let held: Option<Vec<u8>> = transaction
+                    .query_row(query, [id], |row| row.get(0))
+                    .optional()?;
+                // One that was passed over can have the same ID, which leaves
+                // out the signature.
+                if held.is_none_or(|sealed| self.open_signed(&sealed).is_err()) {
+                    transaction.execute(
+                        "INSERT INTO statement (id, signed_ciphertext) VALUES (?1, ?2)
+                         ON CONFLICT (id) DO UPDATE SET
+                             signed_ciphertext = excluded.signed_ciphertext",
+                        params![id, self.seal_signed(signed)?],
+                    )?;
+                }
             }
             Change::Dropped(id) => {
                 transaction.execute("DELETE FROM statement WHERE id = ?1", [&id.as_bytes()[..]])?;
@@ -635,8 +719,8 @@ impl Unlocked {
         let identities: Vec<(NodeId, Option<i64>)> = rows(&connection, query, [], |row| {
             Ok((node_id(&row.get::<_, Vec<u8>>(0)?)?, row.get(1)?))
         })?;
-        let nodes = identities.iter().map(|(node, _)| *node).collect();
-        take(Change::Identities(nodes));
+        let own: Vec<_> = identities.iter().map(|(node, _)| *node).collect();
+        take(Change::Identities(own.clone()));
         for (identity, counter) in identities {
             if let Some(counter) = counter.map(i64::cast_unsigned) {
                 take(Change::Counter { identity, counter });
@@ -644,6 +728,47 @@ impl Unlocked {
         }
 
         // One row at a time, so that no more than one statement is held at once.
+        let mut each_kept = |query: &str, read: &dyn Fn(&Row) -> Result<Option<Change>>| {
+            let mut statement = connection.prepare(query)?;
+            for change in statement.query_and_then([], read)? {
+                change?.into_iter().for_each(&mut *take);
+            }
+            Ok::<_, StoreError>(())
+        };
+        each_kept("SELECT signed FROM seen", &|row| {
+            let signed = Table::Seen.read(&row.get::<_, Vec<u8>>(0)?, &own)?;
+            Ok(signed.map(Change::Seen))
+        })?;
+        each_kept(
+            "SELECT signed_ciphertext FROM statement ORDER BY number",
+            &|row| {
+                let encoded = self.open(&row.get::<_, Vec<u8>>(0)?)?;
+                let signed = Table::Statement.read(&encoded, &own)?;
+                Ok(signed.map(Change::Statement))
+            },
+        )?;
+
+        // The one that can be acted on goes first, and is then replaced. A node
+        // holds the two together, so where one is passed over, both are.
+        let query = "SELECT newest, understood FROM announcement";
+        let mut statement = connection.prepare(query)?;
+        let mut announcements = statement.query([])?;
+        while let Some(row) = announcements.next()? {
+            let read = |encoded: Vec<u8>| Table::Announcement.read(&encoded, &own);
+            let newest = read(row.get(0)?)?;
+            let understood = row.get::<_, Option<Vec<u8>>>(1)?.map(read).transpose()?;
+            let (Some(newest), None | Some(Some(_))) = (newest, &understood) else {
+                continue;
+            };
+            let mut older = Older::None;
+            if let Some(signed) = understood.flatten() {
+                take(Change::Announcement { signed, older });
+                older = Older::Replaced;
+            }
+            let signed = newest;
+            take(Change::Announcement { signed, older });
+        }
+
         let mut each = |query: &str, read: &dyn Fn(&Row) -> Result<Change>| -> Result<()> {
             let mut statement = connection.prepare(query)?;
             for change in statement.query_and_then([], read)? {
@@ -651,18 +776,20 @@ impl Unlocked {
             }
             Ok(())
         };
-
-        each("SELECT signed FROM seen", &|row| {
-            Ok(Change::Seen(read_signed(&row.get::<_, Vec<u8>>(0)?)?))
-        })?;
         each(
             "SELECT number, secret_ciphertext, signed_ciphertext FROM stealth_secret",
             &|row| {
-                let signed: Option<Vec<u8>> = row.get(2)?;
+                let sealed: Option<Vec<u8>> = row.get(2)?;
+                let signed = sealed.map(|sealed| {
+                    let encoded = self.open(&sealed)?;
+                    Table::StealthSecret.read(&encoded, &own)
+                });
+                // Without its statement it is still accepted, and is no longer
+                // passed on.
                 Ok(Change::Secret(HeldSecret {
                     number: row.get::<_, i64>(0)?.cast_unsigned(),
                     secret: self.open_secret(&row.get::<_, Vec<u8>>(1)?)?,
-                    signed: signed.map(|sealed| self.open_signed(&sealed)).transpose()?,
+                    signed: signed.transpose()?.flatten(),
                 }))
             },
         )?;
@@ -671,38 +798,10 @@ impl Unlocked {
             Ok(Change::Retired(SecretId::from_bytes(id)))
         })?;
         let query = "SELECT signed_ciphertext FROM limited_secret ORDER BY position";
-        let limited = rows(&connection, query, [], |row| {
-            self.open_signed(&row.get::<_, Vec<u8>>(0)?)
+        let limited: Vec<_> = rows(&connection, query, [], |row| {
+            let encoded = self.open(&row.get::<_, Vec<u8>>(0)?)?;
+            Table::LimitedSecret.read(&encoded, &own)
         })?;
-        // The one that can be acted on goes first, and is then replaced.
-        each(
-            "SELECT understood FROM announcement WHERE understood IS NOT NULL",
-            &|row| {
-                Ok(Change::Announcement {
-                    signed: read_signed(&row.get::<_, Vec<u8>>(0)?)?,
-                    older: Older::None,
-                })
-            },
-        )?;
-        each(
-            "SELECT newest, understood IS NOT NULL FROM announcement",
-            &|row| {
-                Ok(Change::Announcement {
-                    signed: read_signed(&row.get::<_, Vec<u8>>(0)?)?,
-                    older: match row.get(1)? {
-                        true => Older::Replaced,
-                        false => Older::None,
-                    },
-                })
-            },
-        )?;
-        each(
-            "SELECT signed_ciphertext FROM statement ORDER BY number",
-            &|row| {
-                let signed = self.open_signed(&row.get::<_, Vec<u8>>(0)?)?;
-                Ok(Change::Statement(signed))
-            },
-        )?;
         each("SELECT node FROM dismissed", &|row| {
             let node = node_id(&row.get::<_, Vec<u8>>(0)?)?;
             Ok(Change::Dismissed(node))
@@ -766,7 +865,9 @@ impl Unlocked {
             },
         )?;
 
-        take(Change::LimitedSecrets(limited));
+        take(Change::LimitedSecrets(
+            limited.into_iter().flatten().collect(),
+        ));
         take(Change::Learned(learned));
         Ok(())
     }
@@ -790,7 +891,10 @@ impl Unlocked {
         let held: Option<Vec<u8>> = query.query_row([&key[..]], |row| row.get(0)).optional()?;
         let signed = held.map(|held| match wanted.kind {
             Kind::Other => self.open_signed(&held),
-            Kind::MeshKey | Kind::Announcement => read_signed(&held),
+            Kind::MeshKey => Table::Seen.decode(&held).map_err(garbled("statements")),
+            Kind::Announcement => Table::Announcement
+                .decode(&held)
+                .map_err(garbled("statements")),
         });
         // Those kept by their signer may have made way for a later one.
         Ok(signed
@@ -866,10 +970,6 @@ fn node_id(held: &[u8]) -> Result<NodeId> {
     bytes(held, "node IDs").map(NodeId::from_bytes)
 }
 
-fn read_signed(encoded: &[u8]) -> Result<Signed> {
-    Signed::decode(encoded).map_err(garbled("statements"))
-}
-
 fn number(value: u64) -> Result<i64> {
     value.try_into().map_err(|_| StoreError::Range)
 }
@@ -896,4 +996,4 @@ fn time(value: i64) -> Result<SystemTime> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

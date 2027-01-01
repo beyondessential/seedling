@@ -1007,7 +1007,8 @@ impl Inner {
                     announcements.push(signed);
                 }
                 // It travels in certificates.
-                Content::MeshKey(_) | Content::Membership(_) | Content::Unknown(_) => {}
+                Content::MeshKey(_) | Content::UnreadMeshKey(_) => {}
+                Content::Membership(_) | Content::Unknown(_) => {}
             }
         }
         if !announcements.is_empty() {

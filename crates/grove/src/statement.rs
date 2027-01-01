@@ -388,6 +388,10 @@ pub struct SecretEnding {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Content {
     MeshKey(MeshKeyStatement),
+    /// One that is kept for its [counter](Signed::decode_seen), and of which no
+    /// more than that can be gone by.
+    // spec: MIDN#counters
+    UnreadMeshKey(u64),
     Secret(SecretStatement),
     Announcement(Announcement),
     /// One that is limited, and of which only the number can be read.
@@ -633,6 +637,36 @@ impl Signed {
         let key = key.and_then(SignerKey::decode).ok_or(Invalid::WrongKey)?;
         Unverified::decode(statement)?.signed_by(&key)
     }
+
+    /// Decode the mesh key statement with the highest counter seen from a peer.
+    /// One that this version disregards still has that counter, and is still
+    /// what the peer is to be handed where it presents a lower one.
+    // spec: MIDN#counters
+    pub fn decode_seen(encoded: &[u8]) -> Result<Self, Invalid> {
+        let why = match Self::decode(encoded) {
+            Err(why) => why,
+            read => return read,
+        };
+        let (key, statement) = decode_passed(encoded).ok_or(why)?;
+        let Some(SignerKey::Known(key)) = key.and_then(SignerKey::decode) else {
+            return Err(why);
+        };
+        let statement = Unverified::decode(statement)?;
+        let counter = statement.counter(&key).ok_or(why)?;
+        Ok(Self {
+            key: key.into(),
+            statement: statement.holding(Content::UnreadMeshKey(counter)),
+        })
+    }
+
+    /// Which statement this is and whose it says it is, whether or not it is
+    /// one to disregard. Nothing where it isn't in the form that
+    /// [`encode`](Self::encode) gives.
+    pub fn named_in(encoded: &[u8]) -> Option<(StatementId, NodeId)> {
+        let (_, statement) = decode_passed(encoded)?;
+        let statement = Unverified::decode(statement).ok()?;
+        Some((statement_id(statement.body), statement.signer))
+    }
 }
 
 /// A signer's key and its statement, as a statement stream and a node
@@ -718,15 +752,9 @@ impl<'a> Unverified<'a> {
         if key.node_id() != self.signer {
             return Err(Invalid::WrongKey);
         }
-        let content = match self.fields.content(self.signer) {
-            // What is made of these depends on its being the signer's.
-            Err(why @ (Invalid::Limited | Invalid::OtherAlgorithm)) => {
-                self.check(key)?;
-                return Err(why);
-            }
-            read => read?,
-        };
+        // What is made of one that can't be read depends on its being the signer's.
         self.check(key)?;
+        let content = self.fields.content(self.signer)?;
         Ok(self.holding(content))
     }
 
@@ -774,7 +802,7 @@ impl<'a> Unverified<'a> {
         // spec: MWIR#unknown-kinds
         // spec: MWIR#unknown-fields
         let limited = match content {
-            Content::Unknown(_) => true,
+            Content::Unknown(_) | Content::UnreadMeshKey(_) => true,
             Content::Membership(_) => false,
             _ => self.fields.is_limited(),
         };
@@ -1068,7 +1096,7 @@ fn encode_body(signer: NodeId, content: &Content) -> Vec<u8> {
         ),
         Content::Membership(said) => (kind::MEMBERSHIP, 2 + u64::from(said.environment.is_some())),
         Content::SecretEnding(_) => (kind::SECRET_ENDING, 1),
-        Content::UnreadAnnouncement(_) | Content::Unknown(_) => {
+        Content::UnreadMeshKey(_) | Content::UnreadAnnouncement(_) | Content::Unknown(_) => {
             unreachable!("a node signs nothing that it can't read")
         }
     };
@@ -1127,7 +1155,7 @@ fn encode_body(signer: NodeId, content: &Content) -> Vec<u8> {
                     out.bytes(secret.as_bytes())?;
                 }
             }
-            Content::UnreadAnnouncement(_) | Content::Unknown(_) => {}
+            Content::UnreadMeshKey(_) | Content::UnreadAnnouncement(_) | Content::Unknown(_) => {}
         }
         Ok(())
     })
@@ -1702,6 +1730,47 @@ mod tests {
         assert_eq!(counter(1, &[]), Some(77));
         assert_eq!(counter(1, &[0x20, 0]), Some(77));
         assert_eq!(counter(2, &[]), None);
+    }
+
+    // spec: MIDN#counters
+    #[test]
+    fn a_mesh_key_statement_that_is_kept_goes_on_standing_for_its_counter() {
+        let identity = identity();
+        let kept = |statement: &[u8]| encode_passed(Some(identity.public().encoded()), statement);
+        let signed = |kind: u8, limit: bool| {
+            let body = cbor::encode(|out| {
+                out.map(3 + u64::from(limit))?.u8(1)?.u8(kind)?;
+                out.u8(3)?.bytes(identity.node_id().as_bytes())?;
+                out.u8(field::COUNTER as u8)?.u8(77)?;
+                if limit {
+                    out.i8(-1)?.u8(0)?;
+                }
+                Ok(())
+            });
+            sign_body(&identity, &body)
+        };
+        for limit in [true, false] {
+            let encoded = kept(&signed(1, limit));
+            assert!(Signed::decode(&encoded).is_err());
+            let seen = Signed::decode_seen(&encoded).unwrap();
+            let content = seen.statement.regardless_of_limits();
+            assert_eq!(*content, Content::UnreadMeshKey(77));
+            assert_eq!(seen.statement.understood(), None);
+            assert_eq!(seen.encode(), encoded);
+            assert_eq!(seen.id(), Signed::named_in(&encoded).unwrap().0);
+        }
+        assert_eq!(
+            Signed::decode_seen(&kept(&signed(2, false))),
+            Err(Invalid::Field),
+            "it is of another kind"
+        );
+        let mut altered = signed(1, false);
+        *altered.last_mut().unwrap() ^= 1;
+        let altered = kept(&altered);
+        assert_eq!(Signed::decode_seen(&altered), Err(Invalid::Signature));
+        let (key, encoded) = by_unknown_algorithm(1, 0);
+        let encoded = encode_passed(Some(&key), &encoded);
+        assert_eq!(Signed::decode_seen(&encoded), Err(Invalid::Algorithm));
     }
 
     /// A membership statement with one admission and one removal, each with a
