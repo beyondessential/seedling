@@ -3,7 +3,7 @@ use crate::{
     book::limits::{MAX_BY_MEMBER, MAX_BY_UNREAD, MAX_UNKNOWN, MAX_UNKNOWN_EACH, MAX_UNVOUCHED},
     statement::{Admission, MAX_LIMITED_LEN, MAX_NAMED, UnknownFields},
     testing::{admits, renewed},
-    trust::WORKED_OUT,
+    trust::{Choices, WORKED_OUT},
 };
 
 fn admission_by(signer: &IdentityKey, node: u32) -> Signed {
@@ -772,4 +772,71 @@ fn what_a_host_signs_in_taking_over_is_kept_where_the_host_is_unread() {
     let mut other = book_with_unread(&[70]);
     other.hear_of(signed.clone());
     assert_eq!(other.held_of(&signed).len(), signed.len());
+}
+
+/// Each part comes to be held, and a stolen phone can have made up any number of nodes.
+// spec: MTRU#revoking-a-signer
+#[test]
+fn a_revocation_in_many_parts_has_trust_worked_out_no_more_than_one_in_few() {
+    let (phone, other) = (identity(70), identity(1));
+    let revoke = |parts: usize| {
+        let mut books = [(100, 1), (1, 100)].map(|(own, other)| {
+            let mut saved = Saved::default();
+            saved.apply(&Change::Identities(vec![id(own)]));
+            let admission = admission(own, other, NodeType::HOST_SIGNER);
+            saved.apply(&Change::Statement(admission));
+            let book = opened(&saved).unwrap();
+            Kept { saved, book }
+        });
+        let made_up = (0..parts as u32).map(|part| {
+            let nodes = (0..MAX_NAMED as u32).map(|node| {
+                let mut of = [9; 32];
+                of[..8].copy_from_slice(&[part.to_be_bytes(), node.to_be_bytes()].concat());
+                NodeId::from_bytes(of)
+            });
+            admission_of_all(&phone, nodes)
+        });
+        let admitted = admission(100, 70, NodeType::DEVICE_SIGNER);
+        let phones: Vec<_> = [admitted].into_iter().chain(made_up).collect();
+        let [by, at] = &mut books;
+        by.hear_of(phones.clone());
+        let hear = |at: &mut Kept, heard| {
+            let judging = Judging {
+                changes: at.new_among(heard),
+                ..Judging::default()
+            };
+            WORKED_OUT.set(0);
+            let proposal = at.judge(&other, judging);
+            let worked_out = WORKED_OUT.get();
+            at.take(proposal);
+            worked_out
+        };
+        hear(at, phones);
+
+        let choices = Choices {
+            reason: Some(Reason::Revoked),
+            ..Choices::default()
+        };
+        let says = by.position().plan(id(70), &choices).unwrap().said;
+        assert!(says.len() >= parts);
+        let judging = Judging {
+            says,
+            ..Judging::default()
+        };
+        WORKED_OUT.set(0);
+        let proposal = by.judge(&identity(100), judging);
+        let by_signer = WORKED_OUT.get();
+        let said = proposal.changes().iter().filter_map(|change| match change {
+            Change::Statement(signed) => Some(signed.clone()),
+            _ => None,
+        });
+        let said: Vec<_> = said.collect();
+        by.take(proposal);
+        let by_hearer = hear(at, said);
+        for book in [by, at] {
+            assert_eq!(book.others().count(), 1);
+        }
+        (by_signer, by_hearer)
+    };
+    assert_eq!(revoke(8), revoke(2));
 }

@@ -134,6 +134,32 @@ impl Server {
         .plan(node, choices)
     }
 
+    /// Hear these together and one by one, which are to come to the same, and
+    /// give what it signs.
+    fn hear_at_once_or_not(&mut self, heard: Vec<Said>) -> Vec<Membership> {
+        let mut apart = self.clone();
+        let one_by_one = heard.iter().map(|said| vec![said.clone()]).collect();
+        let expected = apart.hear_in(one_by_one);
+        let signed = self.hear_in(vec![heard]);
+        assert_eq!(signed, expected);
+        assert_eq!(self.view, apart.view);
+        assert_eq!(self.view, self.statements.seen_by(self.me));
+        signed
+    }
+
+    fn hear_in(&mut self, batches: Vec<Vec<Said>>) -> Vec<Membership> {
+        let mut signed = Vec::new();
+        let mut sign = |said: &Membership| {
+            signed.push(said.clone());
+            statement(1_000 + signed.len() as u64)
+        };
+        for heard in batches {
+            self.statements
+                .hear(heard, self.me, &mut self.view, &mut sign);
+        }
+        signed
+    }
+
     fn trusts(&self, node: NodeId) -> bool {
         self.view.standing(node).trusted().is_some()
     }
@@ -945,37 +971,78 @@ fn what_is_heard_at_once_comes_to_what_it_would_one_by_one() {
             );
         }
         let server = &mut servers[0];
-        let Server {
-            me,
-            statements,
-            view,
-        } = server;
-        let heard = mesh.0.clone().into_iter();
-        let heard = heard.filter(|(id, signer, _)| statements.get(*id).is_none() && signer != me);
-        let mut one_by_one = (statements.clone(), view.clone());
-        let mut signed = Vec::new();
+        let (me, held) = (server.me, &server.statements);
+        let heard = mesh.0.into_iter();
+        let heard = heard.filter(|(id, signer, _)| held.get(*id).is_none() && *signer != me);
         // Those that remove nothing are taken in first when they come together.
         let (removing, admitting): (Vec<_>, Vec<_>) =
             heard.partition(|(_, _, said)| !said.removes.is_empty());
-        let heard: Vec<_> = admitting.into_iter().chain(removing).collect();
-        for said in heard.clone() {
-            let (statements, view) = &mut one_by_one;
-            let mut sign = |said: &Membership| {
-                signed.push(said.clone());
-                statement(1_000 + signed.len() as u64)
-            };
-            statements.hear([said], *me, view, &mut sign);
-        }
-        let expected = std::mem::take(&mut signed);
-        let mut sign = |said: &Membership| {
-            signed.push(said.clone());
-            statement(1_000 + signed.len() as u64)
-        };
-        statements.hear(heard, *me, view, &mut sign);
-        assert_eq!(signed, expected);
-        assert_eq!(*view, one_by_one.1);
-        assert_eq!(*view, statements.seen_by(*me));
+        server.hear_at_once_or_not(admitting.into_iter().chain(removing).collect());
     }
+}
+
+/// A stolen phone can have let in any number of nodes, each of which can say that it leaves.
+// spec: MTRU#departure
+#[test]
+fn many_members_that_leave_have_trust_worked_out_no_more_than_few_do() {
+    let leave = |count: u8| {
+        let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY]);
+        let central = &mut servers[0];
+        let members = (100..100 + count).map(node);
+        for member in members.clone() {
+            mesh.sign(CENTRAL, admits(member, NodeType::DEVICE_MEMBER));
+        }
+        mesh.tell(central);
+        let held = mesh.0.len();
+        for member in members.clone() {
+            mesh.sign(
+                member,
+                Membership::departure(member, NodeType::DEVICE_MEMBER),
+            );
+        }
+        WORKED_OUT.set(0);
+        central.hear_in(vec![mesh.0.split_off(held)]);
+        let worked_out = WORKED_OUT.get();
+        assert_eq!(central.others(), [FACILITY]);
+        worked_out
+    };
+    assert_eq!(leave(20), leave(2));
+}
+
+/// What a signer that is to be taken over from did can be in those just before it.
+// spec: MTRU#taking-over
+#[test]
+fn a_signer_is_taken_over_from_with_all_that_came_before_at_once() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY, CLINIC]);
+    let central = &mut servers[0];
+    let signer = NodeType::DEVICE_SIGNER;
+    let [by_phone, by_friend, by_late, late] = [LAPTOP, node(22), node(23), node(24)];
+    for phone in [PHONE, FRIEND] {
+        mesh.sign(CENTRAL, admits(phone, signer));
+    }
+    for (by, device) in [(PHONE, by_phone), (FRIEND, by_friend), (late, by_late)] {
+        mesh.sign(by, admits(device, NodeType::DEVICE_MEMBER));
+    }
+    mesh.tell(central);
+    let held = mesh.0.len();
+
+    mesh.sign(FACILITY, removes(PHONE, signer, Some(Reason::Revoked)));
+    mesh.sign(PHONE, Membership::departure(PHONE, signer));
+    mesh.sign(FRIEND, removes(by_phone, NodeType::DEVICE_MEMBER, None));
+    mesh.sign(CLINIC, removes(FRIEND, signer, Some(Reason::Retired)));
+    let admits_late = Membership {
+        admits: admits(late, signer).admits,
+        ..removes(by_phone, NodeType::DEVICE_MEMBER, None)
+    };
+    mesh.sign(FACILITY, admits_late);
+    mesh.sign(late, Membership::departure(late, signer));
+    let signed = central.hear_at_once_or_not(mesh.0.split_off(held));
+    let admitted = signed.iter().flat_map(|said| &said.admits);
+    let admitted: Vec<_> = admitted.map(|said| said.node).collect();
+    assert_eq!(admitted, [by_friend, by_late]);
+    let removed = signed.iter().flat_map(|said| &said.removes);
+    let removed: Vec<_> = removed.map(|said| said.node).collect();
+    assert_eq!(removed, [by_phone]);
 }
 
 /// A statement that admits a node in a way that can't be read here.

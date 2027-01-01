@@ -553,20 +553,25 @@ impl Statements {
         let (removing, admitting): (Vec<_>, Vec<_>) = heard
             .into_iter()
             .partition(|(_, _, said)| !said.removes.is_empty());
-        if !admitting.is_empty() {
-            for (id, signer, said) in admitting {
-                self.insert(id, signer, said);
+        // The view waits until something depends on it, as there can be a great many.
+        let (mut is_behind, mut is_trust_behind) = (false, false);
+        for (id, signer, said) in admitting.into_iter().chain(removing) {
+            let may_take_over = said
+                .removes
+                .iter()
+                .any(|removal| removal.node == signer || removal.reason == Some(Reason::Retired));
+            if may_take_over && std::mem::take(&mut is_trust_behind) {
+                *view = self.seen_by(me);
+                is_behind = false;
             }
-            *view = self.seen_by(me);
-        }
-        let mut is_behind = false;
-        for (id, signer, said) in removing {
-            // Nobody goes by what it removes, and nothing that it says changes who
-            // is trusted, so the rest of what it comes to can wait.
+            // Nothing that another says changes who is trusted, but for itself.
             // spec: MTRU#trusted-nodes
-            if !view.trusted.contains_key(&signer) {
+            let own_type = view.trusted.get(&signer);
+            let counts = signer == me || own_type.is_some_and(|own| own.signer);
+            if !may_take_over || !counts {
                 self.insert(id, signer, said);
                 is_behind = true;
+                is_trust_behind |= counts;
                 continue;
             }
             if std::mem::take(&mut is_behind) {
