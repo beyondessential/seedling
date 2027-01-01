@@ -441,6 +441,17 @@ Weekly announcements are the evidence that a node is there. Each is about 3.5 KB
 
 #L11 builds dormancy, the change to when a former secret ends, and ending one at once. The year limit matters only once devices exist, but it has a card of its own that comes before the first release. A server without it goes on trusting a lost phone and passes on the announcement that phone brings, and every other server then trusts the phone again. The harm would need a server still on that release more than a year after devices arrive.
 
+### Revoking a signer that a server can't read
+
+Asked by #Q12, which lets a server remove an unread node, one let in by an admission from a later version. Revoking any other signer has the operator settle what it admitted and removed, and by default the server signs a removal of each node that isn't kept.
+
+- **None of that applies to an unread node.** The server went by nothing it signed, so there is nothing to settle. Otherwise whoever held a stolen phone of a later type could sign admissions of every server and removals of every device, and an operator who removed the phone with the defaults would remove them all for good.
+- **The unread nodes that drop out with it are still shown.**
+- **Retiring one still takes over from it,** since the operator is then vouching for what it did. A server never does so by itself for an unread node that leaves.
+- **The review says that what the signer did isn't settled there,** and that a server on a later version can settle it, so that the operator removes it from one of those where they can.
+
+What this costs: a lost phone that only the unread node had removed is trusted again at newer servers, and nobody is told. Servers of one version already have the same gap where the one revoking hadn't yet heard of a removal. The newer servers can read all of it, so the version that adds a node type can have them show their operators each removal that has stopped counting. Nothing in the first release has to change for that.
+
 ### Common workflows
 
 Félix asked for the design to be checked against what people do every week, and not only against ideal cryptographic properties. Each of these was walked through the specs.
