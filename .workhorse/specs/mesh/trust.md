@@ -129,7 +129,7 @@ It MUST do so before it goes by that statement.
 > A node always goes by its own removals, so the older host would also find, once it was upgraded, that it had cut off a server with no operator asked.
 > This does not keep out every such removal, since a host goes by the type that an admission gives.
 > Whoever has stolen a host signer can have it admit a server of a later type as a device, and then the removal of that server is taken over.
-> A stolen device signer can do the same to a server that no host signer trusted here has admitted as one of a later type.
+> A stolen device signer can do the same to a server that no host signer trusted here has admitted.
 >
 > Each host takes over what it knew of, so what one had not yet heard is kept by another that had.
 > A host that lost its latest statements to a restored snapshot takes over again once they come back to it from a peer.
