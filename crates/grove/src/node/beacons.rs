@@ -75,10 +75,20 @@ impl Changing {
     /// Whether beacons are to be sent for any host, and whether one of those has
     /// gone missing since this was last asked. One that closes each connection
     /// for its version does not count as having gone. `sought` is every host that
-    /// beacons have been sent for since it was last reached.
-    fn seeks_neighbours(&self, sought: &mut BTreeSet<NodeId>) -> (bool, bool) {
+    /// beacons have been sent for since it was last reached, or last needed no
+    /// reaching.
+    pub(super) fn seeks_neighbours(&self, sought: &mut BTreeSet<NodeId>) -> (bool, bool) {
         let connected = self.directly_connected();
-        sought.retain(|node| !connected.contains(node));
+        // One that closes each connection has nobody missed anew by going.
+        let reaches_any = self
+            .book
+            .other_hosts()
+            .any(|node| connected.contains(&node) && !self.put_off.contains_key(&node));
+        sought.retain(|node| {
+            let is_idle = self.book.contact(*node).is_some_and(|last| last.idle);
+            let is_at_rest = is_idle || self.book.is_dormant(*node);
+            !connected.contains(node) && !(reaches_any && is_at_rest)
+        });
         let missed = self.missed_neighbours(&connected);
         let mut is_anew = false;
         for node in &missed {

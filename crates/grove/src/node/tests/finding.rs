@@ -260,6 +260,69 @@ async fn beacons_lead_as_soon_as_ever_to_a_host_lost_beside_one_of_another_versi
     assert!(put_off.is_empty(), "nothing is kept of it");
 }
 
+// spec: MWIR#beacon-sending
+#[tokio::test(start_paused = true)]
+async fn a_neighbour_that_was_not_to_be_reached_for_a_while_is_missed_anew() {
+    let mesh = Mesh::new(&[HOST_SIGNER; 3]);
+    let ran = HOUR * 24 * 40;
+    let known = [
+        Change::Ran(ran),
+        reached(3, address(3), true),
+        heard(2, ran),
+        heard(3, ran),
+    ];
+    let one = mesh.start(mesh.setup(1).knowing(known));
+    let two = mesh.node(2);
+    let of_two = two.reach(&one).await.unwrap();
+    settle().await;
+    let of_two_here = one.node.connections().remove(0);
+
+    let mut sought = BTreeSet::new();
+    let mut seeks = || {
+        let changing = one.node.inner.changing.lock().unwrap();
+        changing.seeks_neighbours(&mut sought)
+    };
+    let now_idle = |is_idle| {
+        let mut changing = one.node.inner.changing.lock().unwrap();
+        let proposal = changing.book.note_apart(id(3), is_idle);
+        changing.book.take_up(proposal);
+    };
+    let now_dormant = |is_dormant| {
+        let mut changing = one.node.inner.changing.lock().unwrap();
+        let at = if is_dormant { Duration::ZERO } else { ran };
+        changing.book.catch_up(&[heard(3, at)]);
+        changing.book.look_for_dormant();
+        assert_eq!(changing.book.is_dormant(id(3)), is_dormant);
+    };
+    assert_eq!(seeks(), (true, true));
+    assert_eq!(seeks(), (true, false));
+    for rests in [&now_idle as &dyn Fn(bool), &now_dormant] {
+        rests(true);
+        assert_eq!(seeks(), (false, false));
+        rests(false);
+        assert_eq!(seeks(), (true, true));
+    }
+
+    // One of another version that comes and goes is no reason to miss it anew.
+    now_idle(true);
+    assert_eq!(seeks(), (false, false));
+    {
+        let mut changing = one.node.inner.changing.lock().unwrap();
+        changing.put_off_after(&of_two_here, End::Incompatible, true);
+    }
+    of_two.close_as(Closing::Incompatible);
+    settle().await;
+    assert_eq!(seeks(), (true, true), "nobody is reached any more");
+    for _ in 0..2 {
+        let of_two = two.reach(&one).await.unwrap();
+        settle().await;
+        assert_eq!(seeks(), (false, false));
+        of_two.close_as(Closing::Incompatible);
+        settle().await;
+        assert_eq!(seeks(), (true, false));
+    }
+}
+
 // spec: MCON#finding-peers
 // spec: MWIR#closing-connections
 #[tokio::test(start_paused = true)]
