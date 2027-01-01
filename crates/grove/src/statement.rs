@@ -901,16 +901,26 @@ impl<'a> Fields<'a> {
 
     /// What it says of how to hold it, which is nothing where that can't be read.
     // spec: MWIR#unknown-kinds
-    fn holding(&self) -> Holding<'a> {
-        let read = || {
-            let fields = self.map(field::HOLDING)?;
-            let about = fields.if_given(field::ABOUT, Self::bytes)?;
-            let device_need_not = fields.if_given(field::DEVICE_NEED_NOT, Self::unsigned)?;
-            Ok::<_, Unread>(Holding {
-                about: about.unwrap_or_default(),
-                number: fields.if_given(field::NUMBER, Self::announcement_number)?,
-                device_need_not: device_need_not == Some(1),
-            })
+    fn holding(&self, kind: u64) -> Holding<'a> {
+        let need_not = |fields: &Self| {
+            let given = fields.if_given(field::DEVICE_NEED_NOT, Self::unsigned)?;
+            Ok::<_, Unread>(given == Some(1))
+        };
+        let read = || match kind {
+            kind::ANNOUNCEMENT => Ok(Holding {
+                device_need_not: need_not(&self.map(field::HOLDING)?)?,
+                ..Holding::default()
+            }),
+            1..=kind::LAST_KNOWN => Ok(Holding::default()),
+            _ => {
+                let fields = self.map(field::HOLDING)?;
+                let about = fields.if_given(field::ABOUT, Self::bytes)?;
+                Ok::<_, Unread>(Holding {
+                    about: about.unwrap_or_default(),
+                    number: fields.if_given(field::NUMBER, Self::announcement_number)?,
+                    device_need_not: need_not(&fields)?,
+                })
+            }
         };
         read().unwrap_or_default()
     }
@@ -918,17 +928,12 @@ impl<'a> Fields<'a> {
     /// What to make of a statement that is only to be kept and passed on.
     // spec: MWIR#unknown-kinds
     fn unknown(&self, signer: NodeId, kind: u64) -> Unknown {
-        let held = match kind {
-            kind::ANNOUNCEMENT => Holding {
-                number: self.announcement_number(field::ANNOUNCEMENT_NUMBER).ok(),
-                ..Holding::default()
-            },
-            ..=kind::LAST_KNOWN if kind > 0 => Holding::default(),
-            _ => self.holding(),
+        let held = self.holding(kind);
+        let number = match kind {
+            kind::ANNOUNCEMENT => self.announcement_number(field::ANNOUNCEMENT_NUMBER).ok(),
+            _ => held.number,
         };
-        let latest_of = held
-            .number
-            .map(|number| (Line::of(signer, kind, held.about), number));
+        let latest_of = number.map(|number| (Line::of(signer, kind, held.about), number));
         Unknown { kind, latest_of }
     }
 
@@ -970,12 +975,7 @@ impl<'a> Fields<'a> {
         };
         match self.unsigned(field::KIND) {
             Ok(kind::MEMBERSHIP) => members().unwrap_or_default(),
-            Ok(kind) if kind == kind::ANNOUNCEMENT || kind > kind::LAST_KNOWN => {
-                match self.holding().device_need_not {
-                    true => vec![signer],
-                    false => Vec::new(),
-                }
-            }
+            Ok(kind) if self.holding(kind).device_need_not => vec![signer],
             _ => Vec::new(),
         }
     }
@@ -1507,6 +1507,49 @@ mod tests {
         };
         assert_eq!(about(Some(b"")), about(None));
         assert_ne!(about(Some(b"it")), about(None));
+    }
+
+    // spec: MWIR#unknown-kinds
+    #[test]
+    fn only_the_kinds_that_may_say_how_to_hold_them_are_held_so() {
+        let concerns = |kind: u64, holding: &dyn Fn(&mut Writer<'_>) -> Encoding| {
+            let identity = identity();
+            let body = cbor::encode(|out| {
+                out.map(4)?.u8(1)?.u64(kind)?.u8(2)?;
+                holding(out)?;
+                out.u8(3)?.bytes(identity.node_id().as_bytes())?;
+                out.i8(-1)?.u8(0).map(drop)
+            });
+            let statement = Statement::verify(&sign_body(&identity, &body), identity.public());
+            let statement = statement.unwrap();
+            (
+                statement.concerns().len(),
+                unknown(&statement).latest_of.is_some(),
+            )
+        };
+        let full = |out: &mut Writer<'_>| {
+            out.map(2)?.u8(2)?.array(2)?.u8(7)?.u8(8)?;
+            out.u8(3)?.u8(1).map(drop)
+        };
+        for (kind, expected) in [
+            (0, (1, true)),
+            (2, (0, false)),
+            (3, (1, false)),
+            (5, (0, false)),
+            (6, (1, true)),
+        ] {
+            assert_eq!(concerns(kind, &full), expected, "{kind}");
+        }
+
+        // An announcement goes by the third, whatever is wrong with the others.
+        let others_wrong = |out: &mut Writer<'_>| {
+            out.map(3)?.u8(1)?.u8(5)?.u8(2)?.bytes(b"no")?;
+            out.u8(3)?.u8(1).map(drop)
+        };
+        assert_eq!(concerns(3, &others_wrong), (1, false));
+        assert_eq!(concerns(6, &others_wrong), (0, false));
+        let itself_wrong = |out: &mut Writer<'_>| out.map(1)?.u8(3)?.bytes(b"no").map(drop);
+        assert_eq!(concerns(3, &itself_wrong), (0, false));
     }
 
     // spec: MWIR#unknown-kinds
