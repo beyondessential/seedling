@@ -130,9 +130,11 @@ What #G12 found measuring BBR3 on a simulated network, which the mesh works arou
 
 Two of the 12 runs over two links with the limit raised carried nothing, which hasn't been looked into. A raised limit also takes more from others on the same line: somebody testing pull request 936 found a Cubic connection left with 90 KB/s beside it, against 700 beside an unchanged one. `noq` has no setting for the limit, and that person has asked for one there.
 
-**The mesh stays on BBR3 as it is,** as Félix settled on 1 January 2027. Changing the controller or its loss limit waits for figures from real sites, which [Figures for Canopy](#figures-for-canopy) is there to collect.
+**The mesh stays on BBR3, and can improve on it with what a released `noq` allows,** as Félix settled on 1 January 2027. It doesn't switch to a controller from elsewhere, and it doesn't wait for `noq`'s own BBR3 improvements. So grove's wrapper can work around faults, and can change how BBR3 deals with loss.
 
-One thing to look for in them is delay under load. `rayfish`, which also runs on `noq`, measured its BBR3 as slower than Cubic on a 100 Mbit/s link with a 40 ms round trip and up to 2% loss, with round trips of up to a second under load from a full queue. It carries TCP inside datagrams and ran a different build, so its speeds don't carry over to the mesh, and ours had BBR3 well ahead on lossy links. The mesh's delay under load hasn't been measured.
+`noq` 1.7.0 has no public setting for the loss limit: of `Bbr3Config`, only the initial window can be set. The wrapper does decide which lost packets BBR3 is told of, through `on_packet_lost`, so it could keep quiet about those below a limit of its own. From reading the source that should have the effect of a higher limit, but it hasn't been tried. Before it is built, it needs measuring against the table above, the two runs that carried nothing need explaining, and so does what it takes from other connections on the same line. [Figures for Canopy](#figures-for-canopy) would then show how it does at real sites.
+
+One thing to look for in those figures is delay under load. `rayfish`, which also runs on `noq`, measured its BBR3 as slower than Cubic on a 100 Mbit/s link with a 40 ms round trip and up to 2% loss, with round trips of up to a second under load from a full queue. It carries TCP inside datagrams and ran a different build, so its speeds don't carry over to the mesh, and ours had BBR3 well ahead on lossy links. The mesh's delay under load hasn't been measured.
 
 What #F11 found building grove, which later cards have to keep true:
 
