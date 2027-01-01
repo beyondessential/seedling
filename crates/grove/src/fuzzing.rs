@@ -17,7 +17,7 @@ use crate::{
     relaying::wire::{Change, PathAnswer, PathRequest, decode_use},
     secret::StealthSecret,
     service::{
-        Answer, Asked, Datagram, Protocol, Query,
+        Answer, Asked, Datagram, Protocol, Query, Refusal,
         compression::{Block, Decompressor, HEAD, MAX_BLOCK},
         decode_offered,
     },
@@ -193,8 +193,17 @@ pub fn service(data: &[u8]) {
     for protocol in [Protocol::Tcp, Protocol::Udp] {
         let _ = Asked::decode(data, protocol);
         if let Some(answer) = Answer::decode(data, protocol) {
-            let again = Answer::decode(&answer.encode(), protocol);
-            assert_eq!(again, Some(answer));
+            // No node of this version leaves the name out of any other answer. It is
+            // missing here where the result or the name was one not known here.
+            // spec: MWIR#connection-requests
+            let needs_no_name = matches!(
+                answer.result,
+                Err(Refusal::NotOffered | Refusal::NotUnderstood)
+            );
+            if answer.name.is_some() || needs_no_name {
+                let again = Answer::decode(&answer.encode(), protocol);
+                assert_eq!(again, Some(answer));
+            }
         }
     }
     if let Some(query) = Query::decode(data) {
