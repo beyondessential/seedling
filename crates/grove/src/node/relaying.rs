@@ -13,7 +13,7 @@ use bytes::Bytes;
 use noq::{PathId, SendStream};
 use tokio::{
     io::AsyncBufReadExt,
-    sync::{oneshot, watch},
+    sync::{Notify, oneshot, watch},
     time::{Instant, timeout},
 };
 use tracing::debug;
@@ -436,64 +436,41 @@ impl PathStream {
     }
 }
 
-/// Whether what is said on a path is still to be passed on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Passing {
-    On,
-    /// One side said all it had to, and then finished.
-    Finished,
-    /// One side was ended in any other way, with nothing finished before it.
-    Cut,
-}
-
 /// Pass on everything said on one side of an open path to the other, each of the
 /// maps once `carrier` has room for it, and read no more until then. `heard` is
-/// shown each of them first. Where the side finished, this ends once the
-/// other has all of it. Otherwise it says why to reset the side.
+/// shown each of them first. However this side ends, `over` is told at once.
+/// Where it was finished, this returns only when the other has all of it. It
+/// says why to reset the side.
 // spec: MWIR#paths-through-relays
 async fn pass_on_said(
     from: &mut Reader,
     to: &mut SendStream,
     (carrier, pair): (&Carrier, Pair),
     mut heard: impl FnMut(&[u8]),
-    passing: &watch::Sender<Passing>,
+    over: &Notify,
 ) -> Why {
-    let why = loop {
-        let next = async {
-            let item = next_item(from, MAX_REQUEST).await?;
-            if let Some(item) = &item {
-                heard(item);
-                carrier.say(pair, item.len()).await;
-            }
-            io::Result::Ok(item)
-        };
-        let item = tokio::select! {
-            biased;
-            item = next => item,
-            _ = to.stopped() => break Why::Other,
-        };
-        match item {
-            Ok(Some(item)) => {
-                if to.write_all(&item).await.is_err() {
-                    break Why::Other;
-                }
-            }
-            Ok(None) => {
-                passing.send_replace(Passing::Finished);
-                let _ = finish(to).await;
-                return Why::Other;
-            }
-            Err(error) => break Why::of(&error),
+    let stopped = to.stopped();
+    let passing = async {
+        while let Some(item) = next_item(from, MAX_REQUEST).await? {
+            heard(&item);
+            carrier.say(pair, item.len()).await;
+            to.write_all(&item).await?;
         }
+        io::Result::Ok(())
     };
-    passing.send_if_modified(|now| {
-        let is_first = *now == Passing::On;
-        if is_first {
-            *now = Passing::Cut;
+    let ended = tokio::select! {
+        biased;
+        ended = passing => ended,
+        _ = stopped => Err(io::ErrorKind::ConnectionReset.into()),
+    };
+    over.notify_one();
+    match ended {
+        Ok(()) => {
+            let _ = finish(to).await;
+            Why::Other
         }
-        is_first
-    });
-    why
+        Err(error) => Why::of(&error),
+    }
 }
 
 /// What a hop turned out to be able to do with the packets of a path.
@@ -1156,38 +1133,38 @@ impl Inner {
                     relayed.change(usage);
                 }
             };
-            let passing = watch::Sender::new(Passing::On);
-            let mut over = passing.subscribe();
+            let over = Notify::new();
             let onward = async {
                 let (from, to) = (&mut near.receive, &mut far_stream.send);
-                near_why = pass_on_said(from, to, (carrier, pair), note_use, &passing).await;
+                near_why = pass_on_said(from, to, (carrier, pair), note_use, &over).await;
             };
             let back = async {
                 let (from, to) = (&mut far_stream.receive, &mut near.send);
-                far_why = pass_on_said(from, to, (carrier, pair), |_| {}, &passing).await;
+                far_why = pass_on_said(from, to, (carrier, pair), |_| {}, &over).await;
             };
-            let both = async { tokio::join!(onward, back) };
-            tokio::pin!(both);
-            let is_done = tokio::select! {
+            // The path closes however either side ends, and whatever was said
+            // on it then has a while to arrive. Neither end is refused anything
+            // before that, as one that is can drop the path, with what has yet
+            // to reach it.
+            // spec: MWIR#paths-through-relays
+            let closes = async {
+                over.notified().await;
+                drop((joined, counted, relayed.lock().unwrap().take()));
+                self.stir();
+                tokio::time::sleep(LINGER).await;
+            };
+            tokio::select! {
                 // What has come ahead of an end is passed on first.
                 biased;
-                _ = &mut both => true,
-                _ = over.wait_for(|passing| *passing != Passing::On) => false,
-                _ = connection.closed() => false,
-                _ = far.closed() => false,
-                () = self.disallowed(request, place) => false,
-            };
-            drop((joined, counted, relayed.lock().unwrap().take()));
-            self.stir();
-            // Whatever either side said before it finished is still to arrive.
-            // spec: MWIR#paths-through-relays
-            if !is_done && *passing.borrow() == Passing::Finished {
-                tokio::select! {
-                    _ = timeout(LINGER, both) => {}
-                    () = self.disallowed(request, place) => {}
-                }
+                _ = async { tokio::join!(onward, back) } => {}
+                () = closes => {}
+                _ = connection.closed() => {}
+                _ = far.closed() => {}
+                () = self.disallowed(request, place) => {}
             }
         }
+        drop(relayed);
+        self.stir();
         near.cut_as(near_why);
         far_stream.cut_as(far_why);
     }
