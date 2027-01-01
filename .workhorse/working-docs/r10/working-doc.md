@@ -188,10 +188,10 @@ There are three uses:
 
 - **Linking Seedlings** uses what already exists. An operator adds a mesh peer's service as an endpoint of a site service, and maps an app's external service to it.
 - **Apps** reach the mesh only through services that an operator has linked. A container can't connect to a mesh address directly, even if it knows one.
-- **Seedling itself** has more access, and uses some services between host nodes with no operator linking them. Copying diagnostic journals and passing on Canopy calls are the first two.
+- **Seedling itself** has more access, and uses some services between host nodes with no operator linking them. Passing on Canopy calls is the first. Copying diagnostic journals would be the next, and moved to #bestool/V5 on 1 January 2027.
 - Limits on Seedling's own services **(proposed)**:
   - The mesh carries them like any other service, with the same connection logs. What differs is that Seedling exposes and uses them automatically.
-  - Only host nodes can use them, so a phone can't read a server's journal.
+  - Only host nodes can use them, so a phone can't pose as a server to Canopy.
   - Their names are reserved, so that an app can't pose as one.
   - Passing on Canopy calls reaches Canopy and nothing else, so it isn't a way out to the internet.
   - An operator can turn each one off on their own server.
@@ -327,7 +327,7 @@ Félix put joining through Canopy ahead of relays, and expects parts of both to 
 5. Linking services between Seedlings, with connection logs
 6. Joining through Canopy
 7. Relays and several paths
-8. Canopy calls and journal copies over the mesh
+8. Canopy calls over the mesh
 9. Service discovery, and then users' devices
 10. Follow-ups: splitting and merging, then taking over hostnames and IP addresses
 

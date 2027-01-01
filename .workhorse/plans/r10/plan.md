@@ -28,7 +28,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [ ] Joining through Canopy
 - [ ] Relaying and several paths
 - [ ] In Canopy: relaying, and serving its API over the mesh
-- [ ] Canopy calls over the mesh, and journal copies
+- [ ] Canopy calls over the mesh
 - [ ] Draining the mesh process onto a newer version on upgrade
 - [x] Service discovery (#M12)
 - [ ] In Canopy: the join page, with the mesh app to install
@@ -48,7 +48,7 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 
 Canopy is a full node of each environment's mesh. Félix's intent is that a mesh is functional locally with no Canopy, and that with Canopy it is a first-class experience: joining with no steps, a relay that every site can reach, invite links that work from anywhere, and a page that installs the app.
 
-- **Cards, created in the Canopy workspace:** node IDs, the Canopy node, relaying and serving its API over the mesh, and the join page. Taking in journal records that a peer uploads is already in #canopy/A9, so it has no card here.
+- **Cards, created in the Canopy workspace:** node IDs, the Canopy node, relaying and serving its API over the mesh, and the join page. Journals are outside this stream, as [below](#diagnostics-and-journals).
 - **Joining reuses tickets.** Canopy gives each enrolled host a ticket for its node over its API, and the host redeems it as it would any other. Each admits the other, so a mesh that a site had before comes in whole. The host always connects outwards, so nothing has to reach into a site.
 - **Tickets get an endpoint of their own.** Canopy keeps every status push in full as history, so a ticket sent in one would leave a secret there.
 - **Canopy relays,** at a relay cost of 10, so servers nearby come first and phones last. It can't read what it carries. How much it carries is Canopy's to limit, since it pays for the traffic.
@@ -165,6 +165,15 @@ What the figures have to answer:
 - **The links themselves have to be reported.** No node sees the delay, loss or traffic between two others, which address they use, or why one can't reach the other. Routes tell a neighbour only the best path and its cost, as they stand now. How each server is reached goes in the report as well, since the first release comes before Canopy's node and the figures mean little without it.
 - **Only direct connections are measured,** as grove already does for its route costs. The servers at each end of a relayed path report their own hops.
 - **A server that can't reach Canopy** is still covered from the other side by the servers that reach it.
+
+## Diagnostics and journals
+
+Félix decided on 1 January 2027 that the mesh stays the mesh, since it will land before the other vision cards that came out of the same design session. What is built on it for diagnostics belongs to those, and relies on the mesh being there.
+
+- **Here:** the figures above, in the report that each server already sends, and calls to Canopy over the mesh, which keep that report arriving while a server has no route of its own.
+- **On #bestool/V5:** the journal, and copying it between servers over the mesh. R10 had a work card and a section of the services spec for the copying, and both went there on 1 January 2027, in an issue.
+- **On #canopy/A9:** taking in journal records, those that a peer uploads included, and showing what comes in.
+- A report that can't be sent is lost with the figures in it, until the journal exists to keep it. The totals carry on in the next.
 
 ## Compared with rayfish
 
@@ -307,8 +316,6 @@ A node says what it supports as a stream opens, not in its mesh key statement. A
 
 Each stream compresses by itself and shares nothing with another. Compressing before encrypting lets size hint at content: someone who can put text of their own beside a secret and watch sizes guesses the secret piece by piece, which is why TLS 1.3 dropped compression. A mesh link can carry patient data and session tokens, one connection can carry several people's requests, and relays and onlookers both see sizes.
 
-Journal copies are always compressed, and that goes with the journals card. They are highly compressible, never hold patient data, and both ends are ours, so there is nothing for an operator to weigh up.
-
 Service links are compressed too, as a setting on the exposed service, shown to the operator when the service is exposed and preselected on. It sits on the exposing end rather than on the link, because that end knows what the traffic is, and one service can be linked from several nodes. A stream that turns out not to shrink is given up on, which is what makes the default safe to leave on: compression only helps traffic that is not already encrypted or compressed, so a link whose target speaks HTTPS costs a few kilobytes of failed attempts and then stops trying.
 
 Tamanu's sync traffic is the reason to care. Félix puts its ratio at something like 10 or 12 to 1. Seedling's proxy compresses responses by default, and a link doesn't go through the proxy, so moving sync onto a link without compression could make a facility's pulls about ten times bigger than over an ordinary route through that proxy. The proxy never compresses request bodies, so pushes over a link could come out smaller than they are there.
@@ -389,7 +396,6 @@ A host with a different firewall needs the port opened by hand. The VM rigs in `
 ## Left to the child cards
 
 - **Membership:** what #F11 left to it, listed on its work card, as well as the beacon's format, the interface between the daemon and the mesh process, the mesh process as a component of `/infra/status` and of the console's Infrastructure page, where it can be running a different version from the daemon, how long an invite link's PIN is, and how many wrong ones the link allows. The mockup shows six digits.
-- **Journals:** the size limit on the copies a node keeps for its peers.
 - **HTTP a request at a time:** if the connection log records HTTP paths, it leaves out query strings, which can hold patient identifiers.
 - **Phones and laptops:** whether to split by platform, and the fallback for networks that block UDP.
 
