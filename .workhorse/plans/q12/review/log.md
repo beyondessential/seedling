@@ -51,4 +51,5 @@ A review loop over the card's whole change, started 1 January 2027 at Medium: ca
   Skipped: splitting `statement.rs`, until R10's other cards that change it have merged.
   Fixed in 35ab58702 to 7e875d473. The passing on of what is said on a path was reworked and not patched, as it had given findings four times.
 - Round 2, at 95f63dad7, with fresh reviewers for every lens: 3 critical, 3 suggestions, 7 nits. The criticals were one gap: a host signed in its own name what it had never gone by or can't judge (retiring an unread node, and a phone's removals of nodes of a later type), and a phone could have older hosts take a server of a later type for a device. R10 is asked about the rules assumed for these, in place of the first question.
-  Fixes in flight, as one rule and not one by one.
+  Fixed in 117796a88 to dccf3a900, the criticals as one rule in one pair of functions and not one by one.
+- Round 3, the last under the cap: in flight, with fresh reviewers for every lens.
