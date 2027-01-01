@@ -3,7 +3,7 @@
 
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet, HashMap, btree_map},
+    collections::{BTreeMap, BTreeSet, HashMap},
     net::SocketAddr,
     ops::{Bound, Deref},
     sync::Arc,
@@ -24,11 +24,11 @@ use crate::{
         Asker, Change, Contact, Happening, Heard, HeldAnnouncement, HeldSecret, Invite, Kept,
         LearnedAddress, Older, ReachedAddress, RunningTime, Saved, StateError,
     },
-    statement::{
-        Announcement, Content, Facts, LatestSecret, Line, Membership, Reason, Removal, Signed,
-    },
+    statement::{Announcement, Content, Facts, LatestSecret, Membership, Reason, Removal, Signed},
     trust::{NodeType, Position, Removed, Standing, Statements, UNSIGNED, View},
 };
+
+mod limits;
 
 /// Which connection something came by.
 ///
@@ -40,40 +40,10 @@ pub(crate) type ConnectionNumber = u64;
 // spec: MWIR#stealth-secret-statements
 const MAX_LIMITED_SECRETS: usize = 16;
 
-/// How many statements of unknown kinds to keep from all other signers together.
-// spec: MWIR#unknown-kinds
-const MAX_UNKNOWN: usize = 64;
-
-/// How many statements of unknown kinds to keep from each signer that would be
-/// trusted, or that one of those admits as unread, if nothing were removed. It is
-/// also how many to keep from all the nodes that only such an unread one leads to.
-// spec: MWIR#unknown-kinds
-const MAX_UNKNOWN_EACH: usize = 1_024;
-
 /// How many secret endings to keep once this node holds nothing they name, for
 /// those that still do.
 // spec: MWIR#secret-endings
 const MAX_ENDINGS: usize = 256;
-
-/// How many membership statements to keep from signers that would not be trusted
-/// even if nothing were removed.
-// spec: MWIR#kept-membership-statements
-const MAX_UNVOUCHED: usize = 1024;
-
-/// How many membership statements to keep from each node that a signer admits as
-/// unread if nothing were removed, and how many from all the nodes that only it
-/// leads to.
-// spec: MWIR#kept-membership-statements
-const MAX_BY_UNREAD: usize = 1_024;
-
-/// How many membership statements to keep from each device member.
-// spec: MWIR#kept-membership-statements
-const MAX_BY_MEMBER: usize = 64;
-
-/// The longest statement to keep that any of these limits counts.
-// spec: MWIR#kept-membership-statements
-// spec: MWIR#unknown-kinds
-const MAX_LIMITED_LEN: usize = 65_536;
 
 /// How long a node goes unheard before it is dormant.
 // spec: MTRU#dormant-node
@@ -1014,123 +984,6 @@ impl Book {
     }
 }
 
-/// Where something comes among others, by whether it goes ahead and then by these
-/// bytes.
-fn first_by(ahead: bool, then: &[u8; 32]) -> [u8; 33] {
-    let mut place = [0; 33];
-    place[0] = u8::from(!ahead);
-    place[1..].copy_from_slice(then);
-    place
-}
-
-/// Where a membership statement comes among those by a node that isn't to say
-/// much.
-// spec: MWIR#kept-membership-statements
-fn place_of_membership(facts: &Facts) -> [u8; 33] {
-    let removes = facts
-        .membership()
-        .into_iter()
-        .flat_map(|said| &said.removes);
-    let departs = removes
-        .map(|removal| removal.node)
-        .any(|node| node == facts.signer());
-    first_by(departs, facts.id().as_bytes())
-}
-
-/// Where a statement of an unknown kind comes among others, which stays the same
-/// as later ones take its place.
-// spec: MWIR#unknown-kinds
-fn place_of_unknown(facts: &Facts) -> [u8; 33] {
-    let line = facts.line();
-    let value = line.as_ref().map(Line::as_bytes);
-    first_by(false, value.unwrap_or(facts.id().as_bytes()))
-}
-
-/// The latest of those that take each other's place, and every one that takes that
-/// of no other.
-// spec: MWIR#unknown-kinds
-fn latest_of_each<'a>(
-    facts: Vec<&'a Facts>,
-    superseded: &mut BTreeSet<StatementId>,
-) -> Vec<&'a Facts> {
-    let mut latest: BTreeMap<_, &Facts> = BTreeMap::new();
-    let mut kept = Vec::new();
-    for facts in facts {
-        let Some(line) = facts.line() else {
-            kept.push(facts);
-            continue;
-        };
-        match latest.entry(line) {
-            btree_map::Entry::Vacant(first) => {
-                first.insert(facts);
-            }
-            btree_map::Entry::Occupied(mut held) if facts.rank() > held.get().rank() => {
-                superseded.insert(held.insert(facts).id());
-            }
-            btree_map::Entry::Occupied(_) => {
-                superseded.insert(facts.id());
-            }
-        }
-    }
-    kept.extend(latest.into_values());
-    kept
-}
-
-/// What one signer has said that there are limits on.
-#[derive(Default)]
-struct Said<'a> {
-    membership: Vec<&'a Facts>,
-    unknown: Vec<&'a Facts>,
-}
-
-/// Keep the first `most` of these, and add the rest to what is `over` the limits.
-fn keep_first(
-    most: usize,
-    facts: &mut Vec<&Facts>,
-    rank: fn(&Facts) -> [u8; 33],
-    over: &mut BTreeSet<StatementId>,
-) {
-    facts.sort_by_cached_key(|facts| rank(facts));
-    let rest = facts.drain(most.min(facts.len())..);
-    over.extend(rest.map(|facts| facts.id()));
-}
-
-/// The nodes that an unread one leads to by what it has `said`, out of `others`,
-/// which are those that no signer admits and that have said something. With them
-/// is what to keep of their membership statements.
-///
-/// Each statement is chosen only once its signer is known to be one of them by
-/// those chosen before it, so that one that is let go of leads to nobody.
-// spec: MWIR#kept-membership-statements
-fn led_to_by<'a>(
-    said: Vec<&'a Facts>,
-    others: &BTreeMap<NodeId, Said<'a>>,
-) -> (BTreeSet<NodeId>, Vec<&'a Facts>) {
-    let (mut nodes, mut chosen) = (BTreeSet::new(), Vec::new());
-    let mut next = BTreeMap::new();
-    let mut follow = |facts: &Facts, next: &mut BTreeMap<_, _>| {
-        let admitted = facts.membership().into_iter();
-        for (node, _) in admitted.flat_map(Membership::all_admitted) {
-            if let Some(said) = others.get(&node)
-                && nodes.insert(node)
-            {
-                let said = said.membership.iter();
-                next.extend(said.map(|facts| (place_of_membership(facts), *facts)));
-            }
-        }
-    };
-    for facts in said {
-        follow(facts, &mut next);
-    }
-    while chosen.len() < MAX_BY_UNREAD
-        && let Some((_, first)) = next.pop_first()
-    {
-        chosen.push(first);
-        follow(first, &mut next);
-    }
-    (nodes, chosen)
-}
-
 /// The secrets that a statement names, where it ends any.
 fn secrets_ended_by(facts: &Facts) -> Option<&Vec<SecretId>> {
     match facts.regardless_of_limits() {
@@ -1285,10 +1138,7 @@ impl Book {
         }
     }
 
-    /// Let go of the statements that are more than a node keeps. Which those are
-    /// depends on what they say and not on when they came, so that nodes given
-    /// the same ones keep the same ones.
-    // spec: MWIR#signed-statements
+    /// Let go of the statements that are more than a node keeps.
     fn drop_over_limits(
         &self,
         changes: &[Change],
@@ -1300,114 +1150,13 @@ impl Book {
             Change::Statement(signed) => Some(signed.statement.facts()),
             _ => None,
         });
-        let mut all: BTreeMap<_, _> = held.chain(new).map(|facts| (facts.id(), facts)).collect();
-        all.retain(|_, facts| {
-            facts.is_membership() || matches!(facts.regardless_of_limits(), Content::Unknown(_))
-        });
-        let dropped = self.over_limits(all.into_values(), statements, me);
+        let all: BTreeMap<_, _> = held.chain(new).map(|facts| (facts.id(), facts)).collect();
+        let vouched = || statements.vouched_for(me);
+        let dropped = limits::over_limits(all.into_values(), vouched, self.identities());
         for id in &dropped {
             statements.remove(*id);
         }
         dropped
-    }
-
-    fn over_limits<'a>(
-        &self,
-        all: impl Iterator<Item = &'a Arc<Facts>>,
-        statements: &Statements,
-        me: NodeId,
-    ) -> BTreeSet<StatementId> {
-        let is_long = |facts: &&Facts| facts.len() > MAX_LIMITED_LEN;
-        let mut over = BTreeSet::new();
-        let mut by: BTreeMap<NodeId, Said<'_>> = BTreeMap::new();
-        for facts in all {
-            let said = by.entry(facts.signer()).or_default();
-            if facts.is_membership() {
-                said.membership.push(facts);
-            } else if is_long(&&**facts) {
-                // It takes the place of none that could be kept.
-                // spec: MWIR#unknown-kinds
-                over.insert(facts.id());
-            } else {
-                said.unknown.push(facts);
-            }
-        }
-        for said in by.values_mut() {
-            said.unknown = latest_of_each(std::mem::take(&mut said.unknown), &mut over);
-        }
-        // Whom this node would trust takes work to find, and is no use to know
-        // while none of the limits could have been reached.
-        let membership = by.values().map(|said| &said.membership);
-        let may_be_over = membership.clone().map(Vec::len).sum::<usize>() > MAX_UNVOUCHED
-            || by.values().map(|said| said.unknown.len()).sum::<usize>() > MAX_UNKNOWN
-            || membership
-                .clone()
-                .any(|said| said.len() > MAX_BY_MEMBER || said.iter().any(is_long));
-        if !may_be_over {
-            return over;
-        }
-
-        let vouched = statements.vouched_for(me);
-        let (mut admitting, mut others) = (Vec::new(), BTreeMap::new());
-        for (signer, mut said) in by {
-            let trusted = vouched.standing(signer).trusted();
-            let is_known = trusted.is_some() || self.is_own(signer);
-            let is_member = trusted == Some(NodeType::DEVICE_MEMBER);
-            // spec: MWIR#kept-membership-statements
-            if !is_known || is_member {
-                let long = said.membership.extract_if(.., |facts| is_long(facts));
-                over.extend(long.map(|facts| facts.id()));
-            }
-            if !is_known && !vouched.is_unread_by_signer(signer) {
-                others.insert(signer, said);
-                continue;
-            }
-            // spec: MWIR#unknown-kinds
-            keep_first(
-                MAX_UNKNOWN_EACH,
-                &mut said.unknown,
-                place_of_unknown,
-                &mut over,
-            );
-            let membership = &mut said.membership;
-            if is_member {
-                keep_first(MAX_BY_MEMBER, membership, place_of_membership, &mut over);
-            } else if !is_known {
-                keep_first(MAX_BY_UNREAD, membership, place_of_membership, &mut over);
-                admitting.push(said.membership);
-            }
-        }
-
-        let (mut led_to, mut chosen) = (BTreeSet::new(), BTreeSet::new());
-        for said in admitting {
-            let (nodes, membership) = led_to_by(said, &others);
-            // spec: MWIR#unknown-kinds
-            let unknown = nodes.iter().flat_map(|node| &others[node].unknown);
-            let mut unknown: Vec<_> = unknown.copied().collect();
-            unknown.sort_by_cached_key(|facts| place_of_unknown(facts));
-            unknown.truncate(MAX_UNKNOWN_EACH);
-            chosen.extend(membership.iter().chain(&unknown).map(|facts| facts.id()));
-            led_to.extend(nodes);
-        }
-        let mut strangers = Said::default();
-        for (signer, said) in others {
-            if led_to.contains(&signer) {
-                let said = said.membership.iter().chain(&said.unknown);
-                let ids = said.map(|facts| facts.id());
-                over.extend(ids.filter(|id| !chosen.contains(id)));
-            } else {
-                strangers.membership.extend(said.membership);
-                strangers.unknown.extend(said.unknown);
-            }
-        }
-        let Said {
-            mut membership,
-            mut unknown,
-        } = strangers;
-        keep_first(MAX_UNKNOWN, &mut unknown, place_of_unknown, &mut over);
-        let by_id = |facts: &Facts| first_by(false, facts.id().as_bytes());
-        keep_first(MAX_UNVOUCHED, &mut membership, by_id, &mut over);
-        over
     }
 
     /// The first of some removals that this node held.

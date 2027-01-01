@@ -1,0 +1,301 @@
+use super::*;
+use crate::{
+    book::limits::{
+        MAX_BY_MEMBER, MAX_BY_UNREAD, MAX_LIMITED_LEN, MAX_UNKNOWN, MAX_UNKNOWN_EACH, MAX_UNVOUCHED,
+    },
+    statement::Admission,
+    testing::{admits, renewed},
+};
+
+fn admission_by(signer: &IdentityKey, node: u32) -> Signed {
+    let mut of = [9; 32];
+    of[..4].copy_from_slice(&node.to_be_bytes());
+    let said = admits(NodeId::from_bytes(of), NodeType::DEVICE_MEMBER);
+    Signed::by(signer, Content::Membership(said))
+}
+
+fn first_ids(signed: &[Signed], most: usize) -> BTreeSet<StatementId> {
+    let ids: BTreeSet<_> = signed.iter().map(Signed::id).collect();
+    ids.into_iter().take(most).collect()
+}
+
+impl Kept {
+    /// What is held of these.
+    fn held_of(&self, signed: &[Signed]) -> BTreeSet<StatementId> {
+        let ids = signed.iter().map(Signed::id);
+        ids.filter(|id| self.holds(*id)).collect()
+    }
+
+    /// Hear of these in two orders, which are to come to the same.
+    fn hear_in_any_order(signed: &[Signed], most: usize, of: impl Fn() -> Self) -> Self {
+        let (mut forwards, mut backwards) = (of(), of());
+        for some in signed.chunks(50) {
+            forwards.hear_of(some.to_vec());
+        }
+        for some in signed.rchunks(70) {
+            backwards.hear_of(some.to_vec());
+        }
+        let kept = first_ids(signed, most);
+        for book in [&forwards, &backwards, &forwards.again()] {
+            assert_eq!(book.held_of(signed), kept);
+        }
+        forwards
+    }
+}
+
+// spec: MWIR#kept-membership-statements
+// spec: MWIR#signed-statements
+#[test]
+fn only_so_much_is_kept_of_what_nothing_vouches_for() {
+    let stranger = identity(50);
+    let all: Vec<_> = (0..MAX_UNVOUCHED as u32 + 10)
+        .map(|node| admission_by(&stranger, node))
+        .collect();
+    let mut book = Kept::hear_in_any_order(&all, MAX_UNVOUCHED, book);
+    let kept = first_ids(&all, MAX_UNVOUCHED);
+    let (held, over): (Vec<_>, Vec<_>) = all.into_iter().partition(|all| kept.contains(&all.id()));
+    let before = book.revision();
+    book.hear_of(over.clone());
+    assert_eq!(book.revision(), before, "there is nothing new to pass on");
+
+    // Once the signer is vouched for, they count and stay.
+    let vouched = admission(100, 50, NodeType::HOST_SIGNER);
+    book.hear_of(vec![vouched]);
+    assert_eq!(book.others().count(), 3 + held.len());
+    book.hear_of(over.clone());
+    assert_eq!(book.held_of(&over).len(), over.len());
+}
+
+// spec: MWIR#kept-membership-statements
+#[test]
+fn a_device_member_is_kept_to_few_statements_and_its_departure_comes_first() {
+    let phone = identity(60);
+    let trusting = || {
+        let mut book = book();
+        book.hear_of(vec![admission(100, 60, NodeType::DEVICE_MEMBER)]);
+        book
+    };
+    let all: Vec<_> = (0..MAX_BY_MEMBER as u32 + 10)
+        .map(|node| admission_by(&phone, node))
+        .collect();
+    let mut book = Kept::hear_in_any_order(&all, MAX_BY_MEMBER, trusting);
+    let departure = Membership::departure(phone.node_id(), NodeType::DEVICE_MEMBER);
+    let departure = Signed::by(&phone, Content::Membership(departure));
+    book.hear_of(vec![departure.clone()]);
+    assert!(book.holds(departure.id()));
+    assert_eq!(book.held_of(&all), first_ids(&all, MAX_BY_MEMBER - 1));
+}
+
+/// What `signer` says to admit all of these.
+fn admission_of_all(signer: &IdentityKey, nodes: impl IntoIterator<Item = NodeId>) -> Signed {
+    let admits = nodes
+        .into_iter()
+        .map(|node| Admission::new(node, NodeType::DEVICE_MEMBER));
+    let said = Membership {
+        admits: admits.collect(),
+        ..Membership::default()
+    };
+    Signed::by(signer, Content::Membership(said))
+}
+
+/// A book to which a signer has admitted each of these by an admission that it
+/// can't read.
+fn book_with_unread(nodes: &[u8]) -> Kept {
+    let mut book = book();
+    let admissions = nodes
+        .iter()
+        .map(|node| admission_of_later_type(&identity(1), *node));
+    book.hear_of(admissions.collect());
+    book
+}
+
+// spec: MWIR#kept-membership-statements
+// spec: MWIR#unknown-kinds
+#[test]
+fn nodes_that_an_unread_one_makes_up_share_one_limit() {
+    let made_up: Vec<_> = (71..76).map(identity).collect();
+    let trusting = || {
+        let mut book = book_with_unread(&[70]);
+        let admitted = made_up.iter().map(IdentityKey::node_id);
+        book.hear_of(vec![admission_of_all(&identity(70), admitted)]);
+        book
+    };
+    let each = MAX_BY_UNREAD as u32 / 4;
+    let said = |say: fn(&IdentityKey, u32) -> Signed| -> Vec<_> {
+        let by = |signer| (0..each).map(move |number| say(signer, number));
+        made_up.iter().flat_map(by).collect()
+    };
+    let admissions = said(admission_by);
+    Kept::hear_in_any_order(&admissions, MAX_BY_UNREAD, trusting);
+    let unknown = said(|signer, number| unknown(signer, number, 0));
+    Kept::hear_in_any_order(&unknown, MAX_UNKNOWN_EACH, trusting);
+
+    // The one that made them up still has limits of its own.
+    let own: Vec<_> = (0..each)
+        .map(|node| admission_by(&identity(70), node))
+        .collect();
+    let mut book = trusting();
+    book.hear_of(admissions);
+    book.hear_of(own.clone());
+    assert_eq!(book.held_of(&own).len(), own.len());
+}
+
+// spec: MWIR#kept-membership-statements
+// spec: MWIR#unknown-kinds
+#[test]
+fn a_node_unread_through_two_is_not_crowded_out_by_one_of_them() {
+    let (shared, made_up) = (identity(71), identity(72));
+    let mut book = book_with_unread(&[70, 80]);
+    book.hear_of(vec![
+        admission_of_all(&identity(80), [shared.node_id()]),
+        admission_of_all(&identity(70), [shared.node_id(), made_up.node_id()]),
+    ]);
+    let said: Vec<_> = (0..40)
+        .flat_map(|number| [admission_by(&shared, number), unknown(&shared, number, 0)])
+        .collect();
+    book.hear_of(said.clone());
+    let flood = (0..MAX_BY_UNREAD as u32)
+        .flat_map(|number| [admission_by(&made_up, number), unknown(&made_up, number, 0)]);
+    let flood: Vec<_> = flood.collect();
+    book.hear_of(flood.clone());
+    assert!(book.held_of(&flood).len() < flood.len());
+    assert_eq!(book.held_of(&said).len(), said.len());
+}
+
+// spec: MWIR#kept-membership-statements
+// spec: MWIR#signed-statements
+#[test]
+fn letting_go_of_an_admission_lets_go_of_nothing_else() {
+    let numbered = |number: u32| {
+        let mut seed = [7; 32];
+        seed[..4].copy_from_slice(&number.to_be_bytes());
+        IdentityKey::from_seed(&seed)
+    };
+    let admitted = identity(71);
+    let mut all: Vec<_> = (0..MAX_BY_UNREAD as u32 + 1)
+        .map(|number| {
+            (
+                admission_of_all(&admitted, [numbered(number).node_id()]),
+                number,
+            )
+        })
+        .collect();
+    all.sort_by_key(|(signed, _)| signed.id());
+    // The one too many is what makes another node unread, which also has
+    // something to say.
+    let (_, last) = all[MAX_BY_UNREAD];
+    let mut all: Vec<_> = all.into_iter().map(|(signed, _)| signed).collect();
+    let expected: BTreeSet<_> = all[..MAX_BY_UNREAD].iter().map(Signed::id).collect();
+    let said = admission_by(&numbered(last), 0);
+    all.push(said.clone());
+
+    let trusting = || {
+        let mut book = book_with_unread(&[70]);
+        book.hear_of(vec![admission_of_all(&identity(70), [admitted.node_id()])]);
+        book
+    };
+    let (mut together, mut forwards, mut backwards) = (trusting(), trusting(), trusting());
+    together.hear_of(all.clone());
+    all.chunks(50)
+        .for_each(|some| forwards.hear_of(some.to_vec()));
+    all.rchunks(70)
+        .for_each(|some| backwards.hear_of(some.to_vec()));
+    for book in [&mut together, &mut forwards, &mut backwards] {
+        // Peers go on sending what isn't kept.
+        for _ in 0..2 {
+            book.hear_of(all.clone());
+            let mut held = book.held_of(&all);
+            assert!(
+                held.remove(&said.id()),
+                "nothing else vouches for its signer"
+            );
+            assert_eq!(held, expected);
+        }
+    }
+}
+
+// spec: MTRU#nodes-not-heard-from
+#[test]
+fn nothing_is_noted_of_nodes_whose_admissions_are_not_kept() {
+    let mut book = book_with_unread(&[70]);
+    let all: Vec<_> = (0..MAX_BY_UNREAD as u32 + 10)
+        .map(|node| admission_by(&identity(70), node))
+        .collect();
+    book.hear_of(all);
+    // The node itself is never one that an admission is needed for.
+    let noted: BTreeSet<_> = book.saved.heard.keys().copied().collect();
+    assert_eq!(noted, book.view().known().collect());
+}
+
+// spec: MWIR#unknown-kinds
+#[test]
+fn only_so_much_is_kept_of_kinds_not_known_here() {
+    let (known, stranger) = (identity(1), identity(50));
+    for (signer, most) in [(&known, MAX_UNKNOWN_EACH), (&stranger, MAX_UNKNOWN)] {
+        let all: Vec<_> = (0..most as u32 + 10)
+            .map(|number| unknown(signer, number, 0))
+            .collect();
+        let mut book = Kept::hear_in_any_order(&all, most, book);
+        let long = unknown(signer, 0, MAX_LIMITED_LEN);
+        book.hear_of(vec![long.clone()]);
+        assert!(!book.holds(long.id()));
+    }
+}
+
+// spec: MWIR#unknown-kinds
+#[test]
+fn of_an_unknown_kind_about_one_thing_the_highest_number_is_kept() {
+    let signer = identity(1);
+    let (older, newer) = (renewed(&signer, 1, 1, 0), renewed(&signer, 1, 2, 0));
+    let other = renewed(&signer, 2, 1, 0);
+    let same = [0, 1].map(|said| renewed(&signer, 3, 7, said));
+    let first = same.iter().map(Signed::id).min().unwrap();
+    let all = [&older, &newer, &other, &same[0], &same[1]].map(Clone::clone);
+    let expected = BTreeSet::from([newer.id(), other.id(), first]);
+    for turned in 0..all.len() {
+        let mut order = all.to_vec();
+        order.rotate_left(turned);
+        let (mut one_by_one, mut together) = (book(), book());
+        for signed in order.clone() {
+            one_by_one.hear_of(vec![signed]);
+        }
+        together.hear_of(order);
+        assert_eq!(one_by_one.held_of(&all), expected);
+        assert_eq!(together.held_of(&all), expected);
+    }
+
+    // One too long to keep takes the place of none.
+    let long = cbor::encode(|out| {
+        out.map(4)?.u8(1)?.u8(200)?;
+        out.u8(2)?.map(2)?.u8(1)?.bytes(&[1])?;
+        out.u8(2)?.array(2)?.u8(1)?.u64(9)?;
+        out.u8(3)?.bytes(signer.node_id().as_bytes())?;
+        out.u8(4)?.bytes(&[0; MAX_LIMITED_LEN]).map(drop)
+    });
+    let long = signed_body(&signer, &long);
+    let mut kept = book();
+    kept.hear_of(vec![newer.clone()]);
+    kept.hear_of(vec![long.clone()]);
+    assert!(kept.holds(newer.id()) && !kept.holds(long.id()));
+
+    // Which are kept stays the same as later ones take their place.
+    let of = |number: u64| -> Vec<_> {
+        let about = 0..MAX_UNKNOWN as u8 + 20;
+        about
+            .map(|about| renewed(&identity(50), about, number, 0))
+            .collect()
+    };
+    let mut book = book();
+    book.hear_of(of(1));
+    let held = |book: &Kept, number| -> Vec<bool> {
+        of(number)
+            .iter()
+            .map(|signed| book.holds(signed.id()))
+            .collect()
+    };
+    let first = held(&book, 1);
+    assert_eq!(first.iter().filter(|held| **held).count(), MAX_UNKNOWN);
+    book.hear_of(of(2));
+    assert_eq!(held(&book, 2), first);
+    assert!(!held(&book, 1).contains(&true));
+}
