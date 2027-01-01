@@ -789,7 +789,7 @@ A node MUST NOT pass on an announcement by any other node, unless it takes the a
 They are taken in two sets, and the member set is made of:
 
 - each membership statement that removes no node and admits at least one, all of them with the [node type](#membership-statements) 4 and neither end of the connection among them;
-- each announcement, and each statement of a [kind](#signed-statements) above 5, whose field 2 says that a [device node need not hold it](#unknown-kinds), unless either end of the connection signed it.
+- each announcement, and each statement of a kind that is not in the [table of kinds](#signed-statements), whose field 2 says that a [device node need not hold it](#unknown-kinds), unless either end of the connection signed it.
 
 The main set is every other.
 A node MUST put a statement in its set by what the statement says, including what the node disregards, and in the main set where it cannot read what decides it.
