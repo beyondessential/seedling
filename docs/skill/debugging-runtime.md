@@ -33,7 +33,7 @@ Key commands:
 | `seedling-ctl infra status` | The state, version, image and instances of the proxy, resolver, NAT64, daemon, web interface and mesh process |
 | `seedling-ctl infra logs <proxy\|resolver\|daemon\|web\|mesh>` | Stream infrastructure logs, those of the daemon, the web interface and the mesh process included |
 | `seedling-ctl mesh status` | This host's place in its mesh, or why the mesh process cannot say |
-| `seedling-ctl mesh nodes` | The other nodes, with how each is reached, through which relays, and when it was last heard from |
+| `seedling-ctl mesh nodes` | The other nodes, with how each is reached, through which relays, and when it was last heard from. Real servers come first, and a list too long for one answer ends with how many more there are |
 | `seedling-ctl mesh relaying` | Whether this host relays for others, its rate and limit, and each pair it is relaying for |
 | `seedling-ctl mesh services list` | The services this host exposes, who can use each, and any whose target is missing |
 | `seedling-ctl mesh services offered <node>` | What a peer lets this host use, asked of the peer now |

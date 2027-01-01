@@ -6,7 +6,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useDialogAction } from "../../hooks/useDialogAction";
 import { nameServiceTarget } from "../../lib/services";
-import type { MeshExposedService, MeshNode } from "../../lib/types";
+import type { MeshExposedService, MeshNodes } from "../../lib/types";
 import { IconActionButton, OutlinedActionButton } from "../ActionButton";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { CLOSES_AT_ONCE, ExposeDialog } from "./ExposeDialog";
@@ -43,7 +43,7 @@ export function ExposedServices({
 }: {
   /** `null` while they are not known. */
   services: MeshExposedService[] | null;
-  nodes: MeshNode[];
+  nodes: MeshNodes;
   /** Whether the host is in a mesh of one. */
   alone: boolean;
   onChanged: () => void;

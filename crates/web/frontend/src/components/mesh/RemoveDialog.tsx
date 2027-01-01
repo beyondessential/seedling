@@ -9,7 +9,7 @@ import type {
   MeshReview,
 } from "../../lib/types";
 import { ActionDialog } from "../ActionDialog";
-import { isDevice, isSigner, nameOf, NodeInText, NodeName, TableSection } from "./nodes";
+import { isDevice, isSigner, listOf, More, nameOf, NodeInText, NodeName, TableSection } from "./nodes";
 import { RadioCard } from "./RadioCard";
 
 const REASONS: { reason: MeshRemovalReason; label: string; detail: string }[] = [
@@ -71,32 +71,66 @@ interface ResultRow {
   action: ReactNode;
 }
 
-function Results({ title, all, rows }: { title: string; all: ReactNode; rows: ResultRow[] }) {
+/** How many more nodes a review has than it lists, and what becomes of those
+ *  that are not chosen. */
+// spec: UI#mesh
+function MoreResults({
+  unlisted,
+  chosen,
+  result,
+}: {
+  unlisted: number;
+  /** How many of them are. */
+  chosen: number;
+  result: string;
+}) {
+  return (
+    <>
+      <More unlisted={unlisted - chosen} result={result} />
+      <More unlisted={chosen} />
+    </>
+  );
+}
+
+function Results({
+  title,
+  all,
+  rows,
+  more,
+}: {
+  title: string;
+  all: ReactNode;
+  rows: ResultRow[];
+  more: ReactNode;
+}) {
   const acts = rows.some((row) => row.action !== null);
   return (
-    <TableSection
-      title={title}
-      action={all}
-      columns={["Node", "Result"]}
-      lastWidth={acts ? "auto" : null}
-    >
-      {rows.map(({ node, by, result, action }) => (
-        <TableRow key={node.node_id}>
-          <TableCell>
-            <NodeName node={node} />
-          </TableCell>
-          <TableCell>
-            {result}
-            {by && (
-              <Typography variant="caption" sx={{ display: "block", color: "text.secondary" }}>
-                {by}
-              </Typography>
-            )}
-          </TableCell>
-          {acts && <TableCell align="right">{action}</TableCell>}
-        </TableRow>
-      ))}
-    </TableSection>
+    <Box>
+      <TableSection
+        title={title}
+        action={all}
+        columns={["Node", "Result"]}
+        lastWidth={acts ? "auto" : null}
+      >
+        {rows.map(({ node, by, result, action }) => (
+          <TableRow key={node.node_id}>
+            <TableCell>
+              <NodeName node={node} />
+            </TableCell>
+            <TableCell>
+              {result}
+              {by && (
+                <Typography variant="caption" sx={{ display: "block", color: "text.secondary" }}>
+                  {by}
+                </Typography>
+              )}
+            </TableCell>
+            {acts && <TableCell align="right">{action}</TableCell>}
+          </TableRow>
+        ))}
+      </TableSection>
+      {more}
+    </Box>
   );
 }
 
@@ -203,12 +237,17 @@ export function RemoveDialog({
   const keep = (nodes: string[]) => {
     if (!choices || !review) return;
     // A removal made by a signer that is now kept is no longer there to undo.
-    const undo = review.removed
-      .filter((r) => choices.undo.includes(r.node_id) && !nodes.includes(r.removed_by.node_id))
-      .map((r) => r.node_id);
-    choose({ ...choices, keep: nodes, undo });
+    const kept = new Set(nodes);
+    const gone = new Set(
+      review.removed.filter((r) => kept.has(r.removed_by.node_id)).map((r) => r.node_id),
+    );
+    choose({ ...choices, keep: nodes, undo: choices.undo.filter((id) => !gone.has(id)) });
   };
   const undo = (nodes: string[]) => choices && choose({ ...choices, undo: nodes });
+  /** The nodes chosen, and all of those listed. */
+  const withListed = (chosen: string[], listed: MeshNodeSummary[]) => [
+    ...new Set([...chosen, ...listed.map((n) => n.node_id)]),
+  ];
 
   return (
     <ActionDialog
@@ -251,6 +290,13 @@ export function RemoveDialog({
           If you choose neither, it counts as lost or stolen.
         </Typography>
       )}
+      {/* spec: MSHM#listing-removals */}
+      {removal && removal.choices_unlisted > 0 && (
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
+          {listOf(removal.signers.slice(0, 1))} kept or brought back{" "}
+          {removal.choices_unlisted.toLocaleString()} more, not chosen here.
+        </Typography>
+      )}
       {/* spec: MTRU#retired-and-revoked-signers */}
       {choices && review && review.unread.length > 0 && (
         <Results
@@ -265,6 +311,7 @@ export function RemoveDialog({
                 : "stays only where another server lets it in again",
             action: null,
           }))}
+          more={<More unlisted={review.unread_unlisted} />}
         />
       )}
       {choices && review && review.admitted.length > 0 && (
@@ -274,9 +321,10 @@ export function RemoveDialog({
             <ChoiceButton
               safe
               disabled={loading || review.admitted.every((n) => n.kept)}
-              onClick={() => keep(review.admitted.map((n) => n.node_id))}
+              onClick={() => keep(withListed(choices.keep, review.admitted))}
             >
-              Keep all
+              {/* spec: UI#mesh */}
+              {review.admitted_unlisted > 0 ? "Keep these" : "Keep all"}
             </ChoiceButton>
           }
           rows={review.admitted.map((n) => ({
@@ -295,6 +343,13 @@ export function RemoveDialog({
               </ChoiceButton>
             ),
           }))}
+          more={
+            <MoreResults
+              unlisted={review.admitted_unlisted}
+              chosen={choices.keep.length - review.admitted.filter((n) => n.kept).length}
+              result="removed"
+            />
+          }
         />
       )}
       {choices && review && review.removed.length > 0 && (
@@ -304,9 +359,9 @@ export function RemoveDialog({
             <ChoiceButton
               safe
               disabled={loading || review.removed.every((n) => n.undone)}
-              onClick={() => undo(review.removed.map((n) => n.node_id))}
+              onClick={() => undo(withListed(choices.undo, review.removed))}
             >
-              Undo all
+              {review.removed_unlisted > 0 ? "Undo these" : "Undo all"}
             </ChoiceButton>
           }
           rows={review.removed.map((n) => {
@@ -331,6 +386,13 @@ export function RemoveDialog({
               ),
             };
           })}
+          more={
+            <MoreResults
+              unlisted={review.removed_unlisted}
+              chosen={choices.undo.length - review.removed.filter((n) => n.undone).length}
+              result="staying removed"
+            />
+          }
         />
       )}
       {/* Holds its place, so that what is being read does not move. */}

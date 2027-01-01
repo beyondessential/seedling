@@ -399,6 +399,7 @@ It MUST mark each host node that has addresses the host [leaves out](../interfac
 The mark MUST lead to [setting the node's addresses](#a-host-nodes-addresses).
 It MUST show the [environment](../mesh/joining.md#canopy-nodes) the mesh is of, by the description of its Canopy node, where it has one.
 It MUST list the services the host exposes, each with its name, port, protocol, target, who can use it and whether its traffic is [compressed](../mesh/services.md#compression), marking one whose [target is missing](../mesh/services.md#exposed-services), and the [invites](../mesh/joining.md#invites) the host has issued that are neither used nor expired.
+Wherever the console shows a [long list](../interface/mesh.md#long-lists) of the mesh, it MUST end it with how many more entries there are, where the server left any out.
 While the host is in a [mesh of one](../mesh/joining.md#mesh-of-one), the page MUST offer issuing an invite and joining with a ticket in place of the lists of nodes.
 While the runtime cannot reach the [mesh process](../mesh/overview.md#mesh-process-lifetime), or the mesh process cannot read an [identity key](../mesh/identity.md#identity-keys) or the membership statements and stealth secrets kept beside it, the page MUST say so, with the reason, in place of everything else.
 It MUST do the same while the mesh state is [unusable](../mesh/process.md#mesh-state-migrations), and MUST NOT offer to discard the identity then.
@@ -449,6 +450,7 @@ The Mesh page MUST name what happens to a node or a person, and SHOULD NOT rely 
 Where the host does not know the node's type, the console MUST offer the same choice and MUST NOT require one.
 Before a signer is removed, the console MUST list each [unread node that would stop being one](../mesh/trust.md#retired-and-revoked-signers), saying what it takes for the node to stay.
 Where it is revoked, the console MUST list [the nodes it let in and the removals the operator can undo](../mesh/trust.md#revoking-a-signer), and MUST let the operator keep or undo each, all at once or one by one.
+Where such a list [leaves nodes out](../interface/mesh.md#long-lists), the console MUST say what becomes of them, and MUST NOT offer the nodes it does list as all of them.
 
 ### A host node's addresses
 

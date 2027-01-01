@@ -32,8 +32,11 @@ pub const CONNECTION_LOG_FAILED: &str = "mesh_connection_log_failed";
 pub const LINK_REFUSED: &str = "site_service_endpoint_refused";
 
 // spec: FLT#mesh-faults
-fn names<'a>(nodes: impl IntoIterator<Item = &'a NodeSummary>) -> String {
-    let names: Vec<_> = nodes.into_iter().map(NodeSummary::called).collect();
+fn names(nodes: &[NodeSummary], unlisted: usize) -> String {
+    let mut names: Vec<_> = nodes.iter().map(NodeSummary::called).collect();
+    if unlisted > 0 {
+        names.push(format!("{unlisted} more"));
+    }
     names.join(" and ")
 }
 
@@ -82,6 +85,23 @@ fn held(db: &Db, kind: &str) -> rusqlite::Result<Vec<FaultRecord>> {
     let system = AppName::new_unchecked("_system");
     let scope = FaultScope::AppKind(system, kind.to_owned());
     faults::list_active_faults_in_scope(db, &scope)
+}
+
+/// The same, where there are `unlisted` more that nobody has named. One held
+/// already could be of any of those, so it stays as it is.
+// spec: MPRC#reports
+fn sync_listed(
+    db: &Db,
+    kind: &str,
+    mut current: BTreeMap<String, String>,
+    unlisted: usize,
+) -> rusqlite::Result<()> {
+    if unlisted > 0 {
+        for fault in held(db, kind)? {
+            current.entry(fault.subject).or_insert(fault.description);
+        }
+    }
+    sync(db, kind, current)
 }
 
 /// Hold a fault for each exposed service that has no target, leaving that of
@@ -243,18 +263,19 @@ pub fn settle(db: &Db, standing: &Standing, so: &Conditions) -> rusqlite::Result
         let description = format!(
             "{} removed {node}, and this server still trusts it; an operator has either to \
              remove it here too, which cuts off {node}{let_in}, or to keep it",
-            names(&removal.signers)
+            names(&removal.signers, removal.signers_unlisted)
         );
         (removal.node.node_id.clone(), description)
     });
-    sync(db, REMOVAL_PENDING, pending.collect())?;
+    let pending = pending.collect();
+    sync_listed(db, REMOVAL_PENDING, pending, so.pending_unlisted)?;
 
     let removed = so.removed.iter().map(|removal| {
         let description = format!(
             "{} removed this server from the mesh, as {}, and each server whose operator agrees \
              has cut it off; it can come back only as a new node, by leaving the mesh and joining \
              again with a new invite",
-            names(&removal.signers),
+            names(&removal.signers, removal.signers_unlisted),
             removal.node.called()
         );
         (removal.node.node_id.clone(), description)
@@ -265,7 +286,7 @@ pub fn settle(db: &Db, standing: &Standing, so: &Conditions) -> rusqlite::Result
         let description = format!(
             "this server's mesh is of more than one of Canopy's environments, since it trusts {}; \
              move this server in Canopy to the environment it belongs to, or have it leave its mesh",
-            names(&so.mixed)
+            names(&so.mixed, so.mixed_unlisted)
         );
         (String::new(), description)
     });
@@ -286,5 +307,5 @@ pub fn settle(db: &Db, standing: &Standing, so: &Conditions) -> rusqlite::Result
         );
         (node.node_id.clone(), description)
     });
-    sync(db, PORT_BLOCKED, blocked.collect())
+    sync_listed(db, PORT_BLOCKED, blocked.collect(), so.blocked_unlisted)
 }

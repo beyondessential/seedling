@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use snafu::{Snafu, ensure};
 
-use super::{GivenType, NodeType, Statements, UNSIGNED, View};
+use super::{GivenType, NodeType, Statements, UNSIGNED, View, list::Removed};
 use crate::{
     id::{NodeId, StatementId},
     statement::{Admission, Membership, Reason, Removal},
@@ -301,6 +301,25 @@ impl Position<'_> {
         };
         statements.insert(UNSIGNED, self.me(), all);
         statements.seen_by(self.me())
+    }
+
+    /// What [`Statements::removals_of`] gives for every node that has been
+    /// removed, for what one look through all of them costs.
+    // spec: MSHM#listing-removals
+    pub(crate) fn removals(&self) -> BTreeMap<NodeId, Vec<Removed>> {
+        let mut removals: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (signer, signer_type) in self.view.trusted() {
+            if !signer_type.signer && *signer != self.me() {
+                continue;
+            }
+            for removed in self.statements.removals_by(*signer) {
+                let node = removed.removal.node;
+                if node != *signer && signer_type.may_remove(self.view.type_of(&removed.removal)) {
+                    removals.entry(node).or_default().push(removed);
+                }
+            }
+        }
+        removals
     }
 
     /// What an operator starts from in confirming what another host has

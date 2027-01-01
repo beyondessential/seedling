@@ -19,6 +19,7 @@ import type {
   MeshAccess,
   MeshExposedService,
   MeshNode,
+  MeshNodes,
   MeshNodeSummary,
   ServiceRef,
   SiteService,
@@ -26,7 +27,7 @@ import type {
 import { ActionDialog } from "../ActionDialog";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { OiErrorAlert } from "../OiErrorAlert";
-import { isDevice, listOf, mono, secondary } from "./nodes";
+import { isDevice, listOf, More, mono, secondary } from "./nodes";
 
 /** What becomes of the connections of who loses a service, said beforehand. */
 export const CLOSES_AT_ONCE = "Open connections close at once.";
@@ -125,10 +126,12 @@ const body2 = { typography: { variant: "body2" } } as const;
 
 function NodeChoice({
   nodes,
+  unlisted,
   chosen,
   onChoose,
 }: {
   nodes: MeshNodeSummary[];
+  unlisted: number;
   chosen: ReadonlySet<string>;
   onChoose: (chosen: ReadonlySet<string>) => void;
 }) {
@@ -182,6 +185,7 @@ function NodeChoice({
           }
         />
       ))}
+      <More unlisted={unlisted} />
     </Box>
   );
 }
@@ -196,7 +200,7 @@ export function ExposeDialog({
 }: {
   /** The service to change, `null` to expose another. */
   now: MeshExposedService | null;
-  nodes: MeshNode[];
+  nodes: MeshNodes;
   onSaved: () => void;
   onClose: () => void;
 }) {
@@ -225,7 +229,7 @@ export function ExposeDialog({
   const wrongName = now ? null : nameError(name);
   const complete = of && at && name !== "" && wrongName === null && /^[1-9]\d*$/.test(port);
   const lost = now && takenFrom(now, access, chosen);
-  const pickFrom = pickable(nodes, now);
+  const pickFrom = pickable(nodes.nodes, now);
 
   const save = async () => {
     if (!of || !at) return;
@@ -366,7 +370,12 @@ export function ExposeDialog({
             label="These nodes"
           />
           {access === "nodes" && pickFrom.length > 0 && (
-            <NodeChoice nodes={pickFrom} chosen={chosen} onChoose={setChosen} />
+            <NodeChoice
+              nodes={pickFrom}
+              unlisted={nodes.unlisted}
+              chosen={chosen}
+              onChoose={setChosen}
+            />
           )}
           <FormControlLabel
             value="hosts"

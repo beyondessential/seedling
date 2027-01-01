@@ -130,6 +130,37 @@ async fn a_peer_let_in_by_a_revoked_signer_is_marked_though_another_admits_the_s
     assert!(seen(&one, 6).admitted_by_revoked);
 }
 
+// spec: MSHM#long-lists
+#[tokio::test(start_paused = true)]
+async fn a_node_that_a_device_lets_in_is_told_from_one_that_a_host_does() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let mut saved = admitted(&[1], &mesh.nodes);
+    for said in [
+        admission(2, 3, DEVICE_SIGNER),
+        admission(3, 4, DEVICE_MEMBER),
+        admission_of_later_type(&identity(2), 5),
+        admission(5, 6, HOST_SIGNER),
+    ] {
+        saved.apply(&Change::Statement(said));
+    }
+    let one = mesh.restored(1, saved);
+    for (node, trusted, by_host) in [
+        (2, true, true),
+        (3, true, true),
+        (4, true, false),
+        (5, false, true),
+        (6, false, false),
+    ] {
+        let bearing = one.node.bearing(id(node));
+        assert_eq!(bearing.trusted, trusted, "{node}");
+        assert_eq!(bearing.by_host, by_host, "{node}");
+        assert!(!bearing.met, "{node}");
+    }
+    mesh.node(2).reach(&one).await.unwrap();
+    settle().await;
+    assert!(one.node.bearing(id(2)).met);
+}
+
 // spec: MSHM#listing-removals
 #[tokio::test(start_paused = true)]
 async fn a_removal_shows_its_state_and_who_made_it() {

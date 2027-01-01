@@ -19,13 +19,13 @@ use seedling_protocol::{
         CancelInviteParams, Choices, DescribeParams, DismissParams, EndFormerResult,
         ExcludedNetwork, Identity, IdentityRef, Invite, IssueInviteParams, IssuedInvite,
         JoinOutcome, JoinParams, JoinResult, LeaveResult, MeshState, NamesParams, Node,
-        NodeSummary, NodeType, PathUse, Reason, RelayedPair, Relaying, RelayingParams, Removal,
-        RemovalParams, RemovalState, RemoveParams, Removed, Review, Route, StatusResult,
-        TicketText,
+        NodeSummary, NodeType, NodesResult, PathUse, Reason, RelayedPair, Relaying, RelayingParams,
+        Removal, RemovalParams, RemovalState, RemovalsResult, RemoveParams, Removed, Review, Route,
+        StatusResult, TicketText,
         services::{
             ConnectionState, ConnectionsParams, ConnectionsResult, Direction, FindParams,
-            FindResult, FoundService, LoggedConnection, OfferedParams, OfferedService, Protocol,
-            RefusedFor,
+            FindResult, FoundService, LoggedConnection, OfferedParams, OfferedResult,
+            OfferedService, Protocol, RefusedFor,
         },
     },
 };
@@ -242,6 +242,7 @@ impl Pretence {
         FindResult {
             services: services.collect(),
             not_asked: away.into_iter().map(|node| node.node.clone()).collect(),
+            not_asked_unlisted: 0,
             devices: wanted.devices,
         }
     }
@@ -394,8 +395,11 @@ impl Pretence {
             review: json!([subject.node_id, params.choices, self.removals.len()]).to_string(),
             node: subject,
             unread: Vec::new(),
+            unread_unlisted: 0,
             admitted,
+            admitted_unlisted: 0,
             removed,
+            removed_unlisted: 0,
         })
     }
 }
@@ -494,6 +498,7 @@ impl StubMesh {
             mesh_address: format!("fd6d:6573:6800::{}", &node.node_id[60..]),
             route,
             relays: Vec::new(),
+            relays_unlisted: 0,
             last_connected_at: Some(now - hour * ago),
             last_heard_at: Some(now - hour * ago),
             admitted_by: by.clone(),
@@ -549,9 +554,11 @@ impl StubMesh {
             node: old,
             state: RemovalState::Pending,
             signers: vec![central.clone()],
+            signers_unlisted: 0,
             reason: Some(Reason::Retired),
             keep: Vec::new(),
             undo: Vec::new(),
+            choices_unlisted: 0,
         }];
         so.former_secrets = 1;
         so.settle();
@@ -653,7 +660,9 @@ impl StubMesh {
                             .map(|n| n.node.clone())
                             .collect(),
                     }),
+                    secret_behind_unlisted: Some(0),
                     canopy_nodes: Some(Vec::new()),
+                    canopy_nodes_unlisted: Some(0),
                     former_secrets: Some(so.former_secrets),
                     secret_changed_at: Some(so.secret_changed_at),
                     relaying: Some(so.relaying()),
@@ -669,7 +678,7 @@ impl StubMesh {
                     node.addresses_left_out
                         .retain(|left_out| !given.contains(&left_out.address));
                 }
-                to_answer(nodes)
+                to_answer(NodesResult { nodes, unlisted: 0 })
             }
             "/mesh/describe" => to_answer(read_params::<DescribeParams>(params)?),
             "/mesh/names" => to_answer(read_params::<NamesParams>(params)?),
@@ -736,8 +745,10 @@ impl StubMesh {
                         },
                         node: node.node.clone(),
                         hosts: vec![node.node.clone()],
+                        hosts_unlisted: 0,
                         devices: 0,
                         removed: Vec::new(),
+                        removed_unlisted: 0,
                     });
                 }
                 self.join(so);
@@ -759,8 +770,10 @@ impl StubMesh {
                     outcome: JoinOutcome::Joined,
                     node,
                     hosts,
+                    hosts_unlisted: 0,
                     devices: 2,
                     removed: Vec::new(),
+                    removed_unlisted: 0,
                 })
             }
             "/mesh/removals/review" => to_answer(so.review(&read_params(params)?)?),
@@ -789,14 +802,19 @@ impl StubMesh {
                     node: now.node,
                     state: RemovalState::Removed,
                     signers: vec![own],
+                    signers_unlisted: 0,
                     reason,
                     keep,
                     undo,
+                    choices_unlisted: 0,
                 });
                 so.settle();
                 nothing()
             }
-            "/mesh/removals/list" => to_answer(&so.removals),
+            "/mesh/removals/list" => to_answer(RemovalsResult {
+                removals: so.removals.clone(),
+                unlisted: 0,
+            }),
             "/mesh/removals/dismiss" => {
                 let DismissParams { node } = read_params(params)?;
                 let mut held = so.removals.iter_mut();
@@ -834,7 +852,10 @@ impl StubMesh {
                 };
                 so.report(actor, gone);
                 match left {
-                    true => to_answer(LeaveResult { told: Some(told) }),
+                    true => to_answer(LeaveResult {
+                        told: Some(told),
+                        told_unlisted: 0,
+                    }),
                     false => nothing(),
                 }
             }
@@ -849,7 +870,10 @@ impl StubMesh {
                         ErrorCode::MeshUnreachable,
                         "that node did not say what it offers",
                     )),
-                    _ => to_answer(&so.offers),
+                    _ => to_answer(OfferedResult {
+                        services: so.offers.clone(),
+                        unlisted: 0,
+                    }),
                 }
             }
             "/mesh/services/find" => to_answer(so.find(&read_params(params)?)),
@@ -922,6 +946,7 @@ impl StubMesh {
                     so.report(actor, MeshChange::IdentityGivenUp { node_id });
                     return to_answer(LeaveResult {
                         told: Some(Vec::new()),
+                        told_unlisted: 0,
                     });
                 }
                 so.identities[..=at].rotate_right(1);

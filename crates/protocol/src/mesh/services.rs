@@ -124,6 +124,16 @@ pub struct OfferedParams {
     pub node: String,
 }
 
+/// Result of `/mesh/services/offered`.
+// spec: MSHM#services-a-peer-offers
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfferedResult {
+    pub services: Vec<OfferedService>,
+    /// How many more the node offers.
+    // spec: MSHM#long-lists
+    pub unlisted: usize,
+}
+
 /// An entry of `/mesh/services/offered`.
 // spec: MSHM#services-a-peer-offers
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +172,8 @@ pub struct FindResult {
     pub services: Vec<FoundService>,
     /// The nodes that could have such services all the same.
     pub not_asked: Vec<NodeSummary>,
+    // spec: MSHM#long-lists
+    pub not_asked_unlisted: usize,
     pub devices: bool,
 }
 

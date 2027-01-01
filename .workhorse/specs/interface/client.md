@@ -399,6 +399,9 @@ Without it, the CLI MUST send no request that changes anything, and MUST report 
 For such a node, `mesh nodes` MUST show the command that would give it an address and keep those it already has.
 `mesh removals` MUST [list the removals](mesh.md#listing-removals) the host holds, each with its state and signers, and for one awaiting an operator the options that would start from its signer's choices.
 
+Wherever a command shows a [long list](mesh.md#long-lists), the CLI MUST end it with how many more entries there are, where the server left any out.
+For a node that a review would remove or leave removed unless it is chosen, that line MUST say so.
+
 `mesh relaying` MUST show [how the host relays](mesh.md#status), with its rate now and its limit where it has one, and [each pair of nodes](mesh.md#listing-what-is-relayed) it is relaying for.
 
 `mesh join [<ticket>]` MUST [redeem](mesh.md#joining) the ticket given, or the ticket read from standard input when none is.
@@ -456,6 +459,7 @@ For `mesh services change`, `--allow` and `--disallow` MUST add to and take from
 `mesh leave` and `mesh identities give-up` MUST show the peers [told of the departure](mesh.md#leaving), or that none was.
 `mesh end-former-secrets` MUST report, with or without `--yes`, every node not known to hold the current secret and what [ending them](mesh.md#rotating-the-stealth-secret) means for it.
 `--keep-all` MUST keep every node that the review lists as admitted, and `--undo-all` MUST undo every removal it lists.
+Neither reaches a node that the review [leaves out](mesh.md#long-lists), which `--keep` and `--undo` MUST take by its node ID.
 Where the other host has hosts that have not been confirmed, `mesh join` MUST list them with how many devices there are, MUST say that nothing has changed, and MUST exit with a failure and the command that would confirm them.
 
 > [!NOTE]

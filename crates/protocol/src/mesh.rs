@@ -86,7 +86,10 @@ pub struct StatusResult {
     pub addresses: Option<Vec<AnnouncedAddress>>,
     pub names: Option<Vec<String>>,
     pub secret_behind: Option<Vec<NodeSummary>>,
+    // spec: MSHM#long-lists
+    pub secret_behind_unlisted: Option<usize>,
     pub canopy_nodes: Option<Vec<NodeSummary>>,
+    pub canopy_nodes_unlisted: Option<usize>,
     pub former_secrets: Option<usize>,
     pub secret_changed_at: Option<Timestamp>,
     pub relaying: Option<Relaying>,
@@ -109,7 +112,9 @@ impl StatusResult {
             addresses: None,
             names: None,
             secret_behind: None,
+            secret_behind_unlisted: None,
             canopy_nodes: None,
+            canopy_nodes_unlisted: None,
             former_secrets: None,
             secret_changed_at: None,
             relaying: None,
@@ -193,6 +198,16 @@ pub struct AddressLeftOut {
     pub network: ExcludedNetwork,
 }
 
+/// Result of `/mesh/nodes/list`.
+// spec: MSHM#listing-nodes
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodesResult {
+    pub nodes: Vec<Node>,
+    /// How many more there are.
+    // spec: MSHM#long-lists
+    pub unlisted: usize,
+}
+
 /// An entry of `/mesh/nodes/list`.
 // spec: MSHM#listing-nodes
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,9 +216,11 @@ pub struct Node {
     pub node: NodeSummary,
     pub mesh_address: String,
     pub route: Route,
-    /// The relays it is reached through, in order from the host.
+    /// The first of the relays it is reached through, in order from the host.
     #[serde(default)]
     pub relays: Vec<NodeSummary>,
+    #[serde(default)]
+    pub relays_unlisted: usize,
     pub last_connected_at: Option<Timestamp>,
     pub last_heard_at: Option<Timestamp>,
     pub admitted_by: NodeSummary,
@@ -383,9 +400,13 @@ pub enum JoinOutcome {
 pub struct JoinResult {
     pub outcome: JoinOutcome,
     pub node: NodeSummary,
+    /// Those not yet agreed to first.
     pub hosts: Vec<NodeSummary>,
+    // spec: MSHM#long-lists
+    pub hosts_unlisted: usize,
     pub devices: u64,
     pub removed: Vec<NodeSummary>,
+    pub removed_unlisted: usize,
 }
 
 // spec: MSHM#reviewing-a-removal
@@ -435,8 +456,13 @@ pub struct Review {
     /// The unread nodes that would stop being ones.
     #[serde(default)]
     pub unread: Vec<NodeSummary>,
+    // spec: MSHM#long-lists
+    #[serde(default)]
+    pub unread_unlisted: usize,
     pub admitted: Vec<Admitted>,
+    pub admitted_unlisted: usize,
     pub removed: Vec<Removed>,
+    pub removed_unlisted: usize,
 }
 
 /// A node that the signer being removed let in, or that one it let in did.
@@ -479,16 +505,31 @@ pub enum RemovalState {
     Own,
 }
 
+/// Result of `/mesh/removals/list`.
+// spec: MSHM#listing-removals
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemovalsResult {
+    pub removals: Vec<Removal>,
+    /// How many more there are.
+    // spec: MSHM#long-lists
+    pub unlisted: usize,
+}
+
 /// An entry of `/mesh/removals/list`.
 // spec: MSHM#listing-removals
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Removal {
     pub node: NodeSummary,
     pub state: RemovalState,
+    /// The first that the host heard of.
     pub signers: Vec<NodeSummary>,
+    pub signers_unlisted: usize,
     pub reason: Option<Reason>,
     pub keep: Vec<String>,
     pub undo: Vec<String>,
+    /// How many more nodes those two would have.
+    // spec: MSHM#long-lists
+    pub choices_unlisted: usize,
 }
 
 // spec: MSHM#dismissing-a-removal
@@ -503,6 +544,8 @@ pub struct DismissParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeaveResult {
     pub told: Option<Vec<NodeSummary>>,
+    // spec: MSHM#long-lists
+    pub told_unlisted: usize,
 }
 
 // spec: MSHM#rotating-the-stealth-secret
@@ -586,6 +629,7 @@ mod tests {
             mesh_address: "fd00::1".into(),
             route: Route::None,
             relays: vec![],
+            relays_unlisted: 0,
             last_connected_at: None,
             last_heard_at: None,
             admitted_by: summary(),

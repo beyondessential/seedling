@@ -174,7 +174,7 @@ A node that a search was to ask could not be asked where it has not given a usab
 A host MUST also take a host node as one it cannot ask, without waiting, while it has no path to that node and is already [trying to reach it](connections.md#open-connections), however long it leaves between attempts.
 A search that includes device nodes MUST take each [dormant](trust.md#dormant-node) one as a node it cannot ask, without trying to reach it.
 
-What a search reports MUST name each node that could not be asked, and MUST NOT present one as having no such service.
+What a search reports MUST name each node that could not be asked, or count those it [has no room to name](../interface/mesh.md#long-lists), and MUST NOT present one as having no such service.
 It MUST say whether the search included device nodes.
 A node MUST give each peer's answer to whoever makes the search as it arrives, without waiting for the others.
 

@@ -4,13 +4,14 @@ import EditIcon from "@mui/icons-material/Edit";
 import { Chip, Divider, Stack, TableCell, TableRow, Typography } from "@mui/material";
 import { useDialogAction } from "../../hooks/useDialogAction";
 import { formatRelative, formatUntil } from "../../lib/relative";
-import type { MeshInvite, MeshNode, MeshNodeSummary } from "../../lib/types";
+import type { MeshInvite, MeshNode, MeshNodes, MeshNodeSummary } from "../../lib/types";
 import { IconActionButton, PlainActionButton } from "../ActionButton";
 import { ConfirmDialog } from "../ConfirmDialog";
 import {
   isDevice,
   isSigner,
   listOf,
+  More,
   nameOf,
   NodeName,
   secondary,
@@ -71,7 +72,7 @@ function RouteCell({ node }: { node: MeshNode }) {
     if (node.dormant) return node.last_heard_at ? <At at={node.last_heard_at} /> : "never";
     if (node.route === "direct") return "direct";
     // spec: UI#mesh
-    if (node.route === "relayed") return `via ${listOf(node.relays)}`;
+    if (node.route === "relayed") return `via ${listOf(node.relays, node.relays_unlisted)}`;
     return node.route === "idle" ? "idle" : null;
   };
   return (
@@ -172,7 +173,11 @@ function ActionsCell({ node, onAddresses, onRemove }: { node: MeshNode } & NodeA
 }
 
 // spec: UI#mesh
-export function NodeTables({ nodes, onAddresses, onRemove }: { nodes: MeshNode[] } & NodeActions) {
+export function NodeTables({
+  nodes: { nodes, unlisted },
+  onAddresses,
+  onRemove,
+}: { nodes: MeshNodes } & NodeActions) {
   const active = nodes.filter((n) => !n.dormant && !n.unread);
   const kinds = [
     { title: "Host nodes", reached: "Route", of: active.filter((n) => !isDevice(n)) },
@@ -217,6 +222,7 @@ export function NodeTables({ nodes, onAddresses, onRemove }: { nodes: MeshNode[]
             ))}
           </TableSection>
         ))}
+      {unlisted > 0 && <More unlisted={unlisted} />}
     </Stack>
   );
 }

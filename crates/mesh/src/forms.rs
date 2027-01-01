@@ -20,6 +20,8 @@ use seedling_protocol::{
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+use crate::listing::{self, Room};
+
 const _: () = assert!(MESH_PORT == mesh::MESH_PORT);
 
 pub fn timestamp(time: SystemTime) -> Timestamp {
@@ -86,9 +88,21 @@ pub fn offered(service: &Offered) -> services::OfferedService {
     }
 }
 
+/// How many of the nodes that removed another to name.
 // spec: MSHM#listing-removals
-pub fn removal(of: &Node, held: &HeldRemoval) -> mesh::Removal {
-    let ids = |nodes: &BTreeSet<NodeId>| nodes.iter().map(NodeId::to_string).collect();
+const MAX_SIGNERS: usize = 8;
+
+/// A removal, with so many bytes of the choices that confirming it starts from.
+// spec: MSHM#listing-removals
+pub fn removal(of: &Node, held: &HeldRemoval, for_choices: usize) -> mesh::Removal {
+    let mut room = Room::of(for_choices, 2);
+    let mut ids = |nodes: &BTreeSet<NodeId>| {
+        let mut nodes: Vec<_> = nodes.iter().copied().collect();
+        listing::by_weight(of, &mut nodes, |node| *node);
+        room.list(nodes, |node| node.to_string())
+    };
+    let undo = ids(&held.choices.undo);
+    let keep = ids(&held.choices.keep);
     mesh::Removal {
         node: summary(of, held.node),
         state: match held.state {
@@ -97,10 +111,17 @@ pub fn removal(of: &Node, held: &HeldRemoval) -> mesh::Removal {
             RemovalState::Removed => mesh::RemovalState::Removed,
             RemovalState::Own => mesh::RemovalState::Own,
         },
-        signers: held.signers.iter().map(|by| summary(of, *by)).collect(),
+        signers: held
+            .signers
+            .iter()
+            .take(MAX_SIGNERS)
+            .map(|by| summary(of, *by))
+            .collect(),
+        signers_unlisted: held.signers.len().saturating_sub(MAX_SIGNERS),
         reason: held.reason.map(reason),
-        keep: ids(&held.choices.keep),
-        undo: ids(&held.choices.undo),
+        choices_unlisted: keep.unlisted + undo.unlisted,
+        keep: keep.listed,
+        undo: undo.listed,
     }
 }
 

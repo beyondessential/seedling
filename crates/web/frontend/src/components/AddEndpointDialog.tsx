@@ -14,6 +14,8 @@ import { useOiQuery } from "../hooks/useOi";
 import { looksLikeRemoteHost } from "../lib/services";
 import type {
   MeshNode,
+  MeshNodes,
+  MeshOffered,
   MeshOfferedService,
   MeshProtocol,
   SiteService,
@@ -21,7 +23,7 @@ import type {
   SiteServiceProtocol,
 } from "../lib/types";
 import { ActionDialog } from "./ActionDialog";
-import { isDevice, mono, nameOf, secondary } from "./mesh/nodes";
+import { isDevice, More, mono, nameOf, secondary } from "./mesh/nodes";
 import { OiErrorAlert } from "./OiErrorAlert";
 
 const PROTOCOLS: SiteServiceProtocol[] = ["tcp", "udp", "http"];
@@ -196,9 +198,9 @@ export function AddEndpointDialog({
 
 // spec: UI#links-to-a-peers-service
 function LinkFields({ onChange }: { onChange: (link: SiteServiceEndpoint | null) => void }) {
-  const { data, loading, error } = useOiQuery<MeshNode[]>("/mesh/nodes/list", {});
+  const { data, loading, error } = useOiQuery<MeshNodes>("/mesh/nodes/list", {});
   const [chosen, setChosen] = useState("");
-  const hosts = (data ?? []).filter((node) => !isDevice(node) && !node.unread);
+  const hosts = (data?.nodes ?? []).filter((node) => !isDevice(node) && !node.unread);
   const node = hosts.find(({ node_id }) => node_id === chosen);
   if (error) return <OiErrorAlert error={error} />;
   if (!loading && hosts.length === 0) {
@@ -252,7 +254,7 @@ function PeerService({
   node: MeshNode;
   onChange: (link: SiteServiceEndpoint | null) => void;
 }) {
-  const { data, loading, error } = useOiQuery<MeshOfferedService[]>("/mesh/services/offered", {
+  const { data, loading, error } = useOiQuery<MeshOffered>("/mesh/services/offered", {
     node: node.node_id,
   });
   const [remotePort, setRemotePort] = useState("");
@@ -308,7 +310,7 @@ function PeerService({
       </>
     );
   }
-  if (data?.length === 0) {
+  if (data?.services.length === 0) {
     return (
       <Typography variant="body2" sx={secondary}>
         {nameOf(node)} offers this server no services.
@@ -325,12 +327,12 @@ function PeerService({
         helperText={loading ? "Asking the node…" : undefined}
         value={data && remotePort ? `${remotePort}/${protocol}` : ""}
         onChange={(e) => {
-          const offered = data?.find((service) => serviceKey(service) === e.target.value);
+          const offered = data?.services.find((service) => serviceKey(service) === e.target.value);
           if (offered) set({ remote: String(offered.port), protocol: offered.protocol });
         }}
         slotProps={{ select: { sx: mono } }}
       >
-        {(data ?? []).map((offered) => (
+        {(data?.services ?? []).map((offered) => (
           <MenuItem key={serviceKey(offered)} value={serviceKey(offered)} sx={mono}>
             <span>
               {offered.name} {serviceKey(offered)}
@@ -344,6 +346,7 @@ function PeerService({
         ))}
       </TextField>
       {servicePort}
+      {data && <More unlisted={data.unlisted} />}
     </Box>
   );
 }

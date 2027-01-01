@@ -618,10 +618,12 @@ others have signed. There is no server that decides, and no vote.
   members, until a host signer removes it. It can do nothing to a server or to
   another signer. The operator who removes it as lost or stolen is shown every node
   it let in and every node it removed, other than those this server knows to be
-  servers, and chooses what of that stays. They are also shown each node that was let
-  in by a newer version and would no longer count as one of the mesh here. This
-  server has no way to keep those, so they stay only where another server lets them
-  in again. What the phone did that no one here had heard of stops counting.
+  servers, and chooses what of that stays. Where it let in more nodes than an answer
+  has room for, the ones left out are counted and go with it. The operator is also shown
+  each node that was let in by a newer version and would no longer count as one of the
+  mesh here. This server has no way to keep those, so they stay only where another
+  server lets them in again. What the phone did that no one here had heard of stops
+  counting.
   Nor can the phone say what a node that a newer version let in is. Where a server
   has let one in as a type that this server does not know, calling it a phone changes
   nothing here. This server goes by the phone's removal of such a node while it trusts
@@ -633,6 +635,7 @@ others have signed. There is no server that decides, and no vote.
   ([MTRU#revoking-a-signer](../.workhorse/specs/mesh/trust.md#revoking-a-signer),
   [MTRU#retired-and-revoked-signers](../.workhorse/specs/mesh/trust.md#retired-and-revoked-signers),
   [MTRU#taking-over](../.workhorse/specs/mesh/trust.md#taking-over),
+  [MSHM#long-lists](../.workhorse/specs/interface/mesh.md#long-lists),
   [MWIR#membership-statements](../.workhorse/specs/mesh/wire.md#membership-statements)).
 - **A stolen device of a type that this server cannot read**, because a newer version
   let it in, was never trusted here and can use nothing on this server. The server
@@ -644,8 +647,12 @@ others have signed. There is no server that decides, and no vote.
   goes by the removal as well. Until then the device can go on sending statements, its
   own and those of nodes it has made up. The server keeps only so many of them, and
   none that is very long or names more than 64 nodes. It drops the rest before it works
-  anything out from them, so sending them over and over does not hold it up
-  ([MTRU#removing-a-node](../.workhorse/specs/mesh/trust.md#removing-a-node),
+  anything out from them, so sending them over and over does not hold it up. Made-up
+  nodes come last in what an operator is shown, after every real server and whatever
+  one let in. Only as many are listed as fit in an answer, with how many more there are,
+  so the device can still be seen and removed however many it makes up
+  ([MSHM#long-lists](../.workhorse/specs/interface/mesh.md#long-lists),
+  [MTRU#removing-a-node](../.workhorse/specs/mesh/trust.md#removing-a-node),
   [MTRU#retired-and-revoked-signers](../.workhorse/specs/mesh/trust.md#retired-and-revoked-signers),
   [MWIR#kept-membership-statements](../.workhorse/specs/mesh/wire.md#kept-membership-statements)).
 - **A compromised server** can let in any node, remove any device, and stop

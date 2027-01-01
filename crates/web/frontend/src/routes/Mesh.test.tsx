@@ -45,6 +45,7 @@ const node = (id: string, members: Partial<MeshNode> = {}): MeshNode => ({
   unread: false,
   incompatible: false,
   relays: [],
+  relays_unlisted: 0,
   ...members,
 });
 
@@ -68,7 +69,9 @@ const status: RunningMesh = {
   ],
   names: [],
   secret_behind: [],
+  secret_behind_unlisted: 0,
   canopy_nodes: [],
+  canopy_nodes_unlisted: 0,
   former_secrets: 0,
   secret_changed_at: ago(49),
   relaying: { enabled: true, limit: 10_000_000, rate: 3_400_000 },
@@ -91,18 +94,23 @@ const invite = (node_type: MeshNodeType, expiresIn: number): MeshInvite => ({
 const tablet = summary("tablet", { description: "Ward tablet", node_type: "device_member" });
 
 function show(
-  of: (Partial<RunningMesh> | StoppedMesh) & { nodes?: MeshNode[]; removals?: MeshRemoval[] } = {},
+  of: (Partial<RunningMesh> | StoppedMesh) & {
+    nodes?: MeshNode[];
+    /** How many more the server left out. */
+    more?: number;
+    removals?: MeshRemoval[];
+  } = {},
   fixtures: RenderWithSessionOptions["fixtures"] = {},
   safetyMode: RenderWithSessionOptions["safetyMode"] = "dangerous",
 ) {
-  const { nodes = [backup, facility, phone], removals = [], ...changes } = of;
+  const { nodes = [backup, facility, phone], more = 0, removals = [], ...changes } = of;
   const { request } = renderWithSession(<Mesh />, {
     safetyMode,
     fixtures: {
       "/mesh/status": { ...status, ...changes },
-      "/mesh/nodes/list": nodes,
+      "/mesh/nodes/list": { nodes, unlisted: more },
       "/mesh/invites/list": [],
-      "/mesh/removals/list": removals,
+      "/mesh/removals/list": { removals, unlisted: 0 },
       "/mesh/relaying/list": [],
       ...fixtures,
     },
@@ -142,6 +150,19 @@ describe("Mesh", () => {
     expect(screen.getByText("Host signer")).toBeTruthy();
     expect(screen.getByText("Changed 2d ago, Facility C still has the old one")).toBeTruthy();
     expect(button("Drop old secret")).toBeTruthy();
+  });
+
+  // spec: MSHM#long-lists
+  it("says how many more nodes there are than the server had room for", async () => {
+    show({
+      nodes: [backup, { ...facility, route: "relayed", relays: [backup], relays_unlisted: 2 }],
+      more: 1234,
+      secret_behind: [facility],
+      secret_behind_unlisted: 40,
+    });
+    expect(await screen.findByText(`and ${(1234).toLocaleString()} more`)).toBeTruthy();
+    expect(screen.getByText("via Backup central and 2 more")).toBeTruthy();
+    expect(screen.getByText(/Facility C and 40 more still have the old one/)).toBeTruthy();
   });
 
   it("names the environment only where there is one", async () => {
@@ -626,6 +647,8 @@ describe("A host node's addresses", () => {
   });
 });
 
+const whole = { hosts_unlisted: 0, removed_unlisted: 0 };
+
 // spec: UI#mesh
 // spec: MSHM#joining
 describe("Joining", () => {
@@ -636,7 +659,7 @@ describe("Joining", () => {
         "/mesh/join": (params: unknown) => {
           const { confirmed } = params as { confirmed: string[] };
           const outcome = confirmed.length > 0 ? "joined" : "unconfirmed";
-          return { outcome, node: backup, hosts: [facility], devices: 2, removed: [] };
+          return { outcome, node: backup, hosts: [facility], devices: 2, removed: [], ...whole };
         },
       },
     );
@@ -655,16 +678,40 @@ describe("Joining", () => {
     });
   });
 
+  it("asks about all of the servers that come with the other one, over several answers", async () => {
+    const { sent } = show(
+      {},
+      {
+        "/mesh/join": (params: unknown) => {
+          const { confirmed } = params as { confirmed: string[] };
+          const hosts = confirmed.includes("facility") ? [backup] : [facility];
+          const outcome = confirmed.length > 1 ? "joined" : "unconfirmed";
+          return { outcome, node: backup, devices: 0, removed: [], hosts, ...whole, hosts_unlisted: 1 };
+        },
+      },
+    );
+    await rowOf("Backup central");
+    fireEvent.click(button("Join with a ticket"));
+    type("Ticket", "ticket");
+    press("Join");
+    expect(await screen.findByText("Join Backup central?")).toBeTruthy();
+    expect(dialog().getByText("and 1 more")).toBeTruthy();
+    press("Show the rest");
+    await waitFor(() => expect(dialog().queryByText("Facility C")).toBeNull());
+    press("Join");
+    await sent("/mesh/join", { ticket: "ticket", confirmed: ["facility", "backup"] });
+  });
+
   it("goes on showing what was removed once the page has changed", async () => {
     let joined = false;
     show(
       {},
       {
         "/mesh/status": () => (joined ? status : alone),
-        "/mesh/nodes/list": () => (joined ? [backup] : []),
+        "/mesh/nodes/list": () => ({ nodes: joined ? [backup] : [], unlisted: 0 }),
         "/mesh/join": () => {
           joined = true;
-          return { outcome: "joined", node: backup, hosts: [], devices: 0, removed: [facility] };
+          return { outcome: "joined", node: backup, hosts: [], devices: 0, removed: [facility], ...whole };
         },
       },
     );
@@ -685,7 +732,7 @@ describe("Joining", () => {
         "/mesh/status": () => (left ? alone : status),
         "/mesh/leave": () => {
           left = true;
-          return { told: [] };
+          return { told: [], told_unlisted: 0 };
         },
       },
     );
@@ -704,9 +751,11 @@ const pending: MeshRemoval = {
   node: facility,
   state: "pending",
   signers: [backup],
+  signers_unlisted: 0,
   reason: "revoked",
   keep: ["tablet"],
   undo: [],
+  choices_unlisted: 0,
 };
 
 /** Reviews as a host does: a node is kept, or a removal undone, where asked. */
@@ -718,6 +767,9 @@ function reviewed(params: unknown): MeshReview {
     review: JSON.stringify(params),
     node: phone,
     unread: [],
+    unread_unlisted: 0,
+    admitted_unlisted: 0,
+    removed_unlisted: 0,
     admitted: revoked
       ? [{ ...tablet, admitted_by: phone, kept: keep.includes("tablet") }]
       : [],
@@ -761,6 +813,64 @@ describe("Removing", () => {
     const choices = { node: "phone", reason: "revoked", keep: ["tablet"], undo: ["lost"] };
     await sent("/mesh/removals/add", { ...choices, review: JSON.stringify(choices) });
     await closed();
+  });
+
+  // spec: MSHM#long-lists
+  it("says what becomes of the nodes that the server had no room for", async () => {
+    const { sent } = show(
+      {},
+      {
+        "/mesh/removals/review": (params: unknown) => ({
+          ...reviewed(params),
+          admitted_unlisted: 1234,
+          removed_unlisted: 2,
+        }),
+      },
+    );
+    await rowOf("Front desk phone");
+    fireEvent.click(button("Remove Front desk phone…"));
+    fireEvent.click(dialog().getByRole("radio", { name: "Lost or stolen" }));
+    const left = `and ${(1234).toLocaleString()} more, removed`;
+    expect(await dialog().findByText(left)).toBeTruthy();
+    expect(dialog().getByText("and 2 more, staying removed")).toBeTruthy();
+    expect(dialog().queryByRole("button", { name: "Keep all" })).toBeNull();
+    press("Keep these");
+    await sent("/mesh/removals/review", {
+      node: "phone",
+      reason: "revoked",
+      keep: ["tablet"],
+      undo: [],
+    });
+    expect(await dialog().findByText("stays")).toBeTruthy();
+    expect(dialog().getByText(left)).toBeTruthy();
+  });
+
+  // spec: MSHM#listing-removals
+  it("goes on with what another server chose that is not listed", async () => {
+    const { sent } = show(
+      {
+        removals: [{ ...pending, keep: ["tablet", "x"], undo: ["y"], choices_unlisted: 3 }],
+      },
+      {
+        "/mesh/removals/review": (params: unknown) => ({
+          ...reviewed(params),
+          admitted_unlisted: 5,
+          removed_unlisted: 1,
+        }),
+      },
+    );
+    await rowOf("Backup central");
+    fireEvent.click(button("Remove…"));
+    expect(dialog().getByText(/^Backup central kept or brought back 3 more/)).toBeTruthy();
+    expect(await dialog().findByText("and 4 more, removed")).toBeTruthy();
+    expect(dialog().getAllByText("and 1 more")).toHaveLength(2);
+    press("Remove Ward tablet");
+    await sent("/mesh/removals/review", {
+      node: "facility",
+      reason: "revoked",
+      keep: ["x"],
+      undo: ["y"],
+    });
   });
 
   it("lists the nodes that only a newer version can read", async () => {
@@ -859,7 +969,7 @@ describe("Leaving", () => {
     [[], /none could be reached/],
     [null, /another machine uses the same identity/],
   ])("says who heard: %#", async (told, said) => {
-    const { confirms } = show({}, { "/mesh/leave": { told } });
+    const { confirms } = show({}, { "/mesh/leave": { told, told_unlisted: 0 } });
     await rowOf("Backup central");
     await confirms(["Leave", /cut off from the whole mesh/, "Leave"], "/mesh/leave", {});
     expect(await screen.findByText(said)).toBeTruthy();
@@ -915,7 +1025,7 @@ describe("The host's own settings", () => {
     const other = { ...status.identities[0], node_id: "o", mesh_name: "o.mesh.internal", primary: false };
     const { sent, confirms } = show(
       { identities: [status.identities[0], other] },
-      { "/mesh/identities/give-up": { told: [backup] }, "/mesh/identities/add": { node_id: "n" } },
+      { "/mesh/identities/give-up": { told: [backup], told_unlisted: 0 }, "/mesh/identities/add": { node_id: "n" } },
     );
     expect(await screen.findByText("o.mesh.internal")).toBeTruthy();
     await confirms(["Give up", /stops working for good/, "Give up"], "/mesh/identities/give-up", {

@@ -45,7 +45,10 @@ function show(log: MeshConnection[], pageSize = 100, fixtures: RenderWithSession
         );
         return { connections: found.slice(0, pageSize), more: found.length > pageSize };
       },
-      "/mesh/nodes/list": [{ mesh_name: "backup.mesh.internal", description: "Backup central" }],
+      "/mesh/nodes/list": {
+        nodes: [{ mesh_name: "backup.mesh.internal", description: "Backup central" }],
+        unlisted: 0,
+      },
       "/mesh/services/list": [{ name: "reports" }],
       ...fixtures,
     },

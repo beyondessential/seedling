@@ -5,7 +5,7 @@ use seedling_core::runtime::mesh::control::{
     CONNECTIONS_UNMARKED, RESOLVE, Resolved, ToldResult, Unmarked,
 };
 use seedling_protocol::mesh::services::{
-    ConnectionState, ConnectionsResult, FindResult, LoggedConnection, OfferedService, RefusedFor,
+    ConnectionState, ConnectionsResult, FindResult, LoggedConnection, OfferedResult, RefusedFor,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -412,7 +412,9 @@ async fn a_peer_says_what_it_offers() {
     ]);
     one.told(services, json!([])).await;
     let id = one.id().await;
-    let offered: Vec<OfferedService> = two.ask("/mesh/services/offered", json!({"node": id})).await;
+    let offered: OfferedResult = two.ask("/mesh/services/offered", json!({"node": id})).await;
+    assert_eq!(offered.unlisted, 0);
+    let offered = offered.services;
     let names: Vec<_> = offered
         .iter()
         .map(|service| service.name.as_str())
@@ -532,12 +534,12 @@ async fn nothing_stays_exposed_once_the_host_has_left() {
     // The runtime goes on saying what it did until it has heard.
     let ip = own_address().unwrap();
     two.join(&one.ticket(ip, "host_signer").await).await;
-    let offered = async || -> Vec<OfferedService> {
+    let offered = async || -> OfferedResult {
         let node = two.id().await;
         one.ask("/mesh/services/offered", json!({"node": node}))
             .await
     };
-    assert!(offered().await.is_empty());
+    assert!(offered().await.services.is_empty());
     let Watched {
         series, reports, ..
     } = two.watched().await;
@@ -546,7 +548,7 @@ async fn nothing_stays_exposed_once_the_host_has_left() {
     two.ask::<Value>(WATCH, taken).await;
     two.told(json!([]), json!([])).await;
     two.told(services, json!([])).await;
-    assert_eq!(offered().await.len(), 1);
+    assert_eq!(offered().await.services.len(), 1);
 }
 
 // spec: MPRC#direction

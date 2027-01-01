@@ -63,7 +63,7 @@ pub use self::{
         UdpTraffic, Volume,
     },
     trusting::{ChangeError, Left},
-    view::{About, HeldRemoval, Peer, RemovalState, Route},
+    view::{About, Bearing, HeldRemoval, Peer, RemovalState, Route},
 };
 pub(crate) use self::{limits::Allowance, relaying::Backlog};
 

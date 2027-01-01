@@ -46,11 +46,24 @@ export function nameOf(node: MeshNodeSummary): string {
   return node.description ?? node.mesh_name;
 }
 
-/** Names as a sentence lists them: "A, B and C". */
-export function listOf(nodes: MeshNodeSummary[]): string {
+/** Names as a sentence lists them: "A, B and C", or "A, B and 3 more" where the
+ *  server left some out. */
+export function listOf(nodes: MeshNodeSummary[], unlisted = 0): string {
   const names = nodes.map(nameOf);
+  if (unlisted > 0) names.push(`${unlisted.toLocaleString()} more`);
   const last = names.pop();
   return names.length > 0 ? `${names.join(", ")} and ${last}` : (last ?? "");
+}
+
+/** The end of a list that the server left some out of. */
+// spec: UI#mesh
+export function More({ unlisted, result }: { unlisted: number; result?: string }) {
+  if (unlisted === 0) return null;
+  return (
+    <Typography variant="body2" sx={{ ...secondary, mt: 1 }}>
+      and {unlisted.toLocaleString()} more{result && `, ${result}`}
+    </Typography>
+  );
 }
 
 /** The title of a page under the Mesh page. */

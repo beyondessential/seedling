@@ -282,9 +282,11 @@ async fn the_faults_are_as_the_mesh_process_says_and_stay_while_it_cannot() {
         node: node(of, None),
         state,
         signers,
+        signers_unlisted: 0,
         reason: Some(Reason::Revoked),
         keep: Vec::new(),
         undo: Vec::new(),
+        choices_unlisted: 0,
     };
     let central = || node("signer", Some("Central"));
     process.change(|so| {
@@ -350,13 +352,42 @@ async fn the_faults_are_as_the_mesh_process_says_and_stay_while_it_cannot() {
     .await;
     assert_eq!(held(&db).len(), 5);
 
+    // One that has no room for them all has not said that the rest are over.
+    // spec: MPRC#reports
+    process.change(|so| {
+        let so = &mut so.conditions;
+        so.pending = vec![removal("other", RemovalState::Pending, vec![central()])];
+        so.pending[0].signers_unlisted = 3;
+        so.pending_unlisted = 1;
+        so.blocked.clear();
+        so.blocked_unlisted = 1;
+        so.mixed_unlisted = 2;
+    });
+    until("the one that is named is held too", || held(&db).len() == 6).await;
+    let faults = held(&db);
+    let of = |n: usize| (faults[n].0.as_str(), faults[n].1.as_str());
+    assert_eq!(of(2), ("mesh_port_blocked", "far"));
+    assert_eq!(of(3), ("mesh_removal_pending", "old"));
+    assert_eq!(of(4), ("mesh_removal_pending", "other"));
+    assert!(faults[0].2.contains("(canopy-b.mesh.internal) and 2 more;"));
+    assert!(
+        faults[4]
+            .2
+            .starts_with("Central (signer.mesh.internal) and 3 more removed")
+    );
+    process.change(|so| {
+        so.conditions.pending_unlisted = 0;
+        so.conditions.blocked_unlisted = 0;
+    });
+    until("the others are over", || held(&db).len() == 4).await;
+
     // One that is gone, and stays gone, has not said that anything is over.
     process.change(|so| {
         so.running = None;
         so.conditions = control::Conditions::default();
         so.installed.1 = REVISION + 1;
     });
-    until("it is out of reach", || held(&db).len() == 6).await;
+    until("it is out of reach", || held(&db).len() == 5).await;
     assert!(held(&db).iter().any(|f| f.0 == "mesh_unavailable"));
     assert!(daemon.mesh.running().is_err());
     let status = daemon.mesh.status().await.unwrap();

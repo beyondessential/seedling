@@ -37,9 +37,11 @@ import type {
   MeshExposedService,
   MeshInvite,
   MeshNode,
+  MeshNodes,
   MeshNodeSummary,
   MeshRelayedPair,
   MeshRemoval,
+  MeshRemovals,
   MeshStatus,
   RunningMesh,
   SeedlingEvent,
@@ -48,6 +50,8 @@ import type {
 
 /** Routes come and go without an event. */
 const REFRESH_MS = 10_000;
+
+const NO_NODES: MeshNodes = { nodes: [], unlisted: 0 };
 
 const MESH_EVENTS: ReadonlySet<string> = new Set(EVENT_KINDS.Mesh);
 
@@ -192,9 +196,9 @@ function Running({
   departed: Departed | null;
   onDeparted: (departed: Departed | null) => void;
 }) {
-  const nodes = useOiQuery<MeshNode[]>("/mesh/nodes/list", {});
+  const nodes = useOiQuery<MeshNodes>("/mesh/nodes/list", {});
   const invites = useOiQuery<MeshInvite[]>("/mesh/invites/list", {});
-  const removals = useOiQuery<MeshRemoval[]>("/mesh/removals/list", {});
+  const removals = useOiQuery<MeshRemovals>("/mesh/removals/list", {});
   const services = useOiQuery<MeshExposedService[]>("/mesh/services/list", {});
   const relayed = useOiQuery<MeshRelayedPair[]>("/mesh/relaying/list", {});
   const { refetch: refetchNodes } = nodes;
@@ -224,7 +228,7 @@ function Running({
   const [addressing, setAddressing] = useState<MeshNode | null>(null);
   const [removing, setRemoving] = useState<MeshNodeSummary | null>(null);
 
-  const undecided = (removals.data ?? []).filter(
+  const undecided = (removals.data?.removals ?? []).filter(
     (r) => r.state === "pending" || r.state === "dismissed",
   );
   // spec: UI#mesh
@@ -305,13 +309,13 @@ function Running({
             <JoinPanel joining={joining} />
           </Box>
         ) : (
-          !!nodes.data?.length && (
+          !!nodes.data?.nodes.length && (
             <NodeTables nodes={nodes.data} onAddresses={setAddressing} onRemove={setRemoving} />
           )
         )}
         <ExposedServices
           services={services.data}
-          nodes={nodes.data ?? []}
+          nodes={nodes.data ?? NO_NODES}
           alone={status.alone}
           onChanged={refresh}
         />
@@ -363,7 +367,8 @@ function PendingRemoval({
   onKept: () => void;
 }) {
   const { execute, loading, error } = useOiAction();
-  const { node, signers } = removal;
+  const { node, signers, signers_unlisted } = removal;
+  const has = signers.length + signers_unlisted === 1 ? "has" : "have";
   const keep = async () => {
     if ((await execute("/mesh/removals/dismiss", { node: node.node_id })) !== null) onKept();
   };
@@ -389,7 +394,7 @@ function PendingRemoval({
         }
       >
         <strong>
-          {listOf(signers)} {signers.length === 1 ? "has" : "have"} removed {nameOf(node)}.
+          {listOf(signers, signers_unlisted)} {has} removed {nameOf(node)}.
         </strong>
         <div>
           This server still trusts{" "}
@@ -405,7 +410,10 @@ function PendingRemoval({
 /** Which other servers know that a node of this host is gone. */
 // spec: MSHM#leaving
 function DepartedAlert({ departed, onClose }: { departed: Departed; onClose: () => void }) {
-  const { gone, told } = departed;
+  const {
+    gone,
+    told: { told, told_unlisted },
+  } = departed;
   if (told === null) {
     return (
       <Alert severity="warning" onClose={onClose}>
@@ -423,7 +431,7 @@ function DepartedAlert({ departed, onClose }: { departed: Departed; onClose: () 
   }
   return (
     <Alert severity="success" onClose={onClose}>
-      {listOf(told)} {told.length === 1 ? "knows" : "know"} that {gone}.
+      {listOf(told, told_unlisted)} {told.length + told_unlisted === 1 ? "knows" : "know"} that {gone}.
     </Alert>
   );
 }

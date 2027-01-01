@@ -1,11 +1,14 @@
 //! How the mesh is written out for a person to read.
 
-use std::io::{self, Write};
+use std::{
+    collections::BTreeSet,
+    io::{self, Write},
+};
 
 use seedling_protocol::mesh::{
-    AddressLeftOut, ExcludedNetwork, Invite, IssuedInvite, JoinOutcome, JoinResult, LeaveResult,
-    MeshState, Node, NodeSummary, NodeType, PathUse, Reason, RelaySettings, RelayedPair, Relaying,
-    Removal, RemovalState, Review, Route, StatusResult,
+    AddressLeftOut, Choices, ExcludedNetwork, Invite, IssuedInvite, JoinOutcome, JoinResult,
+    LeaveResult, MeshState, NodeSummary, NodeType, NodesResult, PathUse, Reason, RelaySettings,
+    RelayedPair, Relaying, Removal, RemovalState, RemovalsResult, Review, Route, StatusResult,
 };
 
 use crate::{
@@ -27,9 +30,42 @@ pub(super) fn dormant(node: &NodeSummary) -> &'static str {
     }
 }
 
-fn names(nodes: &[NodeSummary]) -> String {
+/// These, and how many there are that the server did not name.
+fn names(nodes: &[NodeSummary], unlisted: usize) -> String {
     let names: Vec<_> = nodes.iter().map(name).collect();
-    names.join(", ")
+    match unlisted {
+        0 => names.join(", "),
+        more => format!("{} and {more} more", names.join(", ")),
+    }
+}
+
+/// End a list with how many more there are, where the server had no room for
+/// them.
+// spec: MSHM#long-lists
+// spec: CLI#mesh
+pub(super) fn and_more(before: &str, unlisted: usize, out: &mut impl Write) -> io::Result<()> {
+    match unlisted {
+        0 => Ok(()),
+        more => writeln!(out, "{before}and {more} more"),
+    }
+}
+
+/// The same for nodes of a review, with what becomes of those that are not
+/// among the nodes `chosen`, of which so many are `listed`.
+// spec: CLI#mesh
+fn and_more_of(
+    unlisted: usize,
+    chosen: &[String],
+    listed: usize,
+    unless_chosen: &str,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let chosen: BTreeSet<_> = chosen.iter().collect();
+    let chosen = chosen.len().saturating_sub(listed).min(unlisted);
+    if unlisted > chosen {
+        writeln!(out, "    {unless_chosen}: {} more", unlisted - chosen)?;
+    }
+    and_more("    ", chosen, out)
 }
 
 fn node_type(of: Option<NodeType>) -> String {
@@ -90,6 +126,8 @@ pub(super) fn status(status: &StatusResult, out: &mut impl Write) -> io::Result<
     for node in status.canopy_nodes.iter().flatten() {
         writeln!(out, "Canopy          {}", name(node))?;
     }
+    let margin = " ".repeat(16);
+    and_more(&margin, status.canopy_nodes_unlisted.unwrap_or(0), out)?;
     if let Some(relaying) = &status.relaying {
         writeln!(out, "Relaying        {}", how_it_relays(relaying))?;
     }
@@ -105,12 +143,13 @@ pub(super) fn status(status: &StatusResult, out: &mut impl Write) -> io::Result<
     for node in status.secret_behind.iter().flatten() {
         writeln!(out, "                {} still has the old one", name(node))?;
     }
-    Ok(())
+    and_more(&margin, status.secret_behind_unlisted.unwrap_or(0), out)
 }
 
 // spec: CLI#mesh
-pub(super) fn nodes(nodes: &[Node], out: &mut impl Write) -> io::Result<()> {
-    if nodes.is_empty() {
+pub(super) fn nodes(listed: &NodesResult, out: &mut impl Write) -> io::Result<()> {
+    let NodesResult { nodes, unlisted } = listed;
+    if nodes.is_empty() && *unlisted == 0 {
         return writeln!(out, "This server is in a mesh of its own.");
     }
     for node in nodes {
@@ -124,7 +163,10 @@ pub(super) fn nodes(nodes: &[Node], out: &mut impl Write) -> io::Result<()> {
                 "let in by a newer version, so this server has to be upgraded first".to_owned()
             }
             Route::Direct => "connected".to_owned(),
-            Route::Relayed => format!("connected through {}", names(&node.relays)),
+            Route::Relayed => format!(
+                "connected through {}",
+                names(&node.relays, node.relays_unlisted)
+            ),
             Route::Idle if node.incompatible => format!("idle, {apart}, {last_connected}"),
             Route::Idle => format!("idle, {last_connected}"),
             Route::None if node.incompatible => format!("{apart}, {last_connected}"),
@@ -183,7 +225,7 @@ pub(super) fn nodes(nodes: &[Node], out: &mut impl Write) -> io::Result<()> {
             )?;
         }
     }
-    Ok(())
+    and_more("", *unlisted, out)
 }
 
 /// A rate given in bits per second.
@@ -322,6 +364,7 @@ pub(super) fn joined(joined: &JoinResult, out: &mut impl Write) -> io::Result<()
     for host in &joined.hosts {
         writeln!(out, "    {}  {}", name(host), one_line(&host.node_id))?;
     }
+    and_more("    ", joined.hosts_unlisted, out)?;
     if joined.devices > 0 {
         writeln!(out, "Devices in the other mesh: {}", joined.devices)?;
     }
@@ -332,18 +375,29 @@ pub(super) fn joined(joined: &JoinResult, out: &mut impl Write) -> io::Result<()
     for host in &joined.removed {
         writeln!(out, "    {}  {}", name(host), one_line(&host.node_id))?;
     }
-    Ok(())
+    and_more("    ", joined.removed_unlisted, out)
 }
 
-/// The command that agrees to every host in a result. The ticket is left out,
-/// since it lets whoever has it into the mesh.
+/// The command that agrees to every host in a result, and to those agreed to
+/// before. The ticket is left out, since it lets whoever has it into the mesh.
 // spec: CLI#mesh
-pub(super) fn how_to_confirm(joined: &JoinResult) -> String {
-    let hosts = joined.hosts.iter();
-    let hosts: String = hosts
-        .map(|host| format!(" --confirm {}", one_line(&host.node_id)))
+// spec: MSHM#joining
+pub(super) fn how_to_confirm(joined: &JoinResult, confirmed: &[String]) -> String {
+    let listed = joined.hosts.iter().map(|host| &host.node_id);
+    let before = confirmed.iter().filter(|before| {
+        let mut listed = joined.hosts.iter();
+        !listed.any(|host| [&host.node_id, &host.mesh_name].contains(before))
+    });
+    let unseen = joined.hosts_unlisted.saturating_sub(before.clone().count());
+    let hosts: String = before
+        .chain(listed)
+        .map(|host| format!(" --confirm {}", one_line(host)))
         .collect();
-    format!("Nothing has changed. To join them, run:\n  seedling-ctl mesh join <ticket>{hosts}")
+    let so = match unseen {
+        0 => "To join them, run:",
+        _ => "To agree to these and be shown the rest, run:",
+    };
+    format!("Nothing has changed. {so}\n  seedling-ctl mesh join <ticket>{hosts}")
 }
 
 /// What a removal does to the node. One by a host member counts for that host
@@ -373,10 +427,11 @@ fn consequence(of: &NodeSummary, by: Option<NodeType>) -> String {
 pub(super) fn review(
     review: &Review,
     by: Option<NodeType>,
-    reason: Option<Reason>,
+    choices: &Choices,
     out: &mut impl Write,
 ) -> io::Result<()> {
     let of = &review.node;
+    let reason = choices.reason;
     writeln!(out, "{}", consequence(of, by))?;
     // spec: UI#mesh
     match reason {
@@ -432,6 +487,7 @@ pub(super) fn review(
             one_line(&node.node_id)
         )?;
     }
+    and_more("    ", review.unread_unlisted, out)?;
     if !review.admitted.is_empty() {
         writeln!(out, "Nodes it let in:")?;
     }
@@ -443,6 +499,14 @@ pub(super) fn review(
         let line = entry(result, &let_in.node, "let in", &let_in.admitted_by);
         writeln!(out, "{line}")?;
     }
+    let kept = review.admitted.iter().filter(|let_in| let_in.kept).count();
+    and_more_of(
+        review.admitted_unlisted,
+        &choices.keep,
+        kept,
+        "removed",
+        out,
+    )?;
     if !review.removed.is_empty() {
         writeln!(out, "Nodes it removed, to undo with --undo or --undo-all:")?;
     }
@@ -455,22 +519,34 @@ pub(super) fn review(
         let line = entry(result, &removed.node, "removed", &removed.removed_by);
         writeln!(out, "{line}")?;
     }
-    Ok(())
+    let undone = review.removed.iter().filter(|removed| removed.undone);
+    and_more_of(
+        review.removed_unlisted,
+        &choices.undo,
+        undone.count(),
+        "stays removed",
+        out,
+    )
 }
 
 // spec: CLI#mesh
-pub(super) fn removals(removals: &[Removal], out: &mut impl Write) -> io::Result<()> {
-    if removals.is_empty() {
+pub(super) fn removals(listed: &RemovalsResult, out: &mut impl Write) -> io::Result<()> {
+    let RemovalsResult { removals, unlisted } = listed;
+    if removals.is_empty() && *unlisted == 0 {
         return writeln!(out, "No node has been removed.");
     }
     for removal in removals {
         let node = name(&removal.node);
-        let has = if removal.signers.len() == 1 {
+        let has = if removal.signers.len() + removal.signers_unlisted == 1 {
             "has"
         } else {
             "have"
         };
-        write!(out, "{} {has} removed {node}", names(&removal.signers))?;
+        write!(
+            out,
+            "{} {has} removed {node}",
+            names(&removal.signers, removal.signers_unlisted)
+        )?;
         // spec: UI#mesh
         match removal.reason {
             Some(Reason::Retired) => writeln!(out, ", as replaced or returned.")?,
@@ -510,9 +586,17 @@ pub(super) fn removals(removals: &[Removal], out: &mut impl Write) -> io::Result
                 one_line(&removal.node.node_id),
                 chosen_by(removal)
             )?;
+            // spec: MSHM#listing-removals
+            if removal.choices_unlisted > 0 {
+                writeln!(
+                    out,
+                    "    That leaves out {} more nodes that it kept or brought back.",
+                    removal.choices_unlisted
+                )?;
+            }
         }
     }
-    Ok(())
+    and_more("", *unlisted, out)
 }
 
 /// The options that start from what the signer of a removal chose.
@@ -549,7 +633,11 @@ pub(super) fn told(left: &LeaveResult, gone: &str, out: &mut impl Write) -> io::
             "No other server knows that {gone}, since none could be reached. They will go on \
              listing it as unreachable."
         ),
-        Some(peers) => writeln!(out, "Told that {gone}: {}", names(peers)),
+        Some(peers) => writeln!(
+            out,
+            "Told that {gone}: {}",
+            names(peers, left.told_unlisted)
+        ),
     }
 }
 
@@ -573,7 +661,8 @@ pub(super) fn behind(status: &StatusResult, out: &mut impl Write) -> io::Result<
             )?;
             nodes
                 .iter()
-                .try_for_each(|node| writeln!(out, "    {}", name(node)))
+                .try_for_each(|node| writeln!(out, "    {}", name(node)))?;
+            and_more("    ", status.secret_behind_unlisted.unwrap_or(0), out)
         }
     }
 }

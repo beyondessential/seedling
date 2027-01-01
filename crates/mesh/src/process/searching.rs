@@ -1,6 +1,6 @@
 //! Finding services across the mesh for an operator.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use grove::{
     id::NodeId,
@@ -9,25 +9,23 @@ use grove::{
 };
 use seedling_core::reserved::is_reserved_exposed_service;
 use seedling_protocol::{
-    REQUEST_LIMIT,
     error::OiError,
     mesh::{
         NodeSummary,
         services::{self, FindParams, FindResult, FoundService, OfferedService},
     },
 };
-use serde::Serialize;
 
 use super::{Process, answers::Answer};
-use crate::forms;
+use crate::{
+    forms,
+    listing::{self, ROOM, Room, size},
+};
 
-/// How many bytes the nodes and services of an answer can come to. What is
-/// around them takes the rest of what the runtime and its clients accept.
-const ROOM: usize = REQUEST_LIMIT - (1 << 16);
-
-/// What the name of a member and the punctuation around it come to, at the most,
-/// for a service or a node of an answer.
-const AROUND: usize = 16;
+/// How many bytes the nodes that could not be asked can come to. The services
+/// have the rest, however many nodes there are.
+// spec: MSHM#finding-services
+const FOR_NOT_ASKED: usize = ROOM / 4;
 
 fn wanted(params: &FindParams) -> Answer<Wanted> {
     let name = |text: &String| -> Answer<ServiceName> {
@@ -49,11 +47,6 @@ fn wanted(params: &FindParams) -> Answer<Wanted> {
     })
 }
 
-fn size(of: &impl Serialize) -> Answer<usize> {
-    let written = serde_json::to_vec(of).map_err(OiError::internal)?;
-    Ok(written.len() + AROUND)
-}
-
 /// Where a node comes among those given room: by how many services it offers,
 /// and then by its ID.
 type Place = (usize, NodeId);
@@ -71,14 +64,13 @@ struct Kept {
 // spec: MSHM#finding-services
 struct Gathered {
     room: usize,
-    /// How many bytes of the room are taken: every node is named once at the
-    /// least, whether or not its services are left out.
+    /// How many bytes of the room are taken.
     taken: usize,
     kept: BTreeMap<Place, Kept>,
     /// The first that there was no room for. What else is taken only grows, so
     /// there is none for it, nor for any after it, however the search goes on.
     full_from: Option<Place>,
-    not_asked: BTreeMap<NodeId, NodeSummary>,
+    not_asked: BTreeSet<NodeId>,
 }
 
 impl Gathered {
@@ -88,27 +80,21 @@ impl Gathered {
             taken: 0,
             kept: BTreeMap::new(),
             full_from: None,
-            not_asked: BTreeMap::new(),
+            not_asked: BTreeSet::new(),
         }
     }
 
-    fn offers(
-        &mut self,
-        id: NodeId,
-        node: NodeSummary,
-        services: Vec<OfferedService>,
-    ) -> Answer<()> {
-        let named = size(&node)?;
-        self.taken += named;
+    fn offers(&mut self, id: NodeId, node: NodeSummary, services: Vec<OfferedService>) {
+        let named = size(&node);
         let place = (services.len(), id);
         // One with no services is never left out.
         if !services.is_empty() {
             if self.full_from.is_some_and(|full| full < place) {
-                self.not_asked.insert(id, node);
+                self.not_asked.insert(id);
             } else {
                 let mut whole = 0;
                 for service in &services {
-                    whole += size(service)? + named;
+                    whole += size(service) + named;
                 }
                 self.taken += whole;
                 let kept = Kept {
@@ -120,14 +106,6 @@ impl Gathered {
             }
         }
         self.leave_out();
-        Ok(())
-    }
-
-    fn not_asked(&mut self, id: NodeId, node: NodeSummary) -> Answer<()> {
-        self.taken += size(&node)?;
-        self.not_asked.insert(id, node);
-        self.leave_out();
-        Ok(())
     }
 
     /// Drop the services there is no room for, those of the nodes with the most
@@ -140,7 +118,7 @@ impl Gathered {
             };
             self.taken -= last.size;
             self.full_from = Some(place);
-            self.not_asked.insert(place.1, last.node);
+            self.not_asked.insert(place.1);
         }
     }
 
@@ -149,8 +127,10 @@ impl Gathered {
         self.kept.values().map(|kept| kept.services.len()).sum()
     }
 
+    /// The services there was room for, in order of the nodes, and the nodes
+    /// that could have more.
     // spec: MSHM#finding-services
-    fn finish(self, devices: bool) -> FindResult {
+    fn finish(self) -> (Vec<FoundService>, Vec<NodeId>) {
         let kept = self.kept.into_iter();
         let by_id: BTreeMap<_, _> = kept.map(|((_, id), kept)| (id, kept)).collect();
         let services = by_id.into_values().flat_map(|Kept { node, services, .. }| {
@@ -159,11 +139,7 @@ impl Gathered {
                 service,
             })
         });
-        FindResult {
-            services: services.collect(),
-            not_asked: self.not_asked.into_values().collect(),
-            devices,
-        }
+        (services.collect(), self.not_asked.into_iter().collect())
     }
 }
 
@@ -172,7 +148,7 @@ impl Process {
     pub(super) async fn find(&self, params: FindParams) -> Answer<FindResult> {
         let live = self.live()?;
         let mut search = live.node.search(wanted(&params)?, params.devices);
-        let mut gathered = Gathered::new(ROOM);
+        let mut gathered = Gathered::new(ROOM - FOR_NOT_ASKED);
         while let Some(searched) = search.next().await {
             match searched {
                 Searched::Offers(node, offered) => {
@@ -181,14 +157,21 @@ impl Process {
                         .iter()
                         .filter(|service| !is_reserved_exposed_service(service.name.as_str()));
                     let offered = offered.map(forms::offered).collect();
-                    gathered.offers(node, forms::summary(&live.node, node), offered)?;
+                    gathered.offers(node, forms::summary(&live.node, node), offered);
                 }
-                Searched::NotAsked(node) => {
-                    gathered.not_asked(node, forms::summary(&live.node, node))?;
-                }
+                Searched::NotAsked(node) => _ = gathered.not_asked.insert(node),
             }
         }
-        Ok(gathered.finish(search.includes_devices()))
+        let (services, mut not_asked) = gathered.finish();
+        listing::by_weight(&live.node, &mut not_asked, |node| *node);
+        let mut room = Room::of(FOR_NOT_ASKED, 1);
+        let not_asked = room.list(not_asked, |node| forms::summary(&live.node, node));
+        Ok(FindResult {
+            services,
+            not_asked: not_asked.listed,
+            not_asked_unlisted: not_asked.unlisted,
+            devices: search.includes_devices(),
+        })
     }
 }
 
@@ -229,20 +212,21 @@ mod tests {
             let (id, summary) = node(n);
             match count {
                 Some(count) => gathered.offers(id, summary, services(count)),
-                None => gathered.not_asked(id, summary),
+                None => _ = gathered.not_asked.insert(id),
             }
-            .unwrap();
         }
         gathered
     }
 
-    fn assembled(came: &[Came], room: usize) -> FindResult {
-        gathered(came, room).finish(false)
+    type Assembled = (Vec<FoundService>, Vec<NodeId>);
+
+    fn assembled(came: &[Came], room: usize) -> Assembled {
+        gathered(came, room).finish()
     }
 
-    fn named(nodes: &[u8]) -> Vec<NodeSummary> {
-        let nodes: BTreeMap<_, _> = nodes.iter().map(|n| node(*n)).collect();
-        nodes.into_values().collect()
+    fn named(nodes: &[u8]) -> Vec<NodeId> {
+        let nodes: BTreeSet<_> = nodes.iter().map(|n| node(*n).0).collect();
+        nodes.into_iter().collect()
     }
 
     // spec: MSHM#finding-services
@@ -255,13 +239,13 @@ mod tests {
             (4, Some(5)),
             (5, None),
         ];
-        let result = assembled(&came, ROOM);
-        assert_eq!(result.not_asked, named(&[1, 5]));
-        assert_eq!(result.services.len(), 8);
-        let result = assembled(&came, usize::MAX);
-        assert_eq!(result.not_asked, named(&[5]));
-        assert_eq!(result.services.len(), 100_008);
-        assert_eq!(assembled(&came, 0).not_asked, named(&[1, 2, 4, 5]));
+        let (services, not_asked) = assembled(&came, ROOM);
+        assert_eq!(not_asked, named(&[1, 5]));
+        assert_eq!(services.len(), 8);
+        let (services, not_asked) = assembled(&came, usize::MAX);
+        assert_eq!(not_asked, named(&[5]));
+        assert_eq!(services.len(), 100_008);
+        assert_eq!(assembled(&came, 0).1, named(&[1, 2, 4, 5]));
     }
 
     // spec: MSHM#finding-services
@@ -269,19 +253,17 @@ mod tests {
     fn an_answer_is_within_its_room() {
         let came: Vec<Came> = (1..=9).map(|n| (n, Some(n.into()))).collect();
         for room in (4_000..40_000).step_by(1_000) {
-            let result = assembled(&came, room);
-            let written = serde_json::to_vec(&result).unwrap().len();
-            assert!(written <= room + 100, "{written} in {room}");
+            let (services, not_asked) = assembled(&came, room);
+            let written = serde_json::to_vec(&services).unwrap().len();
+            assert!(written <= room, "{written} in {room}");
             let mut by_id: Vec<_> = (1..=9).map(node).collect();
             by_id.sort_by_key(|(id, _)| *id);
-            let held: Vec<_> = result.services.iter().map(|one| &one.node).collect();
+            let held: Vec<_> = services.iter().map(|one| &one.node).collect();
             assert!(
                 held.is_sorted_by_key(|node| by_id.iter().position(|(_, one)| one == *node)),
                 "ordered by node"
             );
-            let kept: Vec<_> = (1..=9)
-                .map(|n| !result.not_asked.contains(&node(n).1))
-                .collect();
+            let kept: Vec<_> = (1..=9).map(|n| !not_asked.contains(&node(n).0)).collect();
             assert!(kept.is_sorted_by(|a, b| a >= b), "the fewest first");
         }
     }
@@ -318,7 +300,7 @@ mod tests {
         assert_eq!(held, 0, "too long on its own");
         let came: Vec<Came> = (1..=9).map(|n| (n, Some(1_000))).collect();
         let room = 1_000_000;
-        let kept = assembled(&came, room).services.len();
+        let kept = assembled(&came, room).0.len();
         assert!(kept > 0 && kept < 9_000);
         assert_eq!(gathered(&came, room).held(), kept);
     }

@@ -186,6 +186,8 @@ An event recorded from a report MUST carry the actor of the request that made th
 The mesh process MUST tell the runtime which conditions it finds that the runtime holds a fault for, whether a [mesh fault](../runtime/faults.md#mesh-faults) or that a [link is refused](services.md#links), as they stand each time the runtime connects to it and whenever they change.
 While the runtime cannot reach the mesh process, it MUST leave each fault for a condition that the mesh process finds as it was.
 It MUST go on filing and clearing those for conditions it finds itself.
+Where there are more of one condition than an answer has room for, the mesh process MUST say how many it has left out, those that matter [least](../interface/mesh.md#long-lists) being left out first.
+The runtime MUST then leave as it was each fault for that condition that the mesh process does not name.
 
 > [!NOTE]
 > Another host can redeem a ticket while the daemon is being upgraded, and the audit log is to show it all the same.

@@ -5,8 +5,8 @@ use seedling_protocol::{
     error::ErrorCode,
     events::{EventReceiver, OiEvent},
     mesh::{
-        IssuedInvite, JoinResult, MeshState, Node, PathUse, RelaySettings, RelayedPair, Review,
-        StatusResult,
+        IssuedInvite, JoinResult, MeshState, Node, NodesResult, PathUse, RelaySettings,
+        RelayedPair, Review, StatusResult,
     },
 };
 use serde_json::json;
@@ -195,7 +195,8 @@ fn what_the_runtime_keeps_is_shown_once_set() {
 
     oi.call("/mesh/join", json!({ "ticket": TICKET })).unwrap();
     let nodes = || -> Vec<Node> {
-        serde_json::from_value(oi.call("/mesh/nodes/list", Value::Null).unwrap()).unwrap()
+        let listed = oi.call("/mesh/nodes/list", Value::Null).unwrap();
+        serde_json::from_value::<NodesResult>(listed).unwrap().nodes
     };
     let peer = nodes()[0].node.clone();
     let given = json!({ "node": peer.mesh_name, "addresses": ["192.0.2.9"] });
@@ -282,7 +283,7 @@ fn a_node_is_removed_as_it_was_reviewed() {
     let oi = TestOi::with_mesh();
     oi.call("/mesh/join", json!({ "ticket": TICKET })).unwrap();
     let nodes = oi.call("/mesh/nodes/list", Value::Null).unwrap();
-    let node = nodes[0]["node_id"].clone();
+    let node = nodes["nodes"][0]["node_id"].clone();
     let review = oi
         .call(
             "/mesh/removals/review",
@@ -297,7 +298,8 @@ fn a_node_is_removed_as_it_was_reviewed() {
     oi.call("/mesh/removals/add", stale).unwrap();
     let left = oi.call("/mesh/nodes/list", Value::Null).unwrap();
     assert!(
-        left.as_array()
+        left["nodes"]
+            .as_array()
             .unwrap()
             .iter()
             .all(|n| n["node_id"] != node)
@@ -412,8 +414,8 @@ fn in_a_mesh() -> (TestOi, Node) {
     oi.call("/services/site/create", site).unwrap();
     oi.call("/mesh/join", json!({ "ticket": TICKET })).unwrap();
     let nodes = oi.call("/mesh/nodes/list", Value::Null).unwrap();
-    let nodes: Vec<Node> = serde_json::from_value(nodes).unwrap();
-    (oi, nodes[0].clone())
+    let listed: NodesResult = serde_json::from_value(nodes).unwrap();
+    (oi, listed.nodes[0].clone())
 }
 
 fn message(refused: Result<Value, (String, String)>) -> String {

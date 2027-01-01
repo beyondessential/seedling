@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use grove::node::RemovalState;
+use grove::node::{HeldRemoval, RemovalState};
 use seedling_core::runtime::mesh::control::{
     Blocked, Conditions, Standing, WATCH_FOR, WatchParams, Watched,
 };
@@ -11,7 +11,12 @@ use tokio::time::{Instant, sleep_until};
 use tracing::warn;
 
 use super::{Live, Process, State};
-use crate::{files::Fault, forms, store::StoreError};
+use crate::{
+    files::Fault,
+    forms,
+    listing::{self, ROOM, Room},
+    store::StoreError,
+};
 
 /// How many reports to hand over at once.
 const REPORTS: usize = 100;
@@ -96,30 +101,39 @@ impl Process {
                 .collect(),
             ..Conditions::default()
         };
+        // A peer can make these long. The rest of the room is for what comes of
+        // what this host is set to do, and for the reports.
+        // spec: MPRC#reports
+        let mut room = Room::of(ROOM / 2, 3);
+        // Nobody confirms a removal from here.
+        let removal = |held: &HeldRemoval| forms::removal(node, held, 0);
+        let mut pending = Vec::new();
         for held in node.removals() {
-            let into = match held.state {
-                RemovalState::Pending => &mut conditions.pending,
-                RemovalState::Own => &mut conditions.removed,
-                RemovalState::Removed | RemovalState::Dismissed => continue,
-            };
-            into.push(forms::removal(node, &held));
+            match held.state {
+                RemovalState::Pending => pending.push(held),
+                RemovalState::Own => conditions.removed.push(removal(&held)),
+                RemovalState::Removed | RemovalState::Dismissed => {}
+            }
         }
+        listing::by_weight(node, &mut pending, |held| held.node);
+        let pending = room.list(pending, |held| removal(&held));
+        (conditions.pending, conditions.pending_unlisted) = (pending.listed, pending.unlisted);
         let given = node.environments();
         if given.values().collect::<BTreeSet<_>>().len() > 1 {
-            conditions.mixed = given.keys().map(|of| forms::summary(node, *of)).collect();
+            let mixed = given.into_keys().collect();
+            let mixed = room.list(mixed, |of| forms::summary(node, of));
+            (conditions.mixed, conditions.mixed_unlisted) = (mixed.listed, mixed.unlisted);
         }
         conditions.refused = self.refused_links(live);
         conditions.untrusted = self.untrusted_links(live);
-        conditions.blocked = self
-            .blocked
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(peer, address)| Blocked {
-                node: forms::summary(node, *peer),
-                address: address.to_string(),
-            })
-            .collect();
+        let blocked = self.blocked.lock().unwrap().clone();
+        let mut blocked: Vec<_> = blocked.into_iter().collect();
+        listing::by_weight(node, &mut blocked, |(peer, _)| *peer);
+        let blocked = room.list(blocked, |(peer, address)| Blocked {
+            node: forms::summary(node, peer),
+            address: address.to_string(),
+        });
+        (conditions.blocked, conditions.blocked_unlisted) = (blocked.listed, blocked.unlisted);
         conditions
     }
 }

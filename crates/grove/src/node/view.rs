@@ -69,6 +69,21 @@ pub struct Peer {
     pub left_out: BTreeMap<SocketAddr, u32>,
 }
 
+/// What tells a node that matters here from one that whoever holds the key of a
+/// signer can have made up.
+// spec: MSHM#long-lists
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bearing {
+    /// What is known of it, as in [`About`].
+    pub node_type: Option<NodeType>,
+    pub trusted: bool,
+    /// Whether one of this node's identities admitted it, or a host that isn't
+    /// unread.
+    pub by_host: bool,
+    /// Whether it has been connected with or heard from.
+    pub met: bool,
+}
+
 /// How the removal of a node stands with this one.
 // spec: MSHM#listing-removals
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -117,6 +132,27 @@ impl Node {
             description: said,
             node_type: book.view().known_type(node),
             dormant: book.is_dormant(node),
+        }
+    }
+
+    pub fn bearing(&self, node: NodeId) -> Bearing {
+        let changing = self.inner.changing.lock().unwrap();
+        let book = &changing.book;
+        let view = book.view();
+        let admitted_by = view.admitted_by(node);
+        let admitted_by = admitted_by.or_else(|| Some(view.unread().get(&node)?.admitted_by));
+        Bearing {
+            node_type: view.known_type(node),
+            trusted: view.standing(node).trusted().is_some(),
+            by_host: admitted_by.is_some_and(|by| {
+                book.is_own(by)
+                    || !view.unread().contains_key(&by)
+                        && view.known_type(by).is_some_and(|by| by.host)
+            }),
+            met: book
+                .contact(node)
+                .is_some_and(|last| last.last_connected.is_some())
+                || book.heard(node).is_some_and(|heard| heard.clock.is_some()),
         }
     }
 
@@ -221,13 +257,14 @@ impl Node {
         let changing = self.inner.changing.lock().unwrap();
         let book = &changing.book;
         let view = book.view();
+        let by_node = book.position().removals();
         let mut held: Vec<_> = view
             .unconfirmed()
             .iter()
             .chain(view.all_removed())
             .filter(|(node, _)| !view.has_departed(**node))
             .filter_map(|(node, _)| {
-                let mut removals = book.statements().removals_of(view, book.primary(), *node);
+                let mut removals = by_node.get(node)?.clone();
                 removals.sort_by_key(|removed| book.held_at(removed));
                 let first = removals.first()?;
                 let state = if book.is_own(*node) {

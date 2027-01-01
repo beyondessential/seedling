@@ -168,7 +168,11 @@ fn services_are_shown_with_who_can_use_them() {
         protocol: Protocol::Tcp,
         tags: vec!["a\u{1b}[31m".into()],
     };
-    let shown = written(|out| offered(&[theirs], out));
+    let result = OfferedResult {
+        services: vec![theirs],
+        unlisted: 0,
+    };
+    let shown = written(|out| offered(&result, out));
     assert!(shown.starts_with("In the node's own words"), "{shown}");
     assert!(!shown.contains('\u{1b}'), "{shown}");
 }
@@ -211,6 +215,7 @@ fn whoever_could_not_be_asked_is_shown_whatever_was_found() {
         let result = FindResult {
             services: services.iter().copied().cloned().collect(),
             not_asked: not_asked.iter().copied().cloned().collect(),
+            not_asked_unlisted: if not_asked.is_empty() { 0 } else { 12 },
             devices,
         };
         written(|out| found(&result, out))
@@ -223,6 +228,8 @@ fn whoever_could_not_be_asked_is_shown_whatever_was_found() {
         "{some}"
     );
     assert!(some.contains("could not be asked"), "{some}");
+    // spec: MSHM#long-lists
+    assert!(some.contains("30 days\n    and 12 more\n"), "{some}");
     assert!(
         some.contains("(old.mesh.internal), not heard from in 30 days"),
         "{some}"

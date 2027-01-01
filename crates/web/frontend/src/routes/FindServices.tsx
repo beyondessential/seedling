@@ -21,7 +21,7 @@ import {
 } from "@mui/material";
 import { Fragment, useMemo, useState } from "react";
 import { IconActionButton } from "../components/ActionButton";
-import { mono, nameOf, NodeName, secondary, SubpageTitle } from "../components/mesh/nodes";
+import { More, mono, nameOf, NodeName, secondary, SubpageTitle } from "../components/mesh/nodes";
 import { OiErrorAlert } from "../components/OiErrorAlert";
 import { useOiQuery } from "../hooks/useOi";
 import type { MeshFound, MeshFoundService, MeshNodeSummary, MeshProtocol } from "../lib/types";
@@ -48,9 +48,10 @@ const dormantOr = (node: MeshNodeSummary) => (node.dormant ? " (dormant)" : "");
 
 /** The nodes that could offer services which are not in the list. */
 // spec: UI#finding-services
-function NotAsked({ nodes }: { nodes: MeshNodeSummary[] }) {
+function NotAsked({ nodes, unlisted }: { nodes: MeshNodeSummary[]; unlisted: number }) {
   const [open, setOpen] = useState(false);
-  if (nodes.length <= NAMED) {
+  const count = nodes.length + unlisted;
+  if (count <= NAMED) {
     return (
       <Alert severity="warning" sx={{ mb: 2 }}>
         {nodes.map((node, i) => (
@@ -83,7 +84,7 @@ function NotAsked({ nodes }: { nodes: MeshNodeSummary[] }) {
       }
     >
       <span role="alert">
-        <strong>{nodes.length} nodes</strong> could not be asked.
+        <strong>{count.toLocaleString()} nodes</strong> could not be asked.
       </span>
       {open && (
         <Box
@@ -107,6 +108,7 @@ function NotAsked({ nodes }: { nodes: MeshNodeSummary[] }) {
           ))}
         </Box>
       )}
+      {open && <More unlisted={unlisted} />}
     </Alert>
   );
 }
@@ -245,7 +247,9 @@ export default function FindServices() {
       ) : (
         data && (
           <>
-            {data.not_asked.length > 0 && <NotAsked nodes={data.not_asked} />}
+            {data.not_asked.length > 0 && (
+              <NotAsked nodes={data.not_asked} unlisted={data.not_asked_unlisted} />
+            )}
             {services?.length ? (
               <TableContainer component={Paper} variant="outlined">
                 <Table size="small" aria-label="Services">
