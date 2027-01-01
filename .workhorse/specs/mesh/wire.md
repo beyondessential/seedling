@@ -167,6 +167,7 @@ It MUST put each statement in the [set](#held-statements) in which this version 
 It MUST NOT give a field of a [removal](#membership-statements) an effect that depends on a host signer having written it.
 A later version that adds an algorithm for identity keys MUST NOT rely on a node of this version going by anything signed with a key of that algorithm.
 Where nodes of this version have to go by an admission or a removal, a signer whose key is of an algorithm in this spec MUST have signed one too.
+That algorithm MUST be one with which nobody who lacks the key can make a second valid signature over a statement from a first.
 
 What a node supports beyond this version of the spec, it MUST say in a new field of its [mesh key statement](#mesh-key-statements).
 A node MUST take what a mesh key statement says of that as true of the connection it was presented on, and of no other.
@@ -183,6 +184,9 @@ A node MAY also say in a new field of its [announcements](#announcements) what i
 >
 > A node of this version [cannot check](#unknown-kinds) what is signed with a key of a later algorithm, and only keeps it and passes it on.
 > A node that only such a statement admits is neither trusted there nor an [unread node](trust.md#unread-node), and one that only such a statement removes stays trusted.
+>
+> A statement's [ID](#statement-id) covers its signature, so each further valid signature over one statement would make another statement to keep.
+> ML-DSA has this property, and ECDSA by itself does not.
 
 ## Signed statements
 
