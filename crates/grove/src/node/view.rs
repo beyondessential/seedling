@@ -155,9 +155,15 @@ impl Node {
         let mut peers: Vec<_> = trusted.chain(unread).collect();
         peers.sort_by_key(|(node, ..)| *node);
         let view = book.view();
+        // One of a type not known here could have been a signer, and the removal
+        // need not say which it is taken for.
+        // spec: MWIR#membership-statements
         let revoked = view.all_removed().iter().filter(|(_, removals)| {
             removals.iter().any(|removed| {
-                removed.signer == book.primary() && removed.removal.reason == Some(Reason::Revoked)
+                let known = view.type_of(&removed.removal).known();
+                removed.signer == book.primary()
+                    && removed.removal.reason != Some(Reason::Retired)
+                    && known.is_none_or(|known| known.signer)
             })
         });
         let admitted_by_revoked: BTreeSet<_> = revoked

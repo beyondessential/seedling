@@ -62,6 +62,33 @@ async fn a_peer_let_in_by_a_revoked_signer_is_marked() {
     assert!(!seen(&one, 3).admitted_by_revoked);
 }
 
+/// A node of a later type can be a signer, and is removed without anybody saying whether it is one.
+// spec: MTRU#revoking-a-signer
+// spec: MWIR#membership-statements
+#[tokio::test(start_paused = true)]
+async fn a_peer_let_in_by_a_removed_node_of_a_later_type_is_marked_unless_that_was_retired() {
+    for (reason, is_marked) in [
+        (None, true),
+        (Some(Reason::Revoked), true),
+        (Some(Reason::Retired), false),
+    ] {
+        let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);
+        let mut saved = admitted(&[1], &mesh.nodes);
+        saved.apply(&Change::Statement(admission_of_later_type(&identity(2), 5)));
+        saved.apply(&Change::Statement(admission(5, 3, HOST_SIGNER)));
+        let one = mesh.restored(1, saved);
+        assert!(!seen(&one, 3).admitted_by_revoked);
+        let choices = Choices {
+            reason,
+            ..Choices::default()
+        };
+        let removed = one.node.remove(id(5), &choices, &Asker::NOBODY, |_| true);
+        removed.unwrap();
+        assert_eq!(seen(&one, 3).admitted_by_revoked, is_marked);
+        assert!(!seen(&one, 2).admitted_by_revoked);
+    }
+}
+
 // spec: MSHM#listing-removals
 #[tokio::test(start_paused = true)]
 async fn a_removal_shows_its_state_and_who_made_it() {
