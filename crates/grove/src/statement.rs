@@ -17,7 +17,7 @@ use snafu::Snafu;
 use crate::{
     address::{Description, MAX_LEARNED, MAX_NAMES, MAX_OWN, NamedPort},
     cbor::{self, Encoding, Writer},
-    fields::{Encoded, Fields, decode_array, encode_addresses, encode_names},
+    fields::{Encoded, Fields, Unread, decode_array, encode_addresses, encode_names},
     id::{NodeId, StatementId},
     key::{Algorithm, IdentityKey, PublicKey, SignerKey, Usage, is_of_unknown_algorithm},
     secret::{SecretId, StealthSecret},
@@ -565,7 +565,7 @@ impl Statement {
     pub fn sign(identity: &IdentityKey, content: Content) -> Self {
         let body = encode_body(identity.node_id(), &content);
         let encoded = sign_body(identity, &body);
-        let concerns = Fields::decode(&body)
+        let concerns = Fields::decode_even_limited(&body)
             .map(|fields| fields.concerns(identity.node_id()))
             .expect("a node can read what it writes");
         Self {
@@ -693,7 +693,7 @@ impl<'a> Unverified<'a> {
         };
         let body = decoder.bytes().map_err(|_| Invalid::Encoding)?;
         let signature = decoder.bytes().map_err(|_| Invalid::Encoding)?;
-        let fields = Fields::decode(body)?;
+        let fields = Fields::decode_even_limited(body)?;
         let signer = NodeId::from_bytes(fields.array(field::SIGNER)?);
         Ok(Self {
             encoded,
@@ -795,7 +795,7 @@ impl<'a> Fields<'a> {
         let limited = self.is_limited();
         let mut said = Membership::default();
         let mut reads_all = !limited;
-        for removal in self.maps(field::REMOVES)? {
+        for removal in self.maps_even_limited(field::REMOVES)? {
             match removal.and_then(|removal| removal.removal()) {
                 Ok(removal) => said.removes.push(removal),
                 // The one it would remove may be among those it admits.
@@ -811,7 +811,7 @@ impl<'a> Fields<'a> {
             Err(_) if limited => None,
             Err(invalid) => return Err(invalid),
         };
-        let admits = match self.maps(field::ADMITS) {
+        let admits = match self.maps_even_limited(field::ADMITS) {
             Ok(admits) => Some(admits),
             Err(_) if limited => None,
             Err(invalid) => return Err(invalid),
@@ -864,12 +864,9 @@ impl<'a> Fields<'a> {
     fn holding(&self) -> Holding<'a> {
         let read = || {
             let fields = self.map(field::HOLDING)?;
-            if fields.is_limited() {
-                return Err(Invalid::Field);
-            }
             let about = fields.if_given(field::ABOUT, Self::bytes)?;
             let device_need_not = fields.if_given(field::DEVICE_NEED_NOT, Self::unsigned)?;
-            Ok(Holding {
+            Ok::<_, Unread>(Holding {
                 about: about.unwrap_or_default(),
                 number: fields.if_given(field::NUMBER, Self::announcement_number)?,
                 device_need_not: device_need_not == Some(1),
@@ -911,7 +908,7 @@ impl<'a> Fields<'a> {
             if !self.items(field::REMOVES).ok()?.is_empty() {
                 return None;
             }
-            let admits = self.maps(field::ADMITS).ok()?.map(|said| {
+            let admits = self.maps_even_limited(field::ADMITS).ok()?.map(|said| {
                 let said = said.ok()?;
                 let node_type = said.node_type(field::NODE_TYPE).ok()?;
                 (node_type == NodeType::DEVICE_MEMBER.into())

@@ -163,7 +163,7 @@ mod summary {
 
 // spec: MWIR#what-is-sent
 fn read_summary(encoded: &[u8]) -> Option<Summary> {
-    let fields = Fields::unlimited(encoded).ok()?;
+    let fields = Fields::decode(encoded).ok()?;
     let hashes = summary::HASHES.map(|key| {
         let (hashes, over) = fields.bytes(key).ok()?.as_chunks();
         (over.is_empty() && hashes.len() == BUCKETS).then(|| hashes.to_vec())

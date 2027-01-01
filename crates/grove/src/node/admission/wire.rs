@@ -125,8 +125,7 @@ impl Side {
     // spec: MWIR#unknown-items
     fn read(fields: &Fields<'_>) -> Result<Self, Unread> {
         let hosts = fields.maps(side::HOSTS)?.map(|host| {
-            let host = host.ok().filter(|host| !host.is_limited());
-            let host = host.ok_or(Unread::Limited)?;
+            let host = host.map_err(|_| Unread::Limited)?;
             Ok(Host {
                 node: host.node(side::HOST).map_err(|_| Unread::Limited)?,
                 description: host.description(side::DESCRIPTION),
@@ -164,7 +163,7 @@ impl Request {
     }
 
     pub(crate) fn decode(encoded: &[u8]) -> Result<Self, Unread> {
-        let fields = Fields::unlimited(encoded)?;
+        let fields = Fields::decode(encoded)?;
         Ok(Self {
             side: Side::read(&fields)?,
             token: fields.bytes(request::TOKEN)?.to_vec(),
@@ -265,7 +264,7 @@ impl Answer {
     }
 
     pub(crate) fn decode(encoded: &[u8]) -> Result<Self, Unread> {
-        let fields = Fields::unlimited(encoded)?;
+        let fields = Fields::decode(encoded)?;
         Ok(match fields.unsigned(answer::VERDICT)? {
             answer::ACCEPTED => match fields.node_type(answer::NODE_TYPE)? {
                 GivenType::Known(node_type) => Self::Accepted {
@@ -306,7 +305,7 @@ impl Head {
     }
 
     pub(crate) fn decode(encoded: &[u8]) -> Result<Self, Unread> {
-        let fields = Fields::unlimited(encoded)?;
+        let fields = Fields::decode(encoded)?;
         if !fields.has(grant::SECRET_NUMBER) && !fields.has(grant::SECRET) {
             return Ok(Self(None));
         }

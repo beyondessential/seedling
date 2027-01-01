@@ -232,7 +232,7 @@ impl Asked {
 
     pub(crate) fn decode(encoded: &[u8], protocol: Protocol) -> Result<Self, NotAsked> {
         let undecodable = |_: Invalid| NotAsked::Undecodable;
-        let fields = Fields::decode(encoded).map_err(undecodable)?;
+        let fields = Fields::decode_even_limited(encoded).map_err(undecodable)?;
         let port = fields.unsigned(request::PORT);
         if fields.is_limited() {
             return Err(NotAsked::Limited(port.ok()));
@@ -295,7 +295,7 @@ impl Answer {
 
     /// Nothing where it makes no sense, or names a format this node hasn't.
     pub(crate) fn decode(encoded: &[u8], protocol: Protocol) -> Option<Self> {
-        let fields = Fields::unlimited(encoded).ok()?;
+        let fields = Fields::decode(encoded).ok()?;
         let (result, is_named) = match fields.unsigned(answer::RESULT).ok()? {
             0 => (Ok(()), true),
             1 => (Err(Refusal::NotOffered), false),
@@ -392,7 +392,7 @@ impl<'a> Query<'a> {
     /// Nothing where it makes no sense. A tag that can't be read is passed over,
     /// so that the answer is wider and not narrower for it.
     pub(crate) fn decode(encoded: &'a [u8]) -> Option<Self> {
-        let fields = Fields::unlimited(encoded).ok()?;
+        let fields = Fields::decode(encoded).ok()?;
         let tags = fields.if_given(entry::TAGS, |fields, field| {
             fields.readable(field, decode_text)
         });
@@ -474,7 +474,7 @@ pub(crate) fn decode_offered(encoded: &[u8]) -> Option<Vec<Offered>> {
 }
 
 fn decode_one(encoded: &[u8]) -> Option<Offered> {
-    let fields = Fields::unlimited(encoded).ok()?;
+    let fields = Fields::decode(encoded).ok()?;
     let port = fields.unsigned(offered::PORT).ok()?;
     let tags = fields.if_given(offered::TAGS, |fields, field| {
         fields.readable(field, decode_text)

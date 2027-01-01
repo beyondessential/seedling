@@ -10,7 +10,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 use crate::{
     address::{NamedPort, can_be_announced},
     cbor,
-    fields::{Fields, encode_addresses, encode_names},
+    fields::{Fields, Unread, encode_addresses, encode_names},
     id::NodeId,
     secret::StealthSecret,
 };
@@ -140,8 +140,10 @@ impl Ticket {
 
     /// Read the map that is inside the text.
     pub(crate) fn decode(map: &[u8]) -> Result<Self, ParseTicketError> {
-        let fields = Fields::decode(map).ok().context(ContentsSnafu)?;
-        ensure!(!fields.is_limited(), TooNewSnafu);
+        let fields = Fields::decode(map).map_err(|unread| match unread {
+            Unread::Limited => ParseTicketError::TooNew,
+            Unread::Undecodable => ParseTicketError::Contents,
+        })?;
         let ticket = || {
             Ok::<_, crate::statement::Invalid>(Ticket {
                 node: fields.node(field::NODE)?,

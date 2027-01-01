@@ -38,12 +38,25 @@ impl From<Invalid> for Unread {
 }
 
 impl<'a> Fields<'a> {
-    pub(crate) fn decode(body: &'a [u8]) -> Result<Self, Invalid> {
+    /// Read a map that is to be gone by whole or not at all.
+    // spec: MWIR#unknown-fields
+    pub(crate) fn decode(map: &'a [u8]) -> Result<Self, Unread> {
+        let fields = Self::decode_even_limited(map)?;
+        match fields.is_limited() {
+            true => Err(Unread::Limited),
+            false => Ok(fields),
+        }
+    }
+
+    /// Read a map of which something is made even where it is
+    /// [limited](Self::is_limited), which is left to the caller to find.
+    // spec: MWIR#unknown-fields
+    pub(crate) fn decode_even_limited(map: &'a [u8]) -> Result<Self, Invalid> {
         // spec: MWIR#signed-statements
-        if !cbor::is_deterministic(body) {
+        if !cbor::is_deterministic(map) {
             return Err(Invalid::Encoding);
         }
-        let mut decoder = Decoder::new(body);
+        let mut decoder = Decoder::new(map);
         let Ok(Some(len)) = decoder.map() else {
             return Err(Invalid::Encoding);
         };
@@ -54,16 +67,6 @@ impl<'a> Fields<'a> {
             fields.insert(key.into(), value);
         }
         Ok(Self(fields))
-    }
-
-    /// Read a map that is to be gone by whole or not at all.
-    // spec: MWIR#unknown-fields
-    pub(crate) fn unlimited(map: &'a [u8]) -> Result<Self, Unread> {
-        let fields = Self::decode(map)?;
-        match fields.is_limited() {
-            true => Err(Unread::Limited),
-            false => Ok(fields),
-        }
     }
 
     /// Whether it has a field with a negative key, all of which are limits not
@@ -111,13 +114,23 @@ impl<'a> Fields<'a> {
         self.list(field, |item| decode_array(item).map(NodeId::from_bytes))
     }
 
-    /// The items of an array of maps, or what is wrong with each.
+    /// The items of an array of maps, or why each can't be gone by.
     pub(crate) fn maps(
         &self,
         field: i64,
-    ) -> Result<impl ExactSizeIterator<Item = Result<Self, Invalid>> + use<'a>, Invalid> {
+    ) -> Result<impl Iterator<Item = Result<Self, Unread>> + use<'a>, Invalid> {
         let items = self.items(field)?;
         Ok(items.into_iter().map(Self::decode))
+    }
+
+    /// The items of an array of maps, each read as by
+    /// [`decode_even_limited`](Self::decode_even_limited).
+    pub(crate) fn maps_even_limited(
+        &self,
+        field: i64,
+    ) -> Result<impl Iterator<Item = Result<Self, Invalid>> + use<'a>, Invalid> {
+        let items = self.items(field)?;
+        Ok(items.into_iter().map(Self::decode_even_limited))
     }
 
     // spec: MWIR#membership-statements
@@ -193,7 +206,7 @@ impl<'a> Fields<'a> {
     }
 
     /// A map within this one.
-    pub(crate) fn map(&self, field: i64) -> Result<Self, Invalid> {
+    pub(crate) fn map(&self, field: i64) -> Result<Self, Unread> {
         Self::decode(self.0.get(&field.into()).ok_or(Invalid::Field)?)
     }
 

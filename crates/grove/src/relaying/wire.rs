@@ -55,7 +55,7 @@ impl Route {
     }
 
     fn decode(encoded: &[u8]) -> Heard {
-        let Ok(fields) = Fields::decode(encoded) else {
+        let Ok(fields) = Fields::decode_even_limited(encoded) else {
             return Heard::Nothing;
         };
         let Ok(node) = fields.node(route::NODE) else {
@@ -124,7 +124,7 @@ impl Change {
     }
 
     pub(crate) fn decode(encoded: &[u8]) -> Result<Self, Unread> {
-        let fields = Fields::unlimited(encoded)?;
+        let fields = Fields::decode(encoded)?;
         let heard = fields.if_given(change::ROUTES, Fields::items)?;
         // spec: MWIR#unknown-items
         let gone = fields.if_given(change::GONE, Fields::nodes)?;
@@ -206,7 +206,7 @@ mod path {
 /// version has a reason to send. Nothing where it is to be left as it was.
 // spec: MWIR#paths-through-relays
 pub(crate) fn decode_use(encoded: &[u8]) -> Option<PathUse> {
-    let fields = Fields::unlimited(encoded).ok()?;
+    let fields = Fields::decode(encoded).ok()?;
     fields.unsigned(path::USE).ok().map(PathUse::from_number)
 }
 
@@ -230,7 +230,7 @@ impl PathRequest {
     }
 
     pub(crate) fn decode(encoded: &[u8]) -> Result<Self, Unread> {
-        let fields = Fields::unlimited(encoded)?;
+        let fields = Fields::decode(encoded)?;
         Ok(Self {
             // spec: MWIR#unknown-items
             nodes: fields.nodes(path::NODES)?,
@@ -296,7 +296,7 @@ impl PathAnswer {
     }
 
     pub(crate) fn decode(encoded: &[u8]) -> Option<Self> {
-        let fields = Fields::unlimited(encoded).ok()?;
+        let fields = Fields::decode(encoded).ok()?;
         let outcome = match fields.unsigned(answer::RESULT).ok()? {
             0 => Outcome::Open,
             result => {
