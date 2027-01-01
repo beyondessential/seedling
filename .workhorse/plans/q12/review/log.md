@@ -43,3 +43,10 @@ A review loop over the card's whole change, started 1 January 2027 at Medium: ca
   Sent to R10: a test of datagrams through relays that fails about once in 70 runs under load, on R10's branch too, and a removed host that can call a device signer a host member, so that what its phones sign counts against the limit for strangers.
   The loop ends here at its cap, without a clean round. Nobody but their author and the one who ran the loop has read the fixes of the re-check.
 - After the loop, R10 settled the second of those and sent it back to be done here: for the limits on kept statements, a node that a host signer admits as a device signer is taken for one whatever else it is called.
+
+## Second run of the code's review
+
+- Round 1, at 4cd745c1f, with fresh reviewers for every lens: 1 critical, 6 suggestions, 5 nits. The critical: revoking a stolen device that this version can't read would by default have removed every node that its thief named. R10 is asked whether revoking an unread node is to settle nothing of what it signed, which is assumed meanwhile.
+  Sent to R10: whether both sides of a join are to say which hosts they can't read.
+  Skipped: splitting `statement.rs`, until R10's other cards that change it have merged.
+  Fixes in flight.
