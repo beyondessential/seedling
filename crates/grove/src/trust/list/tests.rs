@@ -955,25 +955,33 @@ fn what_is_heard_at_once_comes_to_what_it_would_one_by_one() {
         for _ in 0..rng.random_range(1..12) {
             let by = signers[rng.random_range(0..signers.len())];
             let (device, node_type) = devices[rng.random_range(0..devices.len())];
+            let any_type = NodeType::NUMBERED[rng.random_range(0..4)];
+            let any = signers[rng.random_range(0..signers.len())];
             let reason = [Reason::Retired, Reason::Revoked][rng.random_range(0..2)];
             let reason = node_type.signer.then_some(reason);
             mesh.sign(
                 by,
-                match rng.random_range(0..4) {
+                match rng.random_range(0..7) {
                     0 => admits(device, node_type),
                     1 => removes(device, node_type, reason),
                     2 => Membership {
                         admits: admits(LAPTOP, NodeType::DEVICE_MEMBER).admits,
                         ..removes(PHONE, NodeType::DEVICE_SIGNER, Some(Reason::Retired))
                     },
+                    3 => admits(any, any_type),
+                    4 => removes(any, any_type, reason),
+                    5 => Membership {
+                        admits: admits(device, node_type).admits,
+                        ..removes(any, any_type, reason)
+                    },
                     _ => Membership::departure(by, NodeType::DEVICE_SIGNER),
                 },
             );
         }
         let server = &mut servers[0];
-        let (me, held) = (server.me, &server.statements);
+        let held = &server.statements;
         let heard = mesh.0.into_iter();
-        let heard = heard.filter(|(id, signer, _)| held.get(*id).is_none() && *signer != me);
+        let heard = heard.filter(|(id, ..)| held.get(*id).is_none());
         // Those that remove nothing are taken in first when they come together.
         let (removing, admitting): (Vec<_>, Vec<_>) =
             heard.partition(|(_, _, said)| !said.removes.is_empty());
@@ -1007,6 +1015,65 @@ fn many_members_that_leave_have_trust_worked_out_no_more_than_few_do() {
         worked_out
     };
     assert_eq!(leave(20), leave(2));
+}
+
+/// A host put back to a snapshot hears what it had said itself.
+// spec: MTRU#taking-over
+#[test]
+fn a_signer_that_is_trusted_again_and_then_retired_at_once_is_taken_over_from() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY, CLINIC]);
+    let central = &mut servers[0];
+    let phone = |reason| removes(PHONE, NodeType::DEVICE_SIGNER, Some(reason));
+    mesh.sign(CENTRAL, admits(PHONE, NodeType::DEVICE_SIGNER));
+    mesh.sign(PHONE, admits(LAPTOP, NodeType::DEVICE_MEMBER));
+    mesh.sign(FACILITY, phone(Reason::Revoked));
+    mesh.tell(central);
+    assert_eq!(central.view.standing(PHONE), Standing::Removed);
+
+    let held = mesh.0.len();
+    let removes_host = removes(FACILITY, NodeType::HOST_SIGNER, Some(Reason::Revoked));
+    mesh.sign(CENTRAL, removes_host);
+    mesh.sign(CLINIC, phone(Reason::Retired));
+    let signed = central.hear_at_once_or_not(mesh.0.split_off(held));
+    assert_eq!(signed, [admits(LAPTOP, NodeType::DEVICE_MEMBER)]);
+    assert!(central.trusts(LAPTOP));
+}
+
+/// A stolen signer that is still trusted can say that it retires any number of nodes.
+// spec: MTRU#taking-over
+#[test]
+fn many_retirements_of_no_signer_have_trust_worked_out_no_more_than_few_do() {
+    let (host, signer) = (NodeType::HOST_SIGNER, NodeType::DEVICE_SIGNER);
+    let retire = |by: NodeId, whom: Option<(NodeId, NodeType)>, count: u8| {
+        let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY, CLINIC]);
+        let central = &mut servers[0];
+        for phone in [PHONE, FRIEND] {
+            mesh.sign(CENTRAL, admits(phone, signer));
+        }
+        mesh.tell(central);
+        let held = mesh.0.len();
+        for byte in 100..100 + count {
+            let (node, node_type) = whom.unwrap_or((node(byte), signer));
+            mesh.sign(by, removes(node, node_type, Some(Reason::Retired)));
+        }
+        WORKED_OUT.set(0);
+        let signed = central.hear_in(vec![mesh.0.split_off(held)]);
+        assert_eq!(signed, []);
+        WORKED_OUT.get()
+    };
+    for (by, whom) in [
+        (PHONE, None),
+        (CLINIC, None),
+        // Of these, it may remove none.
+        (PHONE, Some((FACILITY, host))),
+        (PHONE, Some((FRIEND, signer))),
+        (PHONE, Some((CENTRAL, host))),
+        (CLINIC, Some((CENTRAL, host))),
+        // This is for an operator to confirm.
+        (CLINIC, Some((FACILITY, host))),
+    ] {
+        assert_eq!(retire(by, whom, 20), retire(by, whom, 2), "{by} {whom:?}");
+    }
 }
 
 /// What a signer that is to be taken over from did can be in those just before it.

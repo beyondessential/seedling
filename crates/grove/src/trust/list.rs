@@ -584,24 +584,35 @@ impl Statements {
             .into_iter()
             .partition(|(_, _, said)| !said.removes.is_empty());
         // The view waits until something depends on it, as there can be a great many.
-        let (mut is_behind, mut is_trust_behind) = (false, false);
+        // Every signer is in it meanwhile, unless it `may_lack_signers`.
+        let (mut is_behind, mut may_lack_signers) = (false, false);
         for (id, signer, said) in admitting.into_iter().chain(removing) {
-            let may_take_over = said
-                .removes
-                .iter()
-                .any(|removal| removal.node == signer || removal.reason == Some(Reason::Retired));
-            if may_take_over && std::mem::take(&mut is_trust_behind) {
+            let is_for_good = |removal: &Removal| {
+                removal.node == signer || removal.reason == Some(Reason::Retired)
+            };
+            if said.removes.iter().any(is_for_good) && std::mem::take(&mut may_lack_signers) {
                 *view = self.seen_by(me);
                 is_behind = false;
             }
-            // Nothing that another says changes who is trusted, but for itself.
-            // spec: MTRU#trusted-nodes
-            let own_type = view.trusted.get(&signer);
-            let counts = signer == me || own_type.is_some_and(|own| own.signer);
-            if !may_take_over || !counts {
-                self.insert(id, signer, said);
+            let signer_type = |node| view.trusted.get(&node).filter(|known| known.signer);
+            let is_own = signer == me;
+            let is_by_host = is_own || signer_type(signer).is_some_and(|own| own.host);
+            // No host is removed by another but itself.
+            // spec: MTRU#removing-a-host-node
+            let mut for_good = said.removes.iter().filter(|removal| is_for_good(removal));
+            let may_take_over = for_good.any(|removal| {
+                signer_type(removal.node).is_some_and(|known| {
+                    removal.node == signer || is_own || is_by_host && !known.host
+                })
+            });
+            if !may_take_over {
+                // Only a host admits signers, and whom a host had removed is trusted
+                // again once this node has removed that host.
+                // spec: MTRU#trusted-nodes
+                let admits_any = said.all_admitted().next().is_some();
+                may_lack_signers |= is_own || is_by_host && admits_any;
                 is_behind = true;
-                is_trust_behind |= counts;
+                self.insert(id, signer, said);
                 continue;
             }
             if std::mem::take(&mut is_behind) {
