@@ -61,7 +61,7 @@ it, and the socket the daemon directs it through.
 | `mesh_unavailable` | `systemctl status seedling-mesh` and its logs. The daemon keeps trying, and the fault says what it last met |
 | `mesh_identity_unreadable` | The file it names. The process runs but is out of its mesh until the file can be read, or an operator discards it |
 | `mesh_state_unusable` | The version it names, or the cause of the change that failed. Installing the right version loses nothing. The last resort, which costs the node its identity, is in [deploying.md](../deploying.md#the-mesh) |
-| `mesh_port_blocked` | The firewalls between the two hosts, for UDP 6374. A listing with `tcpdump -n udp port 6374` on each host shows which way the packets are lost |
+| `mesh_port_blocked` | The firewalls between the two hosts, for UDP 6374. A listing with `tcpdump -n udp port 6374` on each host shows which way the packets are lost. If they arrive and nothing answers, look on the other host at whether `seedling-mesh` is running, whether `mesh nodes` there still lists this host or marks it as a version that does not work with its own, and when `mesh status` there says the stealth secret changed |
 | A peer that is `unreachable` with no fault | `mesh nodes`, which lists the addresses that are not tried because they lead over Tailscale, or to the host's own containers. `ip route get <address>` on the host shows which way each goes, and `tailscale status --json` lists the host's own tailnet addresses under `Self.TailscaleIPs`. Then whether any address of the peer answers at all. A ticket that has expired and a node that has been removed get no answer either |
 
 #### Which way a node is reached
