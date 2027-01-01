@@ -155,10 +155,10 @@ pub(super) struct RemoveArgs {
     /// Keep every node it let in
     #[arg(long, conflicts_with = "keep")]
     keep_all: bool,
-    /// A device it removed, to bring back
+    /// A node it removed, to bring back
     #[arg(long, value_name = "NODE")]
     undo: Vec<String>,
-    /// Bring back every device it removed
+    /// Bring back every node it removed
     #[arg(long, conflicts_with = "undo")]
     undo_all: bool,
     /// The review you agreed to, as shown without --yes
