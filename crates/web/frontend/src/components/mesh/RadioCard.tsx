@@ -1,4 +1,5 @@
 import { Box, Radio, Typography } from "@mui/material";
+import { useId } from "react";
 
 interface Props {
   name: string;
@@ -11,6 +12,7 @@ interface Props {
 
 /** One of a few choices, each with what it means under it. */
 export function RadioCard({ name, label, detail, checked, disabled, onChoose }: Props) {
+  const detailId = useId();
   return (
     <Box
       component="label"
@@ -32,12 +34,13 @@ export function RadioCard({ name, label, detail, checked, disabled, onChoose }: 
         checked={checked}
         disabled={disabled}
         onChange={onChoose}
-        slotProps={{ input: { "aria-label": label } }}
+        slotProps={{ input: { "aria-label": label, "aria-describedby": detailId } }}
         sx={{ p: 0 }}
       />
       <Typography component="span" variant="body2">
         {label}
         <Typography
+          id={detailId}
           component="span"
           variant="caption"
           sx={{ display: "block", color: "text.secondary" }}

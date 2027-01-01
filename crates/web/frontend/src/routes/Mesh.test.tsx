@@ -191,30 +191,6 @@ describe("Mesh", () => {
     expect((await rowOf("Facility C")).textContent).toContain("60d agoincompatible version");
   });
 
-  it("marks an incompatible version on a node that is idle or dormant", async () => {
-    show({
-      nodes: [
-        { ...backup, route: "idle", incompatible: true },
-        { ...facility, dormant: true, last_heard_at: ago(24 * 60), incompatible: true },
-      ],
-    });
-    const idle = await rowOf("Backup central");
-    expect(idle.textContent).toContain("idleincompatible version1h ago");
-    expect((await rowOf("Facility C")).textContent).toContain("60d agoincompatible version");
-  });
-
-  it("marks an incompatible version on a node that is idle or dormant", async () => {
-    show({
-      nodes: [
-        { ...backup, route: "idle", incompatible: true },
-        { ...facility, dormant: true, last_heard_at: ago(24 * 60), incompatible: true },
-      ],
-    });
-    const idle = await rowOf("Backup central");
-    expect(idle.textContent).toContain("idleincompatible version1h ago");
-    expect((await rowOf("Facility C")).textContent).toContain("60d agoincompatible version");
-  });
-
   it("puts nodes not heard from apart, and marks what a lost signer let in", async () => {
     show({
       nodes: [
@@ -734,11 +710,12 @@ describe("Removing", () => {
     const remove = dialog().getByRole("button", { name: "Remove" }) as HTMLButtonElement;
     expect(remove.disabled).toBe(true);
 
+    const lost = dialog().getByRole("radio", { name: "Lost or stolen" });
+    const detail = document.getElementById(lost.getAttribute("aria-describedby") ?? "");
+    expect(detail?.textContent).toBe("choose which of the nodes it let in stay");
     expect(dialog().queryByText(/If you choose neither/)).toBeNull();
 
-    expect(dialog().queryByText(/If you choose neither/)).toBeNull();
-
-    fireEvent.click(dialog().getByRole("radio", { name: "Lost or stolen" }));
+    fireEvent.click(lost);
     const letIn = await screen.findByRole("table", { name: "Nodes it let in" });
     expect(within(letIn).getByText("removed")).toBeTruthy();
     press("Keep all");
@@ -774,18 +751,6 @@ describe("Removing", () => {
     expect(within(newer).getByText(/or takes it over/)).toBeTruthy();
     fireEvent.click(dialog().getByRole("radio", { name: "Lost or stolen" }));
     await waitFor(() => expect(within(newer).queryByText(/or takes it over/)).toBeNull());
-  });
-
-  it("says what choosing no reason means for a node of an unknown type", async () => {
-    show(
-      { nodes: [node("display", { description: "Ward display", node_type: null })] },
-      { "/mesh/removals/review": reviewed },
-    );
-    await rowOf("Ward display");
-    fireEvent.click(button("Remove Ward display…"));
-    const said = dialog().getByText("If you choose neither, it counts as lost or stolen.");
-    const group = dialog().getByRole("radiogroup");
-    expect(group.getAttribute("aria-describedby")).toBe(said.id);
   });
 
   it("says what choosing no reason means for a node of an unknown type", async () => {
