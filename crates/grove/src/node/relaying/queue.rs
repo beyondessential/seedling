@@ -102,11 +102,18 @@ const RATE_OVER: u64 = 10;
 
 /// Where a packet that is passed on goes.
 pub(super) trait Sends: Clone {
+    /// Whether it carries a packet as long as this.
+    fn fits(&self, len: usize) -> bool;
+
     /// Send a packet on, and say whether it fitted and has gone.
     fn send(&self, packet: &[u8]) -> bool;
 }
 
 impl Sends for Hop {
+    fn fits(&self, len: usize) -> bool {
+        Hop::fits(self, len)
+    }
+
     fn send(&self, packet: &[u8]) -> bool {
         Hop::send(self, packet)
     }
@@ -168,6 +175,9 @@ impl Limit {
     }
 
     /// Let this many bytes go, or say how long it is until they may.
+    ///
+    /// More than two turns could have to wait for ever, and nothing asks for that:
+    /// no hop has room for a packet so long.
     fn take(&mut self, now: Instant, bytes: usize) -> Result<(), Duration> {
         let each_second = self.bits as f64 / 8.0;
         let most = (each_second * CATCH_UP.as_secs_f64()).max(2.0 * TURN as f64);
@@ -367,6 +377,12 @@ impl<H: Sends> Carrier<H> {
 
     /// Pass a packet on, or have it wait its turn.
     pub(super) fn carry(&self, pair: Pair, hop: &H, packet: Bytes) {
+        // One longer than a limit ever lets through at once would otherwise keep
+        // its turn until it expired.
+        // spec: MWIR#relayed-packets
+        if !hop.fits(packet.len()) {
+            return;
+        }
         {
             let Queues {
                 limit,
@@ -524,11 +540,17 @@ mod tests {
 
     const SECOND: Duration = Duration::from_secs(1);
 
-    /// A hop that a test never sends over.
+    /// A hop that a test never sends over, and how long a packet fits it.
     #[derive(Clone)]
-    struct Nowhere;
+    struct Nowhere(usize);
+
+    const NOWHERE: Nowhere = Nowhere(1_400);
 
     impl Sends for Nowhere {
+        fn fits(&self, len: usize) -> bool {
+            len <= self.0
+        }
+
         fn send(&self, _: &[u8]) -> bool {
             true
         }
@@ -597,7 +619,7 @@ mod tests {
         let packet = Bytes::from(vec![0; size]);
         loop {
             for _ in 0..100 {
-                carrier.carry(pair, &Nowhere, packet.clone());
+                carrier.carry(pair, &NOWHERE, packet.clone());
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -633,6 +655,29 @@ mod tests {
         for (_, _, rate) in carrier.pairs() {
             assert!(rate.abs_diff(LIMIT / 2) < LIMIT / 10, "{rate}");
         }
+    }
+
+    // spec: MRLY#relaying
+    // spec: MWIR#relayed-packets
+    #[tokio::test(start_paused = true)]
+    async fn packets_too_large_for_the_next_hop_hold_up_no_other_pair() {
+        const LIMIT: u64 = 1_000_000;
+        let carrier = Carrier::new(Some(LIMIT), Arc::new(Backlog::new(MOST)));
+        let (large, sends) = (pair(1), pair(3));
+        opened(&carrier, large);
+        opened(&carrier, sends);
+        let both = async {
+            tokio::join!(
+                carrier.run(),
+                floods(&carrier, large, 13_000),
+                floods(&carrier, sends, 1_200),
+            )
+        };
+        let _ = tokio::time::timeout(SECOND * 20, both).await;
+
+        let carried = carrier.take();
+        assert_eq!(carried.get(&large), None);
+        assert!(carried[&sends] > LIMIT / 8 * 20 * 9 / 10, "{carried:?}");
     }
 
     // spec: MRLY#relaying
@@ -707,7 +752,7 @@ mod tests {
         let carrier = Carrier::new(Some(1_000_000), Arc::new(Backlog::new(MOST)));
         let pair = pair(1);
         opened(&carrier, pair);
-        carrier.carry(pair, &Nowhere, Bytes::from_static(&[0; 1_000]));
+        carrier.carry(pair, &NOWHERE, Bytes::from_static(&[0; 1_000]));
         let close = async {
             carrier.close(pair, PathUse::InUse);
             assert_eq!(waiting(&carrier), 0);
@@ -763,14 +808,14 @@ mod tests {
         opened(&carrier, busy);
         opened(&carrier, rare);
         let packet = Bytes::from_static(&[0; 1_000]);
-        carrier.carry(rare, &Nowhere, packet.clone());
+        carrier.carry(rare, &NOWHERE, packet.clone());
         for _ in 0..10 {
-            carrier.carry(busy, &Nowhere, packet.clone());
+            carrier.carry(busy, &NOWHERE, packet.clone());
         }
         assert_eq!(waiting(&carrier), 11_000);
 
         tokio::time::sleep(TOO_LONG * 2).await;
-        carrier.carry(rare, &Nowhere, Bytes::from_static(&[0; 100]));
+        carrier.carry(rare, &NOWHERE, Bytes::from_static(&[0; 100]));
         let queues = carrier.queues.lock().unwrap();
         assert_eq!(queues.pairs[&rare].size, 100, "only the new packet is left");
         assert_eq!(queues.turns.iter().filter(|at| **at == rare).count(), 1);
@@ -787,7 +832,7 @@ mod tests {
         for pair in &pairs {
             opened(&carrier, *pair);
             for _ in 0..MAX_WAITING / packet.len() {
-                carrier.carry(*pair, &Nowhere, packet.clone());
+                carrier.carry(*pair, &Nowhere(packet.len()), packet.clone());
             }
         }
         assert_eq!(
@@ -813,18 +858,18 @@ mod tests {
             opened(carrier, pair(1));
         }
         for _ in 0..2_000 {
-            busy.carry(pair(1), &Nowhere, packet.clone());
+            busy.carry(pair(1), &NOWHERE, packet.clone());
         }
         assert_eq!(waiting(&busy), 1_000_000);
         for _ in 0..500 {
-            quiet.carry(pair(1), &Nowhere, packet.clone());
+            quiet.carry(pair(1), &NOWHERE, packet.clone());
         }
         assert_eq!(waiting(&quiet), 500_000);
-        quiet.carry(pair(1), &Nowhere, packet.clone());
+        quiet.carry(pair(1), &NOWHERE, packet.clone());
         assert_eq!(waiting(&quiet), 500_000, "it has had its share");
 
         drop(busy);
-        quiet.carry(pair(1), &Nowhere, packet);
+        quiet.carry(pair(1), &NOWHERE, packet);
         assert_eq!(waiting(&quiet), 501_000);
     }
 }
