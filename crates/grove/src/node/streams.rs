@@ -90,6 +90,12 @@ const COMPARING_LIMIT: Duration = Duration::from_secs(30);
 // spec: MSHM#leaving
 const RECEIVING_LIMIT: Duration = Duration::from_secs(30);
 
+/// How long the other end gets to read something that has reached it. That it
+/// has arrived says nothing of whether the other node has read it, and the
+/// closing of the connection can take from it what it has not.
+// spec: MWIR#closing-connections
+const READING_LIMIT: Duration = Duration::from_secs(1);
+
 /// How many statements to take in together, so that they cost one write to disk
 /// between them.
 const BATCH: usize = 256;
@@ -153,13 +159,21 @@ pub(super) fn refuse(stream: Reader, why: Why) {
     let _ = stream.into_inner().stop(why.code());
 }
 
-/// Send a refusal, and wait until the other end has all of it.
+/// Wait for the other end to have read what has reached it, as far as can be
+/// told. One that acts on it by closing the connection is waited for no longer.
+// spec: MWIR#closing-connections
+async fn until_read(quic: &noq::Connection) {
+    let _ = timeout(READING_LIMIT, quic.closed()).await;
+}
+
+/// Send a refusal, and wait until the other end has had time to read it.
 // spec: MWIR#counter-refusals
 pub(super) async fn send_refusal(quic: &noq::Connection, highest: &Statement) -> io::Result<()> {
     let mut stream = open(quic, kind::COUNTER_REFUSAL).await?;
     stream.write_all(highest.encoded()).await?;
     let _ = stream.finish();
     stream.stopped().await.map_err(io::Error::other)?;
+    until_read(quic).await;
     Ok(())
 }
 
@@ -401,6 +415,7 @@ fn unless_lost(written: Result<(), WriteError>) -> io::Result<()> {
 }
 
 /// Send statements by themselves, and say whether the other end received them.
+/// The connection can be closed after this without taking them from it.
 // spec: MWIR#statement-streams
 pub(super) async fn hand_over(connection: &Connection, statements: &[Signed]) -> bool {
     let send = async {
@@ -411,8 +426,13 @@ pub(super) async fn hand_over(connection: &Connection, statements: &[Signed]) ->
         passed.finish();
         passed.stream.stopped().await.map_err(io::Error::other)
     };
-    match timeout(RECEIVING_LIMIT, send).await {
-        Ok(Ok(refused)) => refused.is_none(),
+    let limit = Instant::now() + RECEIVING_LIMIT;
+    match timeout_at(limit, send).await {
+        Ok(Ok(None)) => {
+            let _ = timeout_at(limit, until_read(connection.quic())).await;
+            true
+        }
+        Ok(Ok(Some(_))) => false,
         // It can act on what it receives by refusing this node, ahead of saying
         // that it has it.
         Ok(Err(_)) => connection.is_closed() && connection.closed().await == End::Refused,

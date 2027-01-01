@@ -45,10 +45,6 @@ const HANDSHAKE_LIMIT: Duration = Duration::from_secs(30);
 // spec: MWIR#counter-refusals
 const REFUSAL_LIMIT: Duration = Duration::from_secs(30);
 
-/// How long the refused end gets to read a refusal that has reached it, before
-/// the closing of the connection takes that away.
-const READING_LIMIT: Duration = Duration::from_secs(1);
-
 /// How long to wait for admissions of a node that isn't trusted.
 // spec: MWIR#untrusted-nodes
 pub(super) const ADMISSIONS_LIMIT: Duration = Duration::from_secs(30);
@@ -658,9 +654,7 @@ impl Inner {
                         return Err(error.into());
                     }
                 };
-                if streams::hand_over(&connection, &removals).await {
-                    let _ = timeout(READING_LIMIT, connection.closed()).await;
-                }
+                streams::hand_over(&connection, &removals).await;
                 return refuse();
             }
             Standing::Departed => return refuse(),
@@ -730,11 +724,8 @@ impl Inner {
     ) {
         let send = async {
             match timeout(REFUSAL_LIMIT, streams::send_refusal(quic, highest)).await {
-                Ok(Ok(())) => {
-                    let _ = timeout(READING_LIMIT, quic.closed()).await;
-                }
                 Ok(Err(error)) => debug!("could not refuse a counter: {error}"),
-                Err(_) => {}
+                Ok(Ok(())) | Err(_) => {}
             }
         };
         // spec: MWIR#connection-checks

@@ -212,6 +212,42 @@ async fn what_had_arrived_when_a_connection_closed_is_still_acted_on() {
     }
 }
 
+// spec: MWIR#closing-connections
+// spec: MSHM#leaving
+#[tokio::test(start_paused = true)]
+async fn a_peer_has_time_to_read_a_departure_before_the_connection_goes() {
+    for closes in [true, false] {
+        let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+        let (one, two) = (mesh.node(1), mesh.node(2));
+        let mut far = Far::connect(&two, &one).await;
+        // The stream that stays open, which waits for the comparison.
+        let _passing = far.next(kind::STATEMENTS).await.unwrap();
+
+        let begun = Instant::now();
+        let hears = async {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            assert!(far.quic.close_reason().is_none());
+            let (mut stream, _) = far.next(kind::STATEMENTS).await.unwrap();
+            let heard = read_item(&mut stream, 1 << 20).await.unwrap().unwrap();
+            let heard = Signers::default().read(&heard).unwrap().unwrap();
+            let departure = Membership::departure(id(1), HOST_SIGNER);
+            assert_eq!(heard.statement.membership(), Some(&departure));
+            if closes {
+                far.quic.close(Closing::Refused.code(), b"");
+            }
+        };
+        let leaves = async {
+            let left = one.node.leave(id(20), true, &Asker::NOBODY).await;
+            assert_eq!(left.unwrap().told, Some(vec![id(2)]));
+            begun.elapsed()
+        };
+        let (waited, ()) = tokio::join!(leaves, hears);
+        // One that has acted on it is waited for no longer.
+        let expected = if closes { 700..900 } else { 1_000..1_200 };
+        assert!(expected.contains(&waited.as_millis()), "{waited:?}");
+    }
+}
+
 // spec: MWIR#streams
 #[tokio::test(start_paused = true)]
 async fn what_cannot_be_read_ahead_of_a_refusal_or_an_admission_is_refused() {

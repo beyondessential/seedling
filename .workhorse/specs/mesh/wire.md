@@ -919,6 +919,11 @@ A node MUST close every connection with code 3 when it stops.
 A node MUST ignore a reason that comes with a code.
 A node MUST take any other code, and a connection that ends without a code or times out, as a connection lost.
 A node MUST still act on each signed statement that had reached it on a connection when the other end closed it, whether or not it had read the statement by then.
+A node that closes a connection once the other end has received something on it MUST first give the other end a second to read it, unless the other end closes the connection sooner.
+
+> [!NOTE]
+> That something has arrived does not say that the other end has read it, and the closing of a connection can take from a node what it has not read.
+> A node that hears that the other end has [departed](trust.md#departure) [closes the connection](trust.md#trusted-nodes), so one that leaves seldom waits for the whole second.
 
 > [!NOTE]
 > A peer cannot otherwise tell a node that is restarting from one that has refused it.
