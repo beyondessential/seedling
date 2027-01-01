@@ -266,10 +266,7 @@ impl Inner {
                 Ok(Reception::Welcome) => return Ok(connection),
                 Ok(Reception::CounterRefused) => connection.close_as(Closing::Refused),
                 Ok(Reception::Waiting) => match connection.closed().await {
-                    End::Incompatible => {
-                        self.note_versions(connection.peer(), false);
-                        return IncompatibleSnafu.fail();
-                    }
+                    End::Incompatible => return IncompatibleSnafu.fail(),
                     _ => return RefusedByPeerSnafu.fail(),
                 },
                 Err(_) => {
