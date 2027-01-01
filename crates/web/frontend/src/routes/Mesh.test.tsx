@@ -216,6 +216,26 @@ describe("Mesh", () => {
     expect((await rowOf("Backup central")).textContent).toContain("since lost or stolen");
   });
 
+  it("says when a dormant unread node was last heard from, and only for a dormant one", async () => {
+    const unread = (id: string, description: string, members: Partial<MeshNode>) =>
+      node(id, { description, node_type: null, route: "none", unread: true, ...members });
+    show({
+      nodes: [
+        unread("lost", "Lost display", { dormant: true, last_heard_at: ago(24 * 60) }),
+        unread("silent", "Silent display", { dormant: true, last_heard_at: null }),
+        unread("ward", "Ward display", {}),
+      ],
+    });
+    expect((await rowOf("Lost display")).textContent).toContain(
+      "after this server is upgradedlast heard from 60d ago",
+    );
+    expect((await rowOf("Silent display")).textContent).toContain(
+      "after this server is upgradednever heard from",
+    );
+    expect((await rowOf("Ward display")).textContent).not.toContain("heard from");
+    expect(screen.queryByRole("table", { name: "Not heard from in 30 days" })).toBeNull();
+  });
+
   it("offers a host in a mesh of one an invite and a ticket in place of the lists", async () => {
     show({ ...alone, nodes: [] });
     expect(await screen.findByText("Invite another node")).toBeTruthy();

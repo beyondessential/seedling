@@ -35,7 +35,25 @@ function typeIn(node: MeshNode): string {
  *  one is not out of reach. */
 // spec: UI#mesh
 function RouteCell({ node }: { node: MeshNode }) {
-  if (node.unread) return <>after this server is upgraded</>;
+  if (node.unread) {
+    return (
+      <>
+        after this server is upgraded
+        {/* spec: UI#mesh */}
+        {node.dormant && (
+          <Typography variant="caption" sx={{ ...secondary, display: "block" }}>
+            {node.last_heard_at ? (
+              <>
+                last heard from <At at={node.last_heard_at} />
+              </>
+            ) : (
+              "never heard from"
+            )}
+          </Typography>
+        )}
+      </>
+    );
+  }
   const noRoute = !node.dormant && node.route === "none";
   // spec: UI#mesh
   const mark = node.incompatible ? "incompatible version" : noRoute ? "unreachable" : null;
