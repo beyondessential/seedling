@@ -388,7 +388,7 @@ pub struct SecretEnding {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Content {
     MeshKey(MeshKeyStatement),
-    /// One that is kept for its [counter](Signed::decode_seen), and of which no
+    /// One that is kept for its [counter](crate::state::Kind::MeshKey), and of which no
     /// more than that can be gone by.
     // spec: MIDN#counters
     UnreadMeshKey(u64),
