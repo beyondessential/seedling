@@ -156,7 +156,7 @@ export function NodeTables({ nodes, onAddresses, onRemove }: { nodes: MeshNode[]
     },
     {
       title: "Let in by a newer version",
-      reached: "Route",
+      reached: "Usable",
       of: nodes.filter((n) => n.unread),
     },
   ];
