@@ -51,7 +51,7 @@ Where a list is said to be in order of weight, what matters comes first as follo
 4. every other node.
 
 > [!NOTE]
-> A device can admit no host node that a host would trust, so the nodes that it makes up come after every real server, and after each device that a server let in.
+> A device can admit no host node that a host would trust, so the nodes that it makes up come after every real server, and after each device that a server let in, until a host [takes over](../mesh/trust.md#taking-over) from it.
 > It can have the nodes that it makes up be heard from, and can remove them along with real ones, so neither tells a real node from a made-up one.
 > The room is enough for a mesh of several thousand nodes to be listed whole.
 
