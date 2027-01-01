@@ -1,7 +1,8 @@
 use super::*;
 use crate::{
     book::limits::{
-        MAX_BY_MEMBER, MAX_BY_UNREAD, MAX_LIMITED_LEN, MAX_UNKNOWN, MAX_UNKNOWN_EACH, MAX_UNVOUCHED,
+        MAX_BY_MEMBER, MAX_BY_UNREAD, MAX_LIMITED_LEN, MAX_NAMED, MAX_UNKNOWN, MAX_UNKNOWN_EACH,
+        MAX_UNVOUCHED,
     },
     statement::Admission,
     testing::{admits, renewed},
@@ -24,6 +25,22 @@ impl Kept {
     fn held_of(&self, signed: &[Signed]) -> BTreeSet<StatementId> {
         let ids = signed.iter().map(Signed::id);
         ids.filter(|id| self.holds(*id)).collect()
+    }
+
+    /// Hear of these at once and in both orders, which are to come to the same.
+    fn hear_together_or_not(signed: &[Signed], of: impl Fn() -> Self) -> Self {
+        let (mut together, mut forwards, mut backwards) = (of(), of(), of());
+        together.hear_of(signed.to_vec());
+        for one in signed {
+            forwards.hear_of(vec![one.clone()]);
+        }
+        for one in signed.iter().rev() {
+            backwards.hear_of(vec![one.clone()]);
+        }
+        for book in [&forwards, &backwards] {
+            assert_eq!(book.held_of(signed), together.held_of(signed));
+        }
+        together
     }
 
     /// Hear of these in two orders, which are to come to the same.
@@ -352,4 +369,64 @@ fn what_any_identity_of_a_node_has_signed_is_under_no_limit() {
     all.extend((0..MAX_UNVOUCHED as u32 + 1).map(|node| admission_by(&other, node)));
     book.hear_of(all.clone());
     assert_eq!(book.held_of(&all).len(), all.len());
+}
+
+// spec: MWIR#kept-membership-statements
+#[test]
+fn only_so_many_nodes_can_be_named_at_once_by_what_an_unread_node_leads_to() {
+    let (unread, led_to, stranger) = (identity(70), identity(71), identity(50));
+    let trusting = || {
+        let mut book = book_with_unread(&[70]);
+        book.hear_of(vec![admission_of_all(&unread, [led_to.node_id()])]);
+        book
+    };
+    let made_up =
+        |from: u8, count: u8| (from..from + count).map(|byte| NodeId::from_bytes([byte; 32]));
+    let naming = |signer: &IdentityKey, admitted: u8, removed: u8| {
+        let removes = made_up(100, removed);
+        let said = Membership {
+            admits: made_up(0, admitted)
+                .map(|node| Admission::new(node, NodeType::DEVICE_MEMBER))
+                .collect(),
+            removes: removes
+                .map(|node| Removal::new(node, NodeType::DEVICE_MEMBER))
+                .collect(),
+            ..Membership::default()
+        };
+        Signed::by(signer, Content::Membership(said))
+    };
+    // None of these can be read, and a later version may make more of them.
+    let unreadable = |signer: &IdentityKey, count: u8| {
+        let body = cbor::encode(|out| {
+            out.map(4)?.u8(1)?.u8(4)?;
+            out.u8(3)?.bytes(signer.node_id().as_bytes())?;
+            out.u8(4)?.array(u64::from(count))?;
+            for _ in 0..count {
+                out.u8(0)?;
+            }
+            out.u8(5)?.array(0).map(drop)
+        });
+        signed_body(signer, &body)
+    };
+    for signer in [&unread, &led_to] {
+        let most = MAX_NAMED as u8;
+        let kept = [naming(signer, most - 20, 20), unreadable(signer, most)];
+        let over = [naming(signer, most - 20, 21), unreadable(signer, most + 1)];
+        let all = [kept.clone(), over].concat();
+        let book = Kept::hear_together_or_not(&all, trusting);
+        assert_eq!(book.held_of(&all), kept.iter().map(Signed::id).collect());
+    }
+    for signer in [identity(1), stranger] {
+        let all = [naming(&signer, 65, 65), unreadable(&signer, 65)];
+        let book = Kept::hear_together_or_not(&all, trusting);
+        assert_eq!(book.held_of(&all).len(), all.len());
+    }
+
+    // One that isn't kept leads to nobody.
+    let others = made_up(0, MAX_NAMED as u8).chain([id(72)]);
+    let over = admission_of_all(&unread, others);
+    let said = naming(&identity(72), 65, 0);
+    let all = [over.clone(), said.clone()];
+    let book = Kept::hear_together_or_not(&all, trusting);
+    assert_eq!(book.held_of(&all), BTreeSet::from([said.id()]));
 }

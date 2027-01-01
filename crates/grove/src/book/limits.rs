@@ -44,6 +44,11 @@ pub(super) const MAX_BY_MEMBER: usize = 64;
 // spec: MWIR#unknown-kinds
 pub(super) const MAX_LIMITED_LEN: usize = 65_536;
 
+/// The most nodes that a membership statement can admit and remove in all, to be
+/// kept under the limits for an unread node and for those it leads to.
+// spec: MWIR#kept-membership-statements
+pub(super) const MAX_NAMED: usize = 64;
+
 /// Which of these statements are more than a node keeps. `vouched` gives what the
 /// node makes of them [if nothing is removed](crate::trust::Statements::vouched_for),
 /// and `own` are its identities, none of whose statements is ever one of these but
@@ -75,8 +80,10 @@ pub(super) fn over_limits<'a>(
     // spec: MWIR#kept-membership-statements
     let limited = members.iter_mut().chain(&mut unread);
     for said in limited.chain(others.values_mut()) {
-        let long = said.membership.extract_if(.., |facts| is_long(facts));
-        over.extend(long.map(|facts| facts.id()));
+        said.let_go_of(is_long, &mut over);
+    }
+    for said in &mut unread {
+        said.let_go_of(names_many, &mut over);
     }
     // spec: MWIR#unknown-kinds
     let each = trusted.iter_mut().chain(&mut members).chain(&mut unread);
@@ -113,6 +120,13 @@ pub(super) fn over_limits<'a>(
 struct Said<'a> {
     membership: Vec<&'a Facts>,
     unknown: Vec<&'a Facts>,
+}
+
+impl Said<'_> {
+    fn let_go_of(&mut self, which: fn(&Facts) -> bool, over: &mut BTreeSet<StatementId>) {
+        let gone = self.membership.extract_if(.., |facts| which(facts));
+        over.extend(gone.map(|facts| facts.id()));
+    }
 }
 
 /// What each signer has said, by the limits that it is under.
@@ -176,13 +190,18 @@ fn may_be_over(by: &BTreeMap<NodeId, Said<'_>>) -> bool {
     let unknown = by.values().map(|said| said.unknown.len());
     membership.clone().map(Vec::len).sum::<usize>() > MAX_UNVOUCHED
         || unknown.sum::<usize>() > MAX_UNKNOWN
-        || membership
-            .clone()
-            .any(|said| said.len() > MAX_BY_MEMBER || said.iter().any(|facts| is_long(facts)))
+        || membership.clone().any(|said| {
+            said.len() > MAX_BY_MEMBER
+                || said.iter().any(|facts| is_long(facts) || names_many(facts))
+        })
 }
 
 fn is_long(facts: &Facts) -> bool {
     facts.len() > MAX_LIMITED_LEN
+}
+
+fn names_many(facts: &Facts) -> bool {
+    facts.named() > MAX_NAMED
 }
 
 /// Where a statement comes among others: those with `false` first, and then by
@@ -299,7 +318,7 @@ fn led_to_by<'a>(
             if let Some(said) = others.get(&node)
                 && nodes.insert(node)
             {
-                let said = said.membership.iter();
+                let said = said.membership.iter().filter(|facts| !names_many(facts));
                 next.extend(said.map(|facts| (place_of_membership(facts), *facts)));
             }
         }

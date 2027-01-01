@@ -461,7 +461,8 @@ A node MUST keep at most 1,024 membership statements from signers that it would 
 A node MUST keep at most 64 by each node that it would take only for a device member if nothing were removed and it had heard from every device, which are those that remove their own signer, and then those whose statement IDs sort first byte by byte.
 In the same way, it MUST keep at most 1,024 by each node that would then be an unread node to it because a signer had admitted it.
 For each such node, it MUST also keep at most 1,024 by all of these together: the nodes that it admits and no signer does, the nodes that one of those admits and no signer does, and so on.
-It MUST choose these one at a time, each time taking the first in the same order of those whose signer is admitted by a statement that it keeps by the unread node or has already chosen.
+Under either of these two limits, it MUST NOT keep a statement that admits and removes more than 64 nodes in all, counting every item of its [fields 4 and 5](#membership-statements) whether or not it can read it.
+It MUST choose the statements under the second limit one at a time, each time taking the first in the same order of those whose signer is admitted by a statement that it keeps by the unread node or has already chosen.
 It MUST keep a statement that it chooses for any one unread node.
 It MUST work out which limit each signer is under only from the statements that it keeps.
 A node MUST NOT keep one longer than 65,536 bytes that any of these limits counts.
@@ -474,8 +475,10 @@ It MUST NOT count a statement by one of its own identities against any of them, 
 > An admission by a stolen device can have a host take itself for a device member, and no other node may hold what that host has signed.
 > An unread node can be a device of a later type, and just as easily stolen.
 > It can make up any number of others and admit them, so those share one limit.
+> One statement can admit well over a thousand nodes, and a node has to keep and go through each of them.
+> A node of a later type that has more than 64 to admit or remove can say as much in several statements.
 > A node that several unread ones admit has room under the limit for each, so none of them can crowd it out.
-> The statements under that limit are chosen one at a time because letting go of an admission takes away from the limit whatever the admitted node has said.
+> The statements under the shared limit are chosen one at a time because letting go of an admission takes away from the limit whatever the admitted node has said.
 > One that is not kept is sent again by the next peer that holds it.
 
 ## Keys derived from a stealth secret

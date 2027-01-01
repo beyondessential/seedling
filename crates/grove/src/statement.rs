@@ -450,6 +450,7 @@ pub struct Facts {
     content: Content,
     limited: bool,
     len: usize,
+    named: usize,
     concerns: Box<[NodeId]>,
 }
 
@@ -487,6 +488,12 @@ impl Facts {
     /// How many bytes the whole of the statement is.
     pub(crate) fn len(&self) -> usize {
         self.len
+    }
+
+    /// How many nodes it admits and removes, those that can't be read among them.
+    // spec: MWIR#kept-membership-statements
+    pub(crate) fn named(&self) -> usize {
+        self.named
     }
 
     /// The nodes that it is about, where a device that is none of them need not
@@ -574,9 +581,7 @@ impl Statement {
     pub fn sign(identity: &IdentityKey, content: Content) -> Self {
         let body = encode_body(identity.node_id(), &content);
         let encoded = sign_body(identity, &body);
-        let concerns = Fields::decode_even_limited(&body)
-            .map(|fields| fields.concerns(identity.node_id()))
-            .expect("a node can read what it writes");
+        let fields = Fields::decode_even_limited(&body).expect("a node can read what it writes");
         Self {
             facts: Arc::new(Facts {
                 id: statement_id(&body),
@@ -584,7 +589,8 @@ impl Statement {
                 content,
                 limited: false,
                 len: encoded.len(),
-                concerns: concerns.into(),
+                named: fields.named(),
+                concerns: fields.concerns(identity.node_id()).into(),
             }),
             encoded: encoded.into(),
         }
@@ -814,6 +820,7 @@ impl<'a> Unverified<'a> {
                 content,
                 limited,
                 len: self.encoded.len(),
+                named: self.fields.named(),
                 concerns: self.fields.concerns(self.signer).into(),
             }),
         }
@@ -930,6 +937,17 @@ impl<'a> Fields<'a> {
     fn unchecked(&self, signer: NodeId) -> Option<Content> {
         let kind = self.unsigned(field::KIND).ok()?;
         (kind != kind::MESH_KEY).then(|| Content::Unknown(self.unknown(signer, kind)))
+    }
+
+    /// How many nodes a membership statement admits and removes. Nodes of other
+    /// versions have to come to the same, so this counts what can't be read.
+    // spec: MWIR#kept-membership-statements
+    fn named(&self) -> usize {
+        if self.unsigned(field::KIND) != Ok(kind::MEMBERSHIP) {
+            return 0;
+        }
+        let items = |field| self.items(field).map_or(0, |items| items.len());
+        items(field::ADMITS) + items(field::REMOVES)
     }
 
     /// The nodes that it is about, where a device that is none of them need not
