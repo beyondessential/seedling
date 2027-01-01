@@ -723,9 +723,9 @@ impl Inner {
         highest: &Statement,
     ) {
         let send = async {
-            match timeout(REFUSAL_LIMIT, streams::send_refusal(quic, highest)).await {
-                Ok(Err(error)) => debug!("could not refuse a counter: {error}"),
-                Ok(Ok(())) | Err(_) => {}
+            let sent = timeout(REFUSAL_LIMIT, streams::send_refusal(quic, highest)).await;
+            if let Ok(Err(error)) = sent {
+                debug!("could not refuse a counter: {error}");
             }
         };
         // spec: MWIR#connection-checks
