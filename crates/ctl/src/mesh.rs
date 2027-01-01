@@ -8,9 +8,9 @@ use seedling_protocol::{
     mesh::{
         AddIdentityParams, AddressesParams, CancelInviteParams, Choices, DescribeParams,
         DismissParams, EndFormerResult, IdentityRef, Invite, IssueInviteParams, IssuedInvite,
-        JoinOutcome, JoinParams, JoinResult, LeaveResult, NamesParams, Node, NodeType, Reason,
-        RelayedPair, RelayingParams, Removal, RemovalParams, RemoveParams, Review, StatusResult,
-        TicketText,
+        JoinOutcome, JoinParams, JoinResult, LeaveResult, NamesParams, NodeType, NodesResult,
+        Reason, RelayedPair, RelayingParams, RemovalParams, RemovalsResult, RemoveParams, Review,
+        StatusResult, TicketText,
     },
 };
 use serde::Serialize;
@@ -152,13 +152,13 @@ pub(super) struct RemoveArgs {
     /// A node it let in, to keep
     #[arg(long, value_name = "NODE")]
     keep: Vec<String>,
-    /// Keep every node it let in
+    /// Keep every node it let in that the review lists
     #[arg(long, conflicts_with = "keep")]
     keep_all: bool,
-    /// A device it removed, to bring back
+    /// A node it removed, to bring back
     #[arg(long, value_name = "NODE")]
     undo: Vec<String>,
-    /// Bring back every device it removed
+    /// Bring back every node it removed that the review lists
     #[arg(long, conflicts_with = "undo")]
     undo_all: bool,
     /// The review you agreed to, as shown without --yes
@@ -269,7 +269,7 @@ pub(super) async fn dispatch(client: &OiClient, command: MeshCommand) -> Result<
     match command {
         MeshCommand::Status => shown(show::status(&status(client).await?, out)),
         MeshCommand::Nodes => {
-            let nodes: Vec<Node> = request(client, "/mesh/nodes/list", json!({})).await?;
+            let nodes: NodesResult = request(client, "/mesh/nodes/list", json!({})).await?;
             shown(show::nodes(&nodes, out))
         }
         MeshCommand::Describe { description, .. } => {
@@ -304,17 +304,21 @@ pub(super) async fn dispatch(client: &OiClient, command: MeshCommand) -> Result<
         MeshCommand::Invites { command } => invites(client, command).await,
         MeshCommand::Join { ticket, confirmed } => {
             let ticket = TicketText(given_or_stdin(ticket, "ticket").await?);
-            let join = JoinParams { ticket, confirmed };
+            let join = JoinParams {
+                ticket,
+                confirmed: confirmed.clone(),
+            };
             let joined: JoinResult = request(client, "/mesh/join", join).await?;
             shown(show::joined(&joined, out))?;
             match joined.outcome {
                 JoinOutcome::Joined | JoinOutcome::Renewed => Ok(()),
-                JoinOutcome::Unconfirmed => refuse(&show::how_to_confirm(&joined)),
+                JoinOutcome::Unconfirmed => refuse(&show::how_to_confirm(&joined, &confirmed)),
             }
         }
         MeshCommand::Remove(args) => remove(client, args).await,
         MeshCommand::Removals { command: None } => {
-            let removals: Vec<Removal> = request(client, "/mesh/removals/list", json!({})).await?;
+            let removals: RemovalsResult =
+                request(client, "/mesh/removals/list", json!({})).await?;
             shown(show::removals(&removals, out))
         }
         MeshCommand::Removals {
@@ -500,7 +504,7 @@ async fn remove(client: &OiClient, args: RemoveArgs) -> Result<(), String> {
         now = ask(&removal).await?;
     }
     let by = status(client).await?.node_type;
-    shown(show::review(&now, by, reason, &mut io::stdout()))?;
+    shown(show::review(&now, by, &removal.choices, &mut io::stdout()))?;
     let Some(review) = review.filter(|_| yes) else {
         refuse(&format!(
             "Nothing has changed. Run again with --yes --review {} to do it.",

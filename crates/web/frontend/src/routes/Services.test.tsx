@@ -457,7 +457,7 @@ describe("Links to a peer's service", () => {
 
   it("shows one by its node's description and mesh name, with no resolver state", async () => {
     renderWithSession(<Services />, {
-      fixtures: { ...populated, "/services/site/list": [link], "/mesh/nodes/list": [central] },
+      fixtures: { ...populated, "/services/site/list": [link], "/mesh/nodes/list": { nodes: [central], unlisted: 0 } },
     });
     expect(await screen.findByText("Tamanu central")).toBeTruthy();
     expect(screen.getByText("central.mesh.internal:8080")).toBeTruthy();
@@ -477,11 +477,14 @@ describe("Links to a peer's service", () => {
 
   it("offers host nodes and what the one chosen offers, and fills in the endpoint", async () => {
     const { dialog, added } = await adding({
-      "/mesh/nodes/list": [phone, central],
-      "/mesh/services/offered": [
-        { name: "tamanu-sync", port: 8080, protocol: "tcp", tags: ["sync"] },
-        { name: "time", port: 123, protocol: "udp", tags: [] },
-      ],
+      "/mesh/nodes/list": { nodes: [phone, central], unlisted: 0 },
+      "/mesh/services/offered": {
+        services: [
+          { name: "tamanu-sync", port: 8080, protocol: "tcp", tags: ["sync"] },
+          { name: "time", port: 123, protocol: "udp", tags: [] },
+        ],
+        unlisted: 0,
+      },
     });
     fireEvent.mouseDown(await within(dialog).findByRole("combobox", { name: "Node" }));
     await screen.findByRole("option", { name: /Tamanu central/ });
@@ -496,7 +499,7 @@ describe("Links to a peer's service", () => {
 
   it("takes the port by hand where the node does not answer", async () => {
     const { dialog, add, added } = await adding({
-      "/mesh/nodes/list": [central],
+      "/mesh/nodes/list": { nodes: [central], unlisted: 0 },
       "/mesh/services/offered": {
         ok: false,
         error: { code: "mesh_unreachable", message: "no answer" },
@@ -511,10 +514,16 @@ describe("Links to a peer's service", () => {
     await added({ service_port: 123, protocol: "udp", remote_port: 123 });
   });
 
+  it("says when there is no other server it can use", async () => {
+    const newer = { ...central, node_type: null, unread: true };
+    const { dialog } = await adding({ "/mesh/nodes/list": { nodes: [phone, newer], unlisted: 0 } });
+    expect(await within(dialog).findByText("No other server to use yet.")).toBeTruthy();
+  });
+
   it("says when the node offers this server nothing", async () => {
     const { dialog } = await adding({
-      "/mesh/nodes/list": [central],
-      "/mesh/services/offered": [],
+      "/mesh/nodes/list": { nodes: [central], unlisted: 0 },
+      "/mesh/services/offered": { services: [], unlisted: 0 },
     });
     await pick(dialog, "Node", /Tamanu central/);
     expect(await within(dialog).findByText(/offers this server no services/)).toBeTruthy();

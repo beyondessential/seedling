@@ -10,7 +10,8 @@ use x509_parser::{
 
 use crate::{
     cbor,
-    key::{MeshKey, PublicKey, Usage},
+    id::NodeId,
+    key::{MeshKey, PublicKey, SignerKey},
     statement::{Content, Invalid, MeshKeyStatement, Statement, decode_passed, encode_passed},
 };
 
@@ -29,6 +30,10 @@ pub(crate) enum CertificateError {
     Extension,
     #[snafu(display("the statement extension does not hold a key and a statement"))]
     Contents,
+    #[snafu(display("it is {found}, and not the node this connection is for"))]
+    OtherNode { found: NodeId },
+    #[snafu(display("its identity key is of an algorithm not known here"))]
+    Algorithm,
     #[snafu(display("the statement in the certificate is disregarded: {source}"))]
     Statement { source: Invalid },
     #[snafu(display("the statement in the certificate is limited in a way not known here"))]
@@ -37,6 +42,21 @@ pub(crate) enum CertificateError {
     Kind,
     #[snafu(display("the certificate is for another mesh key than its statement"))]
     MeshKey,
+}
+
+impl CertificateError {
+    /// Whether it comes of the two ends running versions that don't work
+    /// together.
+    // spec: MWIR#versions-that-do-not-work-together
+    pub(crate) fn is_of_versions(&self) -> bool {
+        match self {
+            Self::Algorithm | Self::Limited => true,
+            Self::Statement { source } => {
+                matches!(source, Invalid::Limited | Invalid::OtherAlgorithm)
+            }
+            _ => false,
+        }
+    }
 }
 
 // spec: MWIR#node-certificates
@@ -82,8 +102,9 @@ pub(crate) struct Shown {
     pub(crate) mesh_key: MeshKeyStatement,
 }
 
+/// Read a node certificate, of this node where only that one will do.
 // spec: MWIR#handshake-checks
-pub(crate) fn read(certificate: &[u8]) -> Result<Shown, CertificateError> {
+pub(crate) fn read(certificate: &[u8], node: Option<NodeId>) -> Result<Shown, CertificateError> {
     // spec: MWIR#node-certificates
     // The self-signature, dates and names are ignored, as is anything else not
     // read here.
@@ -103,14 +124,22 @@ pub(crate) fn read(certificate: &[u8]) -> Result<Shown, CertificateError> {
         return ContentsSnafu.fail();
     }
     let (key, statement) = decode_passed(extension.value).context(ContentsSnafu)?;
-    let identity = key
-        .and_then(|key| PublicKey::decode(Usage::Identity, key).ok())
-        .context(ContentsSnafu)?;
+    let identity = key.and_then(SignerKey::decode).context(ContentsSnafu)?;
+    let found = identity.node_id();
+    if node.is_some_and(|node| node != found) {
+        return OtherNodeSnafu { found }.fail();
+    }
+    let SignerKey::Known(identity) = identity else {
+        return AlgorithmSnafu.fail();
+    };
 
     let statement = Statement::verify(statement, &identity).context(StatementSnafu)?;
-    let Content::MeshKey(mesh_key) = statement.understood().context(LimitedSnafu)? else {
+    let Content::MeshKey(mesh_key) = statement.regardless_of_limits() else {
         return KindSnafu.fail();
     };
+    if statement.understood().is_none() {
+        return LimitedSnafu.fail();
+    }
     if mesh_key.key.encoded() != certificate.public_key().raw {
         return MeshKeySnafu.fail();
     }
@@ -148,7 +177,7 @@ mod tests {
         let statement = statement(&identity, &key);
         let made = make(&key, identity.public(), &statement);
 
-        let shown = read(&made).unwrap();
+        let shown = read(&made, None).unwrap();
         assert_eq!(shown.identity, *identity.public());
         assert_eq!(shown.statement, statement);
         assert_eq!(shown.mesh_key.key, key.public);
@@ -186,7 +215,7 @@ mod tests {
             identity.public(),
             &statement,
         );
-        assert!(matches!(read(&made), Err(CertificateError::MeshKey)));
+        assert!(matches!(read(&made, None), Err(CertificateError::MeshKey)));
     }
 
     // spec: MWIR#handshake-checks
@@ -196,7 +225,7 @@ mod tests {
         let statement = statement(&IdentityKey::from_seed(&[1; 32]), &key);
         let made = make(&key, IdentityKey::from_seed(&[2; 32]).public(), &statement);
         assert!(matches!(
-            read(&made),
+            read(&made, None),
             Err(CertificateError::Statement {
                 source: Invalid::WrongKey
             })
@@ -208,8 +237,14 @@ mod tests {
     fn a_certificate_without_a_statement_is_refused() {
         let key = MeshKey::generate(Algorithm::EcdsaP384);
         let made = CertificateParams::default().self_signed(&key.pair).unwrap();
-        assert!(matches!(read(made.der()), Err(CertificateError::Extension)));
-        assert!(matches!(read(b""), Err(CertificateError::Certificate)));
+        assert!(matches!(
+            read(made.der(), None),
+            Err(CertificateError::Extension)
+        ));
+        assert!(matches!(
+            read(b"", None),
+            Err(CertificateError::Certificate)
+        ));
     }
 
     // spec: MWIR#node-certificates
@@ -221,7 +256,7 @@ mod tests {
         let (key, statement) = (identity.public().encoded(), statement.encoded());
         let length = u16::try_from(key.len()).unwrap().to_be_bytes();
         let made = [&[0x82, 0x59], &length[..], key, statement].concat();
-        assert!(read(&holding(&mesh_key, made.clone())).is_ok());
+        assert!(read(&holding(&mesh_key, made.clone()), None).is_ok());
 
         for (what, extension) in [
             ("nothing", vec![]),
@@ -254,7 +289,7 @@ mod tests {
                 .concat(),
             ),
         ] {
-            let read = read(&holding(&mesh_key, extension));
+            let read = read(&holding(&mesh_key, extension), None);
             assert!(matches!(read, Err(CertificateError::Contents)), "{what}");
         }
     }

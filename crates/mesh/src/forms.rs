@@ -20,6 +20,8 @@ use seedling_protocol::{
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+use crate::listing::{self, Listed, shares};
+
 const _: () = assert!(MESH_PORT == mesh::MESH_PORT);
 
 pub fn timestamp(time: SystemTime) -> Timestamp {
@@ -86,9 +88,31 @@ pub fn offered(service: &Offered) -> services::OfferedService {
     }
 }
 
+/// How many of the nodes that removed another to name.
+// spec: MSHM#listing-removals
+const MAX_SIGNERS: usize = 8;
+
+/// How many nodes confirming a removal starts from undoing or keeping.
+pub fn choices_len(held: &HeldRemoval) -> usize {
+    held.choices.undo.len() + held.choices.keep.len()
+}
+
+/// The nodes that confirming a removal starts from undoing and keeping, as far as
+/// there is room for them in so many bytes.
+// spec: MSHM#listing-removals
+pub fn choices(of: &Node, held: &HeldRemoval, room: usize) -> [Listed<String>; 2] {
+    let both = [&held.choices.undo, &held.choices.keep];
+    let rooms = shares(room, both.map(|nodes| listing::size_of_ids(nodes.len())));
+    std::array::from_fn(|which| {
+        let mut nodes: Vec<_> = both[which].iter().copied().collect();
+        listing::by_weight(of, &mut nodes, |node| *node);
+        listing::ids_within(&nodes, rooms[which])
+    })
+}
+
+/// A removal, with no more of its [`choices`] than how many there are.
 // spec: MSHM#listing-removals
 pub fn removal(of: &Node, held: &HeldRemoval) -> mesh::Removal {
-    let ids = |nodes: &BTreeSet<NodeId>| nodes.iter().map(NodeId::to_string).collect();
     mesh::Removal {
         node: summary(of, held.node),
         state: match held.state {
@@ -97,10 +121,17 @@ pub fn removal(of: &Node, held: &HeldRemoval) -> mesh::Removal {
             RemovalState::Removed => mesh::RemovalState::Removed,
             RemovalState::Own => mesh::RemovalState::Own,
         },
-        signers: held.signers.iter().map(|by| summary(of, *by)).collect(),
+        signers: held
+            .signers
+            .iter()
+            .take(MAX_SIGNERS)
+            .map(|by| summary(of, *by))
+            .collect(),
+        signers_unlisted: held.signers.len().saturating_sub(MAX_SIGNERS),
         reason: held.reason.map(reason),
-        keep: ids(&held.choices.keep),
-        undo: ids(&held.choices.undo),
+        choices_unlisted: choices_len(held),
+        keep: Vec::new(),
+        undo: Vec::new(),
     }
 }
 
@@ -124,6 +155,7 @@ pub fn stands_for(choices: &trust::Choices, review: &trust::Review) -> String {
             dropped.trusted_after,
         ])
     });
+    let unread = review.unread.iter().map(NodeId::to_string);
     let said = json!([
         review.node.to_string(),
         choices.reason.map(|given| reason(given).as_str()),
@@ -131,6 +163,7 @@ pub fn stands_for(choices: &trust::Choices, review: &trust::Review) -> String {
         texts(&choices.undo),
         admitted.collect::<Vec<_>>(),
         removed.collect::<Vec<_>>(),
+        unread.collect::<Vec<_>>(),
     ]);
     let digest = Sha256::digest(said.to_string());
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -277,5 +310,6 @@ pub fn refused_for(why: Refusal) -> services::RefusedFor {
         Refusal::TargetRefused => services::RefusedFor::TargetRefused,
         Refusal::TargetUnreachable => services::RefusedFor::TargetUnreachable,
         Refusal::NodeUnreachable => services::RefusedFor::NodeUnreachable,
+        Refusal::NotUnderstood => services::RefusedFor::NotUnderstood,
     }
 }

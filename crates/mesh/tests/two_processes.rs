@@ -217,7 +217,9 @@ impl<'a> Host<'a> {
 
     async fn nodes(&self) -> Vec<mesh::Node> {
         self.until_read().await;
-        self.ask("/mesh/nodes/list", Value::Null).await
+        let listed: mesh::NodesResult = self.ask("/mesh/nodes/list", Value::Null).await;
+        assert_eq!(listed.unlisted, 0);
+        listed.nodes
     }
 
     async fn happened(&self) -> Vec<MeshChange> {

@@ -137,6 +137,13 @@ pub(crate) fn array(encoded: &[u8]) -> Option<(Decoder<'_>, u64)> {
     is_deterministic(encoded).then_some((decoder, len))
 }
 
+/// The items of an array that is all of `encoded`, each still encoded. Nothing
+/// where that isn't one in deterministic encoding.
+pub(crate) fn items(encoded: &[u8]) -> Option<Vec<&[u8]>> {
+    let (mut decoder, len) = array(encoded)?;
+    (0..len).map(|_| raw(&mut decoder)).collect()
+}
+
 /// The bytes of the item that `decoder` is at.
 pub(crate) fn raw<'a>(decoder: &mut Decoder<'a>) -> Option<&'a [u8]> {
     let start = decoder.position();

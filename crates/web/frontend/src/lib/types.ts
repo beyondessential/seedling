@@ -615,7 +615,11 @@ export interface RunningMesh {
   addresses: { address: string; learned: boolean; seen_at: string | null }[];
   names: string[];
   secret_behind: MeshNodeSummary[];
+  /** How many more there are than the server had room to list, as for every
+   *  `unlisted` and `_unlisted` of the mesh. */
+  secret_behind_unlisted: number;
   canopy_nodes: MeshNodeSummary[];
+  canopy_nodes_unlisted: number;
   former_secrets: number;
   secret_changed_at: string | null;
   relaying: MeshRelaying;
@@ -648,13 +652,20 @@ export interface StoppedMesh {
   problem: string;
 }
 
-/** An entry of `/mesh/nodes/list`. */
+/** `/mesh/nodes/list`. */
+export interface MeshNodes {
+  nodes: MeshNode[];
+  unlisted: number;
+}
+
+/** An entry of `nodes` in `/mesh/nodes/list`. */
 export interface MeshNode extends MeshNodeSummary {
   mesh_address: string;
   route: "direct" | "relayed" | "idle" | "none";
-  /** The relays it is reached through, in order from the host. Empty unless
-   *  it is reached through relays. */
+  /** The first relays it is reached through, in order from the host. Empty
+   *  unless it is reached through relays. */
   relays: MeshNodeSummary[];
+  relays_unlisted: number;
   last_connected_at: string | null;
   last_heard_at: string | null;
   admitted_by: MeshNodeSummary;
@@ -664,6 +675,10 @@ export interface MeshNode extends MeshNodeSummary {
   /** For a host out of direct reach, the addresses it is not tried at, each
    *  with the network it leads over, the containers being the server's own. */
   addresses_left_out: { address: string; network: "tailscale" | "containers" }[];
+  /** Let in by a later version, in a way that the host cannot read. */
+  unread: boolean;
+  /** The host and the node run versions that do not work together. */
+  incompatible: boolean;
 }
 
 export interface MeshInvite {
@@ -683,39 +698,58 @@ export interface MeshIssuedInvite extends MeshInvite {
 export interface MeshJoinResult {
   outcome: "joined" | "renewed" | "unconfirmed";
   node: MeshNodeSummary;
+  /** Those not agreed to yet first. */
   hosts: MeshNodeSummary[];
+  hosts_unlisted: number;
   devices: number;
   removed: MeshNodeSummary[];
+  removed_unlisted: number;
 }
 
 export type MeshRemovalReason = "retired" | "revoked";
 
-/** An entry of `/mesh/removals/list`. */
+/** `/mesh/removals/list`. */
+export interface MeshRemovals {
+  removals: MeshRemoval[];
+  unlisted: number;
+}
+
+/** An entry of `removals` in `/mesh/removals/list`. */
 export interface MeshRemoval {
   node: MeshNodeSummary;
   state: "pending" | "dismissed" | "removed" | "own";
   signers: MeshNodeSummary[];
+  signers_unlisted: number;
   reason: MeshRemovalReason | null;
   keep: string[];
   undo: string[];
+  choices_unlisted: number;
 }
 
 /** `/mesh/removals/review`. */
 export interface MeshReview {
   review: string;
   node: MeshNodeSummary;
+  /** Whether the node was let in in a way that the host cannot read. */
+  node_is_unread: boolean;
+  /** The unread nodes that would stop being ones. */
+  unread: MeshNodeSummary[];
+  unread_unlisted: number;
   admitted: (MeshNodeSummary & { admitted_by: MeshNodeSummary; kept: boolean })[];
+  admitted_unlisted: number;
   removed: (MeshNodeSummary & {
     removed_by: MeshNodeSummary;
     undone: boolean;
     trusted_after: boolean;
   })[];
+  removed_unlisted: number;
 }
 
 /** `/mesh/leave` and `/mesh/identities/give-up`: the peers that were told, or
  *  `null` where none is to be. */
 export interface MeshLeaveResult {
   told: MeshNodeSummary[] | null;
+  told_unlisted: number;
 }
 
 export type MeshProtocol = "tcp" | "udp";
@@ -738,7 +772,14 @@ export interface MeshExposedService {
   target_missing: boolean;
 }
 
-/** An entry of `/mesh/services/offered`, in the words of the node asked. */
+/** `/mesh/services/offered`. */
+export interface MeshOffered {
+  services: MeshOfferedService[];
+  unlisted: number;
+}
+
+/** An entry of `services` in `/mesh/services/offered`, in the words of the node
+ *  asked. */
 export interface MeshOfferedService {
   name: string;
   port: number;
@@ -756,6 +797,7 @@ export interface MeshFound {
   services: MeshFoundService[];
   /** The nodes that could offer such services all the same. */
   not_asked: MeshNodeSummary[];
+  not_asked_unlisted: number;
   devices: boolean;
 }
 
@@ -764,6 +806,7 @@ export type MeshRefusal =
   | "target_refused"
   | "target_unreachable"
   | "node_unreachable"
+  | "not_understood"
   | "given_up";
 
 /** An entry of `/mesh/connections/list`. */

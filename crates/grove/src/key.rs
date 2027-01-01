@@ -16,6 +16,7 @@ use rustls::{
     pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
 };
 use snafu::Snafu;
+use x509_parser::{prelude::FromDer, x509::SubjectPublicKeyInfo};
 use zeroize::Zeroizing;
 
 use crate::id::NodeId;
@@ -185,8 +186,7 @@ impl PublicKey {
     // spec: MWIR#keys-and-identifiers
     // spec: MIDN#node-id
     pub fn node_id(&self) -> NodeId {
-        let digest = digest::digest(&digest::SHA256, &self.encoded);
-        NodeId::from_bytes(digest.as_ref().try_into().expect("SHA-256 gives 32 bytes"))
+        node_id_of(&self.encoded)
     }
 
     pub(crate) fn verifies(&self, message: &[u8], signature: &[u8]) -> bool {
@@ -208,6 +208,80 @@ impl fmt::Debug for PublicKey {
         write!(f, "PublicKey({:?}, {})", self.algorithm, self.node_id())
     }
 }
+
+/// The longest key of an algorithm not known here that is kept.
+// spec: MWIR#unknown-kinds
+// spec: MWIR#statement-streams
+pub(crate) const MAX_KEY: usize = 4_096;
+
+/// The identity key that a statement comes with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignerKey {
+    Known(PublicKey),
+    /// One of an algorithm not known here, so that nothing can be checked by it.
+    // spec: MWIR#unknown-kinds
+    Unknown(Arc<[u8]>),
+}
+
+impl SignerKey {
+    /// Nothing where it is no key, or one too long to keep.
+    pub(crate) fn decode(encoded: &[u8]) -> Option<Self> {
+        if let Ok(key) = PublicKey::decode(Usage::Identity, encoded) {
+            return Some(Self::Known(key));
+        }
+        (encoded.len() <= MAX_KEY && is_of_unknown_algorithm(encoded))
+            .then(|| Self::Unknown(encoded.into()))
+    }
+
+    pub fn encoded(&self) -> &[u8] {
+        match self {
+            Self::Known(key) => key.encoded(),
+            Self::Unknown(encoded) => encoded,
+        }
+    }
+
+    pub fn node_id(&self) -> NodeId {
+        node_id_of(self.encoded())
+    }
+}
+
+impl From<PublicKey> for SignerKey {
+    fn from(key: PublicKey) -> Self {
+        Self::Known(key)
+    }
+}
+
+/// The node ID of whoever has this as its public identity key.
+// spec: MWIR#keys-and-identifiers
+pub(crate) fn node_id_of(key: &[u8]) -> NodeId {
+    let digest = digest::digest(&digest::SHA256, key);
+    NodeId::from_bytes(digest.as_ref().try_into().expect("SHA-256 gives 32 bytes"))
+}
+
+/// Whether this is a SubjectPublicKeyInfo of an algorithm that isn't any of
+/// those here. One that is, and isn't in its one encoding, is no key at all.
+// spec: MWIR#keys-and-identifiers
+pub(crate) fn is_of_unknown_algorithm(encoded: &[u8]) -> bool {
+    let Ok((rest, key)) = SubjectPublicKeyInfo::from_der(encoded) else {
+        return false;
+    };
+    let named = |key: &SubjectPublicKeyInfo<'_>| {
+        let parameters = key.algorithm.parameters.as_ref();
+        let curve = parameters.and_then(|given| given.as_oid().ok());
+        (
+            key.algorithm.algorithm.to_id_string(),
+            curve.map(|curve| curve.to_id_string()),
+        )
+    };
+    let (algorithm, curve) = named(&key);
+    let is_known =
+        algorithm == ML_DSA_65_OID || algorithm == EC_OID && curve.as_deref() == Some(P384_OID);
+    rest.is_empty() && !is_known
+}
+
+const ML_DSA_65_OID: &str = "2.16.840.1.101.3.4.3.18";
+const EC_OID: &str = "1.2.840.10045.2.1";
+const P384_OID: &str = "1.3.132.0.34";
 
 /// What an identity key is made from, and the one thing to keep of it.
 pub type IdentitySeed = Zeroizing<[u8; 32]>;

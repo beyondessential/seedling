@@ -77,6 +77,14 @@ It MUST go on answering the runtime, and MUST tell it which file is missing or c
 The runtime MUST then hold a [`mesh_identity_unreadable`](../runtime/faults.md#mesh-faults) fault with that file as its subject, a missing file counting as one that cannot be read, as [identity keys](identity.md#identity-keys) requires.
 The mesh process MUST begin a new mesh of one there, with a new identity key, only when an operator [asks for it](../interface/mesh.md#discarding-an-unreadable-node).
 
+A mesh process MUST disregard a [statement](wire.md#signed-statement) in its mesh state that is as it was written and that it would disregard if a peer had sent it.
+It MUST leave such a statement where it is, unless another takes its place.
+Where it cannot tell such a statement from a damaged one, or one of the node's own identities signed it, the mesh state is one that it cannot read.
+
+> [!NOTE]
+> An older version can have kept a statement that it could not check, such as one by a signer whose key is of an algorithm that it did not know, and the version that can check it may find that it was never good.
+> A node that passed over what it had signed itself could go back to trusting a node that it has removed.
+
 ### Mesh state migrations
 
 The mesh process MUST carry [mesh state migrations](#mesh-state-migration) of its own, and MUST apply and record them in `mesh.db` under the rules for the runtime's [database migrations](../runtime/infrastructure.md#database-migrations), with the mesh process in place of the runtime.
@@ -178,6 +186,8 @@ An event recorded from a report MUST carry the actor of the request that made th
 The mesh process MUST tell the runtime which conditions it finds that the runtime holds a fault for, whether a [mesh fault](../runtime/faults.md#mesh-faults) or that a [link is refused](services.md#links), as they stand each time the runtime connects to it and whenever they change.
 While the runtime cannot reach the mesh process, it MUST leave each fault for a condition that the mesh process finds as it was.
 It MUST go on filing and clearing those for conditions it finds itself.
+Where there are more of one condition than an answer has room for, the mesh process MUST say how many it has left out, those that matter [least](../interface/mesh.md#long-lists) being left out first.
+The runtime MUST then leave as it was each fault for that condition that the mesh process does not name.
 
 > [!NOTE]
 > Another host can redeem a ticket while the daemon is being upgraded, and the audit log is to show it all the same.

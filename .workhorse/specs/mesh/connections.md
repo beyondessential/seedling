@@ -92,12 +92,12 @@ A node MUST take a new secret only from a statement by a host signer that it tru
 
 A node MUST connect under the current secret, and MUST also try each former secret it accepts where a peer does not answer.
 A node MUST tell its peers which is the latest secret it holds, by its number and its [secret ID](wire.md#secret-id), and nodes MUST pass this on with its [addresses](#finding-peers).
-A signer MUST stop accepting a former secret, without an operator asking, once every node it trusts, other than those that are [dormant](trust.md#dormant-node), is known to hold a later one.
+A signer MUST stop accepting a former secret, without an operator asking, once every node it trusts, and every [unread node](trust.md#unread-node), other than those that are [dormant](trust.md#dormant-node), is known to hold a later one.
 The signer MUST then tell the members it connects to, and they MUST stop accepting it too.
-The runtime MUST show the operator which nodes are not known to hold the current secret.
+The runtime MUST show the operator which nodes are not known to hold the current secret, or how many more there are where it [has no room to list them all](../interface/mesh.md#long-lists).
 
 An operator of a host signer MAY end the former secrets before then.
-Before they do, the runtime MUST show them each node not known to hold the current secret, and say that one which has not received it by then can return only with a new invite.
+Before they do, the runtime MUST show them those nodes in the same way, and say that one which has not received it by then can return only with a new invite.
 That host signer MUST sign a statement naming the secrets it ends, and nodes MUST pass it on as they do [membership statements](trust.md#passing-on-statements).
 A node MUST stop accepting each secret named as soon as it holds a later one.
 
@@ -111,7 +111,7 @@ A node MUST stop accepting each secret named as soon as it holds a later one.
 ## Finding peers
 
 A node MUST remember the last 8 addresses at which it has reached each peer it keeps a record of.
-A node MUST announce its own addresses to its peers, in a statement signed by its identity key, and nodes MUST pass these on as they do [membership statements](trust.md#passing-on-statements).
+A node MUST announce its own addresses to its peers, in a statement signed by its identity key, and nodes MUST pass on those of the nodes they trust, and of [unread nodes](trust.md#unread-node), as they do [membership statements](trust.md#passing-on-statements).
 Each announcement MUST carry a number higher than the node's last, and MUST replace every earlier one.
 A node MUST make a new announcement when what it announces changes, and whenever it is connected to a peer and its last is more than 7 days old.
 An operator MAY give a host further addresses for a peer.
@@ -183,7 +183,7 @@ A beacon and its answer MUST carry nothing that identifies the node or the mesh,
 
 ## Open connections
 
-A connection is in use while it carries an app's connection to a [service](services.md), while a [service query](wire.md#service-queries) on it has not been answered, while it is part of a [path](relaying.md#path) that two other nodes are using or holding as a backup, or while either end has statements still to send on it.
+A connection is in use while it carries an app's connection to a [service](services.md), while a [service query](wire.md#service-queries) on it has not been answered, while a [path](relaying.md#path) through relays that is in use or held as a backup goes over it, whether between two other nodes or from this one, or while either end has statements still to send on it.
 
 A host node MUST keep a path open to every trusted host node that is not [dormant](trust.md#dormant-node), whether direct or through relays, and MUST go on trying to reach each one it has no path to.
 A device node MUST open a connection when it has a use for one, and MUST close it once it has been out of use for 5 minutes.
@@ -215,7 +215,7 @@ While a host is [enrolled](../runtime/canopy.md#enrolled) in Canopy, the runtime
 The runtime MUST count only attempts that the host made in that time, and MUST NOT count a peer as failing to answer because the two have [no connection open](#open-connections).
 An address that the host [leaves out](#finding-peers) because of an excluded interface MUST count as one it cannot reach.
 The runtime MUST NOT hold the fault for a peer that the host has a direct connection with, whichever end opened the connection and whichever interface it runs over.
-The fault MUST say that a firewall between the two may be blocking the port, and that the peer may instead have stopped its mesh, removed this host or stopped accepting the [stealth secret](#rotation) this host uses.
+The fault MUST say that a firewall between the two may be blocking the port, and that the peer may instead have stopped its mesh, removed this host, stopped accepting the [stealth secret](#rotation) this host uses, or come to run a version that this host cannot connect with.
 
 > [!NOTE]
 > A node says nothing to those it does not answer, so the host cannot tell these apart.

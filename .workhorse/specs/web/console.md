@@ -390,6 +390,8 @@ The Mesh page MUST show the host's own [node](../mesh/overview.md#node): its des
 It MUST show whether the host [relays](../mesh/relaying.md#relaying) and the rate at which it is relaying, against its limit where it has one and alone where it has none, and MUST list the [pairs of nodes it is relaying for](../mesh/relaying.md#relay-activity) while there are any, keeping both current while the page is open.
 It MUST list every other node the host knows of in its mesh, host nodes apart from device nodes, each with its description, mesh name, node type, whether it is reached directly, through which relays, or not at all, and which node admitted it.
 It MUST show a node that has [no connection open](../mesh/connections.md#open-connections) because none is in use with when it was last connected, and MUST NOT show it as out of reach.
+It MUST list each [unread node](../mesh/trust.md#unread-node) apart from the others, as one that the host can use only once it is upgraded.
+It MUST mark each node that the host takes to run a [version that does not work with its own](../mesh/wire.md#versions-that-do-not-work-together), and MUST NOT show such a node or an unread one as out of reach.
 It MUST list [dormant](../mesh/trust.md#dormant-node) nodes apart from the others, each with when it was last heard from and, for a device node, when it [stops being trusted](../mesh/trust.md#devices-not-heard-from-for-a-year).
 While a former stealth secret is still accepted, it MUST say so, with the nodes not known to hold the current one.
 It MUST mark each node that was admitted by a [revoked](../mesh/trust.md#revoking-a-signer) signer.
@@ -397,6 +399,9 @@ It MUST mark each host node that has addresses the host [leaves out](../interfac
 The mark MUST lead to [setting the node's addresses](#a-host-nodes-addresses).
 It MUST show the [environment](../mesh/joining.md#canopy-nodes) the mesh is of, by the description of its Canopy node, where it has one.
 It MUST list the services the host exposes, each with its name, port, protocol, target, who can use it and whether its traffic is [compressed](../mesh/services.md#compression), marking one whose [target is missing](../mesh/services.md#exposed-services), and the [invites](../mesh/joining.md#invites) the host has issued that are neither used nor expired.
+Wherever the console shows a [long list](../interface/mesh.md#long-lists) of the mesh, it MUST end it with how many more entries there are, where the server left any out.
+A table of such a list MAY begin with only the first of its entries, and MUST then say how many more there are and offer to show them.
+A sentence MAY name only the first nodes of such a list, and MUST then say how many more there are.
 While the host is in a [mesh of one](../mesh/joining.md#mesh-of-one), the page MUST offer issuing an invite and joining with a ticket in place of the lists of nodes.
 While the runtime cannot reach the [mesh process](../mesh/overview.md#mesh-process-lifetime), or the mesh process cannot read an [identity key](../mesh/identity.md#identity-keys) or the membership statements and stealth secrets kept beside it, the page MUST say so, with the reason, in place of everything else.
 It MUST do the same while the mesh state is [unusable](../mesh/process.md#mesh-state-migrations), and MUST NOT offer to discard the identity then.
@@ -438,11 +443,17 @@ Before the console removes a node, it MUST ask the operator to confirm, stating 
 | --- | --- |
 | a device node | it is cut off from the whole mesh, and needs a new invite to come back |
 | a host node | this server cuts it off at once, each other server does once its own operator confirms, and it needs a new invite to come back |
+| a node whose type the host does not know | this server cuts it off at once, another server may wait for its own operator to confirm, and it needs a new invite to come back |
+| any node, where this server is a host member | this server cuts it off, and no other node does |
 
 Where the node is a signer, the console MUST have the operator choose whether it is [retired or revoked](../mesh/trust.md#retired-and-revoked-signers), and MUST NOT choose for them.
 It MUST offer the two as "Replaced or returned" and "Lost or stolen", each with what becomes of the nodes the signer let in.
 The Mesh page MUST name what happens to a node or a person, and SHOULD NOT rely on the operator knowing the terms of the [mesh trust rules](../mesh/trust.md).
-Where it is revoked, the console MUST list [the nodes it let in and the devices it removed](../mesh/trust.md#revoking-a-signer), and MUST let the operator keep or undo each, all at once or one by one.
+Where the host does not know the node's type, the console MUST offer the same choice and MUST NOT require one.
+Where the node is an [unread node](../mesh/trust.md#unread-node) that is not known to be a [member](../mesh/overview.md#signer-and-member), the console MUST say, unless the operator has chosen that it is retired, that removing it here does [not settle what it let in and removed](../mesh/trust.md#retired-and-revoked-signers), and that a server running a newer version can settle it.
+Before a signer is removed, the console MUST list each [unread node that would stop being one](../mesh/trust.md#retired-and-revoked-signers), saying what it takes for the node to stay.
+Where it is revoked, the console MUST list [the nodes it let in and the removals the operator can undo](../mesh/trust.md#revoking-a-signer), and MUST let the operator keep or undo each, all at once or one by one.
+Where such a list [leaves nodes out](../interface/mesh.md#long-lists), the console MUST say what becomes of them, and MUST NOT offer the nodes it does list as all of them.
 
 ### A host node's addresses
 

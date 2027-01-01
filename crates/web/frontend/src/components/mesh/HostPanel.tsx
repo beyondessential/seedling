@@ -31,7 +31,7 @@ type Open =
 export interface Departed {
   /** What has happened, to go in a sentence about who was told of it. */
   gone: string;
-  told: MeshLeaveResult["told"];
+  told: MeshLeaveResult;
 }
 
 function Row({
@@ -101,9 +101,10 @@ function secretState(status: RunningMesh): string {
   const changed = status.secret_changed_at
     ? `Changed ${formatRelative(status.secret_changed_at)}`
     : "Changed at an unknown time";
-  const behind = status.secret_behind;
+  const { secret_behind: behind, secret_behind_unlisted: unlisted } = status;
   if (behind.length > 0) {
-    return `${changed}, ${listOf(behind)} still ${behind.length === 1 ? "has" : "have"} the old one`;
+    const has = behind.length + unlisted === 1 ? "has" : "have";
+    return `${changed}, ${listOf(behind, unlisted)} still ${has} the old one`;
   }
   return status.former_secrets ? `${changed}, the old one still works` : changed;
 }
@@ -159,7 +160,7 @@ export function HostPanel({
   };
   const depart = async (gone: string, method: string, params: unknown) => {
     const left = await run(method, params);
-    if (left !== null) onDeparted({ gone, told: (left as MeshLeaveResult).told });
+    if (left !== null) onDeparted({ gone, told: left as MeshLeaveResult });
   };
   const change = async (method: string, params: unknown) => {
     if ((await direct.execute(method, params)) !== null) onChanged();
@@ -210,7 +211,9 @@ export function HostPanel({
           </Row>
           <Row term="Node type">{status.node_type ? TYPE_NAMES[status.node_type] : "unknown"}</Row>
           {status.canopy_nodes.length > 0 && (
-            <Row term="Environment">{listOf(status.canopy_nodes)}</Row>
+            <Row term="Environment">
+              {listOf(status.canopy_nodes, status.canopy_nodes_unlisted)}
+            </Row>
           )}
           <Row
             term="DNS names"
@@ -413,7 +416,7 @@ export function HostPanel({
           // spec: MSHM#rotating-the-stealth-secret
           consequence={
             status.secret_behind.length > 0
-              ? `${listOf(status.secret_behind)} may not have the current one. A node that has not got it by then needs a new invite to come back.`
+              ? `${listOf(status.secret_behind, status.secret_behind_unlisted)} may not have the current one. A node that has not got it by then needs a new invite to come back.`
               : "Every node has the current one."
           }
           onConfirm={() => void run("/mesh/secret/end-former", {})}

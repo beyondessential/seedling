@@ -40,7 +40,7 @@ use crate::{
 };
 
 use self::{
-    admission::Joining, beacons::Called, dial::ConnectError, finding::Silences,
+    admission::Joining, beacons::Called, dial::ConnectError, finding::PutOff, finding::Silences,
     lookup::ROUTES_ASKED, relaying::Relaying, services::Services,
 };
 #[cfg(fuzzing)]
@@ -63,7 +63,7 @@ pub use self::{
         UdpTraffic, Volume,
     },
     trusting::{ChangeError, Left},
-    view::{About, HeldRemoval, Peer, RemovalState, Route},
+    view::{About, Bearing, HeldRemoval, Peer, RemovalState, Route},
 };
 pub(crate) use self::{limits::Allowance, relaying::Backlog};
 
@@ -78,6 +78,7 @@ mod held;
 mod invites;
 mod limits;
 mod lookup;
+mod refusing;
 mod relaying;
 mod routes;
 mod saving;
@@ -273,6 +274,9 @@ struct Changing {
     joining: Option<Joining>,
     /// How the last connection with each node ended, until it's acted on.
     ended: HashMap<NodeId, End>,
+    /// The nodes that have closed the last connections with them for the version
+    /// that this one runs.
+    put_off: BTreeMap<NodeId, PutOff>,
     /// Where to try each node, as an operator gave it.
     given: BTreeMap<NodeId, Vec<Place>>,
     /// The nodes whose last connection went through relays, and was closed for
@@ -286,6 +290,10 @@ struct Changing {
     /// The nodes that an operator has given other addresses for, until they are
     /// tried there.
     given_anew: BTreeSet<NodeId>,
+    /// The nodes that run a version which doesn't work together with this one's,
+    /// by the last that came of trying each.
+    // spec: MWIR#versions-that-do-not-work-together
+    incompatible: BTreeSet<NodeId>,
 }
 
 struct Inner {
@@ -427,11 +435,13 @@ impl Node {
                 connections: HashMap::new(),
                 joining: None,
                 ended: HashMap::new(),
+                put_off: BTreeMap::new(),
                 given: BTreeMap::new(),
                 reached_by_relays: BTreeSet::new(),
                 seen_at: HashMap::new(),
                 left_out: BTreeMap::new(),
                 given_anew: BTreeSet::new(),
+                incompatible: BTreeSet::new(),
             }),
             going_on: Mutex::default(),
             called: Mutex::default(),
@@ -517,8 +527,11 @@ impl Node {
                 let former = changing.book.former();
                 let secrets: Vec<_> = former.map(|held| held.secret.id()).collect();
                 let count = secrets.len();
-                if count == 0 {
-                    return Ok((Proposal::default(), 0));
+                // Those it has ended already have only to be retired.
+                // spec: MWIR#signed-statements
+                let ended = changing.book.ended();
+                if secrets.iter().all(|secret| ended.contains(secret)) {
+                    return Ok((Proposal::default(), count));
                 }
                 let signed = changing.sign(Content::SecretEnding(SecretEnding { secrets }));
                 let happened = Some((count, asked_by));
@@ -534,14 +547,15 @@ impl Node {
         Ok(count)
     }
 
-    /// The trusted nodes that are not known to hold the current stealth secret.
+    /// The nodes that are not known to hold the current stealth secret, of those
+    /// that are trusted and those that would be if this node could read every
+    /// admission of them.
     // spec: MCON#rotation
     pub fn nodes_behind(&self) -> Vec<NodeId> {
         let changing = self.inner.changing.lock().unwrap();
         changing
             .book
-            .others()
-            .map(|(node, _)| node)
+            .others_and_unread()
             .filter(|node| !changing.book.is_up_to_date(*node))
             .collect()
     }
@@ -972,7 +986,8 @@ impl Inner {
         let from = Some(connection.number());
         let (membership, others): (Vec<_>, Vec<_>) = heard.into_iter().partition(|signed| {
             let statement = &signed.statement;
-            statement.is_membership() || *statement.unlimited() == Content::Unknown
+            statement.is_membership()
+                || matches!(statement.regardless_of_limits(), Content::Unknown(_))
         });
         self.hear_of_membership(membership, connection);
         // spec: MWIR#untrusted-nodes
@@ -983,7 +998,7 @@ impl Inner {
         let mut announcements = Vec::new();
         for signed in others {
             let signer = signed.statement.signer();
-            match signed.statement.unlimited().clone() {
+            match signed.statement.regardless_of_limits().clone() {
                 // spec: MCON#rotation
                 Content::Secret(said) => {
                     if self.standing(signer) == Standing::Trusted(NodeType::HOST_SIGNER) {
@@ -995,9 +1010,12 @@ impl Inner {
                         self.hear_ending(signed, from);
                     }
                 }
-                Content::Announcement(_) => announcements.push(signed),
+                Content::Announcement(_) | Content::UnreadAnnouncement(_) => {
+                    announcements.push(signed);
+                }
                 // It travels in certificates.
-                Content::MeshKey(_) | Content::Membership(_) | Content::Unknown => {}
+                Content::MeshKey(_) | Content::UnreadMeshKey(_) => {}
+                Content::Membership(_) | Content::Unknown(_) => {}
             }
         }
         if !announcements.is_empty() {
@@ -1084,7 +1102,7 @@ impl Inner {
                     let signer = signed.statement.signer();
                     // This node knows better where it is than any other does.
                     changing.identity(signer).is_none()
-                        && changing.book.standing(signer).trusted().is_some()
+                        && changing.book.is_trusted_or_unread(signer)
                 });
                 changing.book.hold_announcements(heard, from)
             })

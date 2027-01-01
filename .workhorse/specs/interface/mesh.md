@@ -27,8 +27,33 @@ A node summary is an object with these members, which every object below that de
 | `node_id` | string | the node's node ID |
 | `mesh_name` | string | the node's mesh name |
 | `description` | string or null | the node's own [description](../mesh/addresses.md#descriptions), `null` where it has none or the host does not know it |
-| `node_type` | string or null | the node's type, `null` where the host holds no admission of it |
+| `node_type` | string or null | the node's type, `null` where the host holds no admission of it or does not know the type that one gives |
 | `dormant` | boolean | whether the node is [dormant](../mesh/trust.md#dormant-node) |
+
+## Long lists
+
+Whoever holds the key of a signer can sign for any number of nodes that do not exist, and a list could then be longer than a client [accepts](wire.md#control-requests).
+A list that this spec gives an order of what matters, and a member that counts what it leaves out, is a long list.
+Where the long lists of an answer do not all fit in 4,194,304 bytes, the server MUST leave out the entries that come last in their orders, and as many of them as it has to.
+The server MUST give the number of entries left out of each long list in the member that counts them, which is 0 where the list is whole.
+It MUST NOT refuse a request because a long list does not fit.
+Where an answer has several long lists, the server MUST leave each of them a share of the room, however long the others are.
+It MUST NOT cut any of them while the answer has room for all of them.
+Leaving an entry out MUST NOT change what the request does, nor what any other request does to the node left out.
+
+A node is let in by a host where the host holds an [admission](../mesh/trust.md#membership-statement) of it by one of its own identities or by a host signer that it trusts, whether or not it can read that admission, and whether or not the node has been removed since.
+
+Where a list is said to be in order of weight, what matters comes first as follows, and those alike in this come in order of their node IDs:
+
+1. host nodes that the host trusts;
+2. other nodes that are let in by a host;
+3. other nodes that the host has been connected with or has [heard from](../mesh/trust.md#nodes-not-heard-from);
+4. every other node.
+
+> [!NOTE]
+> A device can admit no host node that a host would trust, so the nodes that it makes up come after every real server, and after each device that a server let in, until a host [takes over](../mesh/trust.md#taking-over) from it.
+> It can have the nodes that it makes up be heard from, and can remove them along with real ones, so neither tells a real node from a made-up one.
+> The room is enough for a mesh of several thousand nodes to be listed whole.
 
 ## Refusals
 
@@ -37,6 +62,7 @@ While the mesh process [cannot read its keys or state](../mesh/process.md#unread
 The server MUST refuse with `mesh_refused` a request for what the [node type](../mesh/overview.md#node-types) of the host's [primary identity](../mesh/identity.md#primary-identity) does not allow.
 Wherever this spec speaks of a host signer or a host member, it is by the primary identity's type.
 It MUST refuse with `not_found` a node, removal, invite or identity that the host does not hold.
+For [reviewing](#reviewing-a-removal) and [making](#removing-a-node) a removal, the host also holds each [unread node](../mesh/trust.md#unread-node).
 While the host is [leaving its mesh](../mesh/joining.md#leaving), it MUST refuse with `mesh_refused` every request that would change anything but the host's description.
 
 ## Status
@@ -53,8 +79,10 @@ While the host is [leaving its mesh](../mesh/joining.md#leaving), it MUST refuse
 | `identities` | array or null | the host's [identities](../mesh/identity.md#several-identities), the primary one first, each with `node_id`, `mesh_name`, `mesh_address`, `node_type` and `primary`, a boolean |
 | `addresses` | array or null | each address the host [announces](../mesh/connections.md#finding-peers), with `address`, `learned`, a boolean that is true for a [learned address](../mesh/connections.md#learned-addresses), and `seen_at`, when a learned address was last seen, `null` for the host's own |
 | `names` | array or null | the [DNS names](../mesh/connections.md#finding-peers) an operator gave the host to announce |
-| `secret_behind` | array or null | a node summary of each node not known to hold the current [stealth secret](../mesh/connections.md#rotation), empty where no other secret is accepted |
-| `canopy_nodes` | array or null | a node summary of each [Canopy node](../mesh/joining.md#canopy-nodes) the host trusts, whose description names the environment the mesh is of |
+| `secret_behind` | array or null | a node summary of each node not known to hold the current [stealth secret](../mesh/connections.md#rotation), in [order of weight](#long-lists), empty where no other secret is accepted |
+| `secret_behind_unlisted` | integer or null | how many nodes `secret_behind` [leaves out](#long-lists) |
+| `canopy_nodes` | array or null | a node summary of each [Canopy node](../mesh/joining.md#canopy-nodes) the host trusts, whose description names the environment the mesh is of, in order of node ID |
+| `canopy_nodes_unlisted` | integer or null | how many nodes `canopy_nodes` [leaves out](#long-lists) |
 | `relaying` | object or null | how the host [relays](../mesh/relaying.md#relaying), with `enabled`, a boolean, `limit`, the fastest it may in bits per second or `null` for no limit, and `rate`, how fast it is [relaying now](#listing-what-is-relayed) for every pair together |
 | `former_secrets` | integer or null | how many former stealth secrets the host still accepts |
 | `secret_changed_at` | string or null | when the host came to hold the current stealth secret |
@@ -65,15 +93,24 @@ The result MUST NOT carry a stealth secret or a key.
 
 ## Listing nodes
 
-`/mesh/nodes/list` takes no parameters and returns an array of every node the host trusts other than its own identities, ordered by node ID.
+`/mesh/nodes/list` takes no parameters and returns an object with these members.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `nodes` | array | an entry for every node the host trusts other than its own identities, and for every [unread node](../mesh/trust.md#unread-node), in [order of weight](#long-lists) |
+| `unlisted` | integer | how many nodes `nodes` [leaves out](#long-lists) |
+
 Each entry is a node summary that also has these members.
 
 | member | type | meaning |
 | --- | --- | --- |
+| `unread` | boolean | whether it is an unread node, which the host does not trust and does not connect to |
 | `mesh_address` | string | the node's [mesh address](../mesh/addresses.md#mesh-address) |
 | `route` | string | `direct` while a connection with the node is open that has a direct [path](../mesh/relaying.md#path) in use, `relayed` while one is open that has not, `idle` while none is because the last was closed for being [out of use](../mesh/connections.md#open-connections) and the host has not failed to reach the node since, otherwise `none` |
-| `relays` | array | a node summary of each relay on the path of lowest cost in use, in order from the host, empty unless `route` is `relayed` |
+| `relays` | array | a node summary of each of the first 8 relays on the path of lowest cost in use, in order from the host, empty unless `route` is `relayed` |
+| `relays_unlisted` | integer | how many more relays are on that path |
 | `addresses_left_out` | array | for a host node that the host has no direct connection with, an object for each address that the host [leaves out](../mesh/connections.md#finding-peers) when it tries the node, because of an [excluded interface](../mesh/process.md#excluded-interfaces), those found from a DNS name included and those the server would [refuse](#shared-forms) left off, and empty for any other node. Each has `address`, a string, and `network`, the [network](../mesh/process.md#excluded-interfaces) of that interface, which is `tailscale` or `containers` |
+| `incompatible` | boolean | whether the host takes itself and the node to run [versions that do not work together](../mesh/wire.md#versions-that-do-not-work-together) |
 | `last_connected_at` | string or null | when a connection with the node was last open, `null` where none has been |
 | `last_heard_at` | string or null | when the host last [heard from](../mesh/trust.md#nodes-not-heard-from) the node, `null` where it has received no announcement by it |
 | `admitted_by` | object | a node summary of the node whose [admission](../mesh/trust.md#admission) of it the host goes by, which is the host's own where that is one |
@@ -150,7 +187,7 @@ A client MUST show the operator the pairs of nodes the host is [relaying for](#l
 | `rate` | integer | how fast the host has relayed for them over the last 10 seconds, in bits per second |
 | `carried` | integer | how many bytes it has relayed for them over the last 24 hours |
 
-`rate` and `carried` MUST count the [relayed packets](../mesh/wire.md#relayed-packets) that the host passed on, in both directions, each of them once.
+`rate` and `carried` MUST count everything that the host passed on for the pair and that its [limit](../mesh/relaying.md#relaying) would count, in both directions, each of them once.
 A pair MUST be listed once, however many paths it has through the host, and only while it has one open.
 
 > [!NOTE]
@@ -209,21 +246,26 @@ The result is an object with these members:
 | --- | --- | --- |
 | `outcome` | string | the outcome, from the table below |
 | `node` | object | a node summary of the other host |
-| `hosts` | array | a node summary of each host node that the other host trusts and this one did not |
+| `hosts` | array | a node summary of each host node that the other host trusts and this one did not, those that are not in `confirmed` first |
+| `hosts_unlisted` | integer | how many nodes `hosts` [leaves out](#long-lists) |
 | `devices` | integer | how many device nodes the other host trusts |
-| `removed` | array | a node summary of each host node that this host [removed because the other had](../mesh/joining.md#joining-two-hosts) |
+| `removed` | array | a node summary of each host node that this host [removed because the other had](../mesh/joining.md#joining-two-hosts), in order of node ID |
+| `removed_unlisted` | integer | how many nodes `removed` [leaves out](#long-lists) |
 
 | `outcome` | meaning |
 | --- | --- |
 | `joined` | the two hosts have admitted each other |
 | `renewed` | they already trusted each other, and this host has the current [stealth secret](../mesh/connections.md#stealth-secrets) |
-| `unconfirmed` | nothing has changed, since both hosts trust other hosts, and `hosts` has one that is not in `confirmed` |
+| `unconfirmed` | nothing has changed, since both hosts trust other hosts, and one that `hosts` has or leaves out is not in `confirmed` |
 
 The server MUST answer the request once the join has finished or failed.
 Where `outcome` is `unconfirmed`, a client MUST show its operator the other host, `hosts` and `devices`, and MUST redeem the ticket with those hosts in `confirmed` only once they agree.
+Where `hosts` leaves any out, the client MUST add those in `hosts` to the ones confirmed before, for the next result to show the rest.
 A client MUST show the operator the nodes in `removed`.
 It MUST refuse a ticket it [cannot read](../mesh/wire.md#tickets), or that names one of the host's own identities, with `requirements_invalid`.
 It MUST refuse the request with `mesh_refused` where the other host or this one [refuses the join](../mesh/wire.md#admission-request), and `message` MUST say which host refused and why.
+Where a ticket begins as a [ticket](../mesh/wire.md#tickets) does but with a higher number, has a field with a negative key that this host does not know, or has only addresses and names that it cannot read, and where the other host refuses because this one has to run a later version first, `message` MUST say that this host has to be upgraded before it can join.
+It MUST refuse the request with `mesh_refused` where the two hosts run [versions that do not work together](../mesh/wire.md#versions-that-do-not-work-together), and `message` MUST say so and MUST NOT speak of a firewall.
 A host member that trusts any other node MUST refuse to join a host unless the two already trust each other.
 It MUST refuse the request with `mesh_unreachable` where no address in the ticket answers, or the exchange is cut off.
 The `message` of a `mesh_unreachable` refusal MUST name the addresses tried and the port and protocol a firewall has to allow, and MUST say that a ticket which has expired or been used or cancelled gets no answer either.
@@ -243,7 +285,7 @@ Where the host left out addresses in the ticket because of an excluded interface
 | `node` | string | yes | the node to remove |
 | `reason` | string | for a signer only | `retired` or `revoked`, as the signer is [one or the other](../mesh/trust.md#retired-and-revoked-signers) |
 | `keep` | array of string | no | the nodes, from `admitted`, that are to stay trusted |
-| `undo` | array of string | no | the device nodes, from `removed`, that are not to stay removed |
+| `undo` | array of string | no | the nodes, from `removed`, that are not to stay removed |
 
 The result is an object with these members:
 
@@ -251,15 +293,26 @@ The result is an object with these members:
 | --- | --- | --- |
 | `review` | string | a value that stands for the choices made and what this result shows |
 | `node` | object | a node summary of the node to be removed |
+| `node_is_unread` | boolean | whether that node is an [unread node](../mesh/trust.md#unread-node) to the host |
 | `admitted` | array | each node the host trusts that the signer [let in, however many admissions deep](../mesh/trust.md#revoking-a-signer), other than the host's own identities, as a node summary that also has `admitted_by`, a node summary, and `kept`, a boolean |
-| `removed` | array | each device node that the signer removed, or that a signer in `admitted` which is not kept did, as a node summary that also has `removed_by`, a node summary, `undone`, a boolean, and `trusted_after`, whether the host would trust it afterwards |
+| `admitted_unlisted` | integer | how many nodes `admitted` [leaves out](#long-lists) |
+| `unread` | array | a node summary of each [unread node](../mesh/trust.md#retired-and-revoked-signers) that would stop being one and would not be trusted instead |
+| `unread_unlisted` | integer | how many nodes `unread` [leaves out](#long-lists) |
+| `removed` | array | each node whose [removal the operator can undo](../mesh/trust.md#revoking-a-signer), whether the signer removed it or a signer in `admitted` which is not kept did, as a node summary that also has `removed_by`, a node summary, `undone`, a boolean, and `trusted_after`, whether the host would trust it afterwards |
+| `removed_unlisted` | integer | how many nodes `removed` [leaves out](#long-lists) |
 
-Both arrays MUST be empty unless `reason` is `revoked`.
+The nodes in `admitted`, `unread` and `removed` MUST be in this order: those [let in by a host](#long-lists) before the rest, then signers before members, then host nodes before device nodes, then those the host has been connected with or has [heard from](../mesh/trust.md#nodes-not-heard-from) before the rest, and then by node ID.
+Where a list is too long, the server MUST leave out a node that `keep` or `undo` names only once it has left out every one that they do not.
+`review` MUST stand for every node that the lists would hold if none were left out.
+The server MUST take in `keep` and `undo` a node that the lists leave out, and MUST go on without keeping or undoing one that neither names.
+`admitted` and `removed` MUST be empty unless the signer is being revoked, and MUST be empty where it is an unread node, which has [admitted and removed nobody](../mesh/trust.md#retired-and-revoked-signers) as far as the host is concerned.
+`unread` MUST be empty where the node is a member.
+The removal of a signer of a type that the host does not know, made without a `reason`, counts as [revoking](../mesh/wire.md#membership-statements) it.
 The server MUST refuse the request with `requirements_invalid` where:
 
 - `node` is one of the host's own identities, or a node that the host has already removed or that has [departed](../mesh/trust.md#departure);
-- `reason` is missing for a signer, or is given for a member;
-- `keep` or `undo` names a node that the result would not hold, or is given without `revoked` as the reason.
+- `reason` is missing for a signer, or is given for a member, unless the host does not know the node's type;
+- `keep` or `undo` names a node that the result would neither hold nor leave out, or is given where no signer is being revoked.
 
 > [!NOTE]
 > A device node whose removal is undone stays removed where another signer has removed it too, which is what `trusted_after` shows.
@@ -277,7 +330,7 @@ The server MUST refuse the request with `requirements_invalid` where:
 The result is `{}`.
 The server MUST refuse the request with `requirements_invalid`, changing nothing, where the review would refuse the same choices, or would now show anything different.
 Where the review would show something different, `message` MUST say that the removal has to be reviewed again.
-Everything the request asks for MUST be in one [membership statement](../mesh/trust.md#membership-statement).
+Everything the request asks for MUST be in one [membership statement](../mesh/trust.md#membership-statement), or in as few as can hold it, of which the one that removes the node MUST be passed on last.
 
 > [!NOTE]
 > A statement can arrive between the operator looking and deciding, and what it did would otherwise be settled without ever having been shown.
@@ -285,16 +338,25 @@ Everything the request asks for MUST be in one [membership statement](../mesh/tr
 
 ## Listing removals
 
-`/mesh/removals/list` takes no parameters and returns an array of the nodes that have been removed, those awaiting an operator first.
+`/mesh/removals/list` takes no parameters and returns an object with these members.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `removals` | array | an entry for each node that has been removed, in the order of the table of states below, and of those in one state those [let in by a host](#long-lists) first, then host nodes, then those the host has been connected with or has [heard from](../mesh/trust.md#nodes-not-heard-from), and then the rest |
+| `unlisted` | integer | how many nodes `removals` [leaves out](#long-lists) |
+
+Each entry has these members.
 
 | member | type | meaning |
 | --- | --- | --- |
 | `node` | object | a node summary of the removed node |
 | `state` | string | the state, from the table below |
-| `signers` | array | a node summary of each node whose removal of it the host holds and goes by or [passes on](../mesh/trust.md#removing-a-host-node), the first the host heard of coming first |
+| `signers` | array | a node summary of each of the first 8 nodes whose removal of it the host holds and goes by or [passes on](../mesh/trust.md#removing-a-host-node), the first the host heard of coming first |
+| `signers_unlisted` | integer | how many more nodes removed it |
 | `reason` | string or null | `retired` or `revoked`, as the first of those removals says, `null` where the node is a member |
-| `keep` | array of string | for a node that is `pending` or `dismissed`, what the first of those removals would have an operator start from as `keep` |
-| `undo` | array of string | for the same, what they would start from as `undo` |
+| `keep` | array of string | for a node that is `pending` or `dismissed`, what an operator who confirms the removal [starts from](../mesh/trust.md#removing-a-host-node) as `keep` |
+| `undo` | array of string | for the same, what they start from as `undo` |
+| `choices_unlisted` | integer | how many nodes `keep` and `undo` together [leave out](#long-lists), each of them being in [order of weight](#long-lists) |
 
 | `state` | meaning |
 | --- | --- |
@@ -318,11 +380,12 @@ A node that has been dismissed MUST stay so when further hosts remove it, until 
 ## Leaving
 
 `/mesh/leave` takes no parameters and makes the host [leave its mesh](../mesh/joining.md#leaving), whether or not any peer can be reached.
-The result is an object with this member:
+The result is an object with these members:
 
 | member | type | meaning |
 | --- | --- | --- |
-| `told` | array or null | a node summary of each peer that received the host's [departure](../mesh/trust.md#departure), `null` where the host [announces none](../mesh/identity.md#shared-identities) |
+| `told` | array or null | a node summary of each peer that received the host's [departure](../mesh/trust.md#departure), in [order of weight](#long-lists), `null` where the host [announces none](../mesh/identity.md#shared-identities) |
+| `told_unlisted` | integer | how many nodes `told` [leaves out](#long-lists) |
 
 The host MUST wait for its peers to receive the departure for no more than 30 seconds before it leaves.
 Where `told` is empty, a client MUST tell the operator that no other host knows the node has left, and that they will go on listing it as one they cannot reach.
@@ -343,7 +406,7 @@ The result is `{}`.
 `/mesh/secret/end-former` takes no parameters and [ends the former stealth secrets](../mesh/connections.md#rotation) the host still accepts.
 The result is `{ "ended": <integer> }`, how many it ended.
 The server MUST refuse the request with `requirements_invalid` where the host accepts no former secret.
-A client MUST show the operator the `secret_behind` nodes from the [status](#status) first, and MUST tell them that a node which has not received the current secret by then can return only with a new [invite](../mesh/joining.md#invites).
+A client MUST show the operator the `secret_behind` nodes from the [status](#status) first, or the first of them and how many more there are, and MUST tell them that a node which has not received the current secret by then can return only with a new [invite](../mesh/joining.md#invites).
 
 > [!NOTE]
 > A [dormant](../mesh/trust.md#dormant-node) node does not hold a former secret open, so a host signer stops accepting one by itself once every node that is not dormant is known to hold a later one.
@@ -436,7 +499,14 @@ The server MUST refuse the request with `not_found` where the host exposes no su
 ## Services a peer offers
 
 `/mesh/services/offered` takes `node`, and asks that node which [services it offers](../mesh/services.md#discovery) this host.
-The result is an array with an object for each, ordered by name, that has `name`, `port`, `protocol` and `tags` as an [exposed service object](#exposed-service-objects) does.
+The result is an object with these members.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `services` | array | an object for each, ordered by name, that has `name`, `port`, `protocol` and `tags` as an [exposed service object](#exposed-service-objects) does |
+| `unlisted` | integer | how many services `services` [leaves out](#long-lists) |
+
+The server MUST leave out the node's [built-in services](../mesh/services.md#built-in-services).
 The server MUST refuse the request with `mesh_unreachable` where the node has not answered after 10 seconds.
 A client MUST show the names and tags as that node's own words.
 
@@ -456,12 +526,14 @@ The result is an object with these members.
 | member | type | meaning |
 | --- | --- | --- |
 | `services` | array | an object for each service found, with `node`, a node summary, and `name`, `port`, `protocol` and `tags` as an [exposed service object](#exposed-service-objects) has them, ordered by node ID and then by name |
-| `not_asked` | array | a node summary of each node that [could not be asked](../mesh/services.md#nodes-that-could-not-be-asked) or whose services are left out, ordered by node ID |
+| `not_asked` | array | a node summary of each node that [could not be asked](../mesh/services.md#nodes-that-could-not-be-asked) or whose services are left out, in [order of weight](#long-lists) |
+| `not_asked_unlisted` | integer | how many nodes `not_asked` [leaves out](#long-lists) |
 | `devices` | boolean | whether the search included device nodes |
 
-The server MUST leave out of `services` every service whose name is [reserved](../runtime/identity.md#reserved-names).
+The server MUST leave out of `services` every service whose name is [reserved](../runtime/identity.md#reserved-names), and every other [built-in service](../mesh/services.md#built-in-services).
 The server MUST answer the request once every node that the search asks has answered or counts as one that could not be asked, and MUST NOT refuse it because some or all of them could not be.
-Where the services found are too many for one answer, the server MUST include those of the nodes with the fewest first, and MUST give each node whose services are left out in `not_asked`.
+Where the services found are too many for one answer, the server MUST include those of the nodes with the fewest first, and MUST count each node whose services are left out in `not_asked`.
+However many nodes could not be asked, the server MUST NOT leave out services for the sake of naming them.
 The server MUST refuse the request with `requirements_invalid` where `name` or a tag breaks the [name rules](../language/overview.md#names), or there are more than 16 tags.
 A client MUST show the names and tags as the words of the node that offers the service, and MUST show the nodes in `not_asked` wherever it shows what was found.
 
@@ -519,6 +591,7 @@ The result is an object with `connections`, an array of the entries below, and `
 | `target_refused` | the service's target refused it |
 | `target_unreachable` | the service's target could not be reached, or it had none |
 | `node_unreachable` | the exposing node could not be reached, or did not answer in time |
+| `not_understood` | the request asked for something that the exposing node's version does not know |
 | `given_up` | the client stopped waiting, or for a connection to this host's service, the client's node did |
 
 The server MUST refuse the request with `internal` while it cannot read the log, and MUST NOT answer as though there were no connections.

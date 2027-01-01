@@ -4,14 +4,17 @@ use std::{collections::BTreeSet, time::SystemTime};
 
 use super::{
     excluding::{TAILNET, Table, tailnet, without_tailnet},
+    versions::of_another_algorithm,
     *,
 };
 use crate::{
     address::Place,
-    node::Offer,
+    key::SignerKey,
+    node::{Allowance, Offer},
     state::Happening,
-    statement::{Environment, Removal},
+    statement::{Admission, Environment, Removal, encode_passed, sign_body},
     ticket::Ticket,
+    transport::{Closing, Endpoint, Transport},
 };
 
 const OPERATOR: Asker = Asker::NOBODY;
@@ -894,6 +897,241 @@ async fn only_an_admission_with_the_right_token_does_anything_under_a_tickets_se
     other.redeem(&ticket).await.unwrap();
 }
 
+// spec: MWIR#admission-request
+// spec: MWIR#unknown-fields
+#[tokio::test(start_paused = true)]
+async fn a_request_with_something_not_known_here_is_refused_and_leaves_the_ticket() {
+    let network = Mesh::new(&[]);
+    let (issuer, other) = (alone(&network, 1), alone(&network, 2));
+    let ticket = issuer.ticket();
+    let token = hex::encode(ticket.token.as_bytes());
+    for said in [
+        format!("a5015820{token}0280030004802000"),
+        format!("a4015820{token}0281a003000480"),
+        format!("a4015820{token}02800300048105"),
+    ] {
+        let said = [&[5][..], &hex::decode(said).unwrap()].concat();
+        let (_, answer) = say(&other, &ticket, &said).await;
+        assert_eq!(hex::encode(answer), "a201020606");
+    }
+    assert!(issuer.node.is_alone());
+    other.redeem(&ticket).await.unwrap();
+}
+
+// spec: MWIR#admission
+// spec: MWIR#closing-connections
+#[tokio::test(start_paused = true)]
+async fn a_grant_with_something_not_known_here_ends_the_admission_as_of_another_version() {
+    let network = Mesh::new(&[]);
+    let (issuer, other) = (alone(&network, 1), alone(&network, 2));
+    let ticket = issuer.ticket();
+    let mut said = hex::decode("05a4015820").unwrap();
+    said.extend(ticket.token.as_bytes());
+    said.extend([2, 0x80, 3, 0, 4, 0x80]);
+    // The grant, with a field whose key is -1.
+    said.extend([0xa1, 0x20, 0]);
+    let (quic, _) = say(&other, &ticket, &said).await;
+    assert_eq!(End::of(&quic.closed().await), End::Incompatible);
+    assert!(issuer.node.is_alone());
+}
+
+/// Redeem a ticket where its issuer is played by a test, which answers with
+/// this or closes with a code, with an operator having agreed to these hosts.
+/// Gives how the connection ended for the issuer too, where the redeemer ended
+/// it.
+async fn played_issuer(
+    network: &Mesh,
+    [issuer, other]: [&Running; 2],
+    confirmed: &[u8],
+    answer: Result<&[u8], Closing>,
+) -> (JoinError, End) {
+    let mut ticket = issuer.ticket();
+    ticket.addresses = vec![address(9)];
+    let endpoint = Endpoint::new(network.network.socket(address(9)), None).unwrap();
+    let allowance = Allowance {
+        streams: 10_u32.into(),
+        stream_waiting: 1_000_000_u32.into(),
+        waiting: 1_000_000_u32.into(),
+    };
+    let nodes = vec![issuer.id()];
+    let played = Transport::new(Arc::new(endpoint), nodes.clone(), true, allowance, 10).unwrap();
+    played.accept_secrets(nodes, vec![ticket.secret.clone()]);
+    let plays = async {
+        let handshake = issuer.node.inner.handshake(issuer.id(), None);
+        let arrival = played.next().await.unwrap();
+        let quic = arrival.accept(handshake.server()).unwrap().await.unwrap();
+        let (mut send, _receive) = quic.accept_bi().await.unwrap();
+        match answer {
+            Ok(answer) => {
+                send.write_all(answer).await.unwrap();
+                let _ = send.finish();
+            }
+            Err(closing) => quic.close(closing.code(), b""),
+        }
+        End::of(&quic.closed().await)
+    };
+    let (joined, end) = tokio::join!(other.redeem_knowing(&ticket, confirmed), plays);
+    (joined.unwrap_err(), end)
+}
+
+async fn answered_with(answer: Result<&str, Closing>) -> (JoinError, End) {
+    let network = Mesh::new(&[]);
+    let (issuer, other) = (alone(&network, 1), alone(&network, 2));
+    let answer = answer.map(|answer| hex::decode(answer).unwrap());
+    let answer = answer.as_deref().map_err(|closing| *closing);
+    played_issuer(&network, [&issuer, &other], &[], answer).await
+}
+
+/// What is wrong with the statement of the secret in a grant.
+#[derive(Clone, Copy, Debug)]
+enum Misstated {
+    /// It has a field with a negative key, and its signer is the other end.
+    Limited,
+    /// It is by a signer that the receiving end trusts, whose key is of an
+    /// algorithm not known here.
+    OtherAlgorithm,
+    /// It has a field with a negative key, and nobody trusts its signer.
+    Untrusted,
+}
+
+const MISSTATED: [Misstated; 3] = [
+    Misstated::Limited,
+    Misstated::OtherAlgorithm,
+    Misstated::Untrusted,
+];
+
+/// A grant of a secret that goes ahead of any a test begins with, as `sender`
+/// would give it to `receiver`, after these statements.
+fn misstating(
+    misstated: Misstated,
+    sender: u8,
+    (receiver, own): (&Running, u8),
+    mut grant: Vec<u8>,
+) -> Vec<u8> {
+    let secret = [8; 32];
+    let (key, signer) = match misstated {
+        Misstated::Limited => (identity(sender).public().encoded().to_vec(), sender),
+        Misstated::OtherAlgorithm => (of_another_algorithm(identity(5).public().encoded()), 5),
+        Misstated::Untrusted => (identity(6).public().encoded().to_vec(), 6),
+    };
+    let signer_id = SignerKey::decode(&key).unwrap().node_id();
+    if matches!(misstated, Misstated::OtherAlgorithm) {
+        let said = Membership {
+            admits: vec![Admission::new(signer_id, HOST_SIGNER)],
+            ..Membership::default()
+        };
+        receiver.takes_in(Signed::by(&identity(own), Content::Membership(said)));
+    }
+    let limited = !matches!(misstated, Misstated::OtherAlgorithm);
+    let body = cbor::encode(|out| {
+        out.map(4 + u64::from(limited))?;
+        out.u8(1)?.u8(2)?.u8(3)?.bytes(signer_id.as_bytes())?;
+        out.u8(4)?.u16(1000)?.u8(5)?.bytes(&secret)?;
+        if limited {
+            out.i8(-9)?.u8(0)?;
+        }
+        Ok(())
+    });
+    let head = cbor::encode(|out| {
+        out.map(2)?.u8(1)?.u16(1000)?.u8(2)?.bytes(&secret)?;
+        Ok(())
+    });
+    let statement = sign_body(&identity(signer), &body);
+    grant.splice(0..0, head.iter().copied());
+    grant.extend(encode_passed(Some(&key), &statement).iter());
+    grant
+}
+
+// spec: MWIR#admission
+// spec: MWIR#admission-grants
+#[tokio::test(start_paused = true)]
+async fn an_opener_s_secret_statement_that_cannot_be_read_is_of_another_version() {
+    for misstated in MISSTATED {
+        let network = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+        let (issuer, other) = (network.node(1), alone(&network, 3));
+        let ticket = issuer.ticket();
+        let mut said = vec![5, 0xa4, 1, 0x58, 32];
+        said.extend(ticket.token.as_bytes());
+        said.extend([2, 0x81, 0xa1, 1, 0x58, 32]);
+        said.extend(id(4).as_bytes());
+        said.extend([3, 0, 4, 0x80]);
+        said.extend(misstating(misstated, 3, (&issuer, 1), Vec::new()));
+        let (quic, _) = say(&other, &ticket, &said).await;
+        let expected = match misstated {
+            Misstated::Untrusted => End::Refused,
+            _ => End::Incompatible,
+        };
+        assert_eq!(End::of(&quic.closed().await), expected, "{misstated:?}");
+        assert!(!issuer.trusts(&other), "{misstated:?}");
+    }
+}
+
+// spec: MWIR#admission
+// spec: MWIR#admission-grants
+// spec: MWIR#versions-that-do-not-work-together
+#[tokio::test(start_paused = true)]
+async fn an_acceptor_s_secret_statement_that_cannot_be_read_is_of_another_version() {
+    for misstated in MISSTATED {
+        let network = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+        let (issuer, other) = (alone(&network, 3), network.node(1));
+        // Accepted as a host signer, by a mesh with one other host.
+        let mut answer = vec![0xa5, 1, 1, 2, 0x81, 0xa1, 1, 0x58, 32];
+        answer.extend(id(4).as_bytes());
+        answer.extend([3, 0, 4, 0x80, 5, 1]);
+        let admits = admission(3, 1, HOST_SIGNER);
+        let admits = encode_passed(Some(admits.key.encoded()), admits.statement.encoded());
+        answer.extend(misstating(misstated, 3, (&other, 1), admits));
+        let (error, end) = played_issuer(&network, [&issuer, &other], &[3, 4], Ok(&answer)).await;
+        match misstated {
+            Misstated::Untrusted => {
+                assert!(matches!(error, JoinError::Unacceptable { .. }), "{error:?}");
+                assert_eq!(end, End::Refused);
+            }
+            _ => {
+                assert!(
+                    matches!(error, JoinError::Incompatible),
+                    "{misstated:?}: {error:?}"
+                );
+                assert_eq!(end, End::Incompatible, "{misstated:?}");
+            }
+        }
+        assert!(!other.trusts(&issuer), "{misstated:?}");
+    }
+}
+
+// spec: MWIR#admission
+// spec: MWIR#versions-that-do-not-work-together
+// spec: MSHM#joining
+#[tokio::test(start_paused = true)]
+async fn a_redeemer_says_when_the_issuer_runs_a_version_it_does_not_work_with() {
+    for limited in ["a60101028003000480050120f6", "a50101028105030004800501"] {
+        let (error, end) = answered_with(Ok(limited)).await;
+        assert!(matches!(error, JoinError::Incompatible), "{error:?}");
+        assert_eq!(end, End::Incompatible);
+    }
+    let (error, _) = answered_with(Err(Closing::Incompatible)).await;
+    assert!(matches!(error, JoinError::Incompatible), "{error:?}");
+    let (error, _) = answered_with(Err(Closing::Refused)).await;
+    assert!(matches!(error, JoinError::CutOff { .. }), "{error:?}");
+    let (error, _) = answered_with(Ok("a50101028003000480050a")).await;
+    let refusal = Refusal::TooOld;
+    assert!(
+        matches!(error, JoinError::RefusedByPeer { refusal: of } if of == refusal),
+        "{error:?}"
+    );
+
+    // The two can also fail to get as far as the admission.
+    let network = Mesh::new(&[]);
+    let other = alone(&network, 2);
+    let mut setup = network.setup(1);
+    setup.accepted = only_weaker();
+    setup.state = Arc::new(MemoryState::default());
+    begin(&*setup.state, id(1)).unwrap();
+    let issuer = network.start(setup);
+    let error = other.redeem(&issuer.ticket()).await.unwrap_err();
+    assert!(matches!(error, JoinError::Incompatible), "{error:?}");
+}
+
 // spec: MWIR#admission-grants
 #[tokio::test(start_paused = true)]
 async fn a_mesh_larger_than_a_stranger_may_have_waiting_is_joined_by_ticket() {
@@ -925,9 +1163,8 @@ async fn a_removal_by_a_host_not_joined_yet_is_no_bar_to_joining_it() {
     let network = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
     let removes = Membership {
         removes: vec![Removal {
-            node: id(2),
-            node_type: HOST_SIGNER,
             reason: Some(Reason::Revoked),
+            ..Removal::new(id(2), HOST_SIGNER)
         }],
         ..Membership::default()
     };

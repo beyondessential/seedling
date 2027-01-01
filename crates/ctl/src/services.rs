@@ -1,7 +1,11 @@
 use std::net::SocketAddr;
 
 use clap::Subcommand;
-use seedling_protocol::{client::OiClient, mesh::Node, names::ServiceRef};
+use seedling_protocol::{
+    client::OiClient,
+    mesh::{Node, NodesResult},
+    names::ServiceRef,
+};
 
 use super::{print_result, request};
 
@@ -450,14 +454,15 @@ async fn name_nodes(client: &OiClient, services: &mut serde_json::Value) {
     {
         return;
     }
-    let nodes: Vec<Node> = match request(client, "/mesh/nodes/list", serde_json::json!({})).await {
-        Ok(nodes) => nodes,
+    let listed: NodesResult = match request(client, "/mesh/nodes/list", serde_json::json!({})).await
+    {
+        Ok(listed) => listed,
         Err(e) => {
             eprintln!("warning: the servers that links go to cannot be described: {e}");
             return;
         }
     };
-    add_descriptions(services, &nodes);
+    add_descriptions(services, &listed.nodes);
 }
 
 fn add_descriptions(services: &mut serde_json::Value, nodes: &[Node]) {

@@ -1,11 +1,11 @@
 use std::net::{Ipv6Addr, SocketAddrV6};
 
-use grove::{address::mesh_address, service::Protocol};
+use grove::{address::mesh_address, service::Protocol, statement::Removal};
 use seedling_core::runtime::mesh::control::{
     CONNECTIONS_UNMARKED, RESOLVE, Resolved, ToldResult, Unmarked,
 };
 use seedling_protocol::mesh::services::{
-    ConnectionState, ConnectionsResult, FindResult, LoggedConnection, OfferedService, RefusedFor,
+    ConnectionState, ConnectionsResult, FindResult, LoggedConnection, OfferedResult, RefusedFor,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -14,7 +14,13 @@ use tokio::{
 };
 
 use super::*;
-use crate::link::LinkStream;
+use crate::{
+    link::LinkStream,
+    store::{
+        LinkTo,
+        tests::{byte_string, signed_as},
+    },
+};
 
 const SOON: Duration = Duration::from_secs(10);
 const APP: Ipv6Addr = Ipv6Addr::new(0xfd5e, 0, 0, 1, 0, 0, 0, 2);
@@ -195,6 +201,60 @@ async fn an_app_reaches_a_service_outside_a_peer() {
     assert!(two.watched().await.conditions.refused.is_empty());
 }
 
+// spec: SITE#endpoint-addressing
+// spec: MSVC#links
+#[tokio::test]
+async fn a_link_to_a_node_that_is_not_trusted_is_told_of_whatever_its_type() {
+    let directory = TempDir::new().unwrap();
+    let begun = files(&directory).begin(false).unwrap();
+    let [signer, unread, removed] = [1, 2, 3].map(|seed| IdentityKey::from_seed(&[seed; 32]));
+    let mut says = Membership::default();
+    for (node, node_type) in [
+        (&signer, NodeType::HOST_SIGNER),
+        (&removed, NodeType::HOST_MEMBER),
+    ] {
+        says.admits.push(Admission::new(node.node_id(), node_type));
+    }
+    let mut removes = Membership::default();
+    let removal = Removal::new(removed.node_id(), NodeType::HOST_MEMBER);
+    removes.removes.push(removal);
+    // An admission as a host member that is limited in a way not known here.
+    let node = [&[1][..], &byte_string(unread.node_id().as_bytes())].concat();
+    let admits = [&[4, 0x81, 0xa3][..], &node, &[2, 2, 0x20, 0]].concat();
+    let limited = signed_as(1, 4, &[admits, vec![5, 0x80]]);
+    let own = |said| Signed::by(&begun.keys[0], Content::Membership(said));
+    let said = [own(says), own(removes), Signed::decode(&limited).unwrap()];
+    begun
+        .store
+        .save(&said.map(Change::Statement), None)
+        .unwrap();
+    let ids = [&signer, &unread, &removed].map(|key| key.node_id().to_string());
+    for node in [&unread, &removed] {
+        let link = LinkTo {
+            node: node.node_id(),
+            port: 5432,
+            protocol: Protocol::Tcp,
+        };
+        begun.store.store.note_link(link, true).unwrap();
+    }
+    drop(begun);
+
+    let host = Host::on(directory);
+    let link = |node: &String| json!({"node": node, "port": 5432, "protocol": "tcp"});
+    let links: Vec<_> = ids.iter().map(link).collect();
+    host.told(json!([]), json!(links)).await;
+    let State::Running(live) = host.process.state() else {
+        panic!("the node is not running");
+    };
+    for node in [&unread, &removed] {
+        let node_type = live.node.about(node.node_id()).node_type;
+        assert_eq!(node_type, Some(NodeType::HOST_MEMBER));
+    }
+    let conditions = host.watched().await.conditions;
+    assert_eq!(conditions.untrusted, ids[1..].iter().cloned().collect());
+    assert_eq!(conditions.refused, []);
+}
+
 // spec: MSVC#traffic
 #[tokio::test]
 async fn an_app_service_sees_the_node_that_connects() {
@@ -352,7 +412,9 @@ async fn a_peer_says_what_it_offers() {
     ]);
     one.told(services, json!([])).await;
     let id = one.id().await;
-    let offered: Vec<OfferedService> = two.ask("/mesh/services/offered", json!({"node": id})).await;
+    let offered: OfferedResult = two.ask("/mesh/services/offered", json!({"node": id})).await;
+    assert_eq!(offered.unlisted, 0);
+    let offered = offered.services;
     let names: Vec<_> = offered
         .iter()
         .map(|service| service.name.as_str())
@@ -472,12 +534,12 @@ async fn nothing_stays_exposed_once_the_host_has_left() {
     // The runtime goes on saying what it did until it has heard.
     let ip = own_address().unwrap();
     two.join(&one.ticket(ip, "host_signer").await).await;
-    let offered = async || -> Vec<OfferedService> {
+    let offered = async || -> OfferedResult {
         let node = two.id().await;
         one.ask("/mesh/services/offered", json!({"node": node}))
             .await
     };
-    assert!(offered().await.is_empty());
+    assert!(offered().await.services.is_empty());
     let Watched {
         series, reports, ..
     } = two.watched().await;
@@ -486,7 +548,7 @@ async fn nothing_stays_exposed_once_the_host_has_left() {
     two.ask::<Value>(WATCH, taken).await;
     two.told(json!([]), json!([])).await;
     two.told(services, json!([])).await;
-    assert_eq!(offered().await.len(), 1);
+    assert_eq!(offered().await.services.len(), 1);
 }
 
 // spec: MPRC#direction

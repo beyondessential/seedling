@@ -10,7 +10,10 @@ use std::{
 };
 
 use bytes::Bytes;
-use tokio::{sync::Notify, time::Instant};
+use tokio::{
+    sync::{Notify, oneshot},
+    time::Instant,
+};
 
 use crate::{id::NodeId, relaying::PathUse, transport::Hop};
 
@@ -99,11 +102,18 @@ const RATE_OVER: u64 = 10;
 
 /// Where a packet that is passed on goes.
 pub(super) trait Sends: Clone {
+    /// Whether it carries a packet as long as this.
+    fn fits(&self, len: usize) -> bool;
+
     /// Send a packet on, and say whether it fitted and has gone.
     fn send(&self, packet: &[u8]) -> bool;
 }
 
 impl Sends for Hop {
+    fn fits(&self, len: usize) -> bool {
+        Hop::fits(self, len)
+    }
+
     fn send(&self, packet: &[u8]) -> bool {
         Hop::send(self, packet)
     }
@@ -113,6 +123,13 @@ struct Waiting<H> {
     packet: Bytes,
     hop: H,
     since: Instant,
+}
+
+/// Something said on an open path, which is paid for a turn at a time.
+struct Saying {
+    left: usize,
+    /// Goes off once it may go. It is closed where nobody waits for it now.
+    paid: oneshot::Sender<()>,
 }
 
 /// How many bytes went in each second of late.
@@ -158,6 +175,9 @@ impl Limit {
     }
 
     /// Let this many bytes go, or say how long it is until they may.
+    ///
+    /// More than two turns could have to wait for ever, and nothing asks for that:
+    /// no hop has room for a packet so long.
     fn take(&mut self, now: Instant, bytes: usize) -> Result<(), Duration> {
         let each_second = self.bits as f64 / 8.0;
         let most = (each_second * CATCH_UP.as_secs_f64()).max(2.0 * TURN as f64);
@@ -176,10 +196,16 @@ impl Limit {
 
 /// A pair with a path open.
 struct Carried<H> {
+    saying: VecDeque<Saying>,
     waiting: VecDeque<Waiting<H>>,
+    /// How much the packets that wait come to.
     size: usize,
+    /// How much more has gone of what is said than of packets, since both last
+    /// began to wait.
+    said_more: isize,
     /// How much it may still send on this turn.
     credit: usize,
+    /// How many it has open. One that has closed can have something left to say.
     paths: usize,
     in_use: usize,
     rate: Rate,
@@ -188,8 +214,10 @@ struct Carried<H> {
 impl<H> Default for Carried<H> {
     fn default() -> Self {
         Self {
+            saying: VecDeque::new(),
             waiting: VecDeque::new(),
             size: 0,
+            said_more: 0,
             credit: 0,
             paths: 0,
             in_use: 0,
@@ -211,6 +239,29 @@ impl<H> Carried<H> {
         }
         self.size -= gone;
         gone
+    }
+
+    /// Whether the next of it to go is something said, and how much that comes
+    /// to, if anything waits. Where both wait, each has as much of the pair's
+    /// share as the other.
+    // spec: MRLY#relaying
+    fn next_up(&mut self) -> Option<(bool, usize)> {
+        // One further back that has been given up on is dropped once it gets here.
+        while self
+            .saying
+            .pop_front_if(|saying| saying.paid.is_closed())
+            .is_some()
+        {}
+        let said = self.saying.front().map(|first| first.left.min(TURN));
+        let packet = self.waiting.front().map(|first| first.packet.len());
+        if said.is_none() || packet.is_none() {
+            self.said_more = 0;
+        }
+        let packet = packet.map(|len| (false, len));
+        match self.said_more > 0 {
+            true => packet,
+            false => said.map(|len| (true, len)).or(packet),
+        }
     }
 }
 
@@ -248,9 +299,12 @@ impl<H> Queues<H> {
                 continue;
             };
             held.give_back(carried.expire(now));
-            let Some(len) = carried.waiting.front().map(|first| first.packet.len()) else {
+            let Some((is_said, len)) = carried.next_up() else {
                 carried.credit = 0;
                 turns.pop_front();
+                if carried.paths == 0 {
+                    pairs.remove(&pair);
+                }
                 continue;
             };
             if carried.credit < len {
@@ -264,6 +318,18 @@ impl<H> Queues<H> {
                 return Next::Wait(wait);
             }
             carried.credit -= len;
+            if is_said {
+                carried.said_more += len as isize;
+                let Saying { left, paid } = carried.saying.pop_front().expect("just looked at");
+                if left > len {
+                    let left = left - len;
+                    carried.saying.push_back(Saying { left, paid });
+                } else {
+                    let _ = paid.send(());
+                }
+                continue;
+            }
+            carried.said_more -= len as isize;
             carried.size -= len;
             held.give_back(len);
             let first = carried.waiting.pop_front().expect("just looked at");
@@ -311,6 +377,12 @@ impl<H: Sends> Carrier<H> {
 
     /// Pass a packet on, or have it wait its turn.
     pub(super) fn carry(&self, pair: Pair, hop: &H, packet: Bytes) {
+        // One longer than a limit ever lets through at once would otherwise keep
+        // its turn until it expired.
+        // spec: MWIR#relayed-packets
+        if !hop.fits(packet.len()) {
+            return;
+        }
         {
             let Queues {
                 limit,
@@ -345,6 +417,36 @@ impl<H: Sends> Carrier<H> {
             }
         }
         self.send(pair, hop, &packet);
+    }
+
+    /// Wait until something of this length that is said on an open path may be
+    /// passed on, and count it. It takes turns with the pair's own packets, and
+    /// with what is said on the other paths of the pair.
+    // spec: MRLY#relaying
+    // spec: MWIR#paths-through-relays
+    pub(super) async fn say(&self, pair: Pair, len: usize) {
+        let paid = {
+            let Queues {
+                limit,
+                pairs,
+                turns,
+                ..
+            } = &mut *self.queues.lock().unwrap();
+            (limit.is_some() || !turns.is_empty()).then(|| {
+                let (paid, is_paid) = oneshot::channel();
+                let saying = Saying { left: len, paid };
+                pairs.entry(pair).or_default().saying.push_back(saying);
+                if !turns.contains(&pair) {
+                    turns.push_back(pair);
+                }
+                self.ready.notify_one();
+                is_paid
+            })
+        };
+        if let Some(paid) = paid {
+            let _ = paid.await;
+        }
+        self.queues.lock().unwrap().count(pair, len);
     }
 
     // spec: MSHM#listing-what-is-relayed
@@ -395,9 +497,12 @@ impl<H: Sends> Carrier<H> {
             carried.paths -= 1;
             carried.in_use -= usize::from(usage == PathUse::InUse);
             if carried.paths == 0 {
-                held.give_back(carried.size);
-                pairs.remove(&pair);
-                turns.retain(|other| *other != pair);
+                held.give_back(std::mem::take(&mut carried.size));
+                carried.waiting.clear();
+                if carried.saying.is_empty() {
+                    pairs.remove(&pair);
+                    turns.retain(|other| *other != pair);
+                }
             }
         }
     }
@@ -406,7 +511,8 @@ impl<H: Sends> Carrier<H> {
     pub(super) fn pairs(&self) -> Vec<(Pair, PathUse, u64)> {
         let queues = self.queues.lock().unwrap();
         let ran = queues.started.elapsed();
-        let pairs = queues.pairs.iter().map(|(pair, carried)| {
+        let open = queues.pairs.iter().filter(|(_, carried)| carried.paths > 0);
+        let pairs = open.map(|(pair, carried)| {
             let usage = match carried.in_use {
                 0 => PathUse::Backup,
                 _ => PathUse::InUse,
@@ -434,11 +540,17 @@ mod tests {
 
     const SECOND: Duration = Duration::from_secs(1);
 
-    /// A hop that a test never sends over.
+    /// A hop that a test never sends over, and how long a packet fits it.
     #[derive(Clone)]
-    struct Nowhere;
+    struct Nowhere(usize);
+
+    const NOWHERE: Nowhere = Nowhere(1_400);
 
     impl Sends for Nowhere {
+        fn fits(&self, len: usize) -> bool {
+            len <= self.0
+        }
+
         fn send(&self, _: &[u8]) -> bool {
             true
         }
@@ -501,6 +613,193 @@ mod tests {
         }
     }
 
+    /// Offer a pair's packets for longer than any of them waits, and far more
+    /// than a limit lets through.
+    async fn floods(carrier: &Carrier<Nowhere>, pair: Pair, size: usize) {
+        let packet = Bytes::from(vec![0; size]);
+        loop {
+            for _ in 0..100 {
+                carrier.carry(pair, &NOWHERE, packet.clone());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    // spec: MRLY#relaying
+    // spec: MRLY#relay-activity
+    #[tokio::test(start_paused = true)]
+    async fn what_is_said_on_a_path_has_its_pair_s_share_of_the_limit() {
+        const LIMIT: u64 = 1_000_000;
+        let backlog = Arc::new(Backlog::new(MOST));
+        let carrier = Carrier::new(Some(LIMIT), backlog);
+        let (talks, sends) = (pair(1), pair(3));
+        opened(&carrier, talks);
+        opened(&carrier, sends);
+        let said = AtomicUsize::new(0);
+        let saying = async {
+            loop {
+                carrier.say(talks, 65_536).await;
+                said.fetch_add(65_536, Ordering::Relaxed);
+            }
+        };
+        let both = async { tokio::join!(carrier.run(), saying, floods(&carrier, sends, 1_200)) };
+        let _ = tokio::time::timeout(SECOND * 20, both).await;
+
+        let carried = carrier.take();
+        assert_eq!(carried[&talks], said.load(Ordering::Relaxed) as u64);
+        let all = LIMIT / 8 * 20;
+        assert!(carried.values().sum::<u64>() <= all, "{carried:?}");
+        for pair in [talks, sends] {
+            assert!(carried[&pair] > all * 2 / 5, "{carried:?}");
+        }
+        for (_, _, rate) in carrier.pairs() {
+            assert!(rate.abs_diff(LIMIT / 2) < LIMIT / 10, "{rate}");
+        }
+    }
+
+    // spec: MRLY#relaying
+    // spec: MWIR#relayed-packets
+    #[tokio::test(start_paused = true)]
+    async fn packets_too_large_for_the_next_hop_hold_up_no_other_pair() {
+        const LIMIT: u64 = 1_000_000;
+        let carrier = Carrier::new(Some(LIMIT), Arc::new(Backlog::new(MOST)));
+        let (large, sends) = (pair(1), pair(3));
+        opened(&carrier, large);
+        opened(&carrier, sends);
+        let both = async {
+            tokio::join!(
+                carrier.run(),
+                floods(&carrier, large, 13_000),
+                floods(&carrier, sends, 1_200),
+            )
+        };
+        let _ = tokio::time::timeout(SECOND * 20, both).await;
+
+        let carried = carrier.take();
+        assert_eq!(carried.get(&large), None);
+        assert!(carried[&sends] > LIMIT / 8 * 20 * 9 / 10, "{carried:?}");
+    }
+
+    // spec: MRLY#relaying
+    #[tokio::test(start_paused = true)]
+    async fn a_pair_s_packets_and_what_is_said_for_it_take_turns() {
+        const LIMIT: u64 = 1_000_000;
+        for size in [100, 1_200] {
+            let carrier = Carrier::new(Some(LIMIT), Arc::new(Backlog::new(MOST)));
+            let (both, sends) = (pair(1), pair(3));
+            opened(&carrier, both);
+            opened(&carrier, sends);
+            let said = AtomicUsize::new(0);
+            let says = || async {
+                loop {
+                    carrier.say(both, 65_536).await;
+                    said.fetch_add(65_536, Ordering::Relaxed);
+                }
+            };
+            let all = async {
+                tokio::join!(
+                    carrier.run(),
+                    says(),
+                    says(),
+                    floods(&carrier, both, size),
+                    floods(&carrier, sends, 1_200),
+                )
+            };
+            let _ = tokio::time::timeout(SECOND * 30, all).await;
+
+            let carried = carrier.take();
+            let said = said.load(Ordering::Relaxed) as u64;
+            let packets = carried[&both] - said;
+            let each = LIMIT / 8 * 30 / 4;
+            assert!(said.abs_diff(each) < 3 * 65_536, "{said} of {each}");
+            assert!(packets.abs_diff(each) < 3 * 65_536, "{packets} of {each}");
+            assert!(carried[&sends] > each * 9 / 5, "{carried:?}");
+        }
+    }
+
+    // spec: MRLY#relaying
+    #[tokio::test(start_paused = true)]
+    async fn a_change_of_use_goes_ahead_of_the_packets_that_wait() {
+        let carrier = Carrier::new(Some(1_000_000), Arc::new(Backlog::new(MOST)));
+        let pairs = [1, 3, 5].map(pair);
+        for pair in pairs {
+            opened(&carrier, pair);
+        }
+        let says = async {
+            for _ in 0..20 {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let begun = Instant::now();
+                carrier.say(pairs[0], 3).await;
+                // The packets of one turn of each pair take 29 ms.
+                let took = begun.elapsed();
+                assert!(took < Duration::from_millis(50), "{took:?}");
+            }
+        };
+        tokio::select! {
+            () = says => {}
+            () = carrier.run() => {}
+            _ = async { tokio::join!(
+                floods(&carrier, pairs[0], 1_200),
+                floods(&carrier, pairs[1], 1_200),
+                floods(&carrier, pairs[2], 1_200),
+            ) } => {}
+        }
+    }
+
+    // spec: MSHM#listing-what-is-relayed
+    #[tokio::test(start_paused = true)]
+    async fn what_is_left_to_say_on_a_path_that_closed_still_goes() {
+        let carrier = Carrier::new(Some(1_000_000), Arc::new(Backlog::new(MOST)));
+        let pair = pair(1);
+        opened(&carrier, pair);
+        carrier.carry(pair, &NOWHERE, Bytes::from_static(&[0; 1_000]));
+        let close = async {
+            carrier.close(pair, PathUse::InUse);
+            assert_eq!(waiting(&carrier), 0);
+            assert_eq!(carrier.pairs(), []);
+        };
+        tokio::select! {
+            biased;
+            _ = async { tokio::join!(carrier.say(pair, 60_000), close) } => {}
+            () = carrier.run() => {}
+        }
+        assert_eq!(carrier.take(), BTreeMap::from([(pair, 60_000)]));
+        let _ = tokio::time::timeout(SECOND, carrier.run()).await;
+        assert!(carrier.queues.lock().unwrap().pairs.is_empty());
+
+        // One that nobody waits for any more takes nothing.
+        opened(&carrier, pair);
+        let _ = tokio::time::timeout(SECOND, carrier.say(pair, 60_000)).await;
+        carrier.close(pair, PathUse::InUse);
+        let _ = tokio::time::timeout(SECOND, carrier.run()).await;
+        assert!(carrier.queues.lock().unwrap().pairs.is_empty());
+        assert_eq!(carrier.take(), BTreeMap::new());
+    }
+
+    // spec: MSHM#listing-what-is-relayed
+    #[tokio::test(start_paused = true)]
+    async fn one_given_up_on_behind_another_is_not_counted() {
+        let carrier = Carrier::new(Some(1_000_000), Arc::new(Backlog::new(MOST)));
+        let pair = pair(1);
+        opened(&carrier, pair);
+        let says = async {
+            tokio::join!(
+                carrier.say(pair, 60_000),
+                tokio::time::timeout(Duration::ZERO, carrier.say(pair, 60_000)),
+                carrier.say(pair, 30_000),
+            )
+        };
+        tokio::select! {
+            biased;
+            _ = says => {}
+            () = carrier.run() => {}
+        }
+        assert_eq!(carrier.take(), BTreeMap::from([(pair, 90_000)]));
+        carrier.close(pair, PathUse::InUse);
+        let _ = tokio::time::timeout(SECOND, carrier.run()).await;
+        assert!(carrier.queues.lock().unwrap().pairs.is_empty());
+    }
+
     // spec: MWIR#relayed-packets
     #[tokio::test(start_paused = true)]
     async fn a_pair_whose_turn_rarely_comes_drops_what_waited_too_long() {
@@ -509,14 +808,14 @@ mod tests {
         opened(&carrier, busy);
         opened(&carrier, rare);
         let packet = Bytes::from_static(&[0; 1_000]);
-        carrier.carry(rare, &Nowhere, packet.clone());
+        carrier.carry(rare, &NOWHERE, packet.clone());
         for _ in 0..10 {
-            carrier.carry(busy, &Nowhere, packet.clone());
+            carrier.carry(busy, &NOWHERE, packet.clone());
         }
         assert_eq!(waiting(&carrier), 11_000);
 
         tokio::time::sleep(TOO_LONG * 2).await;
-        carrier.carry(rare, &Nowhere, Bytes::from_static(&[0; 100]));
+        carrier.carry(rare, &NOWHERE, Bytes::from_static(&[0; 100]));
         let queues = carrier.queues.lock().unwrap();
         assert_eq!(queues.pairs[&rare].size, 100, "only the new packet is left");
         assert_eq!(queues.turns.iter().filter(|at| **at == rare).count(), 1);
@@ -533,7 +832,7 @@ mod tests {
         for pair in &pairs {
             opened(&carrier, *pair);
             for _ in 0..MAX_WAITING / packet.len() {
-                carrier.carry(*pair, &Nowhere, packet.clone());
+                carrier.carry(*pair, &Nowhere(packet.len()), packet.clone());
             }
         }
         assert_eq!(
@@ -559,18 +858,18 @@ mod tests {
             opened(carrier, pair(1));
         }
         for _ in 0..2_000 {
-            busy.carry(pair(1), &Nowhere, packet.clone());
+            busy.carry(pair(1), &NOWHERE, packet.clone());
         }
         assert_eq!(waiting(&busy), 1_000_000);
         for _ in 0..500 {
-            quiet.carry(pair(1), &Nowhere, packet.clone());
+            quiet.carry(pair(1), &NOWHERE, packet.clone());
         }
         assert_eq!(waiting(&quiet), 500_000);
-        quiet.carry(pair(1), &Nowhere, packet.clone());
+        quiet.carry(pair(1), &NOWHERE, packet.clone());
         assert_eq!(waiting(&quiet), 500_000, "it has had its share");
 
         drop(busy);
-        quiet.carry(pair(1), &Nowhere, packet);
+        quiet.carry(pair(1), &NOWHERE, packet);
         assert_eq!(waiting(&quiet), 501_000);
     }
 }

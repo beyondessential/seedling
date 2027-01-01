@@ -1,6 +1,6 @@
 //! Whom a node trusts, and what it does as that changes.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use snafu::{OptionExt, Snafu, ensure};
 use tokio::task::JoinSet;
@@ -71,7 +71,7 @@ impl Node {
                 let plan = changing.book.position().plan(node, choices)?;
                 ensure!(is_expected(&plan.review), OutdatedSnafu);
                 Ok::<_, ChangeError>(Judging {
-                    says: Some(plan.said),
+                    says: plan.said,
                     asked_by,
                     ..Judging::default()
                 })
@@ -191,7 +191,7 @@ impl Node {
                 ]);
                 let judging = Judging {
                     changes,
-                    says: Some(changing.said_by_another(node)),
+                    says: changing.said_by_another(node).in_parts(Vec::new()),
                     asked_by,
                     ..Judging::default()
                 };
@@ -252,20 +252,24 @@ impl Inner {
     /// Announce that some identities are leaving, and find which peers hear.
     // spec: MTRU#departure
     async fn depart(&self, identities: &[NodeId]) -> Result<Vec<NodeId>, StateError> {
-        let (departures, peers) = {
+        let (mut departures, held, peers) = {
             let mut changing = self.changing.lock().unwrap();
-            let departures: Vec<_> = changing
-                .identities
-                .iter()
-                .filter(|identity| identities.contains(&identity.node_id()))
-                .map(|identity| {
-                    let node = identity.node_id();
-                    let known = changing.book.view().known_type(node);
-                    let departure =
-                        Membership::departure(node, known.unwrap_or(NodeType::HOST_SIGNER));
-                    Signed::by(identity, Content::Membership(departure))
-                })
-                .collect();
+            let book = &changing.book;
+            let (mut departures, mut held) = (Vec::new(), Vec::new());
+            let leaving = changing.identities.iter();
+            for identity in leaving.filter(|leaving| identities.contains(&leaving.node_id())) {
+                let node = identity.node_id();
+                // It can have been stopped before it was done with this.
+                // spec: MWIR#signed-statements
+                let before = book.statements().departure_of(node);
+                if let Some(before) = before.and_then(|id| book.statement(id)) {
+                    held.push(before);
+                    continue;
+                }
+                let known = book.view().known_type(node);
+                let departure = Membership::departure(node, known.unwrap_or(NodeType::HOST_SIGNER));
+                departures.push(Signed::by(identity, Content::Membership(departure)));
+            }
             changing.judge(|_| {
                 let changes = departures.iter().cloned().map(Change::Statement);
                 Ok::<_, StateError>(Judging {
@@ -278,9 +282,14 @@ impl Inner {
                 .filter(|connection| connection.is_trusted())
                 .cloned()
                 .collect();
-            (departures, peers)
+            (departures, held, peers)
         };
         self.changed();
+        let signed_before = self.read(&held)?;
+        if signed_before.len() < held.len() {
+            return Err(StateError::load("a departure that was saved is gone"));
+        }
+        departures.extend(signed_before);
 
         let mut telling = JoinSet::new();
         for connection in peers {
@@ -310,19 +319,16 @@ impl Changing {
         let hosts = hosts.filter(|(host, node_type)| {
             node_type.host && **host != node && !already.contains(*host)
         });
-        let mut removes: BTreeMap<_, Removal> = BTreeMap::new();
-        for removed in statements.removals_by(self.book.primary()) {
-            let removal = Removal {
-                node_type: view.type_of(&removed.removal),
-                ..removed.removal
-            };
-            removes.entry(removal.node).or_insert(removal);
-        }
+        let removals = statements.removals_by(self.book.primary());
+        let removals = removals.map(|removed| Removal {
+            node_type: view.type_of(&removed.removal),
+            ..removed.removal
+        });
         Membership {
             admits: hosts
                 .map(|(host, node_type)| Admission::new(*host, *node_type))
                 .collect(),
-            removes: removes.into_values().collect(),
+            removes: statements.copies_of(removals, node),
             ..Membership::default()
         }
     }

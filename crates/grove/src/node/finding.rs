@@ -116,6 +116,14 @@ impl Seek {
     }
 }
 
+/// How long to leave a node alone that closes each connection for the version
+/// that this one runs.
+// spec: MWIR#closing-connections
+pub(super) struct PutOff {
+    wait: Duration,
+    until: Instant,
+}
+
 /// What a node is looking for.
 #[derive(Default)]
 struct Search {
@@ -366,6 +374,31 @@ impl Changing {
         }
     }
 
+    /// Have the wait before connecting again to a node grow with each connection
+    /// in a row that it closes for the version that this one runs, as it does
+    /// where the node can't be reached. One that lasts for longer than any wait,
+    /// or that ends in another way and was the last, has it begin again.
+    // spec: MWIR#closing-connections
+    pub(super) fn put_off_after(&mut self, connection: &Connection, end: End, is_last: bool) {
+        let (node, is_of_versions) = (connection.peer(), end == End::Incompatible);
+        if connection.opened().elapsed() > LAST_WAIT || (is_last && !is_of_versions) {
+            self.put_off.remove(&node);
+        }
+        if is_of_versions && connection.is_trusted() {
+            let before = self.put_off.get(&node);
+            let wait = before.map_or(FIRST_WAIT, |before| LAST_WAIT.min(before.wait * 2));
+            let until = Instant::now() + shortened(wait);
+            self.put_off.insert(node, PutOff { wait, until });
+        }
+    }
+
+    /// How much longer a node is put off for, if it is.
+    fn put_off_for(&self, node: NodeId) -> Option<Duration> {
+        let until = self.put_off.get(&node)?.until;
+        let left = until.saturating_duration_since(Instant::now());
+        (!left.is_zero()).then_some(left)
+    }
+
     /// How long to wait before connecting to a node, going by how the last
     /// connection with it ended.
     fn delay_for(&mut self, node: NodeId) -> Duration {
@@ -374,7 +407,10 @@ impl Changing {
             Some(End::Refused) => shortened(AFTER_REFUSAL),
             // Two hosts that start or lose each other at the same moment would
             // otherwise often connect twice.
-            _ => rand::rng().random_range(Duration::ZERO..=FIRST_WAIT),
+            _ => {
+                let soon = rand::rng().random_range(Duration::ZERO..=FIRST_WAIT);
+                self.put_off_for(node).unwrap_or(soon)
+            }
         }
     }
 }
@@ -453,8 +489,13 @@ impl Inner {
         }
 
         let connected = changing.directly_connected();
-        let hosts: Vec<_> = changing.book.other_hosts().collect();
+        let hosts: BTreeSet<_> = changing.book.other_hosts().collect();
         let reaches_none = !hosts.iter().any(|node| connected.contains(node));
+        // One that has not been met for so long begins again.
+        let now = Instant::now();
+        changing
+            .put_off
+            .retain(|node, put_off| hosts.contains(node) && put_off.until + LAST_WAIT > now);
         let sought: BTreeSet<_> = hosts
             .into_iter()
             .filter(|node| !connected.contains(node))
@@ -505,7 +546,10 @@ impl Inner {
         let mut pathless = BTreeSet::new();
         for node in sought.iter().filter(|node| through_relays(node)) {
             let seek = search.relayed.entry(*node);
-            let seek = seek.or_insert_with(|| Seek::after(alone_for()));
+            let seek = seek.or_insert_with(|| {
+                let put_off = changing.put_off_for(*node).unwrap_or_default();
+                Seek::after(alone_for().max(put_off))
+            });
             if !seek.is_due() {
                 continue;
             }
@@ -537,6 +581,8 @@ impl Inner {
             if anybody.is_due() {
                 anybody.trying = true;
                 let known = changing.book.known_hosts();
+                // spec: MWIR#closing-connections
+                let known = known.filter(|node| changing.put_off_for(*node).is_none());
                 let mut places = BTreeMap::new();
                 for Lead { place, given } in known.flat_map(|node| changing.places_of(node)) {
                     *places.entry(place).or_default() |= given;

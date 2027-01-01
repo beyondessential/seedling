@@ -24,7 +24,7 @@ import { useOiQuery, type OiQueryError } from "../hooks/useOi";
 import { exportLines, type ConnectionFilter } from "../lib/connections";
 import { saveAs } from "../lib/download";
 import { formatBytes } from "../lib/metricUnits";
-import type { MeshConnection, MeshExposedService, MeshNode, MeshRefusal } from "../lib/types";
+import type { MeshConnection, MeshExposedService, MeshNodes, MeshRefusal } from "../lib/types";
 
 const DAY = { day: "numeric", month: "short" } as const;
 const TIME = { hour: "2-digit", minute: "2-digit", second: "2-digit" } as const;
@@ -44,6 +44,7 @@ const REFUSALS: Record<MeshRefusal, string> = {
   target_refused: "refused by its target",
   target_unreachable: "target out of reach",
   node_unreachable: "node out of reach",
+  not_understood: "not understood",
   given_up: "given up on",
 };
 
@@ -201,7 +202,7 @@ export default function MeshConnections() {
   const { connections, more, loading, error, reload, loadOlder, page } = useConnections(filter);
   // Only for what the filters offer, which does without them where the node
   // cannot be used.
-  const nodes = useOiQuery<MeshNode[]>("/mesh/nodes/list", {});
+  const nodes = useOiQuery<MeshNodes>("/mesh/nodes/list", {});
   const services = useOiQuery<MeshExposedService[]>("/mesh/services/list", {});
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<OiQueryError | null>(null);
@@ -209,7 +210,7 @@ export default function MeshConnections() {
   const offered = useMemo(
     () => ({
       nodes: distinct(
-        [...(nodes.data ?? []), ...(connections ?? [])].map(({ mesh_name, description }) => ({
+        [...(nodes.data?.nodes ?? []), ...(connections ?? [])].map(({ mesh_name, description }) => ({
           value: mesh_name,
           name: description ?? undefined,
         })),

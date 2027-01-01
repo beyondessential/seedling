@@ -23,6 +23,7 @@ allowed=(
     'crates/grove/src/node/tests.rs'
     'crates/grove/src/node/tests/limits.rs'
     'crates/grove/src/node/tests/lists.rs'
+    'crates/grove/src/node/tests/streams.rs'
     'crates/grove/src/transport/tests.rs'
 )
 

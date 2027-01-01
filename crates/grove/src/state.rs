@@ -12,7 +12,7 @@ use snafu::Snafu;
 use crate::{
     id::{InviteId, NodeId, StatementId},
     secret::{SecretId, StealthSecret},
-    statement::{AnnouncementNumber, Content, Facts, LatestSecret, Reason, Signed},
+    statement::{AnnouncementNumber, Content, Facts, Invalid, LatestSecret, Reason, Signed},
     ticket::Token,
     trust::NodeType,
 };
@@ -109,6 +109,9 @@ pub trait State: Send + Sync + 'static {
     /// There are none only for a node that has never saved anything. State that
     /// is there and can't be read is an error, whatever was handed over before
     /// it.
+    ///
+    /// Another version of the node can have saved a statement that this one
+    /// disregards, which [`Kind::read`] tells from one that is damaged.
     ///
     /// Identities go ahead of their counters, and statements in the order they
     /// were saved. An announcement with an older one kept beside it is two
@@ -335,8 +338,67 @@ pub enum Kind {
     MeshKey,
     /// As its signer's newest [announcement](Change::Announcement).
     Announcement,
-    /// Among [the rest](Change::Statement).
+    /// Among [the rest](Change::Statement), or with a stealth secret.
     Other,
+}
+
+/// What a statement that was saved comes to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadBack {
+    Good(Signed),
+    /// It is as it was written, and this version disregards it. It is to be left
+    /// out, and kept for a version that can read it.
+    Disregarded {
+        id: StatementId,
+        signer: NodeId,
+        why: Invalid,
+    },
+}
+
+impl Kind {
+    /// Decode a statement that was saved as this, which is an error for one that
+    /// this version disregards.
+    pub fn decode(self, encoded: &[u8]) -> Result<Signed, Invalid> {
+        match self {
+            Self::MeshKey => Signed::decode_seen(encoded),
+            Self::Announcement | Self::Other => Signed::decode(encoded),
+        }
+    }
+
+    /// Read a statement that this version or another has saved as this. It is an
+    /// error for one that can have been damaged since, or that one of the node's
+    /// `own` identities signed, since nothing that a node says itself is ever to
+    /// be disregarded.
+    ///
+    /// Only the signature tells whether a mesh key statement or an announcement is
+    /// damaged. The state has to find that for itself of any other, as it does
+    /// where it keeps them encrypted.
+    // spec: MPRC#unreadable-state
+    pub fn read(self, encoded: &[u8], own: &[NodeId]) -> Result<ReadBack, Invalid> {
+        let why = match self.decode(encoded) {
+            Ok(signed) => return Ok(ReadBack::Good(signed)),
+            Err(why) => why,
+        };
+        let is_intact = match why {
+            Invalid::Encoding => false,
+            // The signature was found to be good before this was. No version could
+            // have saved a mesh key statement whose counter it can't read.
+            Invalid::Field => matches!(self, Self::Announcement | Self::Other),
+            // No node with such a key can connect to this version, so there is no
+            // lower counter for it to present.
+            // spec: MIDN#counters
+            Invalid::Algorithm => matches!(self, Self::MeshKey | Self::Other),
+            Invalid::WrongKey | Invalid::Signature | Invalid::Limited | Invalid::OtherAlgorithm => {
+                matches!(self, Self::Other)
+            }
+        };
+        match Signed::named_in(encoded) {
+            Some((id, signer)) if is_intact && !own.contains(&signer) => {
+                Ok(ReadBack::Disregarded { id, signer, why })
+            }
+            _ => Err(why),
+        }
+    }
 }
 
 /// A statement for a node to read back.
@@ -352,9 +414,9 @@ impl From<&Facts> for Wanted {
         Self {
             id: facts.id(),
             signer: facts.signer(),
-            kind: match facts.unlimited() {
-                Content::MeshKey(_) => Kind::MeshKey,
-                Content::Announcement(_) => Kind::Announcement,
+            kind: match facts.regardless_of_limits() {
+                Content::MeshKey(_) | Content::UnreadMeshKey(_) => Kind::MeshKey,
+                Content::Announcement(_) | Content::UnreadAnnouncement(_) => Kind::Announcement,
                 _ => Kind::Other,
             },
         }
@@ -761,7 +823,11 @@ impl State for MemoryState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{key::IdentityKey, statement::SecretStatement};
+    use crate::{
+        cbor,
+        key::IdentityKey,
+        statement::{SecretEnding, SecretStatement, encode_passed, sign_body},
+    };
 
     /// A stealth secret never appears in debug output, however it is wrapped,
     /// and nor does the token of an invite.
@@ -819,12 +885,13 @@ mod tests {
                 Content::Secret(SecretStatement { number, secret }),
             )
         };
-        let announced = |number, older| Change::Announcement {
-            signed: signed(number),
+        let announced = |signed: &Signed, older| Change::Announcement {
+            signed: signed.clone(),
             older,
         };
         let state = MemoryState::default();
         state.load(&mut |change| panic!("{change:?}")).unwrap();
+        let [third, fifth] = [3, 5].map(signed);
         let changes = [
             Change::Identities(vec![node]),
             Change::Counter {
@@ -839,9 +906,9 @@ mod tests {
             }),
             Change::Retired(SecretId::from_bytes([2; 16])),
             Change::LimitedSecrets(vec![signed(2)]),
-            announced(3, Older::None),
-            announced(4, Older::Replaced),
-            announced(5, Older::Kept),
+            announced(&third, Older::None),
+            announced(&signed(4), Older::Replaced),
+            announced(&fifth, Older::Kept),
             Change::Statement(signed(7)),
             Change::Statement(signed(6)),
             Change::Dismissed(node),
@@ -852,8 +919,55 @@ mod tests {
             assert_eq!(Saved::load(&state).unwrap(), state.snapshot());
         }
         let held = &state.snapshot().announcements[&node];
-        assert_eq!(held.newest.id(), signed(5).id());
-        assert_eq!(held.understood.as_ref().unwrap().id(), signed(3).id());
+        assert_eq!(held.newest.id(), fifth.id());
+        assert_eq!(held.understood.as_ref().unwrap().id(), third.id());
+    }
+
+    // spec: MPRC#unreadable-state
+    #[test]
+    fn what_this_version_disregards_is_told_from_what_is_damaged() {
+        let signer = IdentityKey::from_seed(&[1; 32]);
+        let node = signer.node_id();
+        let kept = |kind: u8| {
+            let body = cbor::encode(|out| {
+                out.map(2)?.u8(1)?.u8(kind)?;
+                out.u8(3)?.bytes(node.as_bytes()).map(drop)
+            });
+            encode_passed(Some(signer.public().encoded()), &sign_body(&signer, &body))
+        };
+        let all = [Kind::MeshKey, Kind::Announcement, Kind::Other];
+        let disregarded = |encoded: &[u8], why| {
+            all.map(|kind| match kind.read(encoded, &[]) {
+                Ok(read) => {
+                    let (id, signer) = Signed::named_in(encoded).unwrap();
+                    assert_eq!(read, ReadBack::Disregarded { id, signer, why });
+                    assert_eq!(kind.read(encoded, &[signer]), Err(why), "it is its own");
+                    true
+                }
+                Err(error) => {
+                    assert_eq!(error, why);
+                    false
+                }
+            })
+        };
+        // Each lacks all that its kind requires.
+        for kind in 1..=5 {
+            let read = disregarded(&kept(kind), Invalid::Field);
+            assert_eq!(read, [false, true, true]);
+        }
+        let mut spoilt = kept(3);
+        *spoilt.last_mut().unwrap() ^= 1;
+        let read = disregarded(&spoilt, Invalid::Signature);
+        assert_eq!(read, [false, false, true]);
+        let cut = &spoilt[..spoilt.len() - 1];
+        assert_eq!(disregarded(cut, Invalid::Encoding), [false; 3]);
+
+        let good = Signed::by(
+            &signer,
+            Content::SecretEnding(SecretEnding { secrets: vec![] }),
+        );
+        let read = Kind::Other.read(&good.encode(), &[node]);
+        assert_eq!(read, Ok(ReadBack::Good(good)));
     }
 
     // spec: MIDN#counters

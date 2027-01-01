@@ -14,17 +14,14 @@ use crate::{
         AdmissionAnswer, AdmissionRequest, Head, Signers, Summary, decode_buckets, decode_named,
         decode_retired,
     },
-    relaying::{
-        PathUse,
-        wire::{Change, PathAnswer, PathRequest},
-    },
+    relaying::wire::{Change, PathAnswer, PathRequest, decode_use},
     secret::StealthSecret,
     service::{
-        Answer, Asked, Datagram, Protocol, Query,
+        Answer, Asked, Datagram, Protocol, Query, Refusal,
         compression::{Block, Decompressor, HEAD, MAX_BLOCK},
         decode_offered,
     },
-    statement::{Statement, encode_passed, sign_body},
+    statement::{Content, Statement, encode_passed, sign_body},
     ticket::Ticket,
     transport::{inspect_first_packet, read_connection_id},
 };
@@ -86,23 +83,31 @@ pub fn statement(data: &[u8]) {
         assert_eq!(statement.encoded(), signed);
         assert_eq!(statement.signer(), IDENTITY.node_id());
         if statement.understood().is_some() {
-            let content = statement.unlimited().clone();
+            let mut content = statement.regardless_of_limits().clone();
+            // A node writes only what it can read.
+            if let Content::Membership(said) = &mut content {
+                said.unread.clear();
+            }
             let again = Statement::sign(&IDENTITY, content.clone());
-            assert_eq!(*again.unlimited(), content);
+            assert_eq!(*again.regardless_of_limits(), content);
             let read = Statement::verify(again.encoded(), IDENTITY.public()).unwrap();
-            assert_eq!(*read.unlimited(), content, "what is written reads the same");
+            assert_eq!(
+                *read.regardless_of_limits(),
+                content,
+                "what is written reads the same"
+            );
         }
     }
 }
 
 pub fn certificate(data: &[u8]) {
-    let _ = certificate::read(data);
+    let _ = certificate::read(data, None);
 }
 
 pub fn certificate_extension(data: &[u8]) {
     let read = |extension| {
         let certificate = certificate::holding(&MESH_KEY, extension);
-        let _ = certificate::read(&certificate);
+        let _ = certificate::read(&certificate, None);
     };
     read(data.to_vec());
     if let Some(signed) = signed(data) {
@@ -166,9 +171,7 @@ pub fn typed(data: &[u8]) {
 }
 
 pub fn beacon(data: &[u8]) {
-    if let Ok(datagram) = data.try_into() {
-        let _ = Beacon::open(&StealthSecret::from_bytes([3; 32]), datagram);
-    }
+    let _ = Beacon::open(&StealthSecret::from_bytes([3; 32]), data);
 }
 
 pub fn first_packet(data: &[u8]) {
@@ -190,8 +193,17 @@ pub fn service(data: &[u8]) {
     for protocol in [Protocol::Tcp, Protocol::Udp] {
         let _ = Asked::decode(data, protocol);
         if let Some(answer) = Answer::decode(data, protocol) {
-            let again = Answer::decode(&answer.encode(protocol), protocol);
-            assert_eq!(again, Some(answer));
+            // No node of this version leaves the name out of any other answer. It is
+            // missing here where the result or the name was one not known here.
+            // spec: MWIR#connection-requests
+            let needs_no_name = matches!(
+                answer.result,
+                Err(Refusal::NotOffered | Refusal::NotUnderstood)
+            );
+            if answer.name.is_some() || needs_no_name {
+                let again = Answer::decode(&answer.encode(), protocol);
+                assert_eq!(again, Some(answer));
+            }
         }
     }
     if let Some(query) = Query::decode(data) {
@@ -215,15 +227,13 @@ pub fn relaying(data: &[u8]) {
         }
         assert_eq!(again, change, "what is written reads the same");
     }
-    if let Some(request) = PathRequest::decode(data) {
-        assert_eq!(PathRequest::decode(&request.encode()), Some(request));
+    if let Ok(request) = PathRequest::decode(data) {
+        assert_eq!(PathRequest::decode(&request.encode()), Ok(request));
     }
     if let Some(answer) = PathAnswer::decode(data) {
         assert_eq!(PathAnswer::decode(&answer.encode()), Some(answer));
     }
-    if let Some(usage) = PathUse::decode(data) {
-        assert_eq!(usage.encode(), data);
-    }
+    let _ = decode_use(data);
 }
 
 pub fn compressed_traffic(mut data: &[u8]) {

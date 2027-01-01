@@ -10,7 +10,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 use crate::{
     address::{NamedPort, can_be_announced},
     cbor,
-    fields::{Fields, encode_addresses, encode_names},
+    fields::{Fields, Unread, encode_addresses, encode_names},
     id::NodeId,
     secret::StealthSecret,
 };
@@ -80,14 +80,36 @@ pub enum ParseTicketError {
     Prefix,
     #[snafu(display("it is cut short or altered"))]
     Contents,
-    #[snafu(display("it is limited in a way that this version of Seedling does not know"))]
-    Limited,
+    /// It is of a later form, or has something in it that this version can't
+    /// read or doesn't know.
+    // spec: MSHM#joining
+    #[snafu(display("this server has to be upgraded before it can join by it"))]
+    TooNew,
     #[snafu(display("it gives nowhere to reach the host that issued it"))]
     NowhereToGo,
 }
 
 // spec: MWIR#tickets
 const PREFIX: &str = "seedling-ticket-1.";
+
+/// What a ticket of any version begins with, ahead of its number and a full
+/// stop.
+const ANY_PREFIX: &str = "seedling-ticket-";
+
+/// Whether this begins as a ticket of a later version does.
+// spec: MSHM#joining
+fn is_later(text: &str) -> bool {
+    let number = text
+        .strip_prefix(ANY_PREFIX)
+        .and_then(|rest| rest.split_once('.'))
+        .map(|(number, _)| number);
+    number.is_some_and(|number| {
+        number.bytes().all(|byte| byte.is_ascii_digit())
+            && !number.starts_with('0')
+            && number != "1"
+            && !number.is_empty()
+    })
+}
 
 // spec: MWIR#tickets
 mod field {
@@ -118,8 +140,10 @@ impl Ticket {
 
     /// Read the map that is inside the text.
     pub(crate) fn decode(map: &[u8]) -> Result<Self, ParseTicketError> {
-        let fields = Fields::decode(map).ok().context(ContentsSnafu)?;
-        ensure!(!fields.is_limited(), LimitedSnafu);
+        let fields = Fields::decode(map).map_err(|unread| match unread {
+            Unread::Limited => ParseTicketError::TooNew,
+            Unread::Undecodable => ParseTicketError::Contents,
+        })?;
         let ticket = || {
             Ok::<_, crate::statement::Invalid>(Ticket {
                 node: fields.node(field::NODE)?,
@@ -134,10 +158,13 @@ impl Ticket {
             })
         };
         let ticket = ticket().ok().context(ContentsSnafu)?;
-        ensure!(
-            !(ticket.addresses.is_empty() && ticket.names.is_empty()),
-            NowhereToGoSnafu
-        );
+        if ticket.addresses.is_empty() && ticket.names.is_empty() {
+            // spec: MSHM#joining
+            let is_known = fields.can_read_every_address(field::ADDRESSES)
+                && fields.can_read_every_name(field::NAMES);
+            ensure!(is_known, TooNewSnafu);
+            return NowhereToGoSnafu.fail();
+        }
         Ok(ticket)
     }
 }
@@ -149,6 +176,7 @@ impl FromStr for Ticket {
     fn from_str(text: &str) -> Result<Self, ParseTicketError> {
         let text = text.chars().filter(|c| !c.is_whitespace());
         let text = Zeroizing::new(text.collect::<String>());
+        ensure!(!is_later(&text), TooNewSnafu);
         let encoded = text.strip_prefix(PREFIX).context(PrefixSnafu)?;
         let mut map = URL_SAFE_NO_PAD
             .decode(encoded)
@@ -219,8 +247,17 @@ mod tests {
     #[test]
     fn text_that_is_no_ticket_is_refused() {
         let text = ticket().to_text();
-        for other in ["", "seedling-ticket-2.AA", "hello", &text[1..]] {
+        for other in [
+            "",
+            "seedling-ticket-.AA",
+            "seedling-ticket-01.AA",
+            "hello",
+            &text[1..],
+        ] {
             assert_eq!(other.parse::<Ticket>(), Err(ParseTicketError::Prefix));
+        }
+        for later in ["seedling-ticket-2.AA", "seedling-ticket-10.not base64"] {
+            assert_eq!(later.parse::<Ticket>(), Err(ParseTicketError::TooNew));
         }
         for cut in [&text[..text.len() - 5], PREFIX, &format!("{}!", *text)] {
             assert_eq!(cut.parse::<Ticket>(), Err(ParseTicketError::Contents));
@@ -245,7 +282,7 @@ mod tests {
             text_of(&map).parse::<Ticket>()
         };
         assert_eq!(with(6), Ok(ticket()));
-        assert_eq!(with(-1), Err(ParseTicketError::Limited));
+        assert_eq!(with(-1), Err(ParseTicketError::TooNew));
     }
 
     // spec: MWIR#tickets
@@ -260,6 +297,60 @@ mod tests {
             local.to_text().parse::<Ticket>(),
             Err(ParseTicketError::NowhereToGo)
         );
+    }
+
+    // spec: MWIR#unknown-items
+    // spec: MSHM#joining
+    #[test]
+    fn an_address_that_cannot_be_read_is_passed_over_where_there_is_another() {
+        let with = |more: &[SocketAddr]| {
+            let ticket = ticket();
+            let map = cbor::encode(|out| {
+                out.map(5)?;
+                out.i64(1)?.bytes(ticket.node.as_bytes())?;
+                out.i64(2)?.array(1 + more.len() as u64)?;
+                out.array(3)?.bytes(&[192, 0, 2, 9])?.u16(6374)?.u8(1)?;
+                for address in more {
+                    let SocketAddr::V4(address) = address else {
+                        unreachable!("only these are given here")
+                    };
+                    let octets = address.ip().octets();
+                    out.array(2)?.bytes(&octets)?.u16(address.port())?;
+                }
+                out.i64(3)?.bytes(ticket.token.as_bytes())?;
+                out.i64(4)?.bytes(ticket.secret.as_bytes())?;
+                encode_names(out.i64(5)?, &[])
+            });
+            text_of(&map).parse::<Ticket>()
+        };
+        let good = ticket().addresses;
+        assert_eq!(with(&good).unwrap().addresses, good);
+        assert_eq!(with(&[]), Err(ParseTicketError::TooNew));
+    }
+
+    // spec: MWIR#unknown-items
+    // spec: MSHM#joining
+    #[test]
+    fn a_ticket_with_only_names_that_cannot_be_read_is_too_new() {
+        let with = |name: &dyn Fn(&mut cbor::Writer<'_>) -> cbor::Encoding| {
+            let ticket = ticket();
+            let map = cbor::encode(|out| {
+                out.map(5)?;
+                out.i64(1)?.bytes(ticket.node.as_bytes())?;
+                encode_addresses(out.i64(2)?, &[])?;
+                out.i64(3)?.bytes(ticket.token.as_bytes())?;
+                out.i64(4)?.bytes(ticket.secret.as_bytes())?;
+                name(out.i64(5)?.array(1)?)
+            });
+            text_of(&map).parse::<Ticket>()
+        };
+        let later = with(&|out| {
+            let name = out.array(3)?.str("central.example.org")?;
+            name.u16(6374)?.u8(1).map(drop)
+        });
+        assert_eq!(later, Err(ParseTicketError::TooNew));
+        let no_name = with(&|out| out.array(2)?.str("not a name")?.u16(6374).map(drop));
+        assert_eq!(no_name, Err(ParseTicketError::NowhereToGo));
     }
 
     // spec: MSHM#events

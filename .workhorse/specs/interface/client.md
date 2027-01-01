@@ -394,9 +394,13 @@ Without it, the CLI MUST send no request that changes anything, and MUST report 
 ## Mesh
 
 `mesh status` MUST show the [mesh status](mesh.md#status), and `mesh nodes` MUST [list the nodes](mesh.md#listing-nodes) of the mesh, each with its description, mesh name, node type, route, the relays it is reached through and the node that admitted it, showing an `idle` node with when it was last connected and not as out of reach, marking those admitted by a revoked signer and those that are [dormant](../mesh/trust.md#dormant-node), with when each was last heard from.
+`mesh nodes` MUST mark each [unread node](../mesh/trust.md#unread-node), and each node that the host takes to run a [version that does not work with its own](../mesh/wire.md#versions-that-do-not-work-together), and MUST NOT show either as out of reach.
 `mesh nodes` MUST also mark a node that has addresses the host [leaves out](mesh.md#listing-nodes), naming the [network](../mesh/process.md#excluded-interfaces) that they lead over, and MUST show each of those addresses.
 For such a node, `mesh nodes` MUST show the command that would give it an address and keep those it already has.
 `mesh removals` MUST [list the removals](mesh.md#listing-removals) the host holds, each with its state and signers, and for one awaiting an operator the options that would start from its signer's choices.
+
+Wherever a command shows a [long list](mesh.md#long-lists), the CLI MUST end it with how many more entries there are, where the server left any out.
+For a node that a review would remove or leave removed unless it is chosen, that line MUST say so.
 
 `mesh relaying` MUST show [how the host relays](mesh.md#status), with its rate now and its limit where it has one, and [each pair of nodes](mesh.md#listing-what-is-relayed) it is relaying for.
 
@@ -441,6 +445,7 @@ For such a node, `mesh nodes` MUST show the command that would give it an addres
 These commands MUST send the request that makes the change only when given `--yes`: `mesh services unexpose`, `mesh services change` where it takes a service away from any node, `mesh relaying off`, `mesh invites cancel`, `mesh remove`, `mesh removals dismiss`, `mesh leave`, `mesh identities give-up`, `mesh discard`, `mesh replace-process` and `mesh end-former-secrets`.
 Without it, the CLI MUST send no request that changes anything, and MUST report the consequence.
 For `mesh remove`, the CLI MUST ask for the [review](mesh.md#reviewing-a-removal) with the choices given, and MUST report, with or without `--yes`, everything it shows.
+Where the node is an [unread node](../mesh/trust.md#unread-node) that is not known to be a [member](../mesh/overview.md#signer-and-member), and is not being removed as retired, the CLI MUST also say that this does [not settle what the node admitted and removed](../mesh/trust.md#retired-and-revoked-signers), and that a host running a newer version can settle it.
 Given `--yes`, it MUST also be given `--review <review>`, the `review` value that the report without `--yes` showed, and MUST pass that value on.
 
 A `<target>` is `_site/<name>` for a site service and `<app>/<service>` for an app's exported service.
@@ -455,6 +460,7 @@ For `mesh services change`, `--allow` and `--disallow` MUST add to and take from
 `mesh leave` and `mesh identities give-up` MUST show the peers [told of the departure](mesh.md#leaving), or that none was.
 `mesh end-former-secrets` MUST report, with or without `--yes`, every node not known to hold the current secret and what [ending them](mesh.md#rotating-the-stealth-secret) means for it.
 `--keep-all` MUST keep every node that the review lists as admitted, and `--undo-all` MUST undo every removal it lists.
+Neither reaches a node that the review [leaves out](mesh.md#long-lists), which `--keep` and `--undo` MUST take by its node ID.
 Where the other host has hosts that have not been confirmed, `mesh join` MUST list them with how many devices there are, MUST say that nothing has changed, and MUST exit with a failure and the command that would confirm them.
 
 > [!NOTE]

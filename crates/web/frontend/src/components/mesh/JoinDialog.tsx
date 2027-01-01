@@ -1,4 +1,5 @@
 import {
+  Box,
   Button,
   Dialog,
   DialogActions,
@@ -19,7 +20,7 @@ import type { MeshJoinResult, MeshNodeSummary } from "../../lib/types";
 import { ActionDialog } from "../ActionDialog";
 import { SolidActionButton } from "../ActionButton";
 import { OiErrorAlert } from "../OiErrorAlert";
-import { mono, nameOf, NodeInText, NodeName } from "./nodes";
+import { More, mono, nameOf, NodeInText, NodeName } from "./nodes";
 
 const lastRow = { "& tr:last-child td": { borderBottom: 0 } };
 
@@ -37,21 +38,24 @@ function TicketField({ value, onChange }: { value: string; onChange: (value: str
   );
 }
 
-function NodeList({ nodes }: { nodes: MeshNodeSummary[] }) {
+function NodeList({ nodes, unlisted }: { nodes: MeshNodeSummary[]; unlisted: number }) {
   return (
-    <Paper variant="outlined">
-      <Table size="small" sx={lastRow}>
-        <TableBody>
-          {nodes.map((node) => (
-            <TableRow key={node.node_id}>
-              <TableCell>
-                <NodeName node={node} />
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </Paper>
+    <Box>
+      <Paper variant="outlined">
+        <Table size="small" sx={lastRow}>
+          <TableBody>
+            {nodes.map((node) => (
+              <TableRow key={node.node_id}>
+                <TableCell>
+                  <NodeName node={node} />
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Paper>
+      <More unlisted={unlisted} />
+    </Box>
   );
 }
 
@@ -63,18 +67,22 @@ export function useJoin(onChanged: () => void) {
   const [ticket, setTicket] = useState("");
   const [result, setResult] = useState<MeshJoinResult | null>(null);
   const [open, setOpen] = useState(false);
-  const join = async (confirmed: MeshNodeSummary[]) => {
-    const answer = await execute("/mesh/join", {
-      ticket: ticket.trim(),
-      confirmed: confirmed.map((node) => node.node_id),
-    });
+  // The other servers agreed to so far, which are shown over several answers
+  // where one has no room for them all.
+  // spec: MSHM#joining
+  const [agreed, setAgreed] = useState<string[]>([]);
+  const join = async (to: MeshNodeSummary[]) => {
+    const confirmed = [...new Set([...agreed, ...to.map((node) => node.node_id)])];
+    const answer = await execute("/mesh/join", { ticket: ticket.trim(), confirmed });
     if (answer === null) return;
+    setAgreed(confirmed);
     setResult(answer as MeshJoinResult);
     onChanged();
   };
   const reset = (nowOpen: boolean) => {
     setTicket("");
     setResult(null);
+    setAgreed([]);
     clearError();
     setOpen(nowOpen);
   };
@@ -83,6 +91,7 @@ export function useJoin(onChanged: () => void) {
     setTicket,
     ready: ticket.trim() !== "",
     result,
+    agreed,
     join,
     loading,
     error,
@@ -99,13 +108,15 @@ type Joining = ReturnType<typeof useJoin>;
 // spec: UI#mesh
 // spec: MSHM#joining
 export function JoinOutcome({ joining, result }: { joining: Joining; result: MeshJoinResult }) {
-  const { join, close, loading, error } = joining;
-  const { outcome, node, hosts, devices, removed } = result;
+  const { agreed, join, close, loading, error } = joining;
+  const { outcome, node, hosts, hosts_unlisted, devices, removed, removed_unlisted } = result;
   if (outcome === "unconfirmed") {
+    const listed = new Set(hosts.map((host) => host.node_id));
+    const unseen = hosts_unlisted - agreed.filter((id) => !listed.has(id)).length;
     return (
       <ActionDialog
         title={`Join ${nameOf(node)}?`}
-        submitLabel="Join"
+        submitLabel={unseen > 0 ? "Show the rest" : "Join"}
         safety="write"
         loading={loading}
         error={error}
@@ -116,7 +127,7 @@ export function JoinOutcome({ joining, result }: { joining: Joining; result: Mes
           <NodeInText node={node} /> comes with these servers, which this server and those it is
           with would trust too.
         </Typography>
-        <NodeList nodes={hosts} />
+        <NodeList nodes={hosts} unlisted={hosts_unlisted} />
         {devices > 0 && (
           <Typography variant="body2">
             {devices === 1 ? "1 device comes with them." : `${devices} devices come with them.`}
@@ -147,7 +158,7 @@ export function JoinOutcome({ joining, result }: { joining: Joining; result: Mes
               <Typography variant="body2">
                 {nameOf(node)} had removed these, so this server has too.
               </Typography>
-              <NodeList nodes={removed} />
+              <NodeList nodes={removed} unlisted={removed_unlisted} />
             </>
           )}
         </Stack>

@@ -2,13 +2,14 @@ use std::{
     fmt,
     net::SocketAddr,
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
 
-use noq::{ConnectionError, PathId};
+use noq::{ConnectionError, PathId, TransportErrorCode};
+use rustls::AlertDescription;
 use snafu::Snafu;
 use tokio::{
     sync::watch,
@@ -19,6 +20,7 @@ use tracing::{debug, error, warn};
 use super::{
     Allowance, Changing, Event, Inner,
     held::{Asks, Buckets, Ends, Named, Summary},
+    refusing::UnknownKinds,
     relaying::{Onwards, PathEnd},
     services::{LargePackets, Packets},
     streams,
@@ -32,7 +34,7 @@ use crate::{
     key::strongest,
     secret::SecretId,
     state::{ReachedAddress, StateError},
-    statement::{Content, Signed, Statement},
+    statement::{Content, Signed, Statement, Unverified},
     transport::{Arrival, Closing, Connecting, allow, is_relayed},
     trust::{NodeType, Standing},
 };
@@ -42,10 +44,6 @@ const HANDSHAKE_LIMIT: Duration = Duration::from_secs(30);
 
 // spec: MWIR#counter-refusals
 const REFUSAL_LIMIT: Duration = Duration::from_secs(30);
-
-/// How long the refused end gets to read a refusal that has reached it, before
-/// the closing of the connection takes that away.
-const READING_LIMIT: Duration = Duration::from_secs(1);
 
 /// How long to wait for admissions of a node that isn't trusted.
 // spec: MWIR#untrusted-nodes
@@ -84,6 +82,9 @@ pub enum End {
     OutOfUse,
     /// The other end asked for it to be opened again.
     Again,
+    /// The two run versions that don't work together.
+    // spec: MWIR#versions-that-do-not-work-together
+    Incompatible,
     /// It was lost, or closed for a reason not known here.
     Lost,
 }
@@ -114,6 +115,10 @@ struct Shared {
     out_of_use: AtomicBool,
     reception: watch::Sender<Reception>,
     compared: watch::Sender<Compared>,
+    /// How many statements have been sent on it.
+    #[cfg(test)]
+    passed_on: AtomicUsize,
+    unknown_kinds: UnknownKinds,
     /// How many connections to services it carries, and paths through relays.
     carries: AtomicUsize,
     onwards: Onwards,
@@ -212,6 +217,14 @@ impl Connection {
         &self.0.quic
     }
 
+    pub(super) fn downgrade(&self) -> WeakConnection {
+        WeakConnection(Arc::downgrade(&self.0))
+    }
+
+    pub(super) fn unknown_kinds(&self) -> &UnknownKinds {
+        &self.0.unknown_kinds
+    }
+
     pub(super) fn number(&self) -> ConnectionNumber {
         self.0.number
     }
@@ -282,7 +295,7 @@ impl Connection {
     /// The counter that the other end presented.
     // spec: MIDN#counters
     pub(super) fn peer_counter(&self) -> u64 {
-        match self.0.presented.statement.unlimited() {
+        match self.0.presented.statement.regardless_of_limits() {
             Content::MeshKey(said) => said.counter,
             _ => 0,
         }
@@ -352,6 +365,16 @@ impl Connection {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn passed_on(&self) -> usize {
+        self.0.passed_on.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(super) fn note_passed_on(&self) {
+        self.0.passed_on.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub(super) fn compared(&self) -> watch::Receiver<Compared> {
         self.0.compared.subscribe()
     }
@@ -362,11 +385,40 @@ impl Connection {
     }
 }
 
+/// Whether a handshake was broken off with an alert that says that the two ends
+/// have too little in common.
+// spec: MWIR#versions-that-do-not-work-together
+fn is_of_versions(code: TransportErrorCode) -> bool {
+    [
+        AlertDescription::NoApplicationProtocol,
+        AlertDescription::HandshakeFailure,
+        AlertDescription::ProtocolVersion,
+    ]
+    .into_iter()
+    .any(|alert| code == TransportErrorCode::crypto(alert.into()))
+}
+
+/// A connection, for what is not to keep hold of it.
+pub(super) struct WeakConnection(Weak<Shared>);
+
+impl WeakConnection {
+    pub(super) fn upgrade(&self) -> Option<Connection> {
+        self.0.upgrade().map(Connection)
+    }
+}
+
 impl End {
     pub(super) fn of(error: &ConnectionError) -> Self {
         let code = match error {
             ConnectionError::LocallyClosed => return Self::Here,
             ConnectionError::ApplicationClosed(closed) => closed.error_code,
+            // spec: MWIR#versions-that-do-not-work-together
+            ConnectionError::ConnectionClosed(closed) if is_of_versions(closed.error_code) => {
+                return Self::Incompatible;
+            }
+            ConnectionError::TransportError(broken) if is_of_versions(broken.code) => {
+                return Self::Incompatible;
+            }
             _ => return Self::Lost,
         };
         match Closing::ALL
@@ -376,6 +428,7 @@ impl End {
             Some(Closing::Refused) => Self::Refused,
             Some(Closing::OutOfUse) => Self::OutOfUse,
             Some(Closing::Again) => Self::Again,
+            Some(Closing::Incompatible) => Self::Incompatible,
             None => Self::Lost,
         }
     }
@@ -401,8 +454,8 @@ pub(super) enum Failure {
     Lost { source: ConnectionError },
     #[snafu(display("the other end's certificate was refused: {source}"))]
     Certificate { source: Refused },
-    #[snafu(display("the mesh keys are not of the strongest algorithm both ends accept"))]
-    WeakAlgorithm,
+    #[snafu(display("the two nodes run versions that do not work together"))]
+    Incompatible,
     #[snafu(display("{peer} is not trusted"))]
     NotTrusted { peer: NodeId },
     #[snafu(display("{peer} is this node itself"))]
@@ -411,6 +464,17 @@ pub(super) enum Failure {
     CounterBehind { peer: NodeId },
     #[snafu(display("{source}"), context(false))]
     State { source: StateError },
+}
+
+impl Failure {
+    /// How to close the connection that it came of.
+    // spec: MWIR#connection-checks
+    pub(super) fn closing(&self) -> Closing {
+        match self {
+            Self::Incompatible => Closing::Incompatible,
+            _ => Closing::Refused,
+        }
+    }
 }
 
 /// A connection just opened, closed again unless it is [taken](Self::take).
@@ -487,15 +551,22 @@ impl Inner {
         let quic = match timeout(HANDSHAKE_LIMIT, connecting).await {
             Err(_) | Ok(Err(ConnectionError::TimedOut)) => return Err(Failure::NoAnswer),
             Ok(Err(source)) => {
-                return Err(match handshake.refused() {
+                let refused = handshake.refused();
+                if End::of(&source) == End::Incompatible {
+                    if let Some(refused) = refused {
+                        debug!(%address, "broke a handshake off: {refused}");
+                    }
+                    return Err(Failure::Incompatible);
+                }
+                return Err(match refused {
                     Some(source) => Failure::Certificate { source },
                     None => Failure::Lost { source },
                 });
             }
             Ok(Ok(quic)) => quic,
         };
-        let refuse = |failure| {
-            quic.close(Closing::Refused.code(), b"");
+        let refuse = |failure: Failure| {
+            quic.close(failure.closing().code(), b"");
             Err(failure)
         };
         let Some(outcome) = handshake.outcome() else {
@@ -507,7 +578,7 @@ impl Inner {
         let strongest = strongest(&self.accepted.mesh, &shown.mesh_key.mesh_algorithms);
         if strongest != Some(outcome.presented) || strongest != Some(shown.mesh_key.key.algorithm())
         {
-            return refuse(Failure::WeakAlgorithm);
+            return refuse(Failure::Incompatible);
         }
         let peer = shown.identity.node_id();
         if self.changing.lock().unwrap().identity(peer).is_some() {
@@ -540,7 +611,7 @@ impl Inner {
             peer,
             peer_type: watch::Sender::new(None),
             presented: Signed {
-                key: shaken.shown.identity,
+                key: shaken.shown.identity.into(),
                 statement: shaken.shown.statement,
             },
             counter: shaken.counter,
@@ -553,6 +624,9 @@ impl Inner {
             out_of_use: AtomicBool::new(false),
             reception: watch::Sender::new(Reception::Waiting),
             compared: watch::Sender::default(),
+            #[cfg(test)]
+            passed_on: AtomicUsize::new(0),
+            unknown_kinds: UnknownKinds::default(),
             carries: AtomicUsize::new(0),
             onwards: Onwards::default(),
             packets: Packets::default(),
@@ -580,9 +654,7 @@ impl Inner {
                         return Err(error.into());
                     }
                 };
-                if streams::hand_over(&connection, &removals).await {
-                    let _ = timeout(READING_LIMIT, connection.closed()).await;
-                }
+                streams::hand_over(&connection, &removals).await;
                 return refuse();
             }
             Standing::Departed => return refuse(),
@@ -602,6 +674,9 @@ impl Inner {
             Ok(true) => {
                 self.met(&connection);
                 Ok(opened)
+            }
+            Ok(false) if connection.closed().await == End::Incompatible => {
+                Err(Failure::Incompatible)
             }
             Ok(false) | Err(_) => refuse(),
         }
@@ -648,12 +723,9 @@ impl Inner {
         highest: &Statement,
     ) {
         let send = async {
-            match timeout(REFUSAL_LIMIT, streams::send_refusal(quic, highest)).await {
-                Ok(Ok(())) => {
-                    let _ = timeout(READING_LIMIT, quic.closed()).await;
-                }
-                Ok(Err(error)) => debug!("could not refuse a counter: {error}"),
-                Err(_) => {}
+            let sent = timeout(REFUSAL_LIMIT, streams::send_refusal(quic, highest)).await;
+            if let Ok(Err(error)) = sent {
+                debug!("could not refuse a counter: {error}");
             }
         };
         // spec: MWIR#connection-checks
@@ -673,17 +745,17 @@ impl Inner {
     /// Act on a refusal of this node's counter, and say whether it was one.
     // spec: MIDN#counters
     pub(super) async fn hear_refusal(&self, local: NodeId, statement: &[u8]) -> bool {
-        let handed = {
+        // spec: MWIR#counter-refusals
+        let counter = {
             let changing = self.changing.lock().unwrap();
-            changing
-                .identity(local)
-                .and_then(|identity| Statement::verify(statement, identity.public()).ok())
+            let statement = Unverified::decode(statement).ok();
+            let identity = changing.identity(local);
+            statement.and_then(|statement| statement.counter(identity?.public()))
         };
-        let Some(Content::MeshKey(said)) = handed.as_ref().and_then(|handed| handed.understood())
-        else {
+        let Some(counter) = counter else {
             return false;
         };
-        if let Err(error) = self.overtaken(local, said.counter).await {
+        if let Err(error) = self.overtaken(local, counter).await {
             warn!("could not recover from being overtaken: {error}");
             return false;
         }
@@ -739,6 +811,22 @@ impl Inner {
         });
     }
 
+    /// Remember whether this node and another run versions that work together, as
+    /// far as the last that was met of it shows.
+    // spec: MWIR#versions-that-do-not-work-together
+    pub(super) fn note_versions(&self, node: NodeId, work_together: bool) {
+        let is_changed = {
+            let incompatible = &mut self.changing.lock().unwrap().incompatible;
+            match work_together {
+                true => incompatible.remove(&node),
+                false => incompatible.insert(node),
+            }
+        };
+        if is_changed {
+            self.stir();
+        }
+    }
+
     /// Go on from a connection having opened with a node that is trusted.
     fn met(&self, connection: &Connection) {
         let (peer, address) = (connection.peer(), connection.remote_address());
@@ -779,6 +867,9 @@ impl Inner {
     /// Go on from the end of a connection.
     fn parted(&self, connection: &Connection, end: End) {
         let peer = connection.peer();
+        if end == End::Incompatible && connection.is_opener() {
+            self.note_versions(peer, false);
+        }
         {
             let changing = &mut *self.changing.lock().unwrap();
             changing.connections.remove(&connection.number());
@@ -789,6 +880,7 @@ impl Inner {
             let number = connection.number();
             self.relaying
                 .table(|table| table.parted(peer, number, is_last, idle));
+            changing.put_off_after(connection, end, is_last);
             if connection.is_trusted() && is_last {
                 changing.ended.insert(peer, end);
                 if idle && !connection.is_direct() {

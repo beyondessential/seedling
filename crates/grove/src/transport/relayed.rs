@@ -49,13 +49,19 @@ pub(crate) struct Hop {
 }
 
 impl Hop {
+    /// Whether the hop has room for a packet as long as this, which goes by
+    /// what its connection has found to get through.
+    pub(crate) fn fits(&self, len: usize) -> bool {
+        let ahead = Datagram::Relayed(self.number, &[]).encode().len();
+        let fits = self.quic.max_datagram_size();
+        fits.is_some_and(|size| ahead + len <= size)
+    }
+
     /// Send a packet on, and say whether it fitted and has gone.
     // spec: MWIR#relayed-packets
     pub(crate) fn send(&self, packet: &[u8]) -> bool {
         let datagram = Datagram::Relayed(self.number, packet).encode();
-        let fits = self.quic.max_datagram_size();
-        fits.is_some_and(|size| datagram.len() <= size)
-            && self.quic.send_datagram(datagram.into()).is_ok()
+        self.fits(packet.len()) && self.quic.send_datagram(datagram.into()).is_ok()
     }
 }
 
@@ -210,9 +216,9 @@ impl Paths {
     }
 }
 
-/// Whether a packet is one that a relay carries.
+/// Whether a packet can be for a connection, and isn't a beacon.
 // spec: MWIR#relayed-packets
-pub(crate) fn is_carried(packet: &[u8]) -> bool {
+pub(super) fn is_carried(packet: &[u8]) -> bool {
     packet.first().is_some_and(|first| first & QUIC_BIT != 0)
 }
 

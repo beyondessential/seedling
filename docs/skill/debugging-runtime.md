@@ -33,7 +33,7 @@ Key commands:
 | `seedling-ctl infra status` | The state, version, image and instances of the proxy, resolver, NAT64, daemon, web interface and mesh process |
 | `seedling-ctl infra logs <proxy\|resolver\|daemon\|web\|mesh>` | Stream infrastructure logs, those of the daemon, the web interface and the mesh process included |
 | `seedling-ctl mesh status` | This host's place in its mesh, or why the mesh process cannot say |
-| `seedling-ctl mesh nodes` | The other nodes, with how each is reached, through which relays, and when it was last heard from |
+| `seedling-ctl mesh nodes` | The other nodes, with how each is reached, through which relays, and when it was last heard from. Real servers come first, and a list too long for one answer ends with how many more there are |
 | `seedling-ctl mesh relaying` | Whether this host relays for others, its rate and limit, and each pair it is relaying for |
 | `seedling-ctl mesh services list` | The services this host exposes, who can use each, and any whose target is missing |
 | `seedling-ctl mesh services offered <node>` | What a peer lets this host use, asked of the peer now |
@@ -61,14 +61,20 @@ it, and the socket the daemon directs it through.
 | `mesh_unavailable` | `systemctl status seedling-mesh` and its logs. The daemon keeps trying, and the fault says what it last met |
 | `mesh_identity_unreadable` | The file it names. The process runs but is out of its mesh until the file can be read, or an operator discards it |
 | `mesh_state_unusable` | The version it names, or the cause of the change that failed. Installing the right version loses nothing. The last resort, which costs the node its identity, is in [deploying.md](../deploying.md#the-mesh) |
-| `mesh_port_blocked` | The firewalls between the two hosts, for UDP 6374. A listing with `tcpdump -n udp port 6374` on each host shows which way the packets are lost |
+| `mesh_port_blocked` | The firewalls between the two hosts, for UDP 6374. A listing with `tcpdump -n udp port 6374` on each host shows which way the packets are lost. If they arrive and nothing answers, look on the other host at whether `seedling-mesh` is running, whether `mesh nodes` there still lists this host or marks it as a version that does not work with its own, and when `mesh status` there says the stealth secret changed |
 | A peer that is `unreachable` with no fault | `mesh nodes`, which lists the addresses that are not tried because they lead over Tailscale, or to the host's own containers. `ip route get <address>` on the host shows which way each goes, and `tailscale status --json` lists the host's own tailnet addresses under `Self.TailscaleIPs`. Then whether any address of the peer answers at all. A ticket that has expired and a node that has been removed get no answer either |
 
 #### Which way a node is reached
 
 `seedling-ctl mesh nodes` shows each node as `connected` for a direct connection,
 `connected through` the relays in order from this host, `idle` where the last
-connection was closed for being out of use, or `unreachable`.
+connection was closed for being out of use, or `unreachable`. A node that was last
+met running a version that does not work with this host's reads
+`version does not work with this server's` in place of `unreachable`, or after
+`idle`, so one of the two has to be upgraded. A node that was let in by a newer
+version in a way this host cannot read is listed in line with the others and reads
+`let in by a newer version, so this server has to be upgraded first`. This host
+neither trusts it nor connects to it until this host is upgraded.
 
 `seedling-ctl mesh relaying` shows whether this host relays, its rate now against
 its limit where it has one, and each pair of nodes it is relaying for with the
@@ -110,8 +116,9 @@ On the host that has the link:
    service to be missing there.
 3. `seedling-ctl mesh connections list --direction out`. A refused connection says which
    end it failed at: `node_unreachable`, `not_offered`, `target_refused` or
-   `target_unreachable`, or `given_up` where the client stopped waiting first. **No entry at all** means that the connection never reached the
-   mesh process.
+   `target_unreachable`, `not_understood` where the node that has the service runs too old
+   a version for what was asked, or `given_up` where the client stopped waiting first.
+   **No entry at all** means that the connection never reached the mesh process.
 4. In that case, `ip link show sdl-mesh`, `ip -6 route show fd6d:6573:6800::/64` (which
    should go to it), and `nft list table inet seedling_net` for the translation of the mount.
    `tcpdump -ni sdl-mesh` shows whether the packets arrive.

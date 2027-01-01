@@ -27,9 +27,9 @@ use seedling_protocol::{
         CancelInviteParams, Choices, DescribeParams, DismissParams, EndFormerResult,
         ExcludedNetwork, Identity, IdentityRef, Invite, IssueInviteParams, IssuedInvite,
         JoinOutcome, JoinParams, JoinResult, LeaveResult, MeshState, NamesParams, NodeSummary,
-        PathUse, RelayedPair, Relaying, RelayingParams, RemovalParams, RemoveParams, Removed,
-        Review, Route, StatusResult, TicketText,
-        services::{ConnectionsParams, OfferedParams, OfferedService},
+        NodesResult, PathUse, RelayedPair, Relaying, RelayingParams, RemovalParams, RemovalsResult,
+        RemoveParams, Removed, Review, Route, StatusResult, TicketText,
+        services::{ConnectionsParams, OfferedParams, OfferedResult},
     },
 };
 use serde::de::DeserializeOwned;
@@ -48,6 +48,7 @@ use crate::{
     files::Fault,
     forms::{self, Named, entry_of, stands_for, summary},
     libraries,
+    listing::{self, Long, ROOM, shares},
 };
 
 /// How long a change that takes a moment is waited for by one that has to be
@@ -57,6 +58,11 @@ const TO_BE_ALONE: Duration = Duration::from_secs(1);
 /// How long a peer has to say what it offers.
 // spec: MSHM#services-a-peer-offers
 const TO_OFFER: Duration = Duration::from_secs(10);
+
+/// How many of the relays on the way to a node to name. No node sets a limit on
+/// how many there are in a route that it is given.
+// spec: MSHM#listing-nodes
+const MAX_RELAYS: usize = 8;
 
 pub(super) type Answer<T = Value> = Result<T, OiError>;
 
@@ -148,12 +154,7 @@ impl Process {
                 self.remove(read_params(params)?, asked_by)?;
                 Ok(json!({}))
             }
-            "/mesh/removals/list" => {
-                let live = self.live()?;
-                let held = live.node.removals();
-                let held = held.iter().map(|held| forms::removal(&live.node, held));
-                to_answer(held.collect::<Vec<_>>())
-            }
+            "/mesh/removals/list" => to_answer(self.removals()?),
             "/mesh/removals/dismiss" => {
                 let (_changing, live) = self.change()?;
                 let node = known(&live.node, &read_params::<DismissParams>(params)?.node)?;
@@ -272,7 +273,7 @@ impl Process {
     }
 
     // spec: MSHM#services-a-peer-offers
-    async fn offered(&self, params: OfferedParams) -> Answer<Vec<OfferedService>> {
+    async fn offered(&self, params: OfferedParams) -> Answer<OfferedResult> {
         let live = self.live()?;
         let node = known(&live.node, &params.node)?;
         if live.node.identities().contains(&node) {
@@ -292,7 +293,11 @@ impl Process {
             ));
         };
         offered.sort();
-        Ok(offered.iter().map(forms::offered).collect())
+        let offered = Long::of(offered, |service| forms::offered(&service)).within(ROOM);
+        Ok(OfferedResult {
+            services: offered.listed,
+            unlisted: offered.unlisted,
+        })
     }
 
     // spec: MSHM#status
@@ -326,10 +331,16 @@ impl Process {
             None => Ok(None),
         };
         let changed_at = changed_at.map_err(of_reading)?;
-        let behind = match former {
+        let mut behind = match former {
             0 => Vec::new(),
             _ => node.nodes_behind(),
         };
+        listing::by_weight(node, &mut behind, |of| *of);
+        let canopy = node.environments().into_keys().collect();
+        let canopy = Long::of(canopy, |of| summary(node, of));
+        let behind = Long::of(behind, |of| summary(node, of));
+        let [for_canopy, for_behind] = shares(ROOM, [canopy.size, behind.size]);
+        let (canopy, behind) = (canopy.within(for_canopy), behind.within(for_behind));
         let announced = node.announced(primary);
         let own = announced.iter().flat_map(|said| &said.addresses);
         let own = own.map(|address| AnnouncedAddress {
@@ -369,13 +380,10 @@ impl Process {
             ),
             addresses: Some(own.chain(learned).collect()),
             names: Some(told.names),
-            secret_behind: Some(behind.into_iter().map(|of| summary(node, of)).collect()),
-            canopy_nodes: Some(
-                node.environments()
-                    .keys()
-                    .map(|of| summary(node, *of))
-                    .collect(),
-            ),
+            secret_behind: Some(behind.listed),
+            secret_behind_unlisted: Some(behind.unlisted),
+            canopy_nodes: Some(canopy.listed),
+            canopy_nodes_unlisted: Some(canopy.unlisted),
             former_secrets: Some(former),
             secret_changed_at: changed_at.map(forms::timestamp),
             relaying: Some(Relaying {
@@ -386,11 +394,13 @@ impl Process {
     }
 
     // spec: MSHM#listing-nodes
-    fn nodes(&self) -> Answer<Vec<seedling_protocol::mesh::Node>> {
+    fn nodes(&self) -> Answer<NodesResult> {
         let live = self.live()?;
         let node = &live.node;
         let told = self.told().unwrap_or_default();
-        let peers = node.peers().into_iter().map(|peer| {
+        let mut peers = node.peers();
+        listing::by_weight(node, &mut peers, |peer| peer.node);
+        let peers = Long::of(peers, |peer| {
             let id = peer.node.to_string();
             let (route, relays) = match peer.route {
                 grove::node::Route::Direct => (Route::Direct, Vec::new()),
@@ -402,8 +412,10 @@ impl Process {
                 node: summary(node, peer.node),
                 mesh_address: grove::address::mesh_address(peer.node).to_string(),
                 route,
+                relays_unlisted: relays.len().saturating_sub(MAX_RELAYS),
                 relays: relays
                     .into_iter()
+                    .take(MAX_RELAYS)
                     .map(|relay| summary(node, relay))
                     .collect(),
                 last_connected_at: peer.last_connected.map(forms::timestamp),
@@ -412,9 +424,15 @@ impl Process {
                 admitted_by_revoked: peer.admitted_by_revoked,
                 addresses: told.addresses.get(&id).cloned().unwrap_or_default(),
                 addresses_left_out: self.left_out(peer.left_out),
+                unread: peer.unread,
+                incompatible: peer.incompatible,
             }
         });
-        Ok(peers.collect())
+        let peers = peers.within(ROOM);
+        Ok(NodesResult {
+            nodes: peers.listed,
+            unlisted: peers.unlisted,
+        })
     }
 
     /// See whether a description can be announced. The runtime keeps it, and
@@ -621,11 +639,15 @@ impl Process {
             }
         }
         self.stir();
-        let hosts = redeemed.hosts.iter().map(|host| NodeSummary {
+        let removed = Long::of(redeemed.removed, |of| summary(node, of));
+        let mut hosts = redeemed.hosts;
+        hosts.sort_by_key(|host| confirmed.contains(&host.node));
+        let hosts = Long::of(hosts, |host| NodeSummary {
             description: host.description.as_ref().map(ToString::to_string),
             ..summary(node, host.node)
         });
-        let removed = redeemed.removed.iter().map(|of| summary(node, *of));
+        let [for_removed, for_hosts] = shares(ROOM, [removed.size, hosts.size]);
+        let (removed, hosts) = (removed.within(for_removed), hosts.within(for_hosts));
         Ok(JoinResult {
             outcome: match redeemed.outcome {
                 Outcome::Joined => JoinOutcome::Joined,
@@ -633,9 +655,11 @@ impl Process {
                 Outcome::Unconfirmed => JoinOutcome::Unconfirmed,
             },
             node: summary(node, redeemed.node),
-            hosts: hosts.collect(),
+            hosts: hosts.listed,
+            hosts_unlisted: hosts.unlisted,
             devices: redeemed.devices,
-            removed: removed.collect(),
+            removed: removed.listed,
+            removed_unlisted: removed.unlisted,
         })
     }
 
@@ -644,30 +668,74 @@ impl Process {
         let live = self.live()?;
         let node = &live.node;
         let choices = chosen(node, &params.choices)?;
-        let review = node.review(known(node, &params.node)?, &choices);
-        let review = review.map_err(|error| of_review(node, error))?;
+        let review = node.review(removable(node, &params.node)?, &choices);
+        let mut review = review.map_err(|error| of_review(node, error))?;
+        // Of all of it, whatever there is room to list.
+        let value = stands_for(&choices, &review);
+        listing::for_review(node, &mut review.unread, |of| *of);
+        listing::for_review(node, &mut review.removed, |dropped| dropped.node);
+        listing::for_review(node, &mut review.admitted, |let_in| let_in.node);
+        let unread = Long::of(review.unread, |of| summary(node, of));
+        let removed = Long::choosing(
+            review.removed,
+            |dropped| dropped.undone,
+            |dropped| Removed {
+                node: summary(node, dropped.node),
+                removed_by: summary(node, dropped.removed_by),
+                undone: dropped.undone,
+                trusted_after: dropped.trusted_after,
+            },
+        );
+        let admitted = Long::choosing(
+            review.admitted,
+            |let_in| let_in.kept,
+            |let_in| Admitted {
+                node: summary(node, let_in.node),
+                admitted_by: summary(node, let_in.admitted_by),
+                kept: let_in.kept,
+            },
+        );
+        let [for_unread, for_removed, for_admitted] =
+            shares(ROOM, [unread.size, removed.size, admitted.size]);
+        let unread = unread.within(for_unread);
+        let removed = removed.within(for_removed);
+        let admitted = admitted.within(for_admitted);
         Ok(Review {
-            review: stands_for(&choices, &review),
+            review: value,
             node: summary(node, review.node),
-            admitted: review
-                .admitted
-                .iter()
-                .map(|let_in| Admitted {
-                    node: summary(node, let_in.node),
-                    admitted_by: summary(node, let_in.admitted_by),
-                    kept: let_in.kept,
-                })
-                .collect(),
-            removed: review
-                .removed
-                .iter()
-                .map(|dropped| Removed {
-                    node: summary(node, dropped.node),
-                    removed_by: summary(node, dropped.removed_by),
-                    undone: dropped.undone,
-                    trusted_after: dropped.trusted_after,
-                })
-                .collect(),
+            node_is_unread: node.is_unread(review.node),
+            unread: unread.listed,
+            unread_unlisted: unread.unlisted,
+            admitted: admitted.listed,
+            admitted_unlisted: admitted.unlisted,
+            removed: removed.listed,
+            removed_unlisted: removed.unlisted,
+        })
+    }
+
+    // spec: MSHM#listing-removals
+    fn removals(&self) -> Answer<RemovalsResult> {
+        let live = self.live()?;
+        let node = &live.node;
+        let mut held = node.removals();
+        listing::of_removals(node, &mut held);
+        let mut sizes: Vec<_> = held
+            .iter()
+            .map(|held| listing::size_of_ids(forms::choices_len(held)))
+            .collect();
+        let removals = Long::of(held.iter().collect(), |held| forms::removal(node, held));
+        let [for_removals, for_choices] = shares(ROOM, [removals.size, sizes.iter().sum()]);
+        let mut removals = removals.within(for_removals);
+        sizes.truncate(removals.listed.len());
+        let each = shares(for_choices, sizes);
+        for ((removal, held), room) in removals.listed.iter_mut().zip(&held).zip(each) {
+            let [undo, keep] = forms::choices(node, held, room);
+            removal.choices_unlisted = undo.unlisted + keep.unlisted;
+            (removal.undo, removal.keep) = (undo.listed, keep.listed);
+        }
+        Ok(RemovalsResult {
+            removals: removals.listed,
+            unlisted: removals.unlisted,
         })
     }
 
@@ -677,7 +745,7 @@ impl Process {
     fn remove(&self, params: RemoveParams, asked_by: &Asker) -> Answer<()> {
         let RemoveParams { removal, review } = params;
         let (_changing, live) = self.change()?;
-        let node = known(&live.node, &removal.node)?;
+        let node = removable(&live.node, &removal.node)?;
         let choices = chosen(&live.node, &removal.choices)?;
         let removed = live.node.remove(node, &choices, asked_by, |now| {
             stands_for(&choices, now) == review
@@ -702,8 +770,9 @@ impl Process {
         let Live { store, node, .. } = &**live;
         let primary = node.identities()[0];
         // Nothing is known of them once the host has left.
-        let peers: Vec<_> = node
-            .peers()
+        let mut peers = node.peers();
+        listing::by_weight(node, &mut peers, |peer| peer.node);
+        let peers: Vec<_> = peers
             .into_iter()
             .map(|peer| (peer.node, summary(node, peer.node)))
             .collect();
@@ -727,14 +796,12 @@ impl Process {
             }
         };
         self.restart(live).await;
-        let told = |heard: Vec<NodeId>| {
-            let heard = |node: &NodeId| heard.contains(node);
-            let peers = peers.into_iter().filter(|(node, _)| heard(node));
+        let told = left.told.map(|heard| {
+            let heard: BTreeSet<_> = heard.into_iter().collect();
+            let peers = peers.into_iter().filter(|(node, _)| heard.contains(node));
             peers.map(|(_, summary)| summary).collect()
-        };
-        Ok(LeaveResult {
-            told: left.told.map(told),
-        })
+        });
+        Ok(told_of(told, |summary| summary))
     }
 
     // spec: MSHM#identities
@@ -757,8 +824,11 @@ impl Process {
         };
         self.directory.sweep(&live.store.store);
         self.stir();
-        let told = told.map(|told| told.iter().map(|of| summary(&live.node, *of)).collect());
-        Ok(LeaveResult { told })
+        let told = told.map(|mut told| {
+            listing::by_weight(&live.node, &mut told, |of| *of);
+            told
+        });
+        Ok(told_of(told, |of| summary(&live.node, of)))
     }
 
     /// Forget that an identity was to be given up, where nobody can have been
@@ -868,16 +938,37 @@ impl Process {
     }
 }
 
+/// Say who was told of a departure, where anybody was to be.
+// spec: MSHM#leaving
+fn told_of<E>(told: Option<Vec<E>>, write: impl Fn(E) -> NodeSummary) -> LeaveResult {
+    let told = told.map(|told| Long::of(told, write).within(ROOM));
+    LeaveResult {
+        told_unlisted: told.as_ref().map_or(0, |told| told.unlisted),
+        told: told.map(|told| told.listed),
+    }
+}
+
 /// Find a node by its ID or its name.
 // spec: MSHM#shared-forms
 fn known(node: &Node, text: &str) -> Answer<NodeId> {
-    let found = match forms::named(text)? {
-        Named::Id(id) => {
-            let known = node.about(id).node_type.is_some();
-            known.then_some(id).into_iter().collect()
-        }
+    only(text, held(node, text)?, |found| !node.is_unread(found))
+}
+
+/// Find a node to remove, or that a removal changes things for.
+// spec: MSHM#shared-forms
+fn removable(node: &Node, text: &str) -> Answer<NodeId> {
+    only(text, held(node, text)?, |_| true)
+}
+
+fn held(node: &Node, text: &str) -> Answer<Vec<NodeId>> {
+    Ok(match forms::named(text)? {
+        Named::Id(id) => node.holds(id).then_some(id).into_iter().collect(),
         Named::Name(name) => node.named(name),
-    };
+    })
+}
+
+fn only(text: &str, mut found: Vec<NodeId>, is: impl Fn(NodeId) -> bool) -> Answer<NodeId> {
+    found.retain(|node| is(*node));
     match found[..] {
         [found] => Ok(found),
         [] => Err(OiError::not_found(format!(
@@ -906,7 +997,7 @@ fn chosen(node: &Node, choices: &Choices) -> Answer<trust::Choices> {
     let nodes = |texts: &[String]| -> Answer<BTreeSet<NodeId>> {
         let found = texts
             .iter()
-            .map(|text| known(node, text).map_err(|error| OiError::invalid(error.message)));
+            .map(|text| removable(node, text).map_err(|error| OiError::invalid(error.message)));
         found.collect()
     };
     Ok(trust::Choices {

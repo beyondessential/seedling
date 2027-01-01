@@ -6,16 +6,18 @@ use std::{
 };
 
 use bytes::Bytes;
-use noq::SendStream;
+use noq::{SendStream, VarInt};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, BufReader},
+    task::JoinSet,
     time::Instant,
 };
 
 use super::{
     finding::HOUR,
     services::{App, joined, joined_for_udp, sync, time},
+    streams::Far,
     *,
 };
 use crate::{
@@ -351,6 +353,405 @@ async fn a_request_that_makes_no_sense_opens_nothing() {
     assert_eq!(asks_for(&nodes[0], &[2], 3).await, Ok(()));
 }
 
+/// A stream of a path, ahead of anything being said on it.
+async fn path_stream(connection: &noq::Connection) -> (SendStream, Reader) {
+    let (mut send, receive) = connection.open_bi().await.unwrap();
+    send.write_all(&[10]).await.unwrap();
+    (send, BufReader::new(receive))
+}
+
+async fn hears(from: &mut Reader) -> Vec<u8> {
+    let item = crate::cbor::read_item(from, MAX_REQUEST);
+    let item = tokio::time::timeout(Duration::from_secs(20), item).await;
+    item.expect("something").unwrap().expect("an item")
+}
+
+/// The map that asks for a path through these nodes, with this use and with
+/// these fields after it.
+fn asked_by_a_later_version(nodes: &[u8], usage: u64, more: &[(i64, u64)]) -> Vec<u8> {
+    crate::cbor::encode(|out| {
+        out.map(2 + more.len() as u64)?;
+        out.u8(1)?.array(nodes.len() as u64)?;
+        for node in nodes {
+            out.bytes(id(*node).as_bytes())?;
+        }
+        out.u8(2)?.u64(usage)?;
+        for (key, value) in more {
+            out.i64(*key)?.u64(*value)?;
+        }
+        Ok(())
+    })
+}
+
+/// Four hosts, the second of which relays for the others on each path that a
+/// test opens, with either end of it played by the test. Each path goes to the
+/// third, from the first or from the fourth.
+struct Between {
+    near: Connection,
+    fourth: Connection,
+    far: Far,
+    two: Running,
+    _others: (Mesh, [Running; 3]),
+}
+
+impl Between {
+    async fn new() -> Self {
+        let mesh = Mesh::new(&[HOST_SIGNER; 4]);
+        let [one, two, three, four] = [1, 2, 3, 4].map(|seed| mesh.node(seed));
+        let near = one.reach(&two).await.unwrap();
+        let fourth = four.reach(&two).await.unwrap();
+        let far = Far::connect(&three, &two).await;
+        settle().await;
+        Self {
+            near,
+            fourth,
+            far,
+            two,
+            _others: (mesh, [one, three, four]),
+        }
+    }
+
+    /// Open a path, and give what each end has of it.
+    async fn open(&self) -> [(SendStream, Reader); 2] {
+        self.open_from(1, &self.near).await
+    }
+
+    async fn open_from(&self, start: u8, near: &Connection) -> [(SendStream, Reader); 2] {
+        let (mut asks, mut answered) = path_stream(near.quic()).await;
+        let asked = asked_by_a_later_version(&[start, 2, 3], 99, &[(200, 7)]);
+        asks.write_all(&asked).await.unwrap();
+        let (mut answers, receive) = self.far.quic.accept_bi().await.unwrap();
+        let (kind, mut asked_far) = streams::read_kind(receive).await.unwrap();
+        assert_eq!(kind, Some(10));
+        assert_eq!(hears(&mut asked_far).await, asked);
+
+        let open = crate::cbor::encode(|out| {
+            out.map(3)?.u8(1)?.u8(0)?.u8(2)?.bytes(id(3).as_bytes())?;
+            out.u8(200)?.str("more")?;
+            Ok(())
+        });
+        answers.write_all(&open).await.unwrap();
+        assert_eq!(hears(&mut answered).await, open);
+        [(asks, answered), (answers, asked_far)]
+    }
+
+    /// Hold the relay to a limit, and have more come for another pair than that
+    /// lets through, for as long as what this gives is held.
+    async fn is_busy(&self) -> JoinSet<()> {
+        self.two.node.set_relaying(limited(Some(MEGABIT / 10)));
+        let path = self.open_from(4, &self.fourth).await;
+        let number = VarInt::from(path[0].0.id()).into_inner();
+        let quic = self.fourth.quic().clone();
+        let mut flood = JoinSet::new();
+        flood.spawn(async move {
+            let _path = path;
+            loop {
+                let packet = Datagram::Relayed(number, &[0x40; 1_100]).encode();
+                quic.send_datagram(packet.into()).unwrap();
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        settle().await;
+        flood
+    }
+
+    /// Whether the relay has a path open between the first and the third.
+    fn is_open(&self) -> bool {
+        let relayed = self.two.node.relayed();
+        relayed.iter().any(|pair| pair.nodes.contains(&id(1)))
+    }
+}
+
+/// A map that only a later version makes anything of, which takes several turns
+/// at a relay that is at its limit.
+fn long_map() -> Vec<u8> {
+    crate::cbor::encode(|out| {
+        out.map(1)?.u8(200)?.bytes(&[7; 5_000])?;
+        Ok(())
+    })
+}
+
+// spec: MWIR#paths-through-relays
+// spec: MWIR#unknown-fields
+#[tokio::test(start_paused = true)]
+async fn what_a_relay_does_not_know_goes_through_it_in_both_directions() {
+    let between = Between::new().await;
+    let [(mut asks, mut answered), (mut answers, mut asked_far)] = between.open().await;
+    let two = &between.two;
+    let usage = || two.node.relayed()[0].usage;
+    assert_eq!(usage(), PathUse::InUse, "one not known here");
+
+    // {2: 2}, {2: 99, 200: 1}, {200: 1}, {-1: 0, 2: 2} and 5, by turns from
+    // either end.
+    for (said, then) in [
+        ("a10202", PathUse::Backup),
+        ("a202186318c801", PathUse::InUse),
+        ("a118c801", PathUse::InUse),
+        ("a202022000", PathUse::InUse),
+        ("05", PathUse::InUse),
+    ] {
+        let said = hex::decode(said).unwrap();
+        asks.write_all(&said).await.unwrap();
+        assert_eq!(hears(&mut asked_far).await, said);
+        assert_eq!(usage(), then);
+        answers.write_all(&said).await.unwrap();
+        assert_eq!(hears(&mut answered).await, said);
+        assert_eq!(usage(), then, "only the start says how it is used");
+    }
+}
+
+// spec: MWIR#paths-through-relays
+// spec: MRLY#relaying
+// spec: MRLY#relay-activity
+#[tokio::test(start_paused = true)]
+async fn what_is_said_on_an_open_path_is_held_to_the_limit_and_shown() {
+    let between = Between::new().await;
+    let mesh = &between._others.0;
+    mesh.network.stop_recording();
+    mesh.link(1, 2, SLOW);
+    mesh.link(2, 3, SLOW);
+    between.two.node.set_relaying(limited(Some(MEGABIT)));
+    for from_start in [true, false] {
+        let [start, end] = between.open().await;
+        let ((mut says, _told), (_far_says, mut heard)) = match from_start {
+            true => (start, end),
+            false => (end, start),
+        };
+        let said = Arc::new(AtomicU64::new(0));
+        let saying = tokio::spawn({
+            let said = said.clone();
+            async move {
+                for nth in 0..u64::MAX {
+                    let map = crate::cbor::encode(|out| {
+                        out.map(2)?.u8(200)?.u64(nth)?;
+                        out.u8(201)?.bytes(&[7; 60_000])?;
+                        Ok(())
+                    });
+                    says.write_all(&map).await.unwrap();
+                    said.fetch_add(map.len() as u64, Ordering::Relaxed);
+                }
+            }
+        });
+        let (mut begun, mut passed, mut nth) = (Instant::now(), 0, 0);
+        let mut is_steady = false;
+        while !is_steady || begun.elapsed() < Duration::from_secs(20) {
+            // Each hop takes a while to find out how fast it is.
+            if !is_steady && begun.elapsed() > Duration::from_secs(20) {
+                between.two.node.take_relayed();
+                (begun, passed, is_steady) = (Instant::now(), 0, true);
+            }
+            let map = hears(&mut heard).await;
+            let mut read = minicbor::Decoder::new(&map);
+            read.map().unwrap();
+            read.u8().unwrap();
+            assert_eq!(read.u64().unwrap(), nth, "{from_start}: none is dropped");
+            nth += 1;
+            passed += map.len() as u64;
+        }
+        // The link delivers it in its own time once the relay has let it go.
+        let counted: u64 = between.two.node.take_relayed().values().sum();
+        let rate = (counted as f64 * 8.0 / begun.elapsed().as_secs_f64()) as u64;
+        assert!(rate.abs_diff(MEGABIT) < MEGABIT / 10, "{rate}");
+        assert!(passed.abs_diff(counted) < counted / 4, "{passed}");
+        let [pair] = between.two.node.relayed()[..] else {
+            panic!("one pair is relayed")
+        };
+        assert!(pair.rate.abs_diff(MEGABIT) < MEGABIT / 10, "{pair:?}");
+        // The sender is held back from saying more than can wait on the way.
+        let all = said.load(Ordering::Relaxed);
+        assert!(all < 2 * counted + 2_500_000, "{all}");
+        saying.abort();
+        settle().await;
+    }
+}
+
+/// What else happens on a path as one end says its last and finishes.
+#[derive(Clone, Copy, Debug)]
+enum Then {
+    Nothing,
+    OtherSaysItsLastToo,
+    OtherIsCutOff,
+    /// As one that drops its stream does.
+    ItHearsNoMore,
+}
+
+// spec: MWIR#paths-through-relays
+#[tokio::test(start_paused = true)]
+async fn what_is_said_last_on_a_path_gets_through_a_relay() {
+    what_is_said_last_gets_through(&Between::new().await).await;
+}
+
+// spec: MWIR#paths-through-relays
+// spec: MRLY#relaying
+#[tokio::test(start_paused = true)]
+async fn what_is_said_last_on_a_path_gets_through_a_relay_at_its_limit() {
+    let between = Between::new().await;
+    let _busy = between.is_busy().await;
+    what_is_said_last_gets_through(&between).await;
+}
+
+async fn what_is_said_last_gets_through(between: &Between) {
+    for from_start in [true, false] {
+        for then in [
+            Then::Nothing,
+            Then::OtherSaysItsLastToo,
+            Then::OtherIsCutOff,
+            Then::ItHearsNoMore,
+        ] {
+            let what = format!("{from_start}, {then:?}");
+            let [start, end] = between.open().await;
+            let ((mut says, mut told), (mut far_says, mut heard)) = match from_start {
+                true => (start, end),
+                false => (end, start),
+            };
+            let last = long_map();
+            says.write_all(&last).await.unwrap();
+            says.finish().unwrap();
+            match then {
+                Then::Nothing => {}
+                Then::OtherSaysItsLastToo => {
+                    far_says.write_all(&last).await.unwrap();
+                    far_says.finish().unwrap();
+                }
+                // As it might be for having nothing more to say itself.
+                Then::OtherIsCutOff => {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                    far_says.reset(VarInt::from_u32(0)).unwrap();
+                }
+                Then::ItHearsNoMore => {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                    told.get_mut().stop(VarInt::from_u32(0)).unwrap();
+                }
+            }
+            let hears_all = async {
+                assert_eq!(hears(&mut heard).await, last, "{what}");
+                let end = crate::cbor::read_item(&mut heard, MAX_REQUEST).await;
+                assert!(matches!(end, Ok(None)), "{what}: {end:?}");
+            };
+            tokio::select! {
+                biased;
+                () = hears_all => {}
+                // An end that is told so takes the path to be over.
+                Ok(Some(_)) = far_says.stopped() => panic!("{what}: told to stop first"),
+            }
+            assert!(!between.is_open(), "{what}");
+            if let Then::OtherSaysItsLastToo = then {
+                assert_eq!(hears(&mut told).await, last, "{what}");
+                let end = crate::cbor::read_item(&mut told, MAX_REQUEST).await;
+                assert!(matches!(end, Ok(None)), "{what}: {end:?}");
+            }
+
+            // One that never ends its own side does not keep the path.
+            let begun = Instant::now();
+            let _ = told.get_mut().received_reset().await;
+            assert!(begun.elapsed() < Duration::from_secs(4), "{what}");
+        }
+    }
+}
+
+// spec: MWIR#paths-through-relays
+#[tokio::test(start_paused = true)]
+async fn a_path_ends_at_once_where_its_relay_may_not_go_on() {
+    let between = Between::new().await;
+    for is_finished in [true, false] {
+        let _busy = between.is_busy().await;
+        let [(mut says, mut told), (_far_says, mut heard)] = between.open().await;
+        says.write_all(&long_map()).await.unwrap();
+        if is_finished {
+            says.finish().unwrap();
+            told.get_mut().stop(VarInt::from_u32(0)).unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(between.is_open(), !is_finished);
+        between.two.node.set_relaying(RelaySettings {
+            enabled: false,
+            ..limited(Some(MEGABIT / 10))
+        });
+        let begun = Instant::now();
+        let reset = heard.get_mut().received_reset().await.unwrap();
+        assert_eq!(reset, Some(VarInt::from_u32(0)));
+        assert!(begun.elapsed() < Duration::from_millis(50));
+    }
+}
+
+// spec: MWIR#paths-through-relays
+#[tokio::test(start_paused = true)]
+async fn the_answer_to_a_path_that_is_closed_at_once_still_arrives() {
+    let (_mesh, nodes) = five_in_a_row(0, 0).await;
+    let connection = nodes[0].node.connections().remove(0);
+    let open = PathAnswer {
+        outcome: Outcome::Open,
+        from: id(2),
+    };
+    let answer = requests(&connection, &request(&[1, 2])).await;
+    assert_eq!(answer, Some(open.encode()));
+}
+
+// spec: MWIR#streams
+// spec: MWIR#paths-through-relays
+#[tokio::test(start_paused = true)]
+async fn nonsense_on_an_open_path_is_refused_as_such_both_ways() {
+    let between = Between::new().await;
+    for from_start in [true, false] {
+        let [start, end] = between.open().await;
+        let ((mut says, mut told), (far_says, mut heard)) = match from_start {
+            true => (start, end),
+            false => (end, start),
+        };
+        says.write_all(b"\x18\x01").await.unwrap();
+        let (undecodable, other) = (VarInt::from_u32(2), VarInt::from_u32(0));
+        assert_eq!(says.stopped().await.unwrap(), Some(undecodable));
+        let reset = told.get_mut().received_reset().await.unwrap();
+        assert_eq!(reset, Some(undecodable), "{from_start}");
+        assert_eq!(far_says.stopped().await.unwrap(), Some(other));
+        let reset = heard.get_mut().received_reset().await.unwrap();
+        assert_eq!(reset, Some(other), "{from_start}");
+    }
+}
+
+// spec: MWIR#paths-through-relays
+// spec: MWIR#unknown-fields
+#[tokio::test(start_paused = true)]
+async fn a_path_opens_for_a_use_not_known_and_not_for_a_limit() {
+    let (_mesh, nodes) = five_in_a_row(0, 0).await;
+    let connection = nodes[0].node.connections().remove(0);
+    let not_understood = |from| PathAnswer {
+        outcome: Outcome::Refused(Refusal::NotUnderstood),
+        from: id(from),
+    };
+    // The first relay reads it before it goes any further.
+    for path in [&[1, 2][..], &[1, 2, 3]] {
+        let asked = asked_by_a_later_version(path, 1, &[(-1, 0)]);
+        let answer = requests(&connection, &asked).await;
+        assert_eq!(answer, Some(not_understood(2).encode()), "{path:?}");
+    }
+    let (mut asks, mut answered) = path_stream(connection.quic()).await;
+    let asked = asked_by_a_later_version(&[1, 2, 3, 4], 99, &[(200, 7)]);
+    asks.write_all(&asked).await.unwrap();
+    let open = PathAnswer {
+        outcome: Outcome::Open,
+        from: id(4),
+    };
+    assert_eq!(hears(&mut answered).await, open.encode());
+    assert!(
+        nodes[1..3]
+            .iter()
+            .all(|relay| relay.node.relayed().len() == 1)
+    );
+    // The end makes nothing of these, and the path stays open.
+    for ignored in ["a118c801", "a202022000", "05"] {
+        asks.write_all(&hex::decode(ignored).unwrap())
+            .await
+            .unwrap();
+    }
+    settle().await;
+    assert!(
+        nodes[1..3]
+            .iter()
+            .all(|relay| relay.node.relayed().len() == 1)
+    );
+}
+
 // spec: MWIR#untrusted-nodes
 // spec: MWIR#paths-through-relays
 #[tokio::test(start_paused = true)]
@@ -442,6 +843,18 @@ async fn relayed_by_one() -> (Mesh, Running, Running, Running) {
     (mesh, one, two, three)
 }
 
+// spec: MWIR#closing-connections
+#[tokio::test(start_paused = true)]
+async fn a_host_of_another_version_is_left_for_longer_through_relays_too() {
+    let mesh = hosts(3, &[(1, 3)]);
+    let (two, three) = (mesh.node(2), mesh.node(3));
+    three.reach(&two).await.unwrap();
+    let one = mesh.host(1);
+    one.reach(&two).await.unwrap();
+    let waits = finding::waits_to_be_told_of_versions(&one, &three, 11).await;
+    finding::assert_grows(&waits);
+}
+
 /// Whether a path through relays goes over this connection, as one of its hops.
 fn carries_a_path(connection: &Connection) -> bool {
     connection.is_direct() && !connection.onwards().lock().unwrap().is_empty()
@@ -520,7 +933,7 @@ async fn what_a_relay_alters_is_dropped_and_sent_again() {
 
 // spec: MWIR#relayed-packets
 #[tokio::test(start_paused = true)]
-async fn a_packet_of_no_open_path_goes_nowhere() {
+async fn a_relay_passes_on_whatever_a_packet_begins_with_on_an_open_path_alone() {
     let (_mesh, one, two, three) = relayed_by_one().await;
     let hop = one.node.connections().into_iter().find(carries_a_path);
     let hop = hop.expect("the path is carried on a direct connection");
@@ -542,7 +955,7 @@ async fn a_packet_of_no_open_path_goes_nowhere() {
     settle().await;
     let passed = said.lock().unwrap().clone();
     let passed: Vec<_> = passed.iter().filter(|packet| packet.len() < 9).collect();
-    assert_eq!(passed, [&Bytes::from_static(&[0x40, 9, 9, 9])]);
+    assert_eq!(passed, [&[0x3f, 9, 9, 9][..], &[], &[0x40, 9, 9, 9]]);
     assert_eq!(three.route_to(1), through(&[2]));
 }
 
@@ -941,16 +1354,12 @@ async fn a_refused_stream_of_routes_is_followed_by_a_new_one() {
     // refuses what is said next.
     more_than_may_be_held(two);
     one.reach(&nodes[2]).await.unwrap();
-    settle().await;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
     assert!(!to(3), "what was said is forgotten");
 
-    // Writing of this finds the stream refused, and the change after it goes on
-    // a new one.
-    for other in &nodes[3..] {
-        one.reach(other).await.unwrap();
-        tokio::time::sleep(Duration::from_secs(2)).await;
-    }
-    assert!(to(3) && to(4) && to(5));
+    // All of it is said again on a new one, with nothing else having changed.
+    settle().await;
+    assert!(to(3));
 }
 
 /// More routes from the first node than a node may hold, for the second to
@@ -1014,10 +1423,8 @@ async fn a_second_stream_of_routes_refused_in_a_row_waits_longer() {
         until("it was never refused", &|| !to(3)).await;
         waited.push(until("it was never told again", &|| to(3)).await);
     }
-    // A second of gathering before the refusal is found, then the back-off of
-    // one second and another of gathering, and then of two seconds.
-    assert!(waited[0] < Duration::from_millis(3_500), "{waited:?}");
-    assert!(waited[1] > Duration::from_millis(3_500), "{waited:?}");
+    let about = |seconds, waited: Duration| waited.as_secs_f64().round() as u64 == seconds;
+    assert!(about(1, waited[0]) && about(2, waited[1]), "{waited:?}");
 
     // A refusal longer after its stream was opened than the back-off ever
     // waits is of no run of them, and waits from the start again.
@@ -1025,7 +1432,7 @@ async fn a_second_stream_of_routes_refused_in_a_row_waits_longer() {
     more_than_may_be_held(two);
     until("it was never refused", &|| !to(3)).await;
     let after = until("it was never told again", &|| to(3)).await;
-    assert!(after < Duration::from_millis(3_500), "{after:?}");
+    assert!(about(1, after), "{after:?}");
 }
 
 /// Send as fast as it goes for as long as the app is held, and count what

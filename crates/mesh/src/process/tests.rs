@@ -27,6 +27,7 @@ use crate::{
     link::tests::{over, wire},
 };
 
+mod long;
 mod services;
 
 /// An address of this machine that can go in a ticket, or nothing on a machine
@@ -126,7 +127,15 @@ impl Host {
     }
 
     async fn nodes(&self) -> Vec<mesh::Node> {
-        self.ask("/mesh/nodes/list", Value::Null).await
+        let listed: mesh::NodesResult = self.ask("/mesh/nodes/list", Value::Null).await;
+        assert_eq!(listed.unlisted, 0);
+        listed.nodes
+    }
+
+    async fn removals(&self) -> Vec<mesh::Removal> {
+        let listed: mesh::RemovalsResult = self.ask("/mesh/removals/list", Value::Null).await;
+        assert_eq!(listed.unlisted, 0);
+        listed.removals
     }
 
     async fn ticket(&self, ip: IpAddr, node_type: &str) -> String {
@@ -846,7 +855,7 @@ async fn a_removal_is_reviewed_and_then_made() {
     let nodes = one.nodes().await;
     assert_eq!(nodes.len(), 1);
     assert_eq!(nodes[0].node.node_id, third);
-    let held: Vec<mesh::Removal> = one.ask("/mesh/removals/list", Value::Null).await;
+    let held = one.removals().await;
     assert_eq!(held.len(), 1);
     assert_eq!(held[0].node.node_id, second);
     assert_eq!(held[0].state, mesh::RemovalState::Removed);
@@ -875,7 +884,7 @@ async fn a_removal_is_reviewed_and_then_made() {
     assert!(three.watched().await.conditions.pending.is_empty());
     let again = three.refuses(dismiss, node).await;
     assert_eq!(again, ErrorCode::RequirementsInvalid);
-    let held: Vec<mesh::Removal> = three.ask("/mesh/removals/list", Value::Null).await;
+    let held = three.removals().await;
     assert_eq!(held[0].state, mesh::RemovalState::Dismissed);
 
     // It is confirmed as any node is removed, from the choices it came with.

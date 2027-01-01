@@ -11,20 +11,52 @@ use crate::{
     address::{Description, NamedPort},
     cbor::{self, Encoding, Writer},
     id::NodeId,
-    statement::{Environment, Invalid},
-    trust::NodeType,
+    statement::Invalid,
+    trust::GivenType,
 };
 
 /// The fields of one map, each still encoded.
 pub(crate) struct Fields<'a>(BTreeMap<i128, &'a [u8]>);
 
+/// Some fields of a map, each with its key in deterministic encoding.
+pub(crate) type Encoded = BTreeMap<Box<[u8]>, Box<[u8]>>;
+
+/// Why a map that another node sent can't be gone by.
+// spec: MWIR#unknown-fields
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unread {
+    /// It has a field with a negative key, which limits what it says in a way
+    /// that isn't known here.
+    Limited,
+    Undecodable,
+}
+
+impl From<Invalid> for Unread {
+    fn from(_: Invalid) -> Self {
+        Self::Undecodable
+    }
+}
+
 impl<'a> Fields<'a> {
-    pub(crate) fn decode(body: &'a [u8]) -> Result<Self, Invalid> {
+    /// Read a map that is to be gone by whole or not at all.
+    // spec: MWIR#unknown-fields
+    pub(crate) fn decode(map: &'a [u8]) -> Result<Self, Unread> {
+        let fields = Self::decode_even_limited(map)?;
+        match fields.is_limited() {
+            true => Err(Unread::Limited),
+            false => Ok(fields),
+        }
+    }
+
+    /// Read a map of which something is made even where it is
+    /// [limited](Self::is_limited), which is left to the caller to find.
+    // spec: MWIR#unknown-fields
+    pub(crate) fn decode_even_limited(map: &'a [u8]) -> Result<Self, Invalid> {
         // spec: MWIR#signed-statements
-        if !cbor::is_deterministic(body) {
+        if !cbor::is_deterministic(map) {
             return Err(Invalid::Encoding);
         }
-        let mut decoder = Decoder::new(body);
+        let mut decoder = Decoder::new(map);
         let Ok(Some(len)) = decoder.map() else {
             return Err(Invalid::Encoding);
         };
@@ -46,7 +78,7 @@ impl<'a> Fields<'a> {
 
     // spec: MWIR#announcements
     pub(crate) fn addresses(&self, field: i64, most: usize) -> Result<Vec<SocketAddr>, Invalid> {
-        let mut addresses = self.list(field, decode_address)?;
+        let mut addresses = self.readable(field, decode_address)?;
         addresses.truncate(most);
         Ok(addresses)
     }
@@ -54,9 +86,18 @@ impl<'a> Fields<'a> {
     /// The first `most` names, less any of those that is no DNS name.
     // spec: MWIR#announcements
     pub(crate) fn names(&self, field: i64, most: usize) -> Result<Vec<NamedPort>, Invalid> {
-        let mut names = self.list(field, decode_name)?;
+        let mut names = self.readable(field, decode_name)?;
         names.truncate(most);
         Ok(names.into_iter().flatten().collect())
+    }
+
+    pub(crate) fn can_read_every_address(&self, field: i64) -> bool {
+        self.list(field, decode_address).is_ok()
+    }
+
+    /// Whether every name is of a form known here, a DNS name or not.
+    pub(crate) fn can_read_every_name(&self, field: i64) -> bool {
+        self.list(field, decode_name).is_ok()
     }
 
     fn get(&self, field: i64) -> Result<Decoder<'a>, Invalid> {
@@ -78,31 +119,42 @@ impl<'a> Fields<'a> {
         self.0.contains_key(&field.into())
     }
 
-    /// An array of maps.
-    pub(crate) fn maps(&self, field: i64) -> Result<Vec<Self>, Invalid> {
-        self.list(field, |item| {
-            let map = cbor::raw(item).ok_or(Invalid::Field)?;
-            Self::decode(map).map_err(|_| Invalid::Field)
-        })
+    pub(crate) fn nodes(&self, field: i64) -> Result<Vec<NodeId>, Invalid> {
+        self.list(field, |item| decode_array(item).map(NodeId::from_bytes))
     }
 
-    pub(crate) fn environments(&self, field: i64) -> Result<Vec<Environment>, Invalid> {
-        self.list(field, |item| {
-            let bytes = item.bytes().map_err(|_| Invalid::Field)?;
-            Environment::from_bytes(bytes).ok_or(Invalid::Field)
-        })
+    /// The items of an array of maps, or why each can't be gone by.
+    pub(crate) fn maps(
+        &self,
+        field: i64,
+    ) -> Result<impl Iterator<Item = Result<Self, Unread>> + use<'a>, Invalid> {
+        let items = self.items(field)?;
+        Ok(items.into_iter().map(Self::decode))
     }
 
-    /// Nothing for a type not known here.
+    /// The items of an array of maps, each read as by
+    /// [`decode_even_limited`](Self::decode_even_limited).
+    pub(crate) fn maps_even_limited(
+        &self,
+        field: i64,
+    ) -> Result<impl Iterator<Item = Result<Self, Invalid>> + use<'a>, Invalid> {
+        let items = self.items(field)?;
+        Ok(items.into_iter().map(Self::decode_even_limited))
+    }
+
     // spec: MWIR#membership-statements
-    pub(crate) fn node_type(&self, field: i64) -> Result<Option<NodeType>, Invalid> {
-        self.unsigned(field).map(NodeType::from_number)
+    pub(crate) fn node_type(&self, field: i64) -> Result<GivenType, Invalid> {
+        self.unsigned(field).map(GivenType::from_number)
     }
 
     /// One that breaks the rules for a description counts as absent.
     // spec: MWIR#announcements
     pub(crate) fn description(&self, field: i64) -> Option<Description> {
         self.get(field).ok()?.str().ok()?.parse().ok()
+    }
+
+    pub(crate) fn text(&self, field: i64) -> Result<&'a str, Invalid> {
+        self.get(field)?.str().map_err(|_| Invalid::Field)
     }
 
     pub(crate) fn bytes(&self, field: i64) -> Result<&'a [u8], Invalid> {
@@ -113,16 +165,67 @@ impl<'a> Fields<'a> {
         self.bytes(field)?.try_into().map_err(|_| Invalid::Field)
     }
 
+    /// An array of which every item has to be read.
+    // spec: MWIR#unknown-items
     pub(crate) fn list<T>(
         &self,
         field: i64,
         item: impl Fn(&mut Decoder<'a>) -> Result<T, Invalid>,
     ) -> Result<Vec<T>, Invalid> {
-        let mut decoder = self.get(field)?;
-        let Ok(Some(len)) = decoder.array() else {
-            return Err(Invalid::Field);
-        };
-        (0..len).map(|_| item(&mut decoder)).collect()
+        let items = self.items(field)?;
+        items
+            .into_iter()
+            .map(|encoded| item(&mut Decoder::new(encoded)))
+            .collect()
+    }
+
+    /// The items of an array that can be read, passing over the others.
+    // spec: MWIR#unknown-items
+    pub(crate) fn readable<T>(
+        &self,
+        field: i64,
+        item: impl Fn(&mut Decoder<'a>) -> Result<T, Invalid>,
+    ) -> Result<Vec<T>, Invalid> {
+        let items = self.items(field)?;
+        Ok(items
+            .into_iter()
+            .filter_map(|encoded| item(&mut Decoder::new(encoded)).ok())
+            .collect())
+    }
+
+    /// The items of an array, each still encoded.
+    pub(crate) fn items(&self, field: i64) -> Result<Vec<&'a [u8]>, Invalid> {
+        let encoded = self.0.get(&field.into()).ok_or(Invalid::Field)?;
+        cbor::items(encoded).ok_or(Invalid::Field)
+    }
+
+    /// Every field but these, by its key in deterministic encoding.
+    pub(crate) fn others(&self, known: &[i64]) -> Encoded {
+        let others = self
+            .0
+            .iter()
+            .filter(|(key, _)| !known.iter().any(|known| i128::from(*known) == **key));
+        others
+            .map(|(key, value)| {
+                let key = Int::try_from(*key).expect("it was read as one");
+                let key = cbor::encode(|out| out.int(key).map(drop));
+                (key.into(), (*value).into())
+            })
+            .collect()
+    }
+
+    /// A map within this one.
+    pub(crate) fn map(&self, field: i64) -> Result<Self, Unread> {
+        Self::decode(self.0.get(&field.into()).ok_or(Invalid::Field)?)
+    }
+
+    /// What `read` makes of a field, or nothing where the map leaves it out.
+    pub(crate) fn if_given<T>(
+        &self,
+        field: i64,
+        read: impl FnOnce(&Self, i64) -> Result<T, Invalid>,
+    ) -> Result<Option<T>, Invalid> {
+        self.has(field).then(|| read(self, field)).transpose()
     }
 }
 

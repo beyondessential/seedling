@@ -170,7 +170,7 @@ A node that a search was to ask could not be asked where it has not given a usab
 A host MUST also take a host node as one it cannot ask, without waiting, while it has no path to that node and is already [trying to reach it](connections.md#open-connections), however long it leaves between attempts.
 A search that includes device nodes MUST take each [dormant](trust.md#dormant-node) one as a node it cannot ask, without trying to reach it.
 
-What a search reports MUST name each node that could not be asked, and MUST NOT present one as having no such service.
+What a search reports MUST name each node that could not be asked, or count those it [has no room to name](../interface/mesh.md#long-lists), and MUST NOT present one as having no such service.
 It MUST say whether the search included device nodes.
 A node MUST give each peer's answer to whoever makes the search as it arrives, without waiting for the others.
 
@@ -195,6 +195,12 @@ Built-in services MUST be recorded in the [connection log](#connection-log) as e
 An operator MAY turn each one off on their own host, which stops the host both exposing it and using its peers'.
 
 The names of built-in services begin with `seedling-`, which is a [reserved name](../runtime/identity.md#reserved-names).
+The port of a built-in service MUST be from 65,536 to 4,294,967,295, and that of any other service MUST NOT be above 65,535.
+A node MUST take a peer's service at a port above 65,535 to be built in, whether or not it knows the service.
+
+> [!NOTE]
+> A built-in service that comes with a later version then never needs a port that an operator has already used.
+> A host that does not know the service still has no way to let an app link to it, since no app can name such a port.
 
 ## Connection log
 

@@ -1,5 +1,5 @@
 import { Alert, Box, Button, LinearProgress, TableCell, TableRow, Typography } from "@mui/material";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useOiAction } from "../../hooks/useOiAction";
 import type {
   MeshNodeSummary,
@@ -9,7 +9,18 @@ import type {
   MeshReview,
 } from "../../lib/types";
 import { ActionDialog } from "../ActionDialog";
-import { isDevice, isSigner, nameOf, NodeInText, NodeName, TableSection } from "./nodes";
+import {
+  isDevice,
+  isSigner,
+  listOf,
+  More,
+  nameOf,
+  NodeInText,
+  NodeName,
+  ShowMore,
+  TableSection,
+  useRows,
+} from "./nodes";
 import { RadioCard } from "./RadioCard";
 
 const REASONS: { reason: MeshRemovalReason; label: string; detail: string }[] = [
@@ -47,42 +58,19 @@ function Consequence({ node, by }: { node: MeshNodeSummary; by: MeshNodeType | n
   if (isDevice(node)) {
     return <>{subject} is cut off from the whole mesh. It needs a new invite to come back.</>;
   }
+  if (node.node_type === null) {
+    return (
+      <>
+        This server cuts off {subject} at once. Another server may wait for its own operator to
+        confirm. It needs a new invite to come back.
+      </>
+    );
+  }
   return (
     <>
       This server cuts off {subject} at once. Each other server does once its own operator confirms.
       It needs a new invite to come back.
     </>
-  );
-}
-
-interface ResultRow {
-  node: MeshNodeSummary;
-  /** Who did this to it, where that was not the node being removed. */
-  by: string | null;
-  result: string;
-  action: ReactNode;
-}
-
-function Results({ title, all, rows }: { title: string; all: ReactNode; rows: ResultRow[] }) {
-  return (
-    <TableSection title={title} action={all} columns={["Node", "Result"]} lastWidth="auto">
-      {rows.map(({ node, by, result, action }) => (
-        <TableRow key={node.node_id}>
-          <TableCell>
-            <NodeName node={node} />
-          </TableCell>
-          <TableCell>
-            {result}
-            {by && (
-              <Typography variant="caption" sx={{ display: "block", color: "text.secondary" }}>
-                {by}
-              </Typography>
-            )}
-          </TableCell>
-          <TableCell align="right">{action}</TableCell>
-        </TableRow>
-      ))}
-    </TableSection>
   );
 }
 
@@ -114,6 +102,108 @@ function ChoiceButton({
   );
 }
 
+interface Result {
+  /** Who did this to it, where that was not the node being removed. */
+  by: string | null;
+  result: string;
+}
+
+/** What can be chosen for each of the nodes of a review. */
+interface Choice<T> {
+  /** What choosing one does. */
+  verb: string;
+  chosen: string[];
+  isChosen: (node: T) => boolean;
+  choose: (nodes: string[]) => void;
+  disabled: boolean;
+  /** What becomes of those that are not chosen. */
+  otherwise: string;
+  /** What the button of one says, and its name for those who cannot see its row. */
+  button: (node: T) => { text: string; label: string };
+}
+
+/** What a removal does to some of the nodes, of which the server left some out. */
+function Results<T extends MeshNodeSummary>({
+  title,
+  nodes,
+  unlisted,
+  result,
+  choice,
+}: {
+  title: string;
+  nodes: T[];
+  unlisted: number;
+  result: (node: T) => Result;
+  choice?: Choice<T>;
+}) {
+  const rows = useRows(nodes);
+  // None is chosen along with the others that the operator has no way to see.
+  // spec: UI#mesh
+  const together = unlisted > 0 ? rows.drawn : nodes;
+  const more = rows.left + unlisted;
+  const moreChosen = choice ? choice.chosen.length - rows.drawn.filter(choice.isChosen).length : 0;
+  return (
+    <Box>
+      <TableSection
+        title={title}
+        heading="h3"
+        action={
+          choice && (
+            <ChoiceButton
+              safe
+              disabled={choice.disabled || together.every(choice.isChosen)}
+              onClick={() =>
+                choice.choose([...new Set([...choice.chosen, ...together.map((n) => n.node_id)])])
+              }
+            >
+              {choice.verb} {unlisted > 0 ? "these" : "all"}
+            </ChoiceButton>
+          )
+        }
+        columns={["Node", "Result"]}
+        lastWidth={choice ? "auto" : null}
+      >
+        {rows.drawn.map((node) => {
+          const { by, result: becomes } = result(node);
+          const was = choice?.isChosen(node) ?? false;
+          const button = choice?.button(node);
+          return (
+            <TableRow key={node.node_id}>
+              <TableCell>
+                <NodeName node={node} />
+              </TableCell>
+              <TableCell>
+                {becomes}
+                {by && (
+                  <Typography variant="caption" sx={{ display: "block", color: "text.secondary" }}>
+                    {by}
+                  </Typography>
+                )}
+              </TableCell>
+              {choice && button && (
+                <TableCell align="right">
+                  <ChoiceButton
+                    safe={!was}
+                    disabled={choice.disabled}
+                    label={button.label}
+                    onClick={() => choice.choose(toggled(choice.chosen, node.node_id, was))}
+                  >
+                    {button.text}
+                  </ChoiceButton>
+                </TableCell>
+              )}
+            </TableRow>
+          );
+        })}
+      </TableSection>
+      {/* spec: UI#mesh */}
+      <More unlisted={more - moreChosen} result={choice?.otherwise} />
+      <More unlisted={moreChosen} />
+      <ShowMore of={title} rows={rows} />
+    </Box>
+  );
+}
+
 /** Removes a node once the operator has seen everything that would follow. */
 // spec: UI#mesh
 // spec: MTRU#revoking-a-signer
@@ -136,6 +226,7 @@ export function RemoveDialog({
   const removing = useOiAction();
   const [asked, setAsked] = useState<Asked | null>(null);
   const [outdated, setOutdated] = useState(false);
+  const noReasonId = useId();
   const loading = reviewing.loading || removing.loading;
 
   const ask = async (choices: Choices): Promise<MeshReview | null> => {
@@ -188,10 +279,11 @@ export function RemoveDialog({
   const keep = (nodes: string[]) => {
     if (!choices || !review) return;
     // A removal made by a signer that is now kept is no longer there to undo.
-    const undo = review.removed
-      .filter((r) => choices.undo.includes(r.node_id) && !nodes.includes(r.removed_by.node_id))
-      .map((r) => r.node_id);
-    choose({ ...choices, keep: nodes, undo });
+    const kept = new Set(nodes);
+    const gone = new Set(
+      review.removed.filter((r) => kept.has(r.removed_by.node_id)).map((r) => r.node_id),
+    );
+    choose({ ...choices, keep: nodes, undo: choices.undo.filter((id) => !gone.has(id)) });
   };
   const undo = (nodes: string[]) => choices && choose({ ...choices, undo: nodes });
 
@@ -211,10 +303,11 @@ export function RemoveDialog({
       <Typography variant="body2">
         <Consequence node={node} by={by} />
       </Typography>
-      {isSigner(node.node_type) && (
+      {(isSigner(node.node_type) || node.node_type === null) && (
         <Box
           role="radiogroup"
           aria-label="Why it is being removed"
+          aria-describedby={node.node_type === null ? noReasonId : undefined}
           sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, gap: 1 }}
         >
           {REASONS.map(({ reason, label, detail }) => (
@@ -230,70 +323,92 @@ export function RemoveDialog({
           ))}
         </Box>
       )}
+      {node.node_type === null && (
+        <Typography id={noReasonId} variant="body2" sx={{ color: "text.secondary" }}>
+          If you choose neither, it counts as lost or stolen.
+        </Typography>
+      )}
+      {/* spec: UI#mesh */}
+      {review?.node_is_unread &&
+        choices?.reason !== "retired" &&
+        (node.node_type === null || isSigner(node.node_type)) && (
+          <Typography variant="body2">
+            What it let in and removed isn’t settled here. A server on a newer version can settle it,
+            so remove it there instead if you have one.
+          </Typography>
+        )}
+      {/* spec: MSHM#listing-removals */}
+      {removal && removal.choices_unlisted > 0 && (
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
+          {listOf(removal.signers.slice(0, 1))} kept or brought back{" "}
+          {removal.choices_unlisted.toLocaleString()} more, not chosen here.
+        </Typography>
+      )}
+      {/* spec: MTRU#retired-and-revoked-signers */}
+      {choices && review && review.unread.length > 0 && (
+        <Results
+          title="Nodes it let in with a newer version"
+          nodes={review.unread}
+          unlisted={review.unread_unlisted}
+          result={() => ({
+            by: null,
+            result:
+              choices.reason === "retired"
+                ? "stays only where another server lets it in again or takes it over"
+                : "stays only where another server lets it in again",
+          })}
+        />
+      )}
       {choices && review && review.admitted.length > 0 && (
         <Results
           title="Nodes it let in"
-          all={
-            <ChoiceButton
-              safe
-              disabled={loading || review.admitted.every((n) => n.kept)}
-              onClick={() => keep(review.admitted.map((n) => n.node_id))}
-            >
-              Keep all
-            </ChoiceButton>
-          }
-          rows={review.admitted.map((n) => ({
-            node: n,
+          nodes={review.admitted}
+          unlisted={review.admitted_unlisted}
+          result={(n) => ({
             by:
               n.admitted_by.node_id === node.node_id ? null : `let in by ${nameOf(n.admitted_by)}`,
             result: n.kept ? "stays" : "removed",
-            action: (
-              <ChoiceButton
-                safe={!n.kept}
-                disabled={loading}
-                label={`${n.kept ? "Remove" : "Keep"} ${nameOf(n)}`}
-                onClick={() => keep(toggled(choices.keep, n.node_id, n.kept))}
-              >
-                {n.kept ? "Remove" : "Keep"}
-              </ChoiceButton>
-            ),
-          }))}
+          })}
+          choice={{
+            verb: "Keep",
+            chosen: choices.keep,
+            isChosen: (n) => n.kept,
+            choose: keep,
+            disabled: loading,
+            otherwise: "removed",
+            button: (n) => {
+              const text = n.kept ? "Remove" : "Keep";
+              return { text, label: `${text} ${nameOf(n)}` };
+            },
+          }}
         />
       )}
       {choices && review && review.removed.length > 0 && (
         <Results
-          title="Devices it removed"
-          all={
-            <ChoiceButton
-              safe
-              disabled={loading || review.removed.every((n) => n.undone)}
-              onClick={() => undo(review.removed.map((n) => n.node_id))}
-            >
-              Undo all
-            </ChoiceButton>
-          }
-          rows={review.removed.map((n) => {
-            const stillRemoved = n.undone && !n.trusted_after;
+          title="Nodes it removed"
+          nodes={review.removed}
+          unlisted={review.removed_unlisted}
+          result={(n) => {
+            const comesBack = n.undone && n.trusted_after;
             const by =
               n.removed_by.node_id === node.node_id ? null : `removed by ${nameOf(n.removed_by)}`;
             return {
-              node: n,
-              by: stillRemoved ? "another node removed it too" : by,
-              result: n.undone && n.trusted_after ? "comes back" : "stays removed",
-              action: (
-                <ChoiceButton
-                  safe={!n.undone}
-                  disabled={loading}
-                  label={
-                    n.undone ? `Leave ${nameOf(n)} removed` : `Undo the removal of ${nameOf(n)}`
-                  }
-                  onClick={() => undo(toggled(choices.undo, n.node_id, n.undone))}
-                >
-                  {n.undone ? "Leave removed" : "Undo"}
-                </ChoiceButton>
-              ),
+              by: n.undone && !comesBack ? "another node removed it too" : by,
+              result: comesBack ? "comes back" : "stays removed",
             };
-          })}
+          }}
+          choice={{
+            verb: "Undo",
+            chosen: choices.undo,
+            isChosen: (n) => n.undone,
+            choose: undo,
+            disabled: loading,
+            otherwise: "staying removed",
+            button: (n) =>
+              n.undone
+                ? { text: "Leave removed", label: `Leave ${nameOf(n)} removed` }
+                : { text: "Undo", label: `Undo the removal of ${nameOf(n)}` },
+          }}
         />
       )}
       {/* Holds its place, so that what is being read does not move. */}

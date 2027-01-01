@@ -255,6 +255,11 @@ fn ended(entry: &LoggedConnection) -> String {
                     TargetRefused => "the target refused it",
                     TargetUnreachable => "the target could not be reached",
                     NodeUnreachable => "the node could not be reached",
+                    // Whichever server has the service is the one too old.
+                    NotUnderstood => match entry.direction {
+                        Direction::In => "this server's version does not know what was asked for",
+                        Direction::Out => "its version does not know what was asked for",
+                    },
                     GivenUp => "the client stopped waiting",
                 }
             });

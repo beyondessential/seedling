@@ -3,16 +3,17 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
+    io,
     net::SocketAddr,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use bytes::Bytes;
-use noq::{PathId, SendStream, VarInt};
+use noq::{PathId, SendStream};
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
-    sync::{oneshot, watch},
+    io::AsyncBufReadExt,
+    sync::{Notify, oneshot, watch},
     time::{Instant, timeout},
 };
 use tracing::debug;
@@ -21,21 +22,22 @@ pub(crate) use self::queue::Backlog;
 use self::queue::{Carrier, Pair};
 use super::{
     Changing, Connection, Event, Inner, Node,
+    refusing::Why,
     services::Carrying,
-    streams::{Reader, encode_kind, kind},
+    streams::{Reader, TwoWay, finish, kind, next_item},
 };
 pub use crate::relaying::PathUse;
 use crate::{
     book::ConnectionNumber,
-    cbor,
+    fields::Unread,
     id::NodeId,
     relaying::{
         Cost, default_cost, names_twice,
         quality::{Packets, Quality},
         routes::{Around, Path, Paths, Table},
-        wire::{MAX_REQUEST, Outcome, PathAnswer, PathRequest, Refusal},
+        wire::{MAX_REQUEST, Outcome, PathAnswer, PathRequest, Refusal, decode_use},
     },
-    transport::{HOP_ROOM, Hop, is_carried},
+    transport::{HOP_ROOM, Hop},
 };
 
 mod queue;
@@ -58,11 +60,9 @@ const ROOM_CHECK: Duration = Duration::from_millis(20);
 const PASSED_OVER: Duration = Duration::from_secs(30);
 
 /// How long the other end of a path has to hear that the connection over it has
-/// closed, before the path does.
+/// closed, before the path does, and how long whatever was said last on a path
+/// has to reach whoever it is for, once the path has closed.
 const LINGER: Duration = Duration::from_secs(3);
-
-/// What a stream of a path is reset with.
-const OVER: VarInt = VarInt::from_u32(0);
 
 /// How a node relays for others.
 // spec: MRLY#relaying
@@ -276,7 +276,7 @@ pub(super) fn pass_on(inner: &Inner, connection: &Connection, number: u64, packe
     let onward = connection.onwards().lock().unwrap().get(&number).cloned();
     match onward {
         Some(Onward::Here(address)) => inner.transport.relayed().arrived(address, packet),
-        Some(Onward::To(pair, hop)) if is_carried(&packet) => {
+        Some(Onward::To(pair, hop)) => {
             #[cfg(test)]
             let packet = match inner.relaying.meddles.lock().unwrap().as_mut() {
                 Some(meddles) => meddles(packet),
@@ -284,7 +284,7 @@ pub(super) fn pass_on(inner: &Inner, connection: &Connection, number: u64, packe
             };
             inner.relaying.carrier.carry(pair, &hop, packet);
         }
-        Some(Onward::To(..)) | None => {}
+        None => {}
     }
 }
 
@@ -292,18 +292,16 @@ pub(super) fn pass_on(inner: &Inner, connection: &Connection, number: u64, packe
 struct Joined {
     connection: Connection,
     number: u64,
-    _carrying: Carrying,
 }
 
 impl Joined {
-    fn new(inner: &Arc<Inner>, connection: &Connection, number: u64, onward: Onward) -> Self {
+    fn new(connection: &Connection, number: u64, onward: Onward) -> Self {
         let mut onwards = connection.onwards().lock().unwrap();
         onwards.insert(number, onward);
         drop(onwards);
         Self {
             connection: connection.clone(),
             number,
-            _carrying: Carrying::on(inner, connection),
         }
     }
 }
@@ -342,7 +340,7 @@ impl Ended {
         Self {
             inner: inner.clone(),
             end,
-            _joined: Joined::new(inner, connection, number, Onward::Here(address)),
+            _joined: Joined::new(connection, number, Onward::Here(address)),
         }
     }
 }
@@ -358,80 +356,120 @@ impl Drop for Ended {
     }
 }
 
-/// The stream of a path on one hop, reset in both directions when dropped.
+/// The stream of a path on one hop, whose connection is in use for as long as
+/// there is something left to say on it.
 // spec: MWIR#paths-through-relays
 struct PathStream {
-    send: SendStream,
-    receive: Reader,
+    two_way: TwoWay,
+    _carrying: Carrying,
 }
 
 impl PathStream {
-    async fn open(connection: &Connection, request: &PathRequest) -> std::io::Result<Self> {
-        let (send, receive) = connection.quic().open_bi().await?;
-        let mut stream = Self {
-            send,
-            receive: BufReader::new(receive),
-        };
-        let asked = [encode_kind(kind::PATH), request.encode()].concat();
-        stream.send.write_all(&asked).await?;
-        Ok(stream)
+    fn new(inner: &Arc<Inner>, connection: &Connection, two_way: TwoWay) -> Self {
+        Self {
+            two_way,
+            _carrying: Carrying::on(inner, connection),
+        }
     }
 
     /// Ask a hop for a path and wait for its answer, with no limit of its own
-    /// on the wait. Nothing where the hop gave no answer that could be read.
+    /// on the wait. Nothing where there was none.
     // spec: MWIR#paths-through-relays
-    async fn ask(connection: &Connection, request: &PathRequest) -> Option<(Self, PathAnswer)> {
-        let mut stream = Self::open(connection, request).await.ok()?;
-        let answer = PathAnswer::decode(&stream.item().await?)?;
+    async fn ask(
+        inner: &Arc<Inner>,
+        connection: &Connection,
+        request: &[u8],
+    ) -> Option<(Self, Vec<u8>)> {
+        let stream = TwoWay::open(connection, kind::PATH).await.ok()?;
+        let mut stream = Self::new(inner, connection, stream);
+        stream.two_way.write(request).await.ok()?;
+        let answer = stream.item().await.ok()??;
         Some((stream, answer))
     }
 
-    fn number(&self) -> u64 {
-        VarInt::from(self.send.id()).into_inner()
-    }
-
-    async fn item(&mut self) -> Option<Vec<u8>> {
-        let item = cbor::read_item(&mut self.receive, MAX_REQUEST).await;
-        item.ok().flatten()
-    }
-
-    /// Wait for the other end to end it, or to send what it has no reason to.
-    async fn over(&mut self) {
+    /// The next item that comes, or nothing once the other end has finished the
+    /// stream or wants no more of it. It is reset where the other end reset it
+    /// or sent what no version would.
+    async fn item(&mut self) -> io::Result<Option<Vec<u8>>> {
+        let stopped = self.two_way.send.stopped();
         tokio::select! {
-            _ = self.receive.fill_buf() => {}
-            _ = self.send.stopped() => {}
+            // One that refuses stops the stream once its answer has arrived.
+            biased;
+            item = self.two_way.item(MAX_REQUEST) => item,
+            _ = stopped => Ok(None),
         }
     }
 
-    async fn answer(&mut self, answer: &PathAnswer) -> std::io::Result<()> {
-        self.send.write_all(&answer.encode()).await?;
-        Ok(())
+    /// Wait for the other end to end an open path, and say whether it did so
+    /// without resetting it. No version has anything to say here that this one
+    /// acts on.
+    async fn ended(&mut self) -> bool {
+        loop {
+            match self.item().await {
+                Ok(Some(_)) => {}
+                ended => return ended.is_ok(),
+            }
+        }
+    }
+
+    /// Wait for the other end to end it before it has been answered. Anything
+    /// it sends meanwhile is left to be read.
+    async fn withdrawn(&mut self) {
+        let TwoWay { send, receive, .. } = &mut self.two_way;
+        let ended = async {
+            let waits = receive.fill_buf().await.is_ok_and(|read| !read.is_empty());
+            if waits && matches!(receive.get_mut().received_reset().await, Ok(None)) {
+                std::future::pending().await
+            }
+        };
+        tokio::select! {
+            () = ended => {}
+            _ = send.stopped() => {}
+        }
     }
 
     /// Give an answer that is the last thing to say.
-    async fn refuse(mut self, answer: &PathAnswer) {
-        if self.answer(answer).await.is_ok() {
-            let _ = self.send.finish();
-            let _ = self.send.stopped().await;
+    async fn refuse(mut self, answer: &[u8]) {
+        if self.two_way.write(answer).await.is_ok() {
+            let _ = self.two_way.finish().await;
         }
-    }
-
-    /// The next change to the use of the path, or nothing once the stream has
-    /// ended.
-    async fn next_use(&mut self) -> Option<PathUse> {
-        let item = tokio::select! {
-            item = cbor::read_item(&mut self.receive, MAX_REQUEST) => item.ok().flatten(),
-            _ = self.send.stopped() => None,
-        };
-        PathUse::decode(&item?)
     }
 }
 
-impl Drop for PathStream {
-    fn drop(&mut self) {
-        // Neither does anything to a direction that is done with.
-        let _ = self.send.reset(OVER);
-        let _ = self.receive.get_mut().stop(OVER);
+/// Pass on everything said on one side of an open path to the other, each of the
+/// maps once `carrier` has room for it, and read no more until then. `heard` is
+/// shown each of them first. However this side ends, `over` is told at once.
+/// Where it was finished, this returns only when the other has all of it. It
+/// says why to reset the side.
+// spec: MWIR#paths-through-relays
+async fn pass_on_said(
+    from: &mut Reader,
+    to: &mut SendStream,
+    (carrier, pair): (&Carrier, Pair),
+    mut heard: impl FnMut(&[u8]),
+    over: &Notify,
+) -> Why {
+    let stopped = to.stopped();
+    let passing = async {
+        while let Some(item) = next_item(from, MAX_REQUEST).await? {
+            heard(&item);
+            carrier.say(pair, item.len()).await;
+            to.write_all(&item).await?;
+        }
+        io::Result::Ok(())
+    };
+    let ended = tokio::select! {
+        biased;
+        ended = passing => ended,
+        _ = stopped => Err(io::ErrorKind::ConnectionReset.into()),
+    };
+    over.notify_one();
+    match ended {
+        Ok(()) => {
+            let _ = finish(to).await;
+            Why::Other
+        }
+        Err(error) => Why::of(&error),
     }
 }
 
@@ -790,18 +828,24 @@ impl Inner {
         };
         // Only the node a path starts at times the wait for an answer.
         // spec: MWIR#paths-through-relays
-        let asked = timeout(ANSWER_LIMIT, PathStream::ask(&connection, &request)).await;
+        let request = request.encode();
+        let asked = PathStream::ask(self, &connection, &request);
+        let asked = timeout(ANSWER_LIMIT, asked).await;
         let (mut stream, answer) = asked.ok().flatten().ok_or(unreachable)?;
+        let Some(answer) = PathAnswer::decode(&answer) else {
+            stream.two_way.cut_as(Why::Undecodable);
+            return Err(unreachable);
+        };
         if answer.outcome != Outcome::Open {
             return Err(answer);
         }
 
-        let ended = Ended::new(self, &connection, stream.number(), relays.to_vec());
+        let ended = Ended::new(self, &connection, stream.two_way.number(), relays.to_vec());
         let end = ended.end.clone();
         let (wanted, unwanted) = oneshot::channel();
         tokio::spawn(async move {
             tokio::select! {
-                () = stream.over() => {}
+                _ = stream.ended() => {}
                 _ = connection.closed() => {}
                 _ = unwanted => {}
             }
@@ -913,25 +957,29 @@ impl Inner {
     /// Answer a neighbour that asks for a path, and have this node's part in it
     /// for as long as it's open.
     // spec: MWIR#paths-through-relays
-    pub(super) async fn answer_path(
-        self: Arc<Self>,
-        connection: &Connection,
-        send: SendStream,
-        receive: Reader,
-    ) {
-        let mut stream = PathStream { send, receive };
-        let request = stream.item().await;
-        let Some(request) = request.and_then(|request| PathRequest::decode(&request)) else {
+    pub(super) async fn answer_path(self: Arc<Self>, connection: &Connection, stream: TwoWay) {
+        let mut stream = PathStream::new(&self, connection, stream);
+        let Ok(Some(asked)) = stream.item().await else {
             return;
         };
-        let (own, place) = match self.place_on(&request) {
+        let request = match PathRequest::decode(&asked) {
+            Ok(request) => Ok(request),
+            // spec: MWIR#unknown-fields
+            Err(Unread::Limited) => Err(Refusal::NotUnderstood),
+            Err(Unread::Undecodable) => return stream.two_way.cut_as(Why::Undecodable),
+        };
+        let placed = request.and_then(|request| {
+            let (own, place) = self.place_on(&request)?;
+            Ok((request, own, place))
+        });
+        let (request, own, place) = match placed {
             Ok(placed) => placed,
             Err(why) => {
                 let answer = PathAnswer {
                     outcome: Outcome::Refused(why),
                     from: connection.local(),
                 };
-                return stream.refuse(&answer).await;
+                return stream.refuse(&answer.encode()).await;
             }
         };
         match &place {
@@ -940,7 +988,8 @@ impl Inner {
                     .await;
             }
             Place::Relay { next } => {
-                self.relay_path(connection, stream, &request, own, *next, &place)
+                let asked = (&request, &asked[..]);
+                self.relay_path(connection, stream, asked, own, *next, &place)
                     .await;
             }
         }
@@ -962,24 +1011,29 @@ impl Inner {
                     outcome: Outcome::Refused(Refusal::HopTooSmall),
                     from: own,
                 };
-                return stream.refuse(&answer).await;
+                return stream.refuse(&answer.encode()).await;
             }
             // There is no longer anyone to answer.
             Room::Lost => return,
         }
         // The first packet can come as soon as the answer has gone.
-        let _ended = Ended::new(self, connection, stream.number(), relays.to_vec());
+        let ended = Ended::new(self, connection, stream.two_way.number(), relays.to_vec());
         let answer = PathAnswer {
             outcome: Outcome::Open,
             from: own,
         };
-        if stream.answer(&answer).await.is_err() {
+        if stream.two_way.write(&answer.encode()).await.is_err() {
             return;
         }
-        tokio::select! {
-            () = async { while stream.next_use().await.is_some() {} } => {}
-            _ = connection.closed() => {}
-            () = self.disallowed(request, place) => {}
+        let is_finished = tokio::select! {
+            is_finished = stream.ended() => is_finished,
+            _ = connection.closed() => false,
+            () = self.disallowed(request, place) => false,
+        };
+        drop(ended);
+        // The answer may not have arrived yet.
+        if is_finished {
+            let _ = timeout(LINGER, stream.two_way.finish()).await;
         }
     }
 
@@ -988,7 +1042,8 @@ impl Inner {
         self: &Arc<Self>,
         connection: &Connection,
         mut near: PathStream,
-        request: &PathRequest,
+        // What was asked for, and the bytes that said so.
+        (request, asked): (&PathRequest, &[u8]),
         own: NodeId,
         next: NodeId,
         place: &Place,
@@ -997,37 +1052,42 @@ impl Inner {
             outcome: Outcome::Refused(why),
             from: own,
         };
-        let Some(_counted) = Counted::new(self, connection.peer()) else {
-            return near.refuse(&refused(Refusal::TooManyPaths)).await;
+        let Some(counted) = Counted::new(self, connection.peer()) else {
+            return near.refuse(&refused(Refusal::TooManyPaths).encode()).await;
         };
         // Nothing to answer where the answer could no longer be heard.
         let onward = async {
-            let unreachable = Some(refused(Refusal::NextUnreachable));
-            let too_small = Some(refused(Refusal::HopTooSmall));
-            let far = self.hop_to(next).await.ok_or(unreachable)?;
+            let unreachable = || Some(refused(Refusal::NextUnreachable).encode());
+            let too_small = || Some(refused(Refusal::HopTooSmall).encode());
+            let far = self.hop_to(next).await.ok_or_else(unreachable)?;
             // Each end of a hop finds out for itself how much it can carry, and
             // packets are to go both ways.
             match has_room(&far).await {
                 Room::Enough => {}
-                Room::TooSmall => return Err(too_small),
+                Room::TooSmall => return Err(too_small()),
                 // The hop to the next node was lost before the answer came.
                 // spec: MWIR#paths-through-relays
-                Room::Lost => return Err(unreachable),
+                Room::Lost => return Err(unreachable()),
             }
             match has_room(connection).await {
                 Room::Enough => {}
-                Room::TooSmall => return Err(too_small),
+                Room::TooSmall => return Err(too_small()),
                 Room::Lost => return Err(None),
             }
-            let (stream, answer) = PathStream::ask(&far, request).await.ok_or(unreachable)?;
-            match answer.outcome {
-                Outcome::Open => Ok((far, stream, answer)),
-                Outcome::Refused(_) => Err(Some(answer)),
+            // Both go as they came, so that what is in them of a later version
+            // reaches whoever it is for.
+            // spec: MWIR#paths-through-relays
+            let (stream, answer) = PathStream::ask(self, &far, asked)
+                .await
+                .ok_or_else(unreachable)?;
+            match PathAnswer::decode(&answer).map(|read| read.outcome) {
+                Some(Outcome::Open) => Ok((far, stream, answer)),
+                Some(Outcome::Refused(_)) | None => Err(Some(answer)),
             }
         };
         let onward = tokio::select! {
             onward = onward => onward,
-            () = near.over() => return,
+            () = near.withdrawn() => return,
             _ = connection.closed() => return,
             () = self.disallowed(request, place) => return,
         };
@@ -1039,39 +1099,65 @@ impl Inner {
 
         let mut pair = [request.nodes[0], request.nodes[request.nodes.len() - 1]];
         pair.sort();
+        let (near, far_stream) = (&mut near.two_way, &mut far_stream.two_way);
         let (near_number, far_number) = (near.number(), far_stream.number());
         let hop = |connection: &Connection, number| Hop {
             quic: connection.quic().clone(),
             number,
         };
-        let mut relayed = Relayed::new(&self.relaying.carrier, pair, request.usage);
-        let _joined = [
+        let carrier = &self.relaying.carrier;
+        let relayed = Relayed::new(carrier, pair, request.usage);
+        let relayed = Mutex::new(Some(relayed));
+        let joined = [
             Joined::new(
-                self,
                 connection,
                 near_number,
                 Onward::To(pair, hop(&far, far_number)),
             ),
             Joined::new(
-                self,
                 &far,
                 far_number,
                 Onward::To(pair, hop(connection, near_number)),
             ),
         ];
         self.stir();
-        if near.answer(&answer).await.is_ok() {
-            let pass_on_use = async {
-                while let Some(usage) = near.next_use().await {
+        // Where it can't be written, that shows below as well.
+        let _ = near.write(&answer).await;
+
+        let (mut near_why, mut far_why) = (Why::Other, Why::Other);
+        {
+            let note_use = |said: &[u8]| {
+                if let Some(usage) = decode_use(said)
+                    && let Some(relayed) = &mut *relayed.lock().unwrap()
+                {
                     relayed.change(usage);
-                    if far_stream.send.write_all(&usage.encode()).await.is_err() {
-                        break;
-                    }
                 }
             };
+            let over = Notify::new();
+            let onward = async {
+                let (from, to) = (&mut near.receive, &mut far_stream.send);
+                near_why = pass_on_said(from, to, (carrier, pair), note_use, &over).await;
+            };
+            let back = async {
+                let (from, to) = (&mut far_stream.receive, &mut near.send);
+                far_why = pass_on_said(from, to, (carrier, pair), |_| {}, &over).await;
+            };
+            // The path closes however either side ends, and whatever was said
+            // on it then has a while to arrive. Neither end is refused anything
+            // before that, as one that is can drop the path, with what has yet
+            // to reach it.
+            // spec: MWIR#paths-through-relays
+            let closes = async {
+                over.notified().await;
+                drop((joined, counted, relayed.lock().unwrap().take()));
+                self.stir();
+                tokio::time::sleep(LINGER).await;
+            };
             tokio::select! {
-                () = pass_on_use => {}
-                () = over(&mut far_stream.receive) => {}
+                // What has come ahead of an end is passed on first.
+                biased;
+                _ = async { tokio::join!(onward, back) } => {}
+                () = closes => {}
                 _ = connection.closed() => {}
                 _ = far.closed() => {}
                 () = self.disallowed(request, place) => {}
@@ -1079,17 +1165,8 @@ impl Inner {
         }
         drop(relayed);
         self.stir();
-    }
-}
-
-/// Wait for the end of the direction of a stream that nothing is said on.
-async fn over(receive: &mut Reader) {
-    while let Ok(read) = receive.fill_buf().await {
-        let len = read.len();
-        if len == 0 {
-            return;
-        }
-        receive.consume(len);
+        near.cut_as(near_why);
+        far_stream.cut_as(far_why);
     }
 }
 

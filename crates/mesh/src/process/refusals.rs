@@ -139,6 +139,10 @@ pub(super) fn of_join(
             &sought,
             network_of,
         ),
+        // spec: MSHM#joining
+        JoinError::RefusedByPeer {
+            refusal: Refusal::TooOld,
+        } => refused("the other server refused: this server has to be upgraded before it can join"),
         JoinError::RefusedByPeer { refusal } => {
             refused(format!("the other server refused: {}", why(refusal, "it")))
         }
@@ -149,6 +153,11 @@ pub(super) fn of_join(
             "this server refused: {}",
             why(refusal, "this server")
         )),
+        // spec: MSHM#joining
+        JoinError::Incompatible => refused(
+            "the two servers run versions that do not work together, and one of them has to be \
+             upgraded",
+        ),
         JoinError::Unacceptable { reason } => refused(format!(
             "this server refused the one that answered: {reason}"
         )),
@@ -229,6 +238,8 @@ fn why(refusal: Refusal, whoever: &str) -> String {
              trust each other"
                 .into()
         }
+        Refusal::NotUnderstood => format!("{whoever} is too old to know what it was asked for"),
+        Refusal::TooOld => "this server has to be upgraded before it can join".into(),
         Refusal::Unexplained => "it gave no reason that this version knows".into(),
     }
 }

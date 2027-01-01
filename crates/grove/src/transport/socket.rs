@@ -6,7 +6,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll, ready},
 };
@@ -19,6 +19,7 @@ use noq::{
 use tokio::sync::mpsc;
 
 use super::{
+    QUIC_VERSION,
     connection_id::{ConnectionIds, Named, Stray, Whose, named},
     door::{Door, Seat},
     relayed::{Paths, Relayed, RelayedPaths, is_carried, is_relayed},
@@ -41,13 +42,14 @@ pub(super) struct Sharing {
 /// A datagram that may be a beacon.
 #[derive(Clone)]
 pub(crate) struct Arrived {
-    pub(crate) sealed: [u8; Beacon::LEN],
+    pub(crate) sealed: Bytes,
     pub(crate) from: SocketAddr,
     /// The network interface it came in on, where the system says.
     pub(crate) interface: Option<u32>,
 }
 
-/// A socket through which `noq` reaches only those it has a connection with.
+/// A socket through which `noq` reaches only those it has a connection with, or
+/// is turning away one of.
 pub(super) struct HiddenSocket {
     socket: Box<dyn AsyncUdpSocket>,
     door: Arc<Door>,
@@ -142,9 +144,10 @@ impl HiddenSocket {
             let interface = meta.interface_index;
             keep(buffer, meta, |datagram| {
                 if datagram[0] & QUIC_BIT == 0 {
-                    if let Ok(sealed) = datagram.try_into() {
+                    // spec: MWIR#beacon-answers
+                    if Beacon::LENGTHS.contains(&datagram.len()) {
                         self.door.beacon(&Arrived {
-                            sealed,
+                            sealed: Bytes::copy_from_slice(datagram),
                             from: canonical(from),
                             interface,
                         });
@@ -257,7 +260,7 @@ impl AsyncUdpSocket for HiddenSocket {
     /// `noq` asks for the endpoint's own sender as it makes the endpoint, and
     /// for one more with each connection. The endpoint's carries only what it
     /// sends to those it has no connection with: version negotiation, retries,
-    /// stateless resets and refusals.
+    /// stateless resets, and what says why a first packet was turned away.
     ///
     /// That order doesn't hold after `Endpoint::rebind`, which this crate must
     /// therefore not call.
@@ -265,16 +268,20 @@ impl AsyncUdpSocket for HiddenSocket {
     // spec: MWIR#unsent-packets
     // spec: MCON#hiding
     fn create_sender(&self) -> Pin<Box<dyn UdpSender>> {
+        let sender = |seat| Sender {
+            socket: self.socket.create_sender(),
+            relayed: RelayedPaths {
+                paths: self.paths.clone(),
+                seat,
+            },
+        };
         if self.gave_responder.swap(true, Ordering::Relaxed) {
-            Box::pin(Sender {
-                socket: self.socket.create_sender(),
-                relayed: RelayedPaths {
-                    paths: self.paths.clone(),
-                    seat: self.calling.seat(),
-                },
-            })
+            Box::pin(sender(self.calling.seat().unwrap_or_default()))
         } else {
-            Box::pin(Nowhere)
+            Box::pin(Responder {
+                sender: sender(Seat::default()),
+                calling: self.calling.clone(),
+            })
         }
     }
 
@@ -315,18 +322,20 @@ impl AsyncUdpSocket for HiddenSocket {
 #[derive(Debug, Default)]
 pub(super) struct Calling {
     turn: Mutex<()>,
-    seat: AtomicU64,
+    seat: Mutex<Option<Seat>>,
 }
 
 impl Calling {
     pub(super) fn for_node<T>(&self, seat: Seat, call: impl FnOnce() -> T) -> T {
         let _turn = self.turn.lock().unwrap();
-        self.seat.store(seat, Ordering::Relaxed);
-        call()
+        *self.seat.lock().unwrap() = Some(seat);
+        let called = call();
+        *self.seat.lock().unwrap() = None;
+        called
     }
 
-    fn seat(&self) -> Seat {
-        self.seat.load(Ordering::Relaxed)
+    fn seat(&self) -> Option<Seat> {
+        *self.seat.lock().unwrap()
     }
 }
 
@@ -367,9 +376,44 @@ impl UdpSender for Sender {
     }
 }
 
+/// Sends only what ends a connection as a node takes it up, when its first
+/// packet already shows that the two can't work together. That packet was under
+/// a stealth secret of the node's, so whoever sent it may be answered.
+#[derive(Debug)]
+struct Responder {
+    sender: Sender,
+    calling: Arc<Calling>,
+}
+
+/// Whether this is an initial packet, by what of it is not protected.
+fn is_initial(packet: &[u8]) -> bool {
+    packet.first().is_some_and(|first| first & 0xf0 == 0xc0)
+        && packet.get(1..5) == Some(&QUIC_VERSION.to_be_bytes())
+}
+
+// spec: MWIR#unsent-packets
+impl UdpSender for Responder {
+    fn poll_send(
+        mut self: Pin<&mut Self>,
+        transmit: &Transmit<'_>,
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<()>> {
+        let Some(seat) = self.calling.seat() else {
+            return Poll::Ready(Ok(()));
+        };
+        if !is_initial(transmit.contents) {
+            return Poll::Ready(Ok(()));
+        }
+        self.sender.relayed.seat = seat;
+        Pin::new(&mut self.sender).poll_send(transmit, cx)
+    }
+}
+
+#[cfg(test)]
 #[derive(Debug)]
 struct Nowhere;
 
+#[cfg(test)]
 impl UdpSender for Nowhere {
     fn poll_send(
         self: Pin<&mut Self>,

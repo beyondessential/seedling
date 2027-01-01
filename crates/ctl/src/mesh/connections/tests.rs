@@ -1,4 +1,5 @@
 use clap::Parser;
+use seedling_protocol::mesh::services::RefusedFor;
 use serde_json::json;
 
 use super::*;
@@ -67,4 +68,23 @@ fn a_list_says_what_came_of_each_and_how_to_see_more() {
     assert!(shown.ends_with("--before 3\n"), "{shown}");
     let shown = written(|out| list(&page(Vec::new(), false), out));
     assert_eq!(shown, "No connections.\n");
+}
+
+// spec: CLI#mesh
+#[test]
+fn a_request_not_understood_is_laid_to_the_server_that_has_the_service() {
+    let mut entry = logged().remove(0);
+    entry.state = ConnectionState::Refused;
+    entry.reason = Some(RefusedFor::NotUnderstood);
+    entry.count = 1;
+    entry.direction = Direction::In;
+    assert_eq!(
+        ended(&entry),
+        "refused, this server's version does not know what was asked for"
+    );
+    entry.direction = Direction::Out;
+    assert_eq!(
+        ended(&entry),
+        "refused, its version does not know what was asked for"
+    );
 }

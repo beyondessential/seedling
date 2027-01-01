@@ -63,6 +63,13 @@ fn exposed(told: &ToldService) -> Result<Exposed, Problem> {
     })
 }
 
+/// The type of a node doesn't tell, since an unread node can have one that is
+/// known here, and a removed one keeps its own.
+// spec: MTRU#trusted-nodes
+fn is_trusted(live: &Live, node: NodeId) -> bool {
+    live.node.standing(node).trusted().is_some()
+}
+
 impl Process {
     /// Have the node expose what the runtime last said. Gives how many
     /// connections that closed to each service.
@@ -133,7 +140,7 @@ impl Process {
         direction: Direction,
         peer: NodeId,
         service: Option<String>,
-        (port, protocol): (u16, Protocol),
+        (port, protocol): (u32, Protocol),
     ) -> Subject {
         let about = live.node.about(peer);
         Subject {
@@ -153,10 +160,11 @@ impl Process {
             service,
             port,
             protocol,
+            why,
         } = turned_away;
         let service = service.map(|service| service.to_string());
         let subject = Self::subject(live, Direction::In, peer, service, (port, protocol));
-        self.log.refused(subject, RefusedFor::NotOffered);
+        self.log.refused(subject, forms::refused_for(why));
     }
 
     /// Connect a peer to a service of this host.
@@ -168,7 +176,7 @@ impl Process {
             Direction::In,
             peer,
             Some(service.name.to_string()),
-            (service.port, service.protocol),
+            (service.port.into(), service.protocol),
         );
         let told = self.told().unwrap_or_default().services;
         let told = told
@@ -248,7 +256,8 @@ impl Process {
         } = link;
         let subject = |service: Option<grove::service::ServiceName>| {
             let service = service.map(|name| name.to_string());
-            Self::subject(live, Direction::Out, node, service, (port, protocol))
+            let to = (port.into(), protocol);
+            Self::subject(live, Direction::Out, node, service, to)
         };
         match live.node.connect_service(node, port, protocol).await {
             Ok(Connected { service, open }) => {
@@ -264,7 +273,8 @@ impl Process {
                     }
                     Refusal::TargetRefused
                     | Refusal::TargetUnreachable
-                    | Refusal::NodeUnreachable => {}
+                    | Refusal::NodeUnreachable
+                    | Refusal::NotUnderstood => {}
                 }
                 self.log.refused(subject(service), forms::refused_for(why));
                 None
@@ -283,7 +293,7 @@ impl Process {
         let answered = tokio::select! {
             answered = self.ask(&live, link) => answered,
             () = asked.withdrawn() => {
-                let to = (link.port, link.protocol);
+                let to = (link.port.into(), link.protocol);
                 let subject = Self::subject(&live, Direction::Out, link.node, None, to);
                 return self.log.refused(subject, RefusedFor::GivenUp);
             }
@@ -344,12 +354,12 @@ impl Process {
         let refused = self.refused.lock().unwrap();
         let still = refused.iter().filter(|link| links.contains(link));
         still
+            .filter(|link| is_trusted(live, link.node))
             .map(|link| RefusedLink {
                 node: forms::summary(&live.node, link.node),
                 port: link.port,
                 protocol: forms::protocol_name(link.protocol),
             })
-            .filter(|link| link.node.node_type.is_some())
             .collect()
     }
 
@@ -357,10 +367,9 @@ impl Process {
     // spec: SITE#endpoint-addressing
     pub(super) fn untrusted_links(&self, live: &Live) -> BTreeSet<String> {
         let nodes = self.links().into_iter().map(|link| link.node);
-        let nodes = nodes.map(|node| forms::summary(&live.node, node));
         nodes
-            .filter(|node| node.node_type.is_none())
-            .map(|node| node.node_id)
+            .filter(|node| !is_trusted(live, *node))
+            .map(|node| node.to_string())
             .collect()
     }
 

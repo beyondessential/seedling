@@ -9,7 +9,8 @@ use seedling_protocol::{
         NodeSummary, NodeType,
         services::{
             Access, ChangeServiceParams, ExposeParams, ExposedService, FindParams, FindResult,
-            FoundService, OfferedParams, OfferedService, Protocol, UnexposeParams, UnexposeResult,
+            FoundService, OfferedParams, OfferedResult, OfferedService, Protocol, UnexposeParams,
+            UnexposeResult,
         },
     },
     names::ServiceRef,
@@ -202,7 +203,7 @@ pub(super) async fn dispatch(client: &OiClient, command: ServicesCommand) -> Res
             Ok(())
         }
         ServicesCommand::Offered { node } => {
-            let services: Vec<OfferedService> =
+            let services: OfferedResult =
                 request(client, "/mesh/services/offered", OfferedParams { node }).await?;
             shown(offered(&services, out))
         }
@@ -382,7 +383,8 @@ fn tags(tags: &[String], out: &mut impl Write) -> io::Result<()> {
 }
 
 // spec: MSHM#services-a-peer-offers
-fn offered(services: &[OfferedService], out: &mut impl Write) -> io::Result<()> {
+fn offered(result: &OfferedResult, out: &mut impl Write) -> io::Result<()> {
+    let OfferedResult { services, unlisted } = result;
     if services.is_empty() {
         return writeln!(out, "The node offers this server no services.");
     }
@@ -391,7 +393,7 @@ fn offered(services: &[OfferedService], out: &mut impl Write) -> io::Result<()> 
         writeln!(out, "{}", in_brief(service))?;
         tags(&service.tags, out)?;
     }
-    Ok(())
+    show::and_more("", *unlisted, out)
 }
 
 fn in_brief(service: &OfferedService) -> String {
@@ -410,6 +412,7 @@ fn found(result: &FindResult, out: &mut impl Write) -> io::Result<()> {
     let FindResult {
         services,
         not_asked,
+        not_asked_unlisted,
         devices,
     } = result;
     match (services.is_empty(), not_asked.is_empty()) {
@@ -433,6 +436,7 @@ fn found(result: &FindResult, out: &mut impl Write) -> io::Result<()> {
     for node in not_asked {
         writeln!(out, "    {}{}", show::name(node), show::dormant(node))?;
     }
+    show::and_more("    ", *not_asked_unlisted, out)?;
     if !devices {
         writeln!(
             out,

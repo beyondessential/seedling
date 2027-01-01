@@ -30,7 +30,7 @@ use strum::VariantNames;
 /// the earlier form could not take, since members that one end doesn't know are
 /// ignored.
 // spec: MPRC#versions
-pub const REVISION: u32 = 4;
+pub const REVISION: u32 = 5;
 
 /// Whether this runtime can direct a mesh process of a revision.
 // spec: MPRC#versions
@@ -266,6 +266,10 @@ pub struct Conditions {
     /// The removals that an operator of this host has yet to decide on.
     #[serde(default)]
     pub pending: Vec<Removal>,
+    /// How many more of those there are.
+    // spec: MPRC#reports
+    #[serde(default)]
+    pub pending_unlisted: usize,
     /// The removals of this host's own identities.
     #[serde(default)]
     pub removed: Vec<Removal>,
@@ -274,7 +278,12 @@ pub struct Conditions {
     #[serde(default)]
     pub mixed: Vec<NodeSummary>,
     #[serde(default)]
+    pub mixed_unlisted: usize,
+    #[serde(default)]
     pub blocked: Vec<Blocked>,
+    // spec: MPRC#reports
+    #[serde(default)]
+    pub blocked_unlisted: usize,
     // spec: MSVC#links
     #[serde(default)]
     pub refused: Vec<RefusedLink>,

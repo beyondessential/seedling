@@ -37,6 +37,7 @@ function show(found: Partial<MeshFound> = {}) {
       [FIND]: (params: unknown) => ({
         services: SERVICES,
         not_asked: [],
+        not_asked_unlisted: 0,
         devices: (params as { devices: boolean }).devices,
         ...found,
       }),
@@ -141,6 +142,15 @@ describe("FindServices", () => {
     ]);
     fireEvent.click(screen.getByRole("button", { name: "Hide the nodes that could not be asked" }));
     expect(screen.queryAllByRole("listitem")).toEqual([]);
+  });
+
+  // spec: MSHM#long-lists
+  it("counts the nodes that the server had no room to name", async () => {
+    show({ not_asked: [old], not_asked_unlisted: 9000 });
+    const said = `${(9001).toLocaleString()} nodes could not be asked.`;
+    expect((await screen.findByRole("alert")).textContent).toBe(said);
+    fireEvent.click(screen.getByRole("button", { name: "Show the nodes that could not be asked" }));
+    expect(screen.getByText(`and ${(9000).toLocaleString()} more`)).toBeTruthy();
   });
 
   it.each([

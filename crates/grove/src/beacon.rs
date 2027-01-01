@@ -1,5 +1,7 @@
 //! The datagrams by which nodes of one mesh find each other on a local network.
 
+use std::ops::RangeInclusive;
+
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use rand::Rng;
 
@@ -29,7 +31,11 @@ mod kind {
 }
 
 impl Beacon {
+    /// How long one made by this version is.
     pub(crate) const LEN: usize = 1 + NONCE_LEN + CONTENTS_LEN + TAG_LEN;
+    /// How long any is, whatever a later version adds to it.
+    // spec: MWIR#beacon-answers
+    pub(crate) const LENGTHS: RangeInclusive<usize> = Self::LEN..=1200;
 
     /// A beacon like no other.
     pub(crate) fn call() -> (Self, Value) {
@@ -77,8 +83,11 @@ impl Beacon {
 
     /// Read a datagram, which gives nothing where it isn't one under `secret`.
     // spec: MWIR#beacon-answers
-    pub(crate) fn open(secret: &StealthSecret, datagram: &[u8; Self::LEN]) -> Option<Self> {
-        let mut datagram = *datagram;
+    pub(crate) fn open(secret: &StealthSecret, datagram: &[u8]) -> Option<Self> {
+        if !Self::LENGTHS.contains(&datagram.len()) {
+            return None;
+        }
+        let mut datagram = datagram.to_vec();
         let (first_byte, rest) = datagram.split_at_mut(1);
         if first_byte[0] & QUIC_BIT != 0 {
             return None;
@@ -88,8 +97,8 @@ impl Beacon {
         let contents = key(secret)
             .open_in_place(nonce, Aad::from(&*first_byte), sealed)
             .ok()?;
-        let (kind, value) = contents.split_first()?;
-        let value = (*value).try_into().ok()?;
+        let (kind, rest) = contents.split_first()?;
+        let value = *rest.first_chunk()?;
         match *kind {
             kind::CALL => Some(Self::Call(value)),
             kind::ANSWER => Some(Self::Answer(value)),
@@ -104,8 +113,33 @@ fn key(secret: &StealthSecret) -> LessSafeKey {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod testing {
     use super::*;
+
+    /// Seals contents of any length, as a later version may.
+    pub(crate) fn sealed(secret: &StealthSecret, contents: &[u8]) -> Vec<u8> {
+        let (first, nonce) = ([0xa5], [9; NONCE_LEN]);
+        let mut sealed = contents.to_vec();
+        key(secret)
+            .seal_in_place_append_tag(
+                Nonce::assume_unique_for_key(nonce),
+                Aad::from(&first),
+                &mut sealed,
+            )
+            .unwrap();
+        [&first[..], &nonce, &sealed].concat()
+    }
+
+    /// A beacon with this many bytes more than this version gives one.
+    pub(crate) fn longer(secret: &StealthSecret, more: usize) -> Vec<u8> {
+        let contents = [&[kind::CALL][..], &[7; VALUE_LEN], &vec![3; more]].concat();
+        sealed(secret, &contents)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{testing::*, *};
 
     fn secret() -> StealthSecret {
         StealthSecret::from_bytes(std::array::from_fn(|i| i as u8))
@@ -124,6 +158,25 @@ mod tests {
             "a5101112131415161718191a1b6d3ec3fbef44b1111f95fee96ce3056576a39b5eb68f3a5476f5726b2ba3dd16d8"
         );
         assert_eq!(Beacon::open(&secret(), &sealed), Some(Beacon::Call(value)));
+    }
+
+    // spec: MWIR#beacon-answers
+    #[test]
+    fn a_longer_beacon_is_read_up_to_what_is_known() {
+        let value = [7; VALUE_LEN];
+        for more in [0, 1, 500, 1200 - Beacon::LEN] {
+            let opened = Beacon::open(&secret(), &longer(&secret(), more));
+            assert_eq!(opened, Some(Beacon::Call(value)), "{more} more");
+        }
+        let too_long = longer(&secret(), 1201 - Beacon::LEN);
+        assert_eq!(Beacon::open(&secret(), &too_long), None);
+        let too_short = [&[kind::CALL][..], &value[1..]].concat();
+        assert_eq!(
+            Beacon::open(&secret(), &sealed(&secret(), &too_short)),
+            None
+        );
+        let unknown = [&[3][..], &value].concat();
+        assert_eq!(Beacon::open(&secret(), &sealed(&secret(), &unknown)), None);
     }
 
     // spec: MWIR#beacon-datagrams

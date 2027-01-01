@@ -56,6 +56,7 @@ import type {
   ExportedService,
   ExternalServiceMapping,
   MeshNode,
+  MeshNodes,
   ServiceRef,
   SiteService,
   SiteServiceEndpoint,
@@ -507,7 +508,7 @@ export default function Services() {
 
   // Only for what the nodes of links call themselves, which are shown by name
   // where that cannot be read.
-  const { data: meshNodes } = useOiQuery<MeshNode[]>("/mesh/nodes/list", {});
+  const { data: mesh } = useOiQuery<MeshNodes>("/mesh/nodes/list", {});
 
   const { execute, error: actionError } = useOiAction();
 
@@ -701,7 +702,7 @@ export default function Services() {
                                     )}
                                   </>
                                 ) : (
-                                  <LinkRemote endpoint={ep} nodes={meshNodes} />
+                                  <LinkRemote endpoint={ep} nodes={mesh?.nodes ?? null} />
                                 )}
                               </TableCell>
                               <TableCell align="right" sx={{ px: 0.5 }}>

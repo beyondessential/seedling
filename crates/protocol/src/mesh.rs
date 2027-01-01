@@ -86,7 +86,10 @@ pub struct StatusResult {
     pub addresses: Option<Vec<AnnouncedAddress>>,
     pub names: Option<Vec<String>>,
     pub secret_behind: Option<Vec<NodeSummary>>,
+    // spec: MSHM#long-lists
+    pub secret_behind_unlisted: Option<usize>,
     pub canopy_nodes: Option<Vec<NodeSummary>>,
+    pub canopy_nodes_unlisted: Option<usize>,
     pub former_secrets: Option<usize>,
     pub secret_changed_at: Option<Timestamp>,
     pub relaying: Option<Relaying>,
@@ -109,7 +112,9 @@ impl StatusResult {
             addresses: None,
             names: None,
             secret_behind: None,
+            secret_behind_unlisted: None,
             canopy_nodes: None,
+            canopy_nodes_unlisted: None,
             former_secrets: None,
             secret_changed_at: None,
             relaying: None,
@@ -193,6 +198,16 @@ pub struct AddressLeftOut {
     pub network: ExcludedNetwork,
 }
 
+/// Result of `/mesh/nodes/list`.
+// spec: MSHM#listing-nodes
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodesResult {
+    pub nodes: Vec<Node>,
+    /// How many more there are.
+    // spec: MSHM#long-lists
+    pub unlisted: usize,
+}
+
 /// An entry of `/mesh/nodes/list`.
 // spec: MSHM#listing-nodes
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,9 +216,11 @@ pub struct Node {
     pub node: NodeSummary,
     pub mesh_address: String,
     pub route: Route,
-    /// The relays it is reached through, in order from the host.
+    /// The first of the relays it is reached through, in order from the host.
     #[serde(default)]
     pub relays: Vec<NodeSummary>,
+    #[serde(default)]
+    pub relays_unlisted: usize,
     pub last_connected_at: Option<Timestamp>,
     pub last_heard_at: Option<Timestamp>,
     pub admitted_by: NodeSummary,
@@ -213,6 +230,12 @@ pub struct Node {
     /// can be given for it as it stands.
     #[serde(default)]
     pub addresses_left_out: Vec<AddressLeftOut>,
+    /// The host would trust it if it could read every admission that it holds.
+    #[serde(default)]
+    pub unread: bool,
+    /// The host and the node run versions that do not work together.
+    #[serde(default)]
+    pub incompatible: bool,
 }
 
 /// A member that has to be there, `null` or not.
@@ -377,9 +400,13 @@ pub enum JoinOutcome {
 pub struct JoinResult {
     pub outcome: JoinOutcome,
     pub node: NodeSummary,
+    /// Those not yet agreed to first.
     pub hosts: Vec<NodeSummary>,
+    // spec: MSHM#long-lists
+    pub hosts_unlisted: usize,
     pub devices: u64,
     pub removed: Vec<NodeSummary>,
+    pub removed_unlisted: usize,
 }
 
 // spec: MSHM#reviewing-a-removal
@@ -426,8 +453,18 @@ pub struct RemovalParams {
 pub struct Review {
     pub review: String,
     pub node: NodeSummary,
+    /// Whether the server cannot read how the node was let in.
+    pub node_is_unread: bool,
+    /// The unread nodes that would stop being ones.
+    #[serde(default)]
+    pub unread: Vec<NodeSummary>,
+    // spec: MSHM#long-lists
+    #[serde(default)]
+    pub unread_unlisted: usize,
     pub admitted: Vec<Admitted>,
+    pub admitted_unlisted: usize,
     pub removed: Vec<Removed>,
+    pub removed_unlisted: usize,
 }
 
 /// A node that the signer being removed let in, or that one it let in did.
@@ -440,7 +477,7 @@ pub struct Admitted {
     pub kept: bool,
 }
 
-/// A device that the signer being removed had itself removed.
+/// A node whose removal by the signer being removed can be undone.
 // spec: MSHM#reviewing-a-removal
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Removed {
@@ -470,16 +507,31 @@ pub enum RemovalState {
     Own,
 }
 
+/// Result of `/mesh/removals/list`.
+// spec: MSHM#listing-removals
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemovalsResult {
+    pub removals: Vec<Removal>,
+    /// How many more there are.
+    // spec: MSHM#long-lists
+    pub unlisted: usize,
+}
+
 /// An entry of `/mesh/removals/list`.
 // spec: MSHM#listing-removals
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Removal {
     pub node: NodeSummary,
     pub state: RemovalState,
+    /// The first that the host heard of.
     pub signers: Vec<NodeSummary>,
+    pub signers_unlisted: usize,
     pub reason: Option<Reason>,
     pub keep: Vec<String>,
     pub undo: Vec<String>,
+    /// How many more nodes those two would have.
+    // spec: MSHM#long-lists
+    pub choices_unlisted: usize,
 }
 
 // spec: MSHM#dismissing-a-removal
@@ -494,6 +546,8 @@ pub struct DismissParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeaveResult {
     pub told: Option<Vec<NodeSummary>>,
+    // spec: MSHM#long-lists
+    pub told_unlisted: usize,
 }
 
 // spec: MSHM#rotating-the-stealth-secret
@@ -577,21 +631,30 @@ mod tests {
             mesh_address: "fd00::1".into(),
             route: Route::None,
             relays: vec![],
+            relays_unlisted: 0,
             last_connected_at: None,
             last_heard_at: None,
             admitted_by: summary(),
             admitted_by_revoked: false,
             addresses: vec![],
             addresses_left_out: vec![],
+            unread: false,
+            incompatible: false,
         };
         let mut wire = serde_json::to_value(&node).unwrap();
         assert_eq!(wire["node_type"], "host_member");
         assert_eq!(wire["route"], "none");
         assert_eq!(wire["admitted_by"]["mesh_name"], summary().mesh_name);
         // spec: MPRC#versions
-        // A mesh process of an earlier version says nothing of this.
-        let later = wire.as_object_mut().unwrap().remove("addresses_left_out");
-        assert_eq!(later, Some(json!([])));
+        // A mesh process of an earlier version says nothing of these.
+        for (later, default) in [
+            ("addresses_left_out", json!([])),
+            ("unread", json!(false)),
+            ("incompatible", json!(false)),
+        ] {
+            let said = wire.as_object_mut().unwrap().remove(later);
+            assert_eq!(said, Some(default));
+        }
         assert_eq!(serde_json::from_value::<Node>(wire).unwrap(), node);
     }
 

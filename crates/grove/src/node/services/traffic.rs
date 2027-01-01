@@ -6,7 +6,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use noq::{SendStream, VarInt};
+use noq::SendStream;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf},
     net::TcpStream,
@@ -14,9 +14,9 @@ use tokio::{
     time::Instant,
 };
 
-use super::{CUT, Carrying, Connection, Counted, LastUsed, PRIORITY, Reader, TakesPackets, Use};
+use super::{Carrying, Connection, Counted, LastUsed, Reader, TakesPackets, TwoWay, Use};
 use crate::{
-    cbor,
+    node::streams::finish,
     service::{
         Format, QUIET_LIMIT,
         compression::{Block, Compressor, Decompressor, HEAD, MAX_BLOCK},
@@ -39,63 +39,6 @@ impl Volume {
 
     pub fn received(&self) -> u64 {
         self.received.get()
-    }
-}
-
-/// The two directions of a stream, both reset when this is dropped before they
-/// have finished.
-pub(super) struct Streams {
-    send: SendStream,
-    receive: Reader,
-}
-
-impl Streams {
-    pub(super) fn new(send: SendStream, receive: Reader) -> Self {
-        let _ = send.set_priority(PRIORITY);
-        Self { send, receive }
-    }
-
-    // spec: MWIR#udp-connections
-    pub(super) fn number(&self) -> u64 {
-        VarInt::from(self.send.id()).into_inner()
-    }
-
-    pub(super) async fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.send.write_all(bytes).await?;
-        Ok(())
-    }
-
-    pub(super) async fn item(&mut self, limit: usize) -> io::Result<Option<Vec<u8>>> {
-        cbor::read_item(&mut self.receive, limit).await
-    }
-
-    /// Finish sending, and wait for the other end to have it all.
-    pub(super) async fn finish(&mut self) -> io::Result<()> {
-        finish(&mut self.send).await
-    }
-
-    /// Wait until the other end has reset either direction, or is gone.
-    pub(super) async fn cut(&mut self) {
-        tokio::select! {
-            _ = self.send.stopped() => {}
-            () = was_cut(&mut self.receive) => {}
-        }
-    }
-}
-
-impl Drop for Streams {
-    fn drop(&mut self) {
-        // Neither does anything to a direction that is done with.
-        let _ = self.send.reset(CUT);
-        let _ = self.receive.get_mut().stop(CUT);
-    }
-}
-
-async fn finish(send: &mut SendStream) -> io::Result<()> {
-    let _ = send.finish();
-    match send.stopped().await {
-        Ok(None) => Ok(()),
-        Ok(Some(_)) | Err(_) => Err(io::ErrorKind::ConnectionReset.into()),
     }
 }
 
@@ -134,7 +77,7 @@ async fn stopped(served: &mut Served) {
 }
 
 pub struct TcpTraffic {
-    streams: Streams,
+    stream: TwoWay,
     format: Option<Format>,
     volume: Arc<Volume>,
     served: Served,
@@ -143,13 +86,13 @@ pub struct TcpTraffic {
 
 impl TcpTraffic {
     pub(super) fn new(
-        streams: Streams,
+        stream: TwoWay,
         format: Option<Format>,
         served: Served,
         carrying: Carrying,
     ) -> Self {
         Self {
-            streams,
+            stream,
             format,
             volume: Arc::default(),
             served,
@@ -168,7 +111,7 @@ impl TcpTraffic {
     pub async fn carry(mut self, local: impl Local) {
         let was_reset = local.was_reset();
         let (mut read, mut write) = tokio::io::split(local);
-        let Streams { send, receive } = &mut self.streams;
+        let TwoWay { send, receive, .. } = &mut self.stream;
         let over = {
             let both = async {
                 tokio::try_join!(
@@ -207,7 +150,7 @@ async fn send_all(
             _ = &mut stopped => return Err(io::ErrorKind::ConnectionReset.into()),
         };
         if len == 0 {
-            return finish(send).await;
+            return Ok(finish(send).await?);
         }
         let traffic = &traffic[..len];
         match &mut compressor {
@@ -276,7 +219,7 @@ async fn receive_all(
 
 /// Wait until the other end resets what it sends, or is gone. This never comes
 /// where it has finished.
-async fn was_cut(receive: &mut Reader) {
+pub(super) async fn was_cut(receive: &mut Reader) {
     if let Ok(None) = receive.get_mut().received_reset().await {
         std::future::pending().await
     }
@@ -284,7 +227,7 @@ async fn was_cut(receive: &mut Reader) {
 
 pub struct UdpTraffic {
     sender: UdpSender,
-    streams: Streams,
+    stream: TwoWay,
     packets: TakesPackets,
     served: Served,
     _carrying: Carrying,
@@ -310,7 +253,7 @@ impl UdpSender {
 impl UdpTraffic {
     pub(super) fn new(
         connection: Connection,
-        streams: Streams,
+        stream: TwoWay,
         packets: TakesPackets,
         served: Served,
         carrying: Carrying,
@@ -318,11 +261,11 @@ impl UdpTraffic {
         Self {
             sender: UdpSender {
                 connection,
-                number: streams.number(),
+                number: stream.number(),
                 volume: Arc::default(),
                 last_used: Arc::new(Mutex::new(Instant::now())),
             },
-            streams,
+            stream,
             packets,
             served,
             _carrying: carrying,
@@ -343,9 +286,9 @@ impl UdpTraffic {
     // spec: MWIR#udp-connections
     pub async fn receive(&mut self) -> Option<Bytes> {
         let closed = async {
-            // Nothing more comes on the stream but its end.
-            let mut byte = [0];
-            let _ = self.streams.receive.read(&mut byte).await;
+            // Nothing of this version comes on the stream but its end.
+            let mut passed_over = [0; 64];
+            while let Ok(1..) = self.stream.receive.read(&mut passed_over).await {}
         };
         let quiet = async {
             loop {
