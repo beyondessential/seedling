@@ -400,6 +400,8 @@ A removal is a CBOR map with these fields, of which the third is only for a sign
 | 2 | its node type, as the node that signs the statement knows it | unsigned integer |
 | 3 | 1 where the signer is [retired](trust.md#retired-and-revoked-signers), or 2 where it is revoked | unsigned integer |
 
+Field 3 of a removal MUST NOT have any other value in any version, and a later version that has more to say of why a node is removed MUST say it in a field of its own.
+
 The node types are:
 
 | value | node type |
@@ -440,6 +442,9 @@ A node that [takes over](trust.md#taking-over) from a signer MUST go by the type
 > A node of a type that came later would otherwise have its announcements stop at every older host, and the nodes beyond would take it to have gone.
 >
 > A stolen device signer could otherwise admit a host that is unread to older ones as a device member, and have them go by its removal of that host.
+>
+> A host that removes a node because another has takes any reason but retired for revoked, and says so in its own removal.
+> A third reason would be lost there, while a field that the host does not know is carried over.
 >
 > A later version may have removals that are less than for good.
 > An older host acts on one as on any other, and a copy without the limit would make it so for every node.
