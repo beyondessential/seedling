@@ -218,7 +218,8 @@ impl Membership {
     /// What to sign to say this and then the removals in `last`, in as few
     /// statements as can hold it. None of them removes a node twice, and no
     /// other comes after the first of those in `last` but the rest of them.
-    /// Whoever has only the first of them trusts nobody whom a signer that they remove had removed.
+    /// Whoever has only the first of them trusts nobody whom a signer that they
+    /// remove had removed.
     // spec: MWIR#membership-statements
     // spec: MSHM#removing-a-node
     pub(crate) fn in_parts(self, last: Vec<Removal>) -> Vec<Self> {

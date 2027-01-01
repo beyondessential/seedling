@@ -304,7 +304,13 @@ impl Position<'_> {
     /// What an operator starts from in confirming what another host has
     /// removed.
     // spec: MSHM#listing-removals
-    pub(crate) fn starting_choices(&self, node: NodeId, first: StatementId) -> Option<Choices> {
+    // spec: MTRU#removing-a-host-node
+    pub(crate) fn starting_choices(
+        &self,
+        node: NodeId,
+        first: StatementId,
+        is_dismissed: impl Fn(NodeId) -> bool,
+    ) -> Option<Choices> {
         let (signer, said) = self.statements.signed(first)?;
         let reason = match self.view.standing(node).trusted()? {
             NodeType { signer: true, .. } => {
@@ -320,7 +326,8 @@ impl Position<'_> {
         if reason == Some(Reason::Revoked) {
             // It can have taken that host more statements than one.
             let removals = self.statements.removals_by(signer);
-            let gone: BTreeSet<_> = removals.map(|removed| removed.removal.node).collect();
+            let gone = removals.map(|removed| removed.removal.node);
+            let gone: BTreeSet<_> = gone.filter(|node| !is_dismissed(*node)).collect();
             let stays = |node: &NodeId| !gone.contains(node);
             let review = self.plan(node, &choices).ok()?.review;
             let admitted = review.admitted.iter().map(|let_in| let_in.node);

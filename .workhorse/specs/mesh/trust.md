@@ -142,8 +142,16 @@ A node MUST go on showing which of the nodes it trusts were admitted by a signer
 
 Where a host holds a statement by a host signer it trusts that removes another host node it trusts, it MUST NOT remove that node until an operator of its own host confirms it, and MUST pass the statement on.
 Until then, the runtime MUST hold a [`mesh_removal_pending`](../runtime/faults.md#mesh-faults) fault.
-An operator who confirms it removes the node from their own host, by a statement that their own node signs, with the choices of the first statement as those they start from.
+An operator who confirms it removes the node from their own host, and their own node signs the removal.
 An operator MAY instead dismiss it, and MAY confirm it later.
+
+The runtime MUST have an operator who confirms a removal start from the choices of the other node that removed it, or of the one whose removal this host held first where several did.
+For a signer, those are whether it is retired or revoked and, where it is [revoked](#revoking-a-signer):
+
+- to keep each node that the host would show them as admitted, other than one that the other node has also removed;
+- to undo each removal that the host would show them, other than of a node that the other node has also removed.
+
+The runtime MUST go by every statement of the other node that the host holds in working these out, and MUST have the operator start from keeping each host node whose removal an operator of this host has dismissed.
 
 A host that hears of its own removal by another MUST NOT ask its operator to confirm it, and the runtime MUST hold a [`mesh_removed`](../runtime/faults.md#mesh-faults) fault instead.
 A device that hears of its own removal MUST tell its holder.

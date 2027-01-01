@@ -235,8 +235,12 @@ impl Node {
                     RemovalState::Pending
                 };
                 let undecided = matches!(state, RemovalState::Pending | RemovalState::Dismissed);
+                let is_dismissed = |node| book.is_dismissed(node);
                 let choices = undecided
-                    .then(|| book.position().starting_choices(*node, first.statement))
+                    .then(|| {
+                        let position = book.position();
+                        position.starting_choices(*node, first.statement, is_dismissed)
+                    })
                     .flatten();
                 Some(HeldRemoval {
                     node: *node,

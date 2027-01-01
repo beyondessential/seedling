@@ -584,7 +584,7 @@ fn only_what_was_kept_of_a_revoked_signer_counts_and_a_signer_not_kept_goes_with
         own: &[CLINIC],
     };
     assert_eq!(
-        position.starting_choices(FACILITY, id),
+        position.starting_choices(FACILITY, id, |_| false),
         Some(revoked(&[CENTRAL, PHONE, LAPTOP, tablet], &[]))
     );
 }
@@ -675,7 +675,10 @@ fn an_operator_who_confirms_starts_from_what_the_first_one_chose() {
     };
     // Each host counts among those the other keeps, and never itself.
     choices.keep = BTreeSet::from([CENTRAL, PHONE]);
-    assert_eq!(position.starting_choices(CLINIC, id), Some(choices));
+    assert_eq!(
+        position.starting_choices(CLINIC, id, |_| false),
+        Some(choices)
+    );
 }
 
 // spec: MSHM#listing-removals
@@ -705,7 +708,44 @@ fn what_the_first_one_chose_is_found_in_every_statement_that_it_took() {
         own: &[FACILITY],
     };
     let expected = revoked(&[CENTRAL, node(101)], &[node(171)]);
-    assert_eq!(position.starting_choices(CLINIC, id), Some(expected));
+    assert_eq!(
+        position.starting_choices(CLINIC, id, |_| false),
+        Some(expected)
+    );
+}
+
+// spec: MSHM#listing-removals
+// spec: MTRU#removing-a-host-node
+#[test]
+fn a_host_stays_to_start_from_where_its_removal_has_been_dismissed() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY, CLINIC]);
+    let kept = node(20);
+    mesh.sign(CLINIC, admits(kept, NodeType::HOST_SIGNER));
+    mesh.sign(CLINIC, admits(PHONE, NodeType::DEVICE_MEMBER));
+    for server in &mut servers {
+        mesh.tell(server);
+    }
+    let central = &mut servers[0];
+    mesh.remove(central, kept, &retired()).unwrap();
+    mesh.remove(central, PHONE, &Choices::default()).unwrap();
+    let choices = revoked(&[FACILITY], &[]);
+    let (id, _) = mesh.remove(central, CLINIC, &choices).unwrap();
+
+    let facility = &mut servers[1];
+    mesh.tell(facility);
+    assert!(facility.trusts(kept) && !facility.trusts(PHONE));
+    let position = Position {
+        statements: &facility.statements,
+        view: &facility.view,
+        own: &[FACILITY],
+    };
+    for (is_dismissed, keep) in [(false, vec![CENTRAL]), (true, vec![CENTRAL, kept])] {
+        let is_dismissed = |node| is_dismissed && node == kept;
+        assert_eq!(
+            position.starting_choices(CLINIC, id, is_dismissed),
+            Some(revoked(&keep, &[]))
+        );
+    }
 }
 
 // spec: MSHM#reviewing-a-removal

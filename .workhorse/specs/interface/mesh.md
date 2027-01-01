@@ -300,8 +300,8 @@ Everything the request asks for MUST be in one [membership statement](../mesh/tr
 | `state` | string | the state, from the table below |
 | `signers` | array | a node summary of each node whose removal of it the host holds and goes by or [passes on](../mesh/trust.md#removing-a-host-node), the first the host heard of coming first |
 | `reason` | string or null | `retired` or `revoked`, as the first of those removals says, `null` where the node is a member |
-| `keep` | array of string | for a node that is `pending` or `dismissed`, what the first of those removals would have an operator start from as `keep` |
-| `undo` | array of string | for the same, what they would start from as `undo` |
+| `keep` | array of string | for a node that is `pending` or `dismissed`, what an operator who confirms the removal [starts from](../mesh/trust.md#removing-a-host-node) as `keep` |
+| `undo` | array of string | for the same, what they start from as `undo` |
 
 | `state` | meaning |
 | --- | --- |
