@@ -334,8 +334,8 @@ impl Book {
         let held_back: Vec<_> = self
             .passing
             .values()
+            .filter(|passing| !self.is_passed_on(&passing.statement))
             .map(|passing| passing.statement.id())
-            .filter(|id| !self.is_passed_on(&self.passing[&self.numbers[id]].statement))
             .collect();
         self.view = view;
         for id in held_back {
