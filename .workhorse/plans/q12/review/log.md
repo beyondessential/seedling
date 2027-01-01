@@ -52,4 +52,10 @@ A review loop over the card's whole change, started 1 January 2027 at Medium: ca
   Fixed in 35ab58702 to 7e875d473. The passing on of what is said on a path was reworked and not patched, as it had given findings four times.
 - Round 2, at 95f63dad7, with fresh reviewers for every lens: 3 critical, 3 suggestions, 7 nits. The criticals were one gap: a host signed in its own name what it had never gone by or can't judge (retiring an unread node, and a phone's removals of nodes of a later type), and a phone could have older hosts take a server of a later type for a device. R10 is asked about the rules assumed for these, in place of the first question.
   Fixed in 117796a88 to dccf3a900, the criticals as one rule in one pair of functions and not one by one.
-- Round 3, the last under the cap: in flight, with fresh reviewers for every lens.
+- Round 3, at 96e0af57a, with fresh reviewers for every lens, two re-checks of its fixes and a last one of the trust code: 4 critical, 11 suggestions, 10 nits. The criticals:
+  - A statement's ID left out its signature, so a stolen phone could plant a false copy of its own removal and keep the real one out. Fixed.
+  - A stolen device could make up enough nodes that the lists and reviews were too long to answer, so that it couldn't be removed. Fixed, with lists bounded by their size.
+  - A stolen server, and a stolen phone, could each have a removal taken over by first admitting a later type of server as a device. Both skipped here on R10's decision, as PC-42 closes them before any release. A rule that closed them here was written and then reverted.
+
+  Fixed in f5810f280 to 822113777. A test that failed now and then turned out to be a real fault: a node dropped statements that had arrived, where the connection closed before it had read them.
+  The last re-check found no critical, and its 4 nits are fixed. The loop ends here at its cap, without a clean round. Nobody has reviewed the whole branch afresh since these fixes.
