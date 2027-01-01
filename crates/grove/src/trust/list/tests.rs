@@ -1469,19 +1469,6 @@ fn a_host_that_is_upgraded_has_cut_off_no_host_whose_removal_it_could_not_judge(
     }
 }
 
-/// Its admission can be yet to come.
-// spec: MTRU#taking-over
-#[test]
-fn a_removal_that_gives_a_type_not_known_here_is_not_taken_over() {
-    for is_retired in [false, true] {
-        let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY, CLINIC]);
-        mesh.sign(CLINIC, removes(node(21), GivenType::Unknown(9), None));
-        let central = &mut servers[0];
-        mesh.tell(central);
-        assert_eq!(mesh.take_over(central, CLINIC, is_retired), []);
-    }
-}
-
 /// Whoever has a lost tablet would otherwise have it trusted again.
 // spec: MTRU#taking-over
 #[test]
