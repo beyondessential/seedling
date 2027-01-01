@@ -219,10 +219,9 @@ impl Position<'_> {
         let mut said = Membership::default();
         for node in &dropped {
             let node_type = self.view.trusted()[node];
-            said.removes.push(Removal {
-                reason: node_type.signer.then_some(Reason::Revoked),
-                ..Removal::new(*node, node_type)
-            });
+            let reason = node_type.signer.then_some(Reason::Revoked);
+            said.removes
+                .extend(self.removing(*node, node_type.into(), reason));
         }
         let stay_removed = removed
             .iter()

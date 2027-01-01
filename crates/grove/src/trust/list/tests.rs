@@ -1164,3 +1164,29 @@ fn confirming_a_removal_says_everything_that_it_did() {
     let expected = [0, 1].map(|said| UnknownFields::made(&[0x18, 50], &[said]));
     assert_eq!(said, BTreeSet::from(expected));
 }
+
+// spec: MWIR#membership-statements
+// spec: MTRU#revoking-a-signer
+#[test]
+fn what_goes_with_a_revoked_signer_is_removed_with_everything_that_another_said() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY, CLINIC]);
+    let let_in = node(21);
+    mesh.sign(CLINIC, admits(let_in, NodeType::HOST_SIGNER));
+    mesh.sign(FACILITY, removes_oddly(let_in, NodeType::HOST_SIGNER, 7));
+    let revocation = removes(CLINIC, NodeType::HOST_SIGNER, Some(Reason::Revoked));
+    mesh.sign(FACILITY, revocation);
+    let central = &mut servers[0];
+    mesh.tell(central);
+    assert!(central.trusts(let_in) && central.trusts(CLINIC));
+    let choices = revoked(&[FACILITY], &[]);
+    mesh.remove(central, CLINIC, &choices).unwrap();
+    let own = central.statements.removals_by(CENTRAL);
+    let own = own.filter(|own| own.removal.node == let_in);
+    let own: Vec<_> = own.map(|own| own.removal).collect();
+    let expected = Removal {
+        reason: Some(Reason::Revoked),
+        unknown: UnknownFields::made(&[0x18, 50], &[7]),
+        ..Removal::new(let_in, NodeType::HOST_SIGNER)
+    };
+    assert_eq!(own, [expected]);
+}
