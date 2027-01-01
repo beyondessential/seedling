@@ -339,22 +339,26 @@ fn a_node_of_unknown_type_with_no_reason_given_is_said_to_count_as_lost_or_stole
         .unwrap();
         written(|out| show::review(&review, Some(NodeType::HostSigner), reason, out))
     };
+    let counts = "It counts as lost or stolen unless --retired is given.";
+    let alone = "o node that this server trusts goes with it.\n";
+    let none = json!([]);
+    let unknown = shown(Value::Null, none.clone(), None);
+    assert!(unknown.contains(&format!("{counts} N{alone}")), "{unknown}");
+    for reason in [None, Some(Reason::Revoked)] {
+        let unknown = shown(Value::Null, none.clone(), reason);
+        assert!(unknown.contains(alone), "{unknown}");
+        assert!(!unknown.contains("--keep"), "{unknown}");
+    }
+
     let mut let_in = serde_json::to_value(node("a", None)).unwrap();
     let_in["admitted_by"] = serde_json::to_value(node("n", None)).unwrap();
     let_in["kept"] = json!(false);
-    let let_in = json!([let_in]);
-    let said = "It counts as lost or stolen unless --retired is given.";
-    let keep = "Keep nodes it let in with --keep or --keep-all.";
-    let unknown = shown(Value::Null, let_in.clone(), None);
-    assert!(unknown.contains(&format!("{said} {keep}\n")), "{unknown}");
-    let none_let_in = shown(Value::Null, json!([]), None);
-    assert!(none_let_in.contains(&format!("{said}\n")), "{none_let_in}");
-    assert!(!none_let_in.contains("--keep"), "{none_let_in}");
     for other in [
-        shown(Value::Null, let_in.clone(), Some(Reason::Retired)),
-        shown(json!("host_signer"), let_in, None),
+        shown(Value::Null, none, Some(Reason::Retired)),
+        shown(json!("host_signer"), json!([let_in]), Some(Reason::Revoked)),
     ] {
         assert!(!other.contains("unless --retired"), "{other}");
+        assert!(!other.contains(alone), "{other}");
     }
 }
 

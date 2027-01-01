@@ -123,6 +123,7 @@ Before an operator revokes a signer, or confirms doing so, the runtime MUST show
 - each node that the signer removed, other than one that the host knows to be a host node, or one that the host knows the signer's [node type](overview.md#node-types) does not let it remove.
 
 It MUST let them choose, all at once or one by one, which of those nodes to keep and which of those removals to undo.
+Where the signer is an [unread node](#unread-node), the runtime MUST take it to have admitted and removed nobody, so that revoking it removes that node alone.
 The host MUST then sign a membership statement that:
 
 - revokes the signer;
@@ -137,6 +138,9 @@ A node MUST go on showing which of the nodes it trusts were admitted by a signer
 > [!NOTE]
 > Whatever the revoked signer did that the operator had no way of knowing about stops counting.
 > A stolen phone can remove device members until it is itself removed, and what it did can then be undone.
+>
+> Nothing that an unread node signed has counted for the host, so there is none of it to undo.
+> Whoever has stolen such a device could otherwise sign admissions of any nodes they like, and have an operator remove all of those along with it.
 
 ### Removing a host node
 

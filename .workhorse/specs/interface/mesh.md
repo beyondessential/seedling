@@ -260,7 +260,8 @@ The result is an object with these members:
 | `unread` | array | a node summary of each [unread node](../mesh/trust.md#retired-and-revoked-signers) that would stop being one |
 | `removed` | array | each node whose [removal the operator can undo](../mesh/trust.md#revoking-a-signer), whether the signer removed it or a signer in `admitted` which is not kept did, as a node summary that also has `removed_by`, a node summary, `undone`, a boolean, and `trusted_after`, whether the host would trust it afterwards |
 
-`admitted` and `removed` MUST be empty unless the signer is being revoked, and `unread` MUST be empty where the node is a member.
+`admitted` and `removed` MUST be empty unless the signer is being revoked, and MUST be empty where it is an unread node, which has [admitted and removed nobody](../mesh/trust.md#revoking-a-signer) as far as the host is concerned.
+`unread` MUST be empty where the node is a member.
 The removal of a signer of a type that the host does not know, made without a `reason`, counts as [revoking](../mesh/wire.md#membership-statements) it.
 The server MUST refuse the request with `requirements_invalid` where:
 

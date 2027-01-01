@@ -628,12 +628,14 @@ others have signed. There is no server that decides, and no vote.
   let it in, was never trusted here and can use nothing on this server. The server
   goes by nothing that the device signs about other nodes, and only carries it to the
   servers that can read it. It lists the device as let in by a newer version, and an
-  operator can remove it from here without upgrading first. Every other server goes by
-  that as well. Until then the device can go on sending statements, its own and those
-  of nodes it has made up. The server keeps only so many of them, and none that is
-  very long or names more than 64 nodes. It drops the rest before it works anything
-  out from them, so sending them over and over does not hold it up
+  operator can remove it from here without upgrading first. Removed as lost or stolen,
+  it takes no other node with it, whichever ones it has signed for. Every other server
+  goes by the removal as well. Until then the device can go on sending statements, its
+  own and those of nodes it has made up. The server keeps only so many of them, and
+  none that is very long or names more than 64 nodes. It drops the rest before it works
+  anything out from them, so sending them over and over does not hold it up
   ([MTRU#removing-a-node](../.workhorse/specs/mesh/trust.md#removing-a-node),
+  [MTRU#revoking-a-signer](../.workhorse/specs/mesh/trust.md#revoking-a-signer),
   [MWIR#kept-membership-statements](../.workhorse/specs/mesh/wire.md#kept-membership-statements)).
 - **A compromised server** can let in any node, remove any device, and stop
   trusting any server. It cannot cut two other servers off from each other, since

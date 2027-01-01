@@ -1034,18 +1034,11 @@ fn an_unread_node_can_be_removed_and_shows_where_its_signer_is() {
         assert_eq!(removed, [FACILITY]);
     }
 
-    // Nothing says whether it is a signer, so a reason can be left out, and then
-    // it counts as revoked.
-    let undone = Choices {
-        undo: [tablet].into(),
-        ..Choices::default()
-    };
-    let review = central.plan(later, &Choices::default()).unwrap().review;
+    let review = central.plan(later, &revoked(&[], &[])).unwrap().review;
     assert_eq!(review.unread, [its_own]);
-    assert_eq!(review.removed.len(), 1);
-    assert!(!review.removed[0].trusted_after);
-    let (id, review) = mesh.remove(central, later, &undone).unwrap();
-    assert!(review.removed[0].undone && review.removed[0].trusted_after);
+    // Nothing says whether it is a signer, so a reason can be left out.
+    let (id, review) = mesh.remove(central, later, &Choices::default()).unwrap();
+    assert_eq!(review.unread, [its_own]);
     let said = &central.statements.get(id).unwrap().removes;
     assert_eq!(said, &[Removal::new(later, GivenType::Unknown(9))]);
     assert_eq!(central.unread(), []);
@@ -1054,6 +1047,54 @@ fn an_unread_node_can_be_removed_and_shows_where_its_signer_is() {
         central.plan(later, &Choices::default()).unwrap_err(),
         ReviewError::Gone { node: later }
     );
+}
+
+/// Whoever has its key could have it name any node there is.
+// spec: MTRU#revoking-a-signer
+// spec: MSHM#reviewing-a-removal
+#[test]
+fn nobody_goes_with_an_unread_node_that_is_revoked_whomever_it_names() {
+    let host = NodeType::HOST_SIGNER.number();
+    for (given, needs_reason) in [(9, false), (host, true)] {
+        let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY, CLINIC]);
+        let (later, tablet) = (node(21), node(22));
+        mesh.sign(CENTRAL, admits(PHONE, NodeType::DEVICE_SIGNER));
+        mesh.sign(PHONE, admits(LAPTOP, NodeType::DEVICE_MEMBER));
+        mesh.sign(CLINIC, admits(tablet, NodeType::DEVICE_MEMBER));
+        mesh.sign(FACILITY, admits_unread(later, given));
+        for host in [FACILITY, CLINIC] {
+            mesh.sign(later, admits(host, NodeType::HOST_SIGNER));
+        }
+        mesh.sign(later, admits(PHONE, NodeType::DEVICE_SIGNER));
+        mesh.sign(later, removes(LAPTOP, NodeType::DEVICE_MEMBER, None));
+        mesh.sign(later, removes(tablet, NodeType::DEVICE_MEMBER, None));
+        let central = &mut servers[0];
+        mesh.tell(central);
+        let everyone = central.others();
+        assert_eq!(everyone, [FACILITY, CLINIC, PHONE, LAPTOP, tablet]);
+
+        let refused = |choices| central.plan(later, &choices).unwrap_err();
+        for choices in [revoked(&[FACILITY], &[]), revoked(&[], &[FACILITY])] {
+            let none = ReviewError::NoSuchChoice { node: FACILITY };
+            assert_eq!(refused(choices), none);
+        }
+        let none = ReviewError::NoSuchChoice { node: tablet };
+        assert_eq!(refused(revoked(&[], &[tablet])), none);
+
+        let no_reason = (!needs_reason).then(Choices::default);
+        for choices in no_reason.into_iter().chain([revoked(&[], &[])]) {
+            let (mut mesh, mut central) = (Mesh(mesh.0.clone()), central.clone());
+            let before = mesh.0.len();
+            let (_, review) = mesh.remove(&mut central, later, &choices).unwrap();
+            assert_eq!((review.admitted, review.removed), (vec![], vec![]));
+            let said = &mesh.0[before..];
+            assert!(said.iter().all(|(_, _, said)| said.admits.is_empty()));
+            let removed = said.iter().flat_map(|(_, _, said)| &said.removes);
+            let removed: Vec<_> = removed.map(|removal| removal.node).collect();
+            assert_eq!(removed, [later]);
+            assert_eq!(central.others(), everyone);
+        }
+    }
 }
 
 // spec: MSHM#reviewing-a-removal

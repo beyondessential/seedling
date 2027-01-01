@@ -383,21 +383,22 @@ pub(super) fn review(
         Some(Reason::Retired) => {
             writeln!(out, "Replaced or returned: the nodes it let in stay.")?;
         }
+        Some(Reason::Revoked) if review.admitted.is_empty() => {
+            writeln!(
+                out,
+                "Lost or stolen: no node that this server trusts goes with it."
+            )?;
+        }
         Some(Reason::Revoked) => writeln!(
             out,
             "Lost or stolen: choose which of the nodes it let in stay, with --keep or --keep-all."
         )?,
         // spec: MSHM#reviewing-a-removal
-        None if of.node_type.is_none() => {
-            let keep = match review.admitted.is_empty() {
-                true => "",
-                false => " Keep nodes it let in with --keep or --keep-all.",
-            };
-            writeln!(
-                out,
-                "It counts as lost or stolen unless --retired is given.{keep}"
-            )?;
-        }
+        None if of.node_type.is_none() => writeln!(
+            out,
+            "It counts as lost or stolen unless --retired is given. No node that this server \
+             trusts goes with it."
+        )?,
         None => {}
     }
     // Who let a node in, or removed it, is said where that isn't the node being
