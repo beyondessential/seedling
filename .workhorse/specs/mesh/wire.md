@@ -165,6 +165,8 @@ An array that holds a fixed number of different things, such as an address and i
 A later version of this protocol MUST NOT change the type or the meaning of a field, nor give a number in any table of this spec another meaning, and MUST use a new key or number instead.
 It MUST put each statement in the [set](#held-statements) in which this version puts it.
 It MUST NOT give a field of a [removal](#membership-statements) an effect that depends on a host signer having written it.
+A later version that adds an algorithm for identity keys MUST NOT rely on a node of this version going by anything signed with a key of that algorithm.
+Where nodes of this version have to go by an admission or a removal, a signer whose key is of an algorithm in this spec MUST have signed one too.
 
 What a node supports beyond this version of the spec, it MUST say in a new field of its [mesh key statement](#mesh-key-statements).
 A node MUST take what a mesh key statement says of that as true of the connection it was presented on, and of no other.
@@ -178,6 +180,9 @@ A node MAY also say in a new field of its [announcements](#announcements) what i
 >
 > A host copies the fields of a removal that it does not know into its own, whichever signer wrote them.
 > What a stolen phone wrote can so come to be signed by a host signer of an older version.
+>
+> A node of this version [cannot check](#unknown-kinds) what is signed with a key of a later algorithm, and only keeps it and passes it on.
+> A node that only such a statement admits is neither trusted there nor an [unread node](trust.md#unread-node), and one that only such a statement removes stays trusted.
 
 ## Signed statements
 
@@ -287,7 +292,7 @@ Where there are more, it MUST keep those that come first in the order of these v
 >
 > The value for a statement with a number stays the same as later ones take its place.
 > If it changed each time, a statement could be let go of and an earlier one taken back.
-> A statement that cannot be checked could have been made up by the trusted node that passed it on.
+> A statement that cannot be checked could have been made up by the trusted node that passed it on, so nobody is trusted, removed or taken for an [unread node](trust.md#unread-node) because of one.
 > It is kept beside the real one, and pushes that out only where enough others that come first fill the limit, or where the two are about the same thing and it gives a number at least as high.
 > A node that could check the real one would then have to get it from another peer.
 
@@ -443,7 +448,7 @@ Another node is an [unread node](trust.md#unread-node) to it where it does not t
 - another unread node, by any admission.
 
 Where a node cannot read an admission of another node, and that admission is its own or by a host signer that it trusts and gives a type that it knows, it MUST NOT take the other node for one of a later [step](trust.md#trusted-nodes) than that of the type, whatever any other admission says.
-Where such an admission gives a type that the node does not know, the node MUST disregard every admission of the other node by a device signer, and MUST still go by those by a host signer.
+Where such an admission gives a type that the node does not know, the node MUST disregard every admission of the other node by a device signer other than itself, and MUST still go by those by a host signer.
 
 A node MUST keep the latest announcement by each unread node and pass it on, and MUST act on it only to work out when a [former stealth secret](connections.md#rotation) is out of use, and to tell what it knows of that node.
 
@@ -1293,6 +1298,7 @@ An end MUST refuse a map there that it cannot decode or that is longer than 1,04
 An end MUST give an admission up when 30 seconds pass with nothing arriving that it waits for.
 An end that gives an admission up, or that refuses what it receives, MUST change nothing about its own mesh.
 It MUST close the connection with [code 4](#closing-connections) where that is because of a field or an item it does not know, and it has no answer to give that says so.
+It MUST use code 4 as well where it refuses a [grant](#admission-grants) for having no statement of the secret that it can go by, and the grant has a stealth secret statement by a host signer it trusts that it cannot check because the signer's key is of an algorithm it does not know.
 
 ### Admission request
 

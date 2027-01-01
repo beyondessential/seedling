@@ -50,8 +50,8 @@ impl NodeType {
         self.signer && (self.host || other.is_none_or(|other| other == Self::DEVICE_MEMBER))
     }
 
-    /// The same of removing another than itself. What a host member removes counts
-    /// for that host alone.
+    /// The same of removing another than itself, so that any signer may remove one of a
+    /// type not known here. What a host member removes counts for that host alone.
     // spec: MESH#node-types
     // spec: MTRU#removing-a-node
     pub fn may_remove(self, other: impl Into<GivenType>) -> bool {

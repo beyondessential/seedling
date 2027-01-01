@@ -75,11 +75,13 @@ What each node type can do is:
 | remove itself, by [leaving](trust.md#departure) | yes | yes | yes | yes |
 | [rotate](connections.md#rotation) the stealth secret, or end a former one | yes | no | no | no |
 
+Where a node does not know the type of another, as that is one that a later version added, it MUST take the other for a device member in working out from this table who may admit or remove it.
 Every node MUST refuse what this table does not allow, whichever node asks for it and whichever node passes it on.
 The table is the same for every mesh, and an operator cannot change it.
 
 > [!NOTE]
 > A stolen device signer can therefore let in only device members, and can remove only those.
+> At a node that does not know the type of another, it can remove that one as well, and nodes that know the type refuse the removal where they have to.
 > A device node still relays and passes on what it hears, and a device signer admits people in person: only a device's own services are out of other devices' reach.
 
 ## Operators and the mesh

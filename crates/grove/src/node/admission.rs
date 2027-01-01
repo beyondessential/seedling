@@ -469,8 +469,8 @@ impl Changing {
         let signed = secret.signed.as_ref();
         match signed.filter(|signed| is_trusted(signed.statement.signer())) {
             Some(signed) if signed.statement.understood().is_some() => Ok(()),
-            Some(_) => Err(Unread::Limited),
             // spec: MWIR#admission
+            Some(_) => Err(Unread::Limited),
             None if unread.iter().copied().any(is_trusted) => Err(Unread::Limited),
             None => Err(Unread::Undecodable),
         }

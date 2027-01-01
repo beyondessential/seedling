@@ -145,3 +145,6 @@ Changing algorithm MUST NOT need an operator.
 > [!NOTE]
 > A node comes to accept a new algorithm, and stops accepting an old one, when its software is upgraded.
 > No setting covers the whole mesh, so no one node can make the others refuse each other.
+>
+> A node [goes by nothing](wire.md#later-versions) that is signed with an identity key of an algorithm it does not know.
+> While a mesh has such nodes, what a signer with such a key admits or removes has to be signed by another as well.
