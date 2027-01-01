@@ -46,7 +46,7 @@ pub(super) const MAX_BY_MEMBER: usize = 64;
 // spec: MWIR#signed-statements
 pub(super) fn over_limits<'a>(
     held: impl IntoIterator<Item = &'a Arc<Facts>>,
-    vouched: impl FnOnce() -> View,
+    vouched: impl FnOnce() -> Arc<View>,
     own: &[NodeId],
 ) -> BTreeSet<StatementId> {
     let mut over = BTreeSet::new();

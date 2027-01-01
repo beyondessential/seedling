@@ -620,6 +620,47 @@ fn nothing_is_made_of_what_is_not_to_be_kept_and_little_of_what_cannot_count() {
     }
 }
 
+/// Nobody is trusted or not by them, however many come.
+// spec: MWIR#unknown-kinds
+#[test]
+fn what_is_of_an_unknown_kind_has_nothing_of_trust_worked_out_again() {
+    let (signer, later) = (identity(1), identity(60));
+    let mut book = book();
+    let some = |signer: &IdentityKey, from: u32| -> Vec<_> {
+        let numbers = from..from + MAX_UNKNOWN as u32 + 10;
+        numbers.map(|number| unknown(signer, number, 0)).collect()
+    };
+    let hear = |book: &mut Kept, heard: &[Signed]| {
+        WORKED_OUT.set(0);
+        book.hear_of(heard.to_vec());
+        (book.held_of(heard).len(), WORKED_OUT.get())
+    };
+    assert_eq!(hear(&mut book, &some(&signer, 0)), (74, 1));
+    assert_eq!(hear(&mut book, &some(&signer, 100)), (74, 0));
+    assert_eq!(hear(&mut book, &some(&later, 0)), (MAX_UNKNOWN, 0));
+    // Who is vouched for is found again once it can have changed.
+    book.hear_of(vec![admission(1, 60, NodeType::DEVICE_SIGNER)]);
+    assert_eq!(hear(&mut book, &some(&later, 100)), (74, 1));
+    assert_eq!(hear(&mut book, &some(&later, 200)), (74, 0));
+}
+
+// spec: MWIR#signed-statements
+// spec: MWIR#kept-membership-statements
+#[test]
+fn it_changes_nothing_to_hear_only_of_what_is_not_to_be_kept() {
+    let unread = identity(70);
+    let mut book = book_with_unread(&[70]);
+    let over = admission_of_all(&unread, (0..MAX_NAMED as u8 + 1).map(id));
+    let proposal = book.hearing(vec![over.clone()]);
+    assert!(proposal.is_nothing());
+
+    // That it leaves out one of them leaves the rest to be heard.
+    let kept = admission_by(&unread, 0);
+    let proposal = book.hearing(vec![over.clone(), kept.clone()]);
+    assert!(book.take(proposal));
+    assert!(book.holds(kept.id()) && !book.holds(over.id()));
+}
+
 // spec: MWIR#membership-statements
 // spec: MWIR#kept-membership-statements
 // spec: MTRU#taking-over

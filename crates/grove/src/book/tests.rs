@@ -140,8 +140,11 @@ impl Kept {
     }
 
     fn hear_of(&mut self, heard: Vec<Signed>) {
+        let ids = heard.iter().map(Signed::id);
+        let new: Vec<_> = ids.filter(|id| !self.holds(*id)).collect();
         let proposal = self.hearing(heard);
-        assert!(self.take(proposal));
+        let is_something = self.take(proposal);
+        assert!(is_something || !new.iter().any(|id| self.holds(*id)));
     }
 
     fn raise(&mut self, identity: NodeId, overtaken_by: Option<u64>) -> u64 {

@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet, VecDeque, btree_map},
     sync::Arc,
 };
@@ -20,6 +21,9 @@ thread_local! {
 pub(crate) struct Statements {
     said: BTreeMap<StatementId, (NodeId, Arc<Membership>)>,
     by: BTreeMap<NodeId, BTreeSet<StatementId>>,
+    /// Whom a node was last found to [vouch for](Self::vouched_for), and which node.
+    /// It is forgotten with each statement that comes or goes.
+    vouched: RefCell<Option<(NodeId, Arc<View>)>>,
 }
 
 /// Stands for the ID of a statement that has yet to be signed. It is that of no
@@ -68,6 +72,7 @@ pub(crate) struct View {
 
 impl Statements {
     pub(crate) fn insert(&mut self, id: StatementId, signer: NodeId, said: Membership) {
+        self.vouched.take();
         self.said.insert(id, (signer, Arc::new(said)));
         self.by.entry(signer).or_default().insert(id);
     }
@@ -76,6 +81,7 @@ impl Statements {
         if let Some((signer, _)) = self.said.remove(&id)
             && let btree_map::Entry::Occupied(mut held) = self.by.entry(signer)
         {
+            self.vouched.take();
             held.get_mut().remove(&id);
             if held.get().is_empty() {
                 held.remove();
@@ -136,8 +142,15 @@ impl Statements {
     /// node admits that a host signer calls a device signer, whatever another calls
     /// it. Of those that would be unread, this finds only the ones that a signer admits.
     // spec: MWIR#kept-membership-statements
-    pub(crate) fn vouched_for(&self, me: NodeId) -> View {
-        self.view(me, false)
+    pub(crate) fn vouched_for(&self, me: NodeId) -> Arc<View> {
+        if let Some((node, view)) = &*self.vouched.borrow()
+            && *node == me
+        {
+            return view.clone();
+        }
+        let view = Arc::new(self.view(me, false));
+        self.vouched.replace(Some((me, view.clone())));
+        view
     }
 
     fn view(&self, me: NodeId, heeds_removals: bool) -> View {

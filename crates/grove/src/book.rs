@@ -1104,6 +1104,13 @@ impl Book {
         // come again and again.
         // spec: MWIR#signed-statements
         let mut over = self.over_limits(heard.iter().copied().chain(&says), me);
+        let is_all_heard = !heard.is_empty() && changes.len() == heard.len() && says.is_empty();
+        if is_all_heard
+            && heard.iter().all(|signed| over.contains(&signed.id()))
+            && !over.iter().any(|id| self.holds(*id))
+        {
+            return Proposal::default();
+        }
         let (mut statements, mut view, mut signed) = self.hear(primary, &heard, &says, &over);
         // What else it has signed on the way can have it vouch for others.
         if signed.len() > says.len() {
@@ -1195,11 +1202,16 @@ impl Book {
         let all = held.chain(new.clone()).map(|facts| (facts.id(), facts));
         let all: BTreeMap<_, _> = all.collect();
         let vouched = || {
+            let mut said = new
+                .filter_map(|facts| Some((facts, facts.membership()?)))
+                .peekable();
+            // Nothing else changes whom it would vouch for.
+            if said.peek().is_none() {
+                return self.statements.vouched_for(me);
+            }
             let mut statements = self.statements.clone();
-            for facts in new {
-                if let Some(said) = facts.membership() {
-                    statements.insert(facts.id(), facts.signer(), said.clone());
-                }
+            for (facts, said) in said {
+                statements.insert(facts.id(), facts.signer(), said.clone());
             }
             statements.vouched_for(me)
         };

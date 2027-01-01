@@ -841,6 +841,54 @@ fn a_node_is_vouched_for_whether_or_not_it_was_removed() {
     );
 }
 
+// spec: MWIR#kept-membership-statements
+#[test]
+fn whom_a_node_would_vouch_for_is_never_out_of_date() {
+    let nodes = [CENTRAL, FACILITY, CLINIC, PHONE, FRIEND, LAPTOP];
+    let types = [
+        NodeType::HOST_SIGNER,
+        NodeType::DEVICE_SIGNER,
+        NodeType::DEVICE_MEMBER,
+    ];
+    let mut rng = rand::rng();
+    let mut changed = 0;
+    for _ in 0..200 {
+        let mut statements = Statements::default();
+        let mut held = BTreeMap::new();
+        let mut before = None;
+        for number in 0..30 {
+            let pick = nodes[rng.random_range(0..nodes.len())];
+            let node_type = types[rng.random_range(0..types.len())];
+            let gone = held.keys().copied().nth(rng.random_range(0..20));
+            match gone {
+                Some(gone) => {
+                    held.remove(&gone);
+                    statements.remove(gone);
+                }
+                None => {
+                    let signer = nodes[rng.random_range(0..nodes.len())];
+                    let said = match rng.random_range(0..4) {
+                        0 => admits_unread(pick, node_type.number()),
+                        _ => admits(pick, node_type),
+                    };
+                    held.insert(statement(number), (signer, said.clone()));
+                    statements.insert(statement(number), signer, said);
+                }
+            }
+            let mut anew = Statements::default();
+            for (id, (signer, said)) in &held {
+                anew.insert(*id, *signer, said.clone());
+            }
+            for me in [CENTRAL, FACILITY, CENTRAL] {
+                assert_eq!(statements.vouched_for(me), anew.clone().vouched_for(me));
+            }
+            let now = statements.vouched_for(CENTRAL);
+            changed += usize::from(before.replace(now.clone()).is_some_and(|was| was != now));
+        }
+    }
+    assert!(changed > 200);
+}
+
 // spec: MTRU#trusted-nodes
 // spec: MTRU#taking-over
 #[test]
