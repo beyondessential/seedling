@@ -54,22 +54,37 @@ pub(super) fn shortened(wait: Duration) -> Duration {
 }
 
 impl Changing {
-    /// Whether a host that this node expects to reach is out of reach, and could
-    /// be on a local network.
+    /// The hosts that this node expects to reach and can't, which could be on a
+    /// local network.
     // spec: MCON#beacons
-    fn misses_a_neighbour(&self) -> bool {
-        let connected = self.directly_connected();
-        let (reached, missed): (Vec<_>, Vec<_>) = self
+    fn missed_neighbours(&self, connected: &BTreeSet<NodeId>) -> Vec<NodeId> {
+        let (reached, mut missed): (Vec<_>, Vec<_>) = self
             .book
             .other_hosts()
             .partition(|node| connected.contains(node));
-        let is_neighbour = |node: &NodeId| {
-            let contact = self.book.contact(*node).filter(|contact| !contact.idle);
-            let last = contact.and_then(|contact| contact.addresses.first());
-            last.is_some_and(|last| last.local) && !self.book.is_dormant(*node)
-        };
-        let reaches_none = reached.is_empty() && !missed.is_empty();
-        reaches_none || missed.iter().any(is_neighbour)
+        if !reached.is_empty() {
+            missed.retain(|node| {
+                let contact = self.book.contact(*node).filter(|contact| !contact.idle);
+                let last = contact.and_then(|contact| contact.addresses.first());
+                last.is_some_and(|last| last.local) && !self.book.is_dormant(*node)
+            });
+        }
+        missed
+    }
+
+    /// Whether beacons are to be sent for any host, and whether one of those has
+    /// gone missing since this was last asked. One that closes each connection
+    /// for its version does not count as having gone. `sought` is every host that
+    /// beacons have been sent for since it was last reached.
+    fn seeks_neighbours(&self, sought: &mut BTreeSet<NodeId>) -> (bool, bool) {
+        let connected = self.directly_connected();
+        sought.retain(|node| !connected.contains(node));
+        let missed = self.missed_neighbours(&connected);
+        let mut is_anew = false;
+        for node in &missed {
+            is_anew |= sought.insert(*node) && !self.put_off.contains_key(node);
+        }
+        (!missed.is_empty(), is_anew)
     }
 }
 
@@ -85,31 +100,38 @@ impl Inner {
             networks.borrow_and_update();
             self.send_beacons().await;
             let mut wait = FIRST_WAIT;
+            let mut sought = BTreeSet::new();
+            let mut next = None;
             loop {
                 stirred.borrow_and_update();
-                let (missing, is_put_off) = {
-                    let changing = self.changing.lock().unwrap();
-                    (changing.misses_a_neighbour(), !changing.put_off.is_empty())
-                };
-                // One that closes each connection is no more within reach.
-                if !missing && !is_put_off {
+                let (is_missing, is_anew) =
+                    self.changing.lock().unwrap().seeks_neighbours(&mut sought);
+                if is_anew {
                     wait = FIRST_WAIT;
                 }
+                next = match next {
+                    _ if !is_missing => None,
+                    Some(at) if at <= Instant::now() => {
+                        self.send_beacons().await;
+                        wait = LAST_WAIT.min(wait * 2);
+                        Some(Instant::now() + shortened(wait))
+                    }
+                    Some(at) if !is_anew => Some(at),
+                    at => {
+                        let soon = Instant::now() + shortened(wait);
+                        Some(at.map_or(soon, |at| at.min(soon)))
+                    }
+                };
                 tokio::select! {
                     changed = networks.changed() => match changed {
                         Ok(()) => break,
                         Err(_) => return,
                     },
-                    changed = stirred.changed(), if !missing => match changed {
-                        Ok(()) => continue,
-                        Err(_) => return,
+                    changed = stirred.changed() => if changed.is_err() {
+                        return;
                     },
-                    () = tokio::time::sleep(shortened(wait)), if missing => {}
-                }
-                // It may have come back meanwhile.
-                if self.changing.lock().unwrap().misses_a_neighbour() {
-                    self.send_beacons().await;
-                    wait = LAST_WAIT.min(wait * 2);
+                    () = tokio::time::sleep_until(next.unwrap_or_else(Instant::now)),
+                        if next.is_some() => {}
                 }
             }
         }

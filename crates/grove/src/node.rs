@@ -40,7 +40,7 @@ use crate::{
 };
 
 use self::{
-    admission::Joining, beacons::Called, dial::ConnectError, finding::Silences,
+    admission::Joining, beacons::Called, dial::ConnectError, finding::PutOff, finding::Silences,
     lookup::ROUTES_ASKED, relaying::Relaying, services::Services,
 };
 #[cfg(fuzzing)]
@@ -274,10 +274,9 @@ struct Changing {
     joining: Option<Joining>,
     /// How the last connection with each node ended, until it's acted on.
     ended: HashMap<NodeId, End>,
-    /// The wait before connecting again to each node that has closed the last
-    /// connections with it for the version that this one runs.
-    // spec: MWIR#closing-connections
-    put_off: BTreeMap<NodeId, Duration>,
+    /// The nodes that have closed the last connections with them for the version
+    /// that this one runs.
+    put_off: BTreeMap<NodeId, PutOff>,
     /// Where to try each node, as an operator gave it.
     given: BTreeMap<NodeId, Vec<Place>>,
     /// The nodes whose last connection went through relays, and was closed for

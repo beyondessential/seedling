@@ -6,6 +6,7 @@ use super::*;
 use crate::{
     address::MESH_PORT,
     beacon::{self, Beacon, QUIC_BIT},
+    node::connection::End,
     state::{Contact, ReachedAddress},
     testing::Datagram,
     transport::Closing,
@@ -46,16 +47,29 @@ impl Mesh {
 
     /// A finder on the one local network there is here.
     fn on_lan(&self, seed: u8) -> Setup {
-        self.network.put_on(address(seed), LAN);
+        self.on_lan_at(seed, seed)
+    }
+
+    fn on_lan_at(&self, host: u8, seed: u8) -> Setup {
+        self.network.put_on(address(host), LAN);
         let networks = vec![LocalAddress {
             interface: LAN,
-            ip: address(seed).ip(),
+            ip: address(host).ip(),
             prefix: 24,
         }];
         Setup {
             networks,
+            host,
             ..self.finder(seed)
         }
+    }
+
+    /// A node on the local network that answers beacons and looks for nobody.
+    fn answers_at(&self, host: u8, seed: u8) -> Running {
+        self.start(Setup {
+            finds_hosts: false,
+            ..self.on_lan_at(host, seed)
+        })
     }
 
     fn beacons(&self) -> Vec<Datagram> {
@@ -78,6 +92,15 @@ impl Running {
         connections
             .filter(|connection| connection.peer() == id(other))
             .count()
+    }
+
+    /// Wait for a connection with another node, and say how long that took.
+    async fn until_reached(&self, other: u8) -> Duration {
+        let begun = Instant::now();
+        while self.reaches(other) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        begun.elapsed()
     }
 }
 
@@ -194,16 +217,88 @@ async fn a_host_told_that_its_version_does_not_work_waits_longer_each_time() {
 // spec: MWIR#beacon-sending
 #[tokio::test(start_paused = true)]
 async fn beacons_lead_no_sooner_to_a_host_of_another_version() {
-    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
-    let one = mesh.start(mesh.on_lan(1));
-    let two = mesh.start(Setup {
-        finds_hosts: false,
-        ..mesh.on_lan(2)
-    });
-    // A beacon goes out at no set time after a connection closes, but longer and
-    // longer after the last one.
-    let waits = waits_to_be_told_of_versions(&one, &two, 12).await;
-    assert!(waits.iter().sum::<u64>() > 120, "{waits:?}");
+    // Another that is never there is no reason to begin again either.
+    for hosts in [2, 3] {
+        let mesh = Mesh::new(&[HOST_SIGNER; 3][..hosts]);
+        let (one, two) = (mesh.start(mesh.on_lan(1)), mesh.answers_at(2, 2));
+        // A beacon goes out at no set time after a connection closes, but longer
+        // and longer after the last one.
+        let waits = waits_to_be_told_of_versions(&one, &two, 12).await;
+        assert!(waits.iter().sum::<u64>() > 120, "{hosts}: {waits:?}");
+    }
+}
+
+// spec: MWIR#beacon-sending
+#[tokio::test(start_paused = true)]
+async fn beacons_lead_as_soon_as_ever_to_a_host_lost_beside_one_of_another_version() {
+    let mesh = Mesh::new(&[HOST_SIGNER; 3]);
+    let (one, two) = (mesh.start(mesh.on_lan(1)), mesh.answers_at(2, 2));
+    let mut three = mesh.answers_at(3, 3);
+    let mut host = 77;
+    // Only a beacon leads to where it is now.
+    let mut moves = async || {
+        assert_eq!(one.reaches(3), 1);
+        three = mesh.answers_at(host, 3);
+        host += 1;
+        while one.reaches(3) > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let took = one.until_reached(3).await;
+        assert!(took < Duration::from_secs(6), "{took:?}");
+    };
+    waits_to_be_told_of_versions(&one, &two, 12).await;
+    moves().await;
+
+    // The second is then gone for hours.
+    waits_to_be_told_of_versions(&one, &two, 2).await;
+    two.node.connections()[0].close_as(Closing::Incompatible);
+    settle().await;
+    drop(two);
+    tokio::time::sleep(HOUR * 5).await;
+    moves().await;
+    let put_off = &one.node.inner.changing.lock().unwrap().put_off;
+    assert!(put_off.is_empty(), "nothing is kept of it");
+}
+
+// spec: MCON#finding-peers
+// spec: MWIR#closing-connections
+#[tokio::test(start_paused = true)]
+async fn whoever_is_where_another_was_is_found_no_later_for_a_host_of_another_version() {
+    // 3 was replaced by 4, where it was or where 2 has been since.
+    for host in [3, 2] {
+        let mesh = Mesh::new(&[HOST_SIGNER; 3]);
+        let known = [
+            reached(2, address(2), false),
+            reached(3, address(host), false),
+        ];
+        let one = mesh.start(mesh.finder(1).knowing(known));
+        let two = mesh.node(2);
+        if host == 3 {
+            assert_grows(&waits_to_be_told_of_versions(&one, &two, 10).await);
+        }
+        one.until_reached(2).await;
+        // Whatever was being tried is done with.
+        minutes(1).await;
+        let of_two = one.node.connections().remove(0);
+        for _ in 0..10 {
+            let mut changing = one.node.inner.changing.lock().unwrap();
+            changing.put_off_after(&of_two, End::Incompatible, true);
+        }
+        two.node.connections()[0].close_as(Closing::Incompatible);
+        settle().await;
+        assert_eq!(one.reaches(2), 0);
+        if host == 2 {
+            drop(two);
+        }
+        let mut with_new = mesh.nodes.clone();
+        with_new.push((4, HOST_SIGNER));
+        let _four = mesh.start(Setup {
+            host,
+            ..mesh.setup_with(4, &with_new)
+        });
+        let took = one.until_reached(4).await;
+        assert!(took < Duration::from_secs(40), "{host}: {took:?}");
+    }
 }
 
 // spec: MCON#finding-peers

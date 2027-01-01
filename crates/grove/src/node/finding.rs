@@ -116,6 +116,14 @@ impl Seek {
     }
 }
 
+/// How long to leave a node alone that closes each connection for the version
+/// that this one runs.
+// spec: MWIR#closing-connections
+pub(super) struct PutOff {
+    wait: Duration,
+    until: Instant,
+}
+
 /// What a node is looking for.
 #[derive(Default)]
 struct Search {
@@ -377,16 +385,18 @@ impl Changing {
             self.put_off.remove(&node);
         }
         if is_of_versions && connection.is_trusted() {
-            let wait = self.put_off.get(&node).map(|wait| *wait * 2);
-            let wait = wait.map_or(FIRST_WAIT, |wait| wait.min(LAST_WAIT));
-            self.put_off.insert(node, wait);
+            let before = self.put_off.get(&node);
+            let wait = before.map_or(FIRST_WAIT, |before| LAST_WAIT.min(before.wait * 2));
+            let until = Instant::now() + shortened(wait);
+            self.put_off.insert(node, PutOff { wait, until });
         }
     }
 
-    /// How long a node is put off for after the last connection with it, if it
-    /// is.
+    /// How much longer a node is put off for, if it is.
     fn put_off_for(&self, node: NodeId) -> Option<Duration> {
-        self.put_off.get(&node).copied().map(shortened)
+        let until = self.put_off.get(&node)?.until;
+        let left = until.saturating_duration_since(Instant::now());
+        (!left.is_zero()).then_some(left)
     }
 
     /// How long to wait before connecting to a node, going by how the last
@@ -481,7 +491,11 @@ impl Inner {
         let connected = changing.directly_connected();
         let hosts: Vec<_> = changing.book.other_hosts().collect();
         let reaches_none = !hosts.iter().any(|node| connected.contains(node));
-        changing.put_off.retain(|node, _| hosts.contains(node));
+        // One that has not been met for so long begins again.
+        let now = Instant::now();
+        changing
+            .put_off
+            .retain(|node, put_off| hosts.contains(node) && put_off.until + LAST_WAIT > now);
         let sought: BTreeSet<_> = hosts
             .into_iter()
             .filter(|node| !connected.contains(node))
@@ -560,17 +574,15 @@ impl Inner {
         if sought.is_empty() || !reaches_none {
             search.anybody.take_if(|seek| !seek.trying);
         } else {
-            let anybody = search.anybody.get_or_insert_with(|| {
-                let put_off = changing.put_off.values().copied();
-                let wait = put_off.fold(ANYBODY_AFTER, Duration::max);
-                Seek {
-                    wait,
-                    ..Seek::after(shortened(wait))
-                }
+            let anybody = search.anybody.get_or_insert_with(|| Seek {
+                wait: ANYBODY_AFTER,
+                ..Seek::after(shortened(ANYBODY_AFTER))
             });
             if anybody.is_due() {
                 anybody.trying = true;
                 let known = changing.book.known_hosts();
+                // spec: MWIR#closing-connections
+                let known = known.filter(|node| changing.put_off_for(*node).is_none());
                 let mut places = BTreeMap::new();
                 for Lead { place, given } in known.flat_map(|node| changing.places_of(node)) {
                     *places.entry(place).or_default() |= given;
