@@ -38,6 +38,7 @@ Where the long lists of an answer do not all fit in 4,194,304 bytes, the server 
 The server MUST give the number of entries left out of each long list in the member that counts them, which is 0 where the list is whole.
 It MUST NOT refuse a request because a long list does not fit.
 Where an answer has several long lists, the server MUST leave each of them a share of the room, however long the others are.
+It MUST NOT cut any of them while the answer has room for all of them.
 Leaving an entry out MUST NOT change what the request does, nor what any other request does to the node left out.
 
 A node is let in by a host where the host holds an [admission](../mesh/trust.md#membership-statement) of it by one of its own identities or by a host signer that it trusts, whether or not it can read that admission, and whether or not the node has been removed since.

@@ -19,11 +19,11 @@ use seedling_protocol::{
 use super::{Process, answers::Answer};
 use crate::{
     forms,
-    listing::{self, ROOM, Room, size},
+    listing::{self, Long, ROOM, size},
 };
 
-/// How many bytes the nodes that could not be asked can come to. The services
-/// have the rest, however many nodes there are.
+/// How many bytes the nodes that could not be asked can take from the services,
+/// however many nodes there are.
 // spec: MSHM#finding-services
 const FOR_NOT_ASKED: usize = ROOM / 4;
 
@@ -64,6 +64,8 @@ struct Kept {
 // spec: MSHM#finding-services
 struct Gathered {
     room: usize,
+    /// How much of it the nodes that could not be asked can take from the services.
+    for_not_asked: usize,
     /// How many bytes of the room are taken.
     taken: usize,
     kept: BTreeMap<Place, Kept>,
@@ -71,16 +73,31 @@ struct Gathered {
     /// there is none for it, nor for any after it, however the search goes on.
     full_from: Option<Place>,
     not_asked: BTreeSet<NodeId>,
+    /// How many bytes it takes to name those.
+    named: usize,
 }
 
 impl Gathered {
-    fn new(room: usize) -> Self {
+    fn new(room: usize, for_not_asked: usize) -> Self {
         Self {
             room,
+            for_not_asked,
             taken: 0,
             kept: BTreeMap::new(),
             full_from: None,
             not_asked: BTreeSet::new(),
+            named: 0,
+        }
+    }
+
+    fn not_asked(&mut self, id: NodeId, node: &NodeSummary) {
+        self.leaves_out(id, size(node));
+        self.leave_out();
+    }
+
+    fn leaves_out(&mut self, id: NodeId, named: usize) {
+        if self.not_asked.insert(id) {
+            self.named += named;
         }
     }
 
@@ -90,7 +107,7 @@ impl Gathered {
         // One with no services is never left out.
         if !services.is_empty() {
             if self.full_from.is_some_and(|full| full < place) {
-                self.not_asked.insert(id);
+                self.leaves_out(id, named);
             } else {
                 let mut whole = 0;
                 for service in &services {
@@ -112,13 +129,13 @@ impl Gathered {
     /// first.
     // spec: MSHM#finding-services
     fn leave_out(&mut self) {
-        while self.taken > self.room {
+        while self.taken + self.named.min(self.for_not_asked) > self.room {
             let Some((place, last)) = self.kept.pop_last() else {
                 return;
             };
             self.taken -= last.size;
             self.full_from = Some(place);
-            self.not_asked.insert(place.1);
+            self.leaves_out(place.1, size(&last.node));
         }
     }
 
@@ -148,7 +165,7 @@ impl Process {
     pub(super) async fn find(&self, params: FindParams) -> Answer<FindResult> {
         let live = self.live()?;
         let mut search = live.node.search(wanted(&params)?, params.devices);
-        let mut gathered = Gathered::new(ROOM - FOR_NOT_ASKED);
+        let mut gathered = Gathered::new(ROOM, FOR_NOT_ASKED);
         while let Some(searched) = search.next().await {
             match searched {
                 Searched::Offers(node, offered) => {
@@ -159,13 +176,15 @@ impl Process {
                     let offered = offered.map(forms::offered).collect();
                     gathered.offers(node, forms::summary(&live.node, node), offered);
                 }
-                Searched::NotAsked(node) => _ = gathered.not_asked.insert(node),
+                Searched::NotAsked(node) => {
+                    gathered.not_asked(node, &forms::summary(&live.node, node));
+                }
             }
         }
+        let left = ROOM - gathered.taken;
         let (services, mut not_asked) = gathered.finish();
         listing::by_weight(&live.node, &mut not_asked, |node| *node);
-        let mut room = Room::of(FOR_NOT_ASKED, 1);
-        let not_asked = room.list(not_asked, |node| forms::summary(&live.node, node));
+        let not_asked = Long::of(not_asked, |node| forms::summary(&live.node, node)).within(left);
         Ok(FindResult {
             services,
             not_asked: not_asked.listed,
@@ -207,12 +226,12 @@ mod tests {
     type Came = (u8, Option<usize>);
 
     fn gathered(came: &[Came], room: usize) -> Gathered {
-        let mut gathered = Gathered::new(room);
+        let mut gathered = Gathered::new(room, room / 4);
         for &(n, count) in came {
             let (id, summary) = node(n);
             match count {
                 Some(count) => gathered.offers(id, summary, services(count)),
-                None => _ = gathered.not_asked.insert(id),
+                None => gathered.not_asked(id, &summary),
             }
         }
         gathered
@@ -246,6 +265,16 @@ mod tests {
         assert_eq!(not_asked, named(&[5]));
         assert_eq!(services.len(), 100_008);
         assert_eq!(assembled(&came, 0).1, named(&[1, 2, 4, 5]));
+    }
+
+    // spec: MSHM#long-lists
+    #[test]
+    fn services_are_left_out_only_where_the_answer_has_no_room() {
+        let came = [(1, Some(100)), (2, None)];
+        let whole = gathered(&came, usize::MAX);
+        let takes = whole.taken + whole.named;
+        assert_eq!(assembled(&came, takes).0.len(), 100);
+        assert_eq!(assembled(&came, takes - 1).0.len(), 0);
     }
 
     // spec: MSHM#finding-services

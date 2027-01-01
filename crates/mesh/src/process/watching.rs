@@ -14,7 +14,7 @@ use super::{Live, Process, State};
 use crate::{
     files::Fault,
     forms,
-    listing::{self, ROOM, Room},
+    listing::{self, Long, ROOM, shares},
     store::StoreError,
 };
 
@@ -101,12 +101,8 @@ impl Process {
                 .collect(),
             ..Conditions::default()
         };
-        // A peer can make these long. The rest of the room is for what comes of
-        // what this host is set to do, and for the reports.
-        // spec: MPRC#reports
-        let mut room = Room::of(ROOM / 2, 3);
         // Nobody confirms a removal from here.
-        let removal = |held: &HeldRemoval| forms::removal(node, held, 0);
+        let removal = |held: &HeldRemoval| forms::removal(node, held);
         let mut pending = Vec::new();
         for held in node.removals() {
             match held.state {
@@ -116,23 +112,32 @@ impl Process {
             }
         }
         listing::by_weight(node, &mut pending, |held| held.node);
-        let pending = room.list(pending, |held| removal(&held));
-        (conditions.pending, conditions.pending_unlisted) = (pending.listed, pending.unlisted);
+        let pending = Long::of(pending, |held| removal(&held));
         let given = node.environments();
-        if given.values().collect::<BTreeSet<_>>().len() > 1 {
-            let mixed = given.into_keys().collect();
-            let mixed = room.list(mixed, |of| forms::summary(node, of));
-            (conditions.mixed, conditions.mixed_unlisted) = (mixed.listed, mixed.unlisted);
-        }
+        let mixed = match given.values().collect::<BTreeSet<_>>().len() {
+            0 | 1 => Vec::new(),
+            _ => given.into_keys().collect(),
+        };
+        let mixed = Long::of(mixed, |of| forms::summary(node, of));
         conditions.refused = self.refused_links(live);
         conditions.untrusted = self.untrusted_links(live);
         let blocked = self.blocked.lock().unwrap().clone();
         let mut blocked: Vec<_> = blocked.into_iter().collect();
         listing::by_weight(node, &mut blocked, |(peer, _)| *peer);
-        let blocked = room.list(blocked, |(peer, address)| Blocked {
+        let blocked = Long::of(blocked, |(peer, address)| Blocked {
             node: forms::summary(node, peer),
             address: address.to_string(),
         });
+        // A peer can make these long. The rest of the room is for what comes of
+        // what this host is set to do, and for the reports.
+        // spec: MPRC#reports
+        let [for_pending, for_mixed, for_blocked] =
+            shares(ROOM / 2, [pending.size, mixed.size, blocked.size]);
+        let pending = pending.within(for_pending);
+        (conditions.pending, conditions.pending_unlisted) = (pending.listed, pending.unlisted);
+        let mixed = mixed.within(for_mixed);
+        (conditions.mixed, conditions.mixed_unlisted) = (mixed.listed, mixed.unlisted);
+        let blocked = blocked.within(for_blocked);
         (conditions.blocked, conditions.blocked_unlisted) = (blocked.listed, blocked.unlisted);
         conditions
     }

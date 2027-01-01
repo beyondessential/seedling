@@ -20,7 +20,7 @@ use seedling_protocol::{
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::listing::{self, Room};
+use crate::listing::{self, Long};
 
 const _: () = assert!(MESH_PORT == mesh::MESH_PORT);
 
@@ -92,17 +92,19 @@ pub fn offered(service: &Offered) -> services::OfferedService {
 // spec: MSHM#listing-removals
 const MAX_SIGNERS: usize = 8;
 
-/// A removal, with so many bytes of the choices that confirming it starts from.
+/// The nodes that confirming a removal starts from undoing and keeping.
 // spec: MSHM#listing-removals
-pub fn removal(of: &Node, held: &HeldRemoval, for_choices: usize) -> mesh::Removal {
-    let mut room = Room::of(for_choices, 2);
-    let mut ids = |nodes: &BTreeSet<NodeId>| {
+pub fn choices(of: &Node, held: &HeldRemoval) -> [Long<String>; 2] {
+    [&held.choices.undo, &held.choices.keep].map(|nodes| {
         let mut nodes: Vec<_> = nodes.iter().copied().collect();
         listing::by_weight(of, &mut nodes, |node| *node);
-        room.list(nodes, |node| node.to_string())
-    };
-    let undo = ids(&held.choices.undo);
-    let keep = ids(&held.choices.keep);
+        Long::of(nodes, |node| node.to_string())
+    })
+}
+
+/// A removal, with no more of its [`choices`] than how many there are.
+// spec: MSHM#listing-removals
+pub fn removal(of: &Node, held: &HeldRemoval) -> mesh::Removal {
     mesh::Removal {
         node: summary(of, held.node),
         state: match held.state {
@@ -119,9 +121,9 @@ pub fn removal(of: &Node, held: &HeldRemoval, for_choices: usize) -> mesh::Remov
             .collect(),
         signers_unlisted: held.signers.len().saturating_sub(MAX_SIGNERS),
         reason: held.reason.map(reason),
-        choices_unlisted: keep.unlisted + undo.unlisted,
-        keep: keep.listed,
-        undo: undo.listed,
+        choices_unlisted: held.choices.keep.len() + held.choices.undo.len(),
+        keep: Vec::new(),
+        undo: Vec::new(),
     }
 }
 

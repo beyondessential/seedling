@@ -29,63 +29,83 @@ pub struct Listed<T> {
     pub unlisted: usize,
 }
 
-/// The room there is for the lists of an answer that are yet to be written.
+/// A list as far as there could be room for it, before it is known how much of
+/// the answer it can have.
 // spec: MSHM#long-lists
-pub struct Room {
-    left: usize,
-    lists: usize,
+pub struct Long<T> {
+    /// Each with its place and how many bytes it takes up, the last ones to be
+    /// left out coming first.
+    entries: Vec<(usize, usize, T)>,
+    all: usize,
+    /// How many bytes it takes up, or more than an answer has room for.
+    pub size: usize,
 }
 
-impl Room {
-    /// Room for so many lists, in an answer with nothing else in it that is
-    /// long.
-    pub fn for_lists(lists: usize) -> Self {
-        Self::of(ROOM, lists)
+impl<T: Serialize> Long<T> {
+    /// A list of entries that come in order of what matters.
+    pub fn of<E>(entries: Vec<E>, write: impl Fn(E) -> T) -> Self {
+        Self::choosing(entries, |_| false, write)
     }
 
-    pub fn of(bytes: usize, lists: usize) -> Self {
-        Self { left: bytes, lists }
-    }
-
-    /// Write the next list, of entries that come in order of what matters. It
-    /// can have an even share of what the ones before it have left.
-    pub fn list<E, T: Serialize>(&mut self, entries: Vec<E>, write: impl Fn(E) -> T) -> Listed<T> {
-        self.list_with(entries, |_| false, write)
-    }
-
-    /// Write the next list, leaving out no entry that was chosen while another
-    /// has room. Each has its place by what matters all the same.
+    /// The same, leaving out no entry that was chosen while another has room. Each
+    /// has its place by what matters all the same.
     // spec: MSHM#reviewing-a-removal
-    pub fn list_with<E, T: Serialize>(
-        &mut self,
+    pub fn choosing<E>(
         entries: Vec<E>,
         is_chosen: impl Fn(&E) -> bool,
         write: impl Fn(E) -> T,
-    ) -> Listed<T> {
-        let share = self.left / self.lists.max(1);
-        self.lists = self.lists.saturating_sub(1);
+    ) -> Self {
         let all = entries.len();
         let (chosen, others): (Vec<_>, Vec<_>) = entries
             .into_iter()
             .enumerate()
             .partition(|(_, entry)| is_chosen(entry));
-        let (mut kept, mut taken) = (Vec::new(), 0);
+        let (mut written, mut taken) = (Vec::new(), 0);
         for (place, entry) in chosen.into_iter().chain(others) {
-            let entry = write(entry);
-            let size = size(&entry);
-            if taken + size > share {
+            if taken > ROOM {
                 break;
             }
+            let entry = write(entry);
+            let size = size(&entry);
             taken += size;
-            kept.push((place, entry));
+            written.push((place, size, entry));
         }
-        self.left -= taken;
-        kept.sort_by_key(|(place, _)| *place);
-        Listed {
-            unlisted: all - kept.len(),
-            listed: kept.into_iter().map(|(_, entry)| entry).collect(),
+        Self {
+            entries: written,
+            all,
+            size: taken,
         }
     }
+
+    /// What of it there is room for in so many bytes.
+    pub fn within(self, room: usize) -> Listed<T> {
+        let mut taken = 0;
+        let fits = self.entries.into_iter().take_while(|(_, size, _)| {
+            taken += size;
+            taken <= room
+        });
+        let mut kept: Vec<_> = fits.collect();
+        kept.sort_by_key(|(place, ..)| *place);
+        Listed {
+            unlisted: self.all - kept.len(),
+            listed: kept.into_iter().map(|(.., entry)| entry).collect(),
+        }
+    }
+}
+
+/// How many bytes each of these lists can have, given how many it takes up. None
+/// has less than that while another has more than an even share.
+// spec: MSHM#long-lists
+pub fn shares<S: AsMut<[usize]>>(mut room: usize, mut sizes: S) -> S {
+    let mut shortest_first: Vec<_> = sizes.as_mut().iter_mut().collect();
+    shortest_first.sort();
+    let mut lists = shortest_first.len();
+    for size in shortest_first {
+        *size = (*size).min(room / lists);
+        room -= *size;
+        lists -= 1;
+    }
+    sizes
 }
 
 fn is_host(of: &Bearing) -> bool {
@@ -150,38 +170,36 @@ mod tests {
     fn a_long_list_keeps_what_comes_first_and_counts_the_rest() {
         let entries = || vec!["a".repeat(100); 50];
         let each = size(&entries()[0]);
-        let numbered = |room: &mut Room| {
+        let numbered = |room| {
             let entries = entries().into_iter().enumerate().collect();
-            room.list(entries, |(n, text): (usize, String)| (n, text))
+            Long::of(entries, |(n, text): (usize, String)| (n, text)).within(room)
         };
-        let whole = numbered(&mut Room::for_lists(1));
+        let whole = numbered(ROOM);
         assert_eq!((whole.listed.len(), whole.unlisted), (50, 0));
-        let cut = numbered(&mut Room::of(each * 11, 1));
+        let cut = numbered(each * 11);
         assert_eq!(cut.listed[..], whole.listed[..cut.listed.len()]);
         assert!((8..=11).contains(&cut.listed.len()));
         assert_eq!(cut.listed.len() + cut.unlisted, 50);
-        assert_eq!(numbered(&mut Room::of(0, 1)).unlisted, 50);
+        assert_eq!(numbered(0).unlisted, 50);
     }
 
     // spec: MSHM#long-lists
     #[test]
     fn a_long_list_leaves_the_others_their_share() {
-        let each = size(&"a");
-        let mut room = Room::of(each * 30, 3);
-        let mut list = |count| room.list(vec!["a"; count], |text| text);
-        assert_eq!(list(1_000).listed.len(), 10);
-        assert_eq!(list(2).listed.len(), 2);
-        // What a short one leaves is there for the next.
-        assert_eq!(list(1_000).listed.len(), 18);
+        assert_eq!(shares(30, [1_000, 2, 1_000]), [14, 2, 14]);
+        assert_eq!(shares(30, [1_000, 1_000, 1_000]), [10, 10, 10]);
+        // None is cut that there is room for, wherever it comes.
+        assert_eq!(shares(30, [20, 0, 10]), [20, 0, 10]);
+        assert_eq!(shares(30, [1_000, 0, 0]), [30, 0, 0]);
+        assert!(shares(30, Vec::new()).is_empty());
     }
 
     // spec: MSHM#reviewing-a-removal
     #[test]
     fn what_was_chosen_is_left_out_last_and_keeps_its_place() {
-        let each = size(&0);
-        let mut room = Room::of(each * 4, 1);
         let is_chosen = |n: &u8| [0, 7, 8].contains(n);
-        let cut = room.list_with((0..=9).collect(), is_chosen, |n| n);
+        let list = Long::choosing((0..=9).collect(), is_chosen, |n| n);
+        let cut = list.within(size(&0) * 4);
         assert_eq!(cut.listed, [0, 1, 7, 8]);
         assert_eq!(cut.unlisted, 6);
     }
@@ -206,19 +224,23 @@ mod tests {
                 .is_ok()
         );
         let nodes = || vec![longest.clone(); 50_000];
-        let mut room = Room::for_lists(3);
-        let unread = room.list(nodes(), |node| node);
-        let removed = room.list(nodes(), |node| Removed {
+        let unread = Long::of(nodes(), |node| node);
+        let removed = Long::of(nodes(), |node| Removed {
             removed_by: node.clone(),
             node,
             undone: false,
             trusted_after: false,
         });
-        let admitted = room.list(nodes(), |node| Admitted {
+        let admitted = Long::of(nodes(), |node| Admitted {
             admitted_by: node.clone(),
             node,
             kept: false,
         });
+        let [for_unread, for_removed, for_admitted] =
+            shares(ROOM, [unread.size, removed.size, admitted.size]);
+        let unread = unread.within(for_unread);
+        let removed = removed.within(for_removed);
+        let admitted = admitted.within(for_admitted);
         for kept in [
             unread.listed.len(),
             removed.listed.len(),

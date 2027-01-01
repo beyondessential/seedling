@@ -48,7 +48,7 @@ use crate::{
     files::Fault,
     forms::{self, Named, entry_of, stands_for, summary},
     libraries,
-    listing::{self, Room},
+    listing::{self, Long, ROOM, shares},
 };
 
 /// How long a change that takes a moment is waited for by one that has to be
@@ -293,7 +293,7 @@ impl Process {
             ));
         };
         offered.sort();
-        let offered = Room::for_lists(1).list(offered, |service| forms::offered(&service));
+        let offered = Long::of(offered, |service| forms::offered(&service)).within(ROOM);
         Ok(OfferedResult {
             services: offered.listed,
             unlisted: offered.unlisted,
@@ -336,10 +336,11 @@ impl Process {
             _ => node.nodes_behind(),
         };
         listing::by_weight(node, &mut behind, |of| *of);
-        let mut room = Room::for_lists(2);
         let canopy = node.environments().into_keys().collect();
-        let canopy = room.list(canopy, |of| summary(node, of));
-        let behind = room.list(behind, |of| summary(node, of));
+        let canopy = Long::of(canopy, |of| summary(node, of));
+        let behind = Long::of(behind, |of| summary(node, of));
+        let [for_canopy, for_behind] = shares(ROOM, [canopy.size, behind.size]);
+        let (canopy, behind) = (canopy.within(for_canopy), behind.within(for_behind));
         let announced = node.announced(primary);
         let own = announced.iter().flat_map(|said| &said.addresses);
         let own = own.map(|address| AnnouncedAddress {
@@ -399,7 +400,7 @@ impl Process {
         let told = self.told().unwrap_or_default();
         let mut peers = node.peers();
         listing::by_weight(node, &mut peers, |peer| peer.node);
-        let peers = Room::for_lists(1).list(peers, |peer| {
+        let peers = Long::of(peers, |peer| {
             let id = peer.node.to_string();
             let (route, relays) = match peer.route {
                 grove::node::Route::Direct => (Route::Direct, Vec::new()),
@@ -427,6 +428,7 @@ impl Process {
                 incompatible: peer.incompatible,
             }
         });
+        let peers = peers.within(ROOM);
         Ok(NodesResult {
             nodes: peers.listed,
             unlisted: peers.unlisted,
@@ -637,14 +639,15 @@ impl Process {
             }
         }
         self.stir();
-        let mut room = Room::for_lists(2);
-        let removed = room.list(redeemed.removed, |of| summary(node, of));
+        let removed = Long::of(redeemed.removed, |of| summary(node, of));
         let mut hosts = redeemed.hosts;
         hosts.sort_by_key(|host| confirmed.contains(&host.node));
-        let hosts = room.list(hosts, |host| NodeSummary {
+        let hosts = Long::of(hosts, |host| NodeSummary {
             description: host.description.as_ref().map(ToString::to_string),
             ..summary(node, host.node)
         });
+        let [for_removed, for_hosts] = shares(ROOM, [removed.size, hosts.size]);
+        let (removed, hosts) = (removed.within(for_removed), hosts.within(for_hosts));
         Ok(JoinResult {
             outcome: match redeemed.outcome {
                 Outcome::Joined => JoinOutcome::Joined,
@@ -672,9 +675,8 @@ impl Process {
         listing::for_review(node, &mut review.unread, |of| *of);
         listing::for_review(node, &mut review.removed, |dropped| dropped.node);
         listing::for_review(node, &mut review.admitted, |let_in| let_in.node);
-        let mut room = Room::for_lists(3);
-        let unread = room.list(review.unread, |of| summary(node, of));
-        let removed = room.list_with(
+        let unread = Long::of(review.unread, |of| summary(node, of));
+        let removed = Long::choosing(
             review.removed,
             |dropped| dropped.undone,
             |dropped| Removed {
@@ -684,7 +686,7 @@ impl Process {
                 trusted_after: dropped.trusted_after,
             },
         );
-        let admitted = room.list_with(
+        let admitted = Long::choosing(
             review.admitted,
             |let_in| let_in.kept,
             |let_in| Admitted {
@@ -693,6 +695,11 @@ impl Process {
                 kept: let_in.kept,
             },
         );
+        let [for_unread, for_removed, for_admitted] =
+            shares(ROOM, [unread.size, removed.size, admitted.size]);
+        let unread = unread.within(for_unread);
+        let removed = removed.within(for_removed);
+        let admitted = admitted.within(for_admitted);
         Ok(Review {
             review: value,
             node: summary(node, review.node),
@@ -712,14 +719,22 @@ impl Process {
         let node = &live.node;
         let mut held = node.removals();
         listing::of_removals(node, &mut held);
-        // Half of the room is for the choices, in even shares.
-        let undecided = held.iter().filter(|held| {
-            let choices = &held.choices;
-            !(choices.keep.is_empty() && choices.undo.is_empty())
-        });
-        let undecided = undecided.count();
-        let for_choices = listing::ROOM / 2 / undecided.max(1);
-        let held = Room::for_lists(1).list(held, |held| forms::removal(node, &held, for_choices));
+        let choices: Vec<_> = held.iter().map(|held| forms::choices(node, held)).collect();
+        let mut sizes: Vec<_> = choices
+            .iter()
+            .map(|[undo, keep]| undo.size + keep.size)
+            .collect();
+        let held = Long::of(held, |held| forms::removal(node, &held));
+        let [for_held, for_choices] = shares(ROOM, [held.size, sizes.iter().sum()]);
+        let mut held = held.within(for_held);
+        sizes.truncate(held.listed.len());
+        let each = shares(for_choices, sizes);
+        for ((removal, [undo, keep]), room) in held.listed.iter_mut().zip(choices).zip(each) {
+            let [for_undo, for_keep] = shares(room, [undo.size, keep.size]);
+            let (undo, keep) = (undo.within(for_undo), keep.within(for_keep));
+            removal.choices_unlisted = undo.unlisted + keep.unlisted;
+            (removal.undo, removal.keep) = (undo.listed, keep.listed);
+        }
         Ok(RemovalsResult {
             removals: held.listed,
             unlisted: held.unlisted,
@@ -928,7 +943,7 @@ impl Process {
 /// Say who was told of a departure, where anybody was to be.
 // spec: MSHM#leaving
 fn told_of<E>(told: Option<Vec<E>>, write: impl Fn(E) -> NodeSummary) -> LeaveResult {
-    let told = told.map(|told| Room::for_lists(1).list(told, write));
+    let told = told.map(|told| Long::of(told, write).within(ROOM));
     LeaveResult {
         told_unlisted: told.as_ref().map_or(0, |told| told.unlisted),
         told: told.map(|told| told.listed),

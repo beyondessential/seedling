@@ -198,7 +198,9 @@ async fn a_stolen_device_of_a_later_type_that_made_up_nodes_is_seen_and_removed(
     assert!(review.node_is_unread);
     assert!(review.admitted.is_empty() && review.removed.is_empty());
     assert_eq!(review.unread.len() + review.unread_unlisted, made);
-    assert!(review.unread.len() > 5_000 && review.unread_unlisted > 0);
+    // It has all of the room, as the other lists are empty.
+    let length = serde_json::to_vec(&review).unwrap().len();
+    assert!(length > REQUEST_LIMIT * 9 / 10 && review.unread_unlisted > 0);
     let params = json!({"node": stolen.to_string(), "reason": "revoked"});
     removes(
         &host,
