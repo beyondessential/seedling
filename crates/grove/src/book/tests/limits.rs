@@ -119,24 +119,29 @@ fn a_device_member_is_kept_to_few_statements_and_its_departure_comes_first() {
     assert_eq!(book.held_of(&all), first_ids(&all, MAX_BY_MEMBER - 1));
 }
 
+/// An admission of a host signer with a limit on it that isn't known here.
+fn limited_admission(signer: &IdentityKey, of: u8) -> Signed {
+    let body = cbor::encode(|out| {
+        out.map(4)?.u8(1)?.u8(4)?;
+        out.u8(3)?.bytes(signer.node_id().as_bytes())?;
+        out.u8(4)?.array(1)?;
+        out.map(3)?.u8(1)?.bytes(id(of).as_bytes())?;
+        out.u8(2)?.u8(1)?.i8(-1)?.bool(true)?;
+        out.u8(5)?.array(0).map(drop)
+    });
+    signed_body(signer, &body)
+}
+
 /// A later version can let in a host by an admission that isn't known here.
 // spec: MWIR#kept-membership-statements
 // spec: MWIR#membership-statements
 #[test]
 fn a_host_that_is_unread_is_not_kept_to_few_statements_by_a_device() {
-    let (signer, host) = (identity(1), identity(70));
-    let limited = cbor::encode(|out| {
-        out.map(4)?.u8(1)?.u8(4)?;
-        out.u8(3)?.bytes(signer.node_id().as_bytes())?;
-        out.u8(4)?.array(1)?;
-        out.map(3)?.u8(1)?.bytes(host.node_id().as_bytes())?;
-        out.u8(2)?.u8(1)?.i8(-1)?.bool(true)?;
-        out.u8(5)?.array(0).map(drop)
-    });
+    let host = identity(70);
     let trusting = || {
         let mut book = book();
         book.hear_of(vec![
-            signed_body(&signer, &limited),
+            limited_admission(&identity(1), 70),
             admission(1, 60, NodeType::DEVICE_SIGNER),
             admission(60, 70, NodeType::DEVICE_MEMBER),
         ]);
@@ -144,6 +149,37 @@ fn a_host_that_is_unread_is_not_kept_to_few_statements_by_a_device() {
     };
     let all: Vec<_> = (0..MAX_BY_MEMBER as u32 + 10)
         .map(|node| admission_by(&host, node))
+        .collect();
+    Kept::hear_in_any_order(&all, all.len(), trusting);
+}
+
+/// What a host that has been removed calls a device signer takes nothing from what
+/// that signer has to say.
+// spec: MWIR#kept-membership-statements
+#[test]
+fn a_removed_host_puts_no_limit_on_what_a_device_signer_says() {
+    let removal = Membership {
+        removes: vec![Removal {
+            reason: Some(Reason::Revoked),
+            ..Removal::new(id(1), NodeType::HOST_SIGNER)
+        }],
+        ..Membership::default()
+    };
+    let trusting = || {
+        let mut book = book();
+        book.hear_of(vec![
+            admission(100, 60, NodeType::DEVICE_SIGNER),
+            limited_admission(&identity(1), 60),
+            Signed::by(&identity(100), Content::Membership(removal.clone())),
+        ]);
+        assert_eq!(
+            book.standing(id(60)),
+            Standing::Trusted(NodeType::DEVICE_SIGNER)
+        );
+        book
+    };
+    let all: Vec<_> = (0..MAX_BY_UNREAD as u32 + 10)
+        .map(|node| admission_by(&identity(60), node))
         .collect();
     Kept::hear_in_any_order(&all, all.len(), trusting);
 }

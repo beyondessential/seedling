@@ -132,8 +132,9 @@ impl Statements {
         self.view(me, true)
     }
 
-    /// What `me` would make of them if nothing had been removed. Of those that
-    /// would be unread, this finds only the ones that a signer admits.
+    /// What `me` would make of them if nothing had been removed, where nothing that
+    /// can't be read keeps a node from being a device signer. Of those that would be
+    /// unread, this finds only the ones that a signer admits.
     // spec: MWIR#kept-membership-statements
     pub(crate) fn vouched_for(&self, me: NodeId) -> View {
         self.view(me, false)
@@ -194,6 +195,10 @@ impl Statements {
         let mut signers = hosts.clone();
         for step in [NodeType::DEVICE_SIGNER, NodeType::DEVICE_MEMBER] {
             let refused = removed_by(&signers);
+            // A host that has been removed could otherwise have the statements of a
+            // device signer be let go of.
+            // spec: MWIR#kept-membership-statements
+            let passes_over_unread = heeds_removals || !step.signer;
             for signer in signers.clone() {
                 for (_, said) in self.admissions_by(signer) {
                     let known = view.types.get(&said.node);
@@ -202,7 +207,7 @@ impl Statements {
                     }
                     // spec: MWIR#membership-statements
                     let first = unread_steps.get(&said.node);
-                    if first.is_some_and(|first| *first < step.step()) {
+                    if passes_over_unread && first.is_some_and(|first| *first < step.step()) {
                         continue;
                     }
                     view.note_type(said);
