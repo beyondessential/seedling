@@ -176,7 +176,7 @@ describe("Mesh", () => {
     show({
       nodes: [...many(450), phone],
       more: 7,
-      secret_behind: many(50),
+      secret_behind: many(150),
       secret_behind_unlisted: 1,
     });
     const hosts = await screen.findByRole("table", { name: "Host nodes" });
@@ -185,7 +185,7 @@ describe("Mesh", () => {
     expect(screen.getByText("and 250 more")).toBeTruthy();
     expect(screen.getByText("and 7 more")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Show more: Device nodes" })).toBeNull();
-    expect(screen.getByText(/, Node 9 and 41 more still have the old one/)).toBeTruthy();
+    expect(screen.getByText(/, Node 99 and 51 more still have the old one/)).toBeTruthy();
 
     fireEvent.click(button("Show more: Host nodes"));
     expect(drawn()).toBe(400);

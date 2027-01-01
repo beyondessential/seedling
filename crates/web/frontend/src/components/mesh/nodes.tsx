@@ -48,7 +48,7 @@ export function nameOf(node: MeshNodeSummary): string {
 }
 
 /** How many nodes a sentence names. */
-const NAMED = 10;
+const NAMED = 100;
 
 /** Names as a sentence lists them: "A, B and C", or "A, B and 3 more" where there
  *  are too many to name or the server left some out. */
