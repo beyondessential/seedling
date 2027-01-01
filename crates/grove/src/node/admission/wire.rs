@@ -593,5 +593,7 @@ mod tests {
         let head = Head(Some((2, StealthSecret::from_bytes([9; 32]))));
         assert_eq!(Head::decode(&head.encode()).unwrap().0, head.0);
         assert!(decode("a10102").is_err());
+        assert!(decode("a118c800").unwrap().0.is_none(), "a field more");
+        assert!(matches!(decode("a12000"), Err(Unread::Limited)));
     }
 }

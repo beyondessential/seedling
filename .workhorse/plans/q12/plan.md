@@ -59,15 +59,15 @@ Nothing has shipped, so no old form has to be read and no migration has to conve
 
 ### Tests
 
-- [ ] Each map with an unknown field, and with each optional field left out
-- [ ] A negative key in each map of the Unknown fields table
-- [ ] A path request reaching the far end with a field the relay doesn't know, and an unknown use through a relay and at the end
-- [ ] Two nodes that hold the same statements send nothing, checked by counting what is sent and not by what arrives
-- [ ] Four connected nodes, given more statements of an unknown kind than they keep, stop passing them on and keep the same ones, renewed statements included
-- [ ] A statement near the limit in length still reaches a third node, with its signer's key beside it
+- [x] Each map with an unknown field, and with each optional field left out
+- [x] A negative key in each map of the Unknown fields table
+- [x] A path request reaching the far end with a field the relay doesn't know, and an unknown use through a relay and at the end
+- [x] Two nodes that hold the same statements send nothing, checked by counting what is sent and not by what arrives
+- [x] Four connected nodes, given more statements of an unknown kind than they keep, stop passing them on and keep the same ones, renewed statements included
+- [x] A statement near the limit in length still reaches a third node, with its signer's key beside it
 - [x] Each cause of a mismatch gives its alert, and another node at the address doesn't
-- [ ] A signer revoked in a statement that also has a limited admission isn't trusted
-- [ ] A node handed its own statement with a mesh key of an unknown algorithm raises its counter
+- [x] A signer revoked in a statement that also has a limited admission isn't trusted
+- [x] A node handed its own statement with a mesh key of an unknown algorithm raises its counter
 - [ ] The fuzz targets in `fuzzing.rs` read the new forms
 
 ## Left to later versions

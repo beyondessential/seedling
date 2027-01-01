@@ -5,7 +5,7 @@ use std::time::SystemTime;
 use super::*;
 use crate::{
     address::MESH_PORT,
-    beacon::{Beacon, QUIC_BIT},
+    beacon::{self, Beacon, QUIC_BIT},
     state::{Contact, ReachedAddress},
     testing::Datagram,
 };
@@ -313,6 +313,19 @@ async fn a_beacon_from_elsewhere_or_a_stray_answer_gets_nothing() {
     send(address(9), call);
     settle().await;
     assert!(answered());
+
+    // One that a later version has added to gets no longer an answer.
+    mesh.network.forget();
+    mesh.network.send(Datagram {
+        from: address(9),
+        to: address(1),
+        bytes: beacon::testing::longer(&first_secret(), 500),
+    });
+    settle().await;
+    let answers = mesh.network.sent_by(address(1));
+    let answers = answers.iter().filter(|sent| sent.to == address(9));
+    let lengths: Vec<_> = answers.map(|sent| sent.bytes.len()).collect();
+    assert_eq!(lengths, [Beacon::LEN]);
 
     let far = "10.9.9.9:6374".parse().unwrap();
     send(far, call);

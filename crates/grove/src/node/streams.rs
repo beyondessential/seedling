@@ -837,3 +837,98 @@ async fn read_statements(
     };
     refuse(stream, why);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        statement::sign_body,
+        testing::{admission, identity, unknown},
+        trust::NodeType,
+    };
+
+    fn by(seed: u8, of: u8) -> Signed {
+        admission(seed, of, NodeType::HOST_SIGNER)
+    }
+
+    fn passed(key: Option<&[u8]>, signed: &Signed) -> Vec<u8> {
+        encode_passed(key, signed.statement.encoded())
+    }
+
+    // spec: MWIR#statement-streams
+    #[test]
+    fn a_key_counts_for_the_rest_of_a_stream_whatever_it_came_with() {
+        let key = identity(1).public().clone();
+        let good = by(1, 2);
+        let altered = {
+            let mut bytes = good.statement.encoded().to_vec();
+            *bytes.last_mut().unwrap() ^= 1;
+            bytes
+        };
+        let of_another = by(3, 2);
+        for beside in [
+            &[0xf6][..],
+            &[0x07],
+            &altered,
+            of_another.statement.encoded(),
+        ] {
+            let mut signers = Signers::default();
+            let first = encode_passed(Some(key.encoded()), beside);
+            assert_eq!(signers.read(&first), Ok(None));
+            assert_eq!(signers.read(&passed(None, &good)), Ok(Some(good.clone())));
+            assert_eq!(signers.read(&passed(None, &of_another)), Ok(None));
+        }
+    }
+
+    // spec: MWIR#statement-streams
+    #[test]
+    fn what_cannot_be_used_on_a_stream_is_passed_over_by_itself() {
+        let (key, good) = (identity(1).public().clone(), by(1, 2));
+        let mut signers = Signers::default();
+        // No key has come yet.
+        assert_eq!(signers.read(&passed(None, &good)), Ok(None));
+        for other in [
+            &[0x07][..],
+            &[0xa0],
+            &[0x80],
+            &[0x81, 0xf6],
+            &[0x82, 0x01, 0x02],
+        ] {
+            assert_eq!(signers.read(other), Ok(None), "{other:x?}");
+        }
+        // One whose key is too long, and each later one by the same signer.
+        let long = vec![7; 4_097];
+        let of_long = |key| {
+            let body = cbor::encode(|out| {
+                out.map(2)?.u8(1)?.u8(4)?;
+                out.u8(3)?.bytes(node_id_of(&long).as_bytes()).map(drop)
+            });
+            encode_passed(key, &sign_body(&identity(1), &body))
+        };
+        assert_eq!(signers.read(&of_long(Some(&long))), Ok(None));
+        assert_eq!(signers.read(&of_long(None)), Ok(None));
+        // What an array has after the two is ignored.
+        let more = cbor::encode(|out| {
+            out.array(3)?.bytes(key.encoded())?;
+            out.writer_mut().extend_from_slice(good.statement.encoded());
+            out.map(0).map(drop)
+        });
+        assert_eq!(signers.read(&more), Ok(Some(good.clone())));
+        let other = unknown(&identity(1), 1, 3);
+        assert_eq!(signers.read(&passed(None, &other)), Ok(Some(other)));
+        // Nothing is a stream once it isn't in deterministic encoding.
+        assert_eq!(signers.read(&[0x18, 0x01]), Err(Why::Undecodable));
+    }
+
+    // spec: MWIR#statement-streams
+    #[test]
+    fn a_stream_is_refused_once_too_many_have_signed_on_it() {
+        let mut signers = Signers::default();
+        let key = |number: usize| encode_passed(Some(&number.to_be_bytes()), &[0xf6]);
+        for number in 0..MAX_SIGNERS {
+            assert_eq!(signers.read(&key(number)), Ok(None));
+        }
+        assert_eq!(signers.read(&key(0)), Ok(None), "one that has come before");
+        assert_eq!(signers.read(&key(MAX_SIGNERS)), Err(Why::Other));
+    }
+}
