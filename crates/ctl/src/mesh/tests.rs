@@ -327,6 +327,35 @@ Nodes it removed, to undo with --undo or --undo-all:
     );
 }
 
+// spec: CLI#mesh
+#[test]
+fn a_node_of_unknown_type_with_no_reason_given_is_said_to_count_as_lost_or_stolen() {
+    let shown = |node_type, admitted: Value, reason| {
+        let mut of = serde_json::to_value(node("n", None)).unwrap();
+        of["node_type"] = node_type;
+        let review: Review = serde_json::from_value(json!({
+            "review": "r", "node": of, "unread": [], "admitted": admitted, "removed": [],
+        }))
+        .unwrap();
+        written(|out| show::review(&review, Some(NodeType::HostSigner), reason, out))
+    };
+    let mut let_in = serde_json::to_value(node("a", None)).unwrap();
+    let_in["admitted_by"] = serde_json::to_value(node("n", None)).unwrap();
+    let_in["kept"] = json!(false);
+    let let_in = json!([let_in]);
+    let said = "It counts as lost or stolen unless --retired is given. Keep nodes it let in with \
+                --keep or --keep-all.\n";
+    let unknown = shown(Value::Null, let_in.clone(), None);
+    assert!(unknown.contains(said), "{unknown}");
+    for other in [
+        shown(Value::Null, json!([]), None),
+        shown(Value::Null, let_in.clone(), Some(Reason::Retired)),
+        shown(json!("host_signer"), let_in, None),
+    ] {
+        assert!(!other.contains("unless --retired"), "{other}");
+    }
+}
+
 // spec: UI#mesh
 #[test]
 fn what_a_removal_does_depends_on_who_removes_what() {

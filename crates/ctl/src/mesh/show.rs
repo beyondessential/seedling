@@ -387,6 +387,12 @@ pub(super) fn review(
             out,
             "Lost or stolen: choose which of the nodes it let in stay, with --keep or --keep-all."
         )?,
+        // spec: MSHM#reviewing-a-removal
+        None if of.node_type.is_none() && !review.admitted.is_empty() => writeln!(
+            out,
+            "It counts as lost or stolen unless --retired is given. Keep nodes it let in with \
+             --keep or --keep-all."
+        )?,
         None => {}
     }
     // Who let a node in, or removed it, is said where that isn't the node being
