@@ -121,7 +121,7 @@ struct Shared {
     compared: watch::Sender<Compared>,
     /// How many statements have been sent on it.
     #[cfg(test)]
-    pub(super) passed_on: AtomicUsize,
+    passed_on: AtomicUsize,
     unknown_kinds: UnknownKinds,
     /// How many connections to services it carries, and paths through relays.
     carries: AtomicUsize,
@@ -370,8 +370,13 @@ impl Connection {
     }
 
     #[cfg(test)]
-    pub(super) fn passed_on(&self) -> &AtomicUsize {
-        &self.0.passed_on
+    pub(super) fn passed_on(&self) -> usize {
+        self.0.passed_on.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(super) fn note_passed_on(&self) {
+        self.0.passed_on.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(super) fn compared(&self) -> watch::Receiver<Compared> {

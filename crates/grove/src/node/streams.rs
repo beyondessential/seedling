@@ -3,7 +3,7 @@
 use std::{
     collections::{BTreeSet, HashMap},
     io,
-    sync::{Arc, atomic::Ordering},
+    sync::Arc,
     time::Duration,
 };
 
@@ -343,7 +343,7 @@ impl<'a> Passing<'a> {
                 Err(error) if is_refusal(&error) => self.refused(),
                 written => {
                     #[cfg(test)]
-                    self.connection.passed_on().fetch_add(1, Ordering::Relaxed);
+                    self.connection.note_passed_on();
                     return written;
                 }
             }

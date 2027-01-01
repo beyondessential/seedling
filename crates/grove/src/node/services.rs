@@ -44,8 +44,6 @@ mod traffic;
 /// whoever is waiting to use it.
 const REDIAL: Duration = Duration::from_secs(2);
 
-/// What a stream is reset with. The other end learns nothing more from it.
-
 /// Whatever else a node sends goes ahead of the traffic of services.
 const PRIORITY: i32 = -1;
 

@@ -9,7 +9,7 @@ use crate::testing::{
 fn passed_on<'a>(nodes: impl IntoIterator<Item = &'a Running>) -> Vec<usize> {
     let connections = nodes.into_iter().flat_map(|node| node.node.connections());
     connections
-        .map(|connection| connection.passed_on().load(Ordering::Relaxed))
+        .map(|connection| connection.passed_on())
         .collect()
 }
 
@@ -191,7 +191,7 @@ async fn a_signer_is_revoked_whatever_else_the_statement_says() {
         one.node.inner.changed();
         settle().await;
         for node in [&one, &two] {
-            assert_eq!(node.holds_of(&[said.clone()]).len(), 1);
+            assert_eq!(node.holds_of(std::slice::from_ref(&said)).len(), 1);
             assert_eq!(node.node.standing(id(3)).trusted(), None, "{whole}");
             assert_eq!(node.node.standing(id(7)).trusted(), None, "{whole}");
         }
