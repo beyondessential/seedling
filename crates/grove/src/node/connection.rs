@@ -2,7 +2,7 @@ use std::{
     fmt,
     net::SocketAddr,
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -19,6 +19,7 @@ use tracing::{debug, error, warn};
 use super::{
     Allowance, Changing, Event, Inner,
     held::{Asks, Buckets, Ends, Named, Summary},
+    refusing::UnknownKinds,
     relaying::{Onwards, PathEnd},
     services::{LargePackets, Packets},
     streams,
@@ -117,6 +118,7 @@ struct Shared {
     out_of_use: AtomicBool,
     reception: watch::Sender<Reception>,
     compared: watch::Sender<Compared>,
+    unknown_kinds: UnknownKinds,
     /// How many connections to services it carries, and paths through relays.
     carries: AtomicUsize,
     onwards: Onwards,
@@ -213,6 +215,14 @@ impl Connection {
 
     pub(super) fn quic(&self) -> &noq::Connection {
         &self.0.quic
+    }
+
+    pub(super) fn downgrade(&self) -> WeakConnection {
+        WeakConnection(Arc::downgrade(&self.0))
+    }
+
+    pub(super) fn unknown_kinds(&self) -> &UnknownKinds {
+        &self.0.unknown_kinds
     }
 
     pub(super) fn number(&self) -> ConnectionNumber {
@@ -362,6 +372,15 @@ impl Connection {
     /// Take in more of what the other end says it holds.
     pub(super) fn compare(&self, take_in: impl FnOnce(&mut Compared)) {
         self.0.compared.send_modify(take_in);
+    }
+}
+
+/// A connection, for what is not to keep hold of it.
+pub(super) struct WeakConnection(Weak<Shared>);
+
+impl WeakConnection {
+    pub(super) fn upgrade(&self) -> Option<Connection> {
+        self.0.upgrade().map(Connection)
     }
 }
 
@@ -568,6 +587,7 @@ impl Inner {
             out_of_use: AtomicBool::new(false),
             reception: watch::Sender::new(Reception::Waiting),
             compared: watch::Sender::default(),
+            unknown_kinds: UnknownKinds::default(),
             carries: AtomicUsize::new(0),
             onwards: Onwards::default(),
             packets: Packets::default(),

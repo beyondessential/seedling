@@ -1,0 +1,178 @@
+//! What a node does about the streams that are refused, with its peer played by
+//! the test.
+
+use noq::VarInt;
+use tokio::time::timeout;
+
+use super::*;
+use crate::{
+    cbor::read_item,
+    node::streams::{Reader, Signers, encode_kind, kind, read_kind},
+};
+
+const OTHER: VarInt = VarInt::from_u32(0);
+const UNKNOWN_KIND: VarInt = VarInt::from_u32(1);
+
+/// The far end of a connection, which says nothing of its own accord.
+struct Far {
+    quic: noq::Connection,
+    /// The streams that have been opened to it and not been asked for.
+    others: Vec<(u64, Reader)>,
+}
+
+impl Far {
+    async fn connect(from: &Running, to: &Running) -> Self {
+        let inner = &from.node.inner;
+        let tls = inner.handshake(from.id(), None).client();
+        let connecting = inner
+            .transport
+            .connect(address(to.host), first_secret(), None, tls);
+        Self {
+            quic: connecting.unwrap().await.unwrap(),
+            others: Vec::new(),
+        }
+    }
+
+    /// The next stream of a kind, and how long it was in coming.
+    async fn next(&mut self, wanted: u64) -> Option<(Reader, Duration)> {
+        let begun = Instant::now();
+        loop {
+            if let Some(at) = self.others.iter().position(|(kind, _)| *kind == wanted) {
+                return Some((self.others.remove(at).1, begun.elapsed()));
+            }
+            let stream = timeout(Duration::from_secs(150), self.quic.accept_uni()).await;
+            let (kind, stream) = read_kind(stream.ok()?.unwrap()).await.unwrap();
+            self.others.push((kind.unwrap(), stream));
+        }
+    }
+
+    /// Say that it holds the same, so that nothing is sent for the comparison
+    /// to have found.
+    async fn holds_the_same(&mut self) {
+        let (mut theirs, _) = self.next(kind::HELD_STATEMENTS).await.unwrap();
+        let summary = read_item(&mut theirs, 70_000).await.unwrap().unwrap();
+        let mut held = self.quic.open_uni().await.unwrap();
+        let none = cbor::encode(|out| out.array(2)?.bytes(&[])?.bytes(&[]).map(drop));
+        let said = [encode_kind(kind::HELD_STATEMENTS), summary, none].concat();
+        held.write_all(&said).await.unwrap();
+    }
+}
+
+fn by_one(statement: Statement) -> Signed {
+    Signed {
+        key: identity(1).public().clone().into(),
+        statement,
+    }
+}
+
+/// The statements that come on a stream until nothing more does.
+async fn read_all(stream: &mut Reader) -> Vec<Signed> {
+    let mut signers = Signers::default();
+    let mut read = Vec::new();
+    while let Ok(Ok(Some(passed))) =
+        timeout(Duration::from_millis(500), read_item(stream, 1 << 20)).await
+    {
+        // Each signer's key has to have come on this same stream.
+        read.push(signers.read(&passed).unwrap().expect("a statement"));
+    }
+    read
+}
+
+// spec: MWIR#streams
+// spec: MWIR#statement-streams
+#[tokio::test(start_paused = true)]
+async fn a_refused_statement_stream_is_followed_by_another() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let (one, two) = (mesh.node(1), mesh.node(2));
+    let mut far = Far::connect(&two, &one).await;
+    far.holds_the_same().await;
+    let (mut stream, _) = far.next(kind::STATEMENTS).await.unwrap();
+
+    let mut waits = Vec::new();
+    for number in 1..=2 {
+        let said = by_one(signed_secret(1, number));
+        one.takes_in(said.clone());
+        one.node.inner.changed();
+        assert_eq!(read_all(&mut stream).await, [said]);
+        stream.into_inner().stop(OTHER).unwrap();
+        // It is followed by another whether or not there is anything to send.
+        let (next, waited) = far.next(kind::STATEMENTS).await.unwrap();
+        stream = next;
+        waits.push(waited.as_secs());
+    }
+    assert_eq!(waits, [1, 2]);
+
+    // One refused for its kind is followed by none.
+    stream.into_inner().stop(UNKNOWN_KIND).unwrap();
+    one.takes_in(by_one(signed_secret(1, 3)));
+    one.node.inner.changed();
+    assert!(far.next(kind::STATEMENTS).await.is_none());
+    assert!(far.quic.close_reason().is_none());
+}
+
+// spec: MWIR#streams
+// spec: MWIR#routes
+#[tokio::test(start_paused = true)]
+async fn a_stream_of_routes_refused_for_its_kind_is_followed_by_none() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let (one, two) = (mesh.node(1), mesh.node(2));
+    let mut far = Far::connect(&two, &one).await;
+    let (stream, _) = far.next(kind::ROUTES).await.unwrap();
+    stream.into_inner().stop(OTHER).unwrap();
+    let (stream, waited) = far.next(kind::ROUTES).await.unwrap();
+    assert_eq!(waited.as_secs(), 1);
+    stream.into_inner().stop(UNKNOWN_KIND).unwrap();
+    assert!(far.next(kind::ROUTES).await.is_none());
+}
+
+// spec: MWIR#statement-streams
+#[tokio::test(start_paused = true)]
+async fn more_signers_than_a_stream_may_name_go_on_another() {
+    // A test node names twelve on each.
+    let mesh = Mesh::new(&[HOST_SIGNER; 30]);
+    let said: Vec<_> = (3..=30)
+        .map(|seed| Signed {
+            key: identity(seed).public().clone().into(),
+            statement: signed_secret(seed, 1),
+        })
+        .collect();
+    let changes = said.iter().cloned().map(Change::Statement);
+    let one = mesh.start(mesh.setup(1).knowing(changes));
+    let two = mesh.node(2);
+    let mut far = Far::connect(&two, &one).await;
+    let mut signers = Vec::new();
+    for named in [12, 12, 6] {
+        let (mut stream, _) = far.next(kind::STATEMENTS).await.unwrap();
+        // Nothing comes before the comparison has been given up.
+        tokio::time::sleep(Duration::from_secs(31)).await;
+        let on_this: BTreeSet<_> = read_all(&mut stream)
+            .await
+            .iter()
+            .map(|signed| signed.statement.signer())
+            .collect();
+        assert_eq!(on_this.len(), named);
+        signers.extend(on_this);
+    }
+    assert_eq!(signers.len(), 30, "none is named twice");
+}
+
+// spec: MWIR#streams
+#[tokio::test(start_paused = true)]
+async fn a_query_refused_for_its_kind_is_not_asked_again_there() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let (one, two) = (mesh.node(1), mesh.node(2));
+    let far = Far::connect(&two, &one).await;
+    settle().await;
+    let asks = async || one.node.services_of(two.id()).await;
+    let answers = async {
+        let (mut send, receive) = far.quic.accept_bi().await.unwrap();
+        let (begun, _receive) = read_kind(receive).await.unwrap();
+        assert_eq!(begun, Some(kind::SERVICE_QUERY));
+        send.reset(UNKNOWN_KIND).unwrap();
+    };
+    let (asked, ()) = tokio::join!(asks(), answers);
+    assert_eq!(asked, None);
+    assert_eq!(asks().await, None);
+    let again = timeout(Duration::from_secs(5), far.quic.accept_bi()).await;
+    assert!(again.is_err());
+}

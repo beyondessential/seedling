@@ -21,6 +21,7 @@ pub(crate) use self::queue::Backlog;
 use self::queue::{Carrier, Pair};
 use super::{
     Changing, Connection, Event, Inner, Node,
+    refusing::Why,
     services::Carrying,
     streams::{Reader, encode_kind, kind},
 };
@@ -61,9 +62,6 @@ const PASSED_OVER: Duration = Duration::from_secs(30);
 /// How long the other end of a path has to hear that the connection over it has
 /// closed, before the path does.
 const LINGER: Duration = Duration::from_secs(3);
-
-/// What a stream of a path is reset with.
-const OVER: VarInt = VarInt::from_u32(0);
 
 /// How a node relays for others.
 // spec: MRLY#relaying
@@ -368,7 +366,7 @@ struct PathStream {
 
 impl PathStream {
     async fn open(connection: &Connection, request: &[u8]) -> std::io::Result<Self> {
-        let (send, receive) = connection.quic().open_bi().await?;
+        let (send, receive) = connection.open_two_way(kind::PATH).await?;
         let mut stream = Self {
             send,
             receive: BufReader::new(receive),
@@ -397,7 +395,13 @@ impl PathStream {
         tokio::select! {
             // One that refuses stops the stream once its answer has arrived.
             biased;
-            item = next_item(&mut self.receive) => item,
+            item = next_item(&mut self.receive) => match item {
+                Ok(item) => item,
+                Err(why) => {
+                    self.cut_as(why);
+                    None
+                }
+            },
             _ = self.send.stopped() => None,
         }
     }
@@ -421,6 +425,12 @@ impl PathStream {
         }
     }
 
+    // spec: MWIR#streams
+    fn cut_as(&mut self, why: Why) {
+        let _ = self.send.reset(why.code());
+        let _ = self.receive.get_mut().stop(why.code());
+    }
+
     async fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
         self.send.write_all(bytes).await?;
         Ok(())
@@ -436,9 +446,12 @@ impl PathStream {
 }
 
 // spec: MWIR#paths-through-relays
-async fn next_item(receive: &mut Reader) -> Option<Vec<u8>> {
-    let item = cbor::read_item(receive, MAX_REQUEST).await.ok().flatten();
-    item.filter(|item| cbor::is_deterministic(item))
+async fn next_item(receive: &mut Reader) -> Result<Option<Vec<u8>>, Why> {
+    match cbor::read_item(receive, MAX_REQUEST).await {
+        Ok(Some(item)) if !cbor::is_deterministic(&item) => Err(Why::Undecodable),
+        Ok(item) => Ok(item),
+        Err(error) => Err(Why::of(&error)),
+    }
 }
 
 /// Pass on everything said on one side of an open path to the other, until
@@ -449,9 +462,16 @@ async fn pass_on_said(from: &mut Reader, to: &mut SendStream, mut heard: impl Fn
         let item = tokio::select! {
             biased;
             item = next_item(from) => item,
-            _ = to.stopped() => None,
+            _ = to.stopped() => Ok(None),
         };
-        let Some(item) = item else { return };
+        let item = match item {
+            Ok(Some(item)) => item,
+            Ok(None) => return,
+            Err(why) => {
+                let _ = from.get_mut().stop(why.code());
+                return;
+            }
+        };
         heard(&item);
         if to.write_all(&item).await.is_err() {
             return;
@@ -461,9 +481,8 @@ async fn pass_on_said(from: &mut Reader, to: &mut SendStream, mut heard: impl Fn
 
 impl Drop for PathStream {
     fn drop(&mut self) {
-        // Neither does anything to a direction that is done with.
-        let _ = self.send.reset(OVER);
-        let _ = self.receive.get_mut().stop(OVER);
+        // This does nothing to a direction that is done with.
+        self.cut_as(Why::Other);
     }
 }
 
@@ -826,7 +845,10 @@ impl Inner {
         let asked = PathStream::ask(&connection, &request);
         let asked = timeout(ANSWER_LIMIT, asked).await;
         let (mut stream, answer) = asked.ok().flatten().ok_or(unreachable)?;
-        let answer = PathAnswer::decode(&answer).ok_or(unreachable)?;
+        let Some(answer) = PathAnswer::decode(&answer) else {
+            stream.cut_as(Why::Undecodable);
+            return Err(unreachable);
+        };
         if answer.outcome != Outcome::Open {
             return Err(answer);
         }
@@ -963,7 +985,7 @@ impl Inner {
             Ok(request) => Ok(request),
             // spec: MWIR#unknown-fields
             Err(Unread::Limited) => Err(Refusal::NotUnderstood),
-            Err(Unread::Undecodable) => return,
+            Err(Unread::Undecodable) => return stream.cut_as(Why::Undecodable),
         };
         let placed = request.and_then(|request| {
             let (own, place) = self.place_on(&request)?;

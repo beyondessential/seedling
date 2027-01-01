@@ -14,7 +14,9 @@ use tokio::{
     time::Instant,
 };
 
-use super::{CUT, Carrying, Connection, Counted, LastUsed, PRIORITY, Reader, TakesPackets, Use};
+use super::{
+    Carrying, Connection, Counted, LastUsed, PRIORITY, Reader, TakesPackets, Use, Why,
+};
 use crate::{
     cbor,
     service::{
@@ -65,13 +67,23 @@ impl Streams {
         Ok(())
     }
 
+    /// Read the next item, resetting both directions where there can be none.
     pub(super) async fn item(&mut self, limit: usize) -> io::Result<Option<Vec<u8>>> {
-        cbor::read_item(&mut self.receive, limit).await
+        let item = cbor::read_item(&mut self.receive, limit).await;
+        item.inspect_err(|error| self.cut_as(Why::of(error)))
     }
 
     /// Finish sending, and wait for the other end to have it all.
     pub(super) async fn finish(&mut self) -> io::Result<()> {
         finish(&mut self.send).await
+    }
+
+    /// Reset both directions, where this is why. Only the first to do so says
+    /// anything to the other end.
+    // spec: MWIR#streams
+    pub(super) fn cut_as(&mut self, why: Why) {
+        let _ = self.send.reset(why.code());
+        let _ = self.receive.get_mut().stop(why.code());
     }
 
     /// Wait until the other end has reset either direction, or is gone.
@@ -85,9 +97,8 @@ impl Streams {
 
 impl Drop for Streams {
     fn drop(&mut self) {
-        // Neither does anything to a direction that is done with.
-        let _ = self.send.reset(CUT);
-        let _ = self.receive.get_mut().stop(CUT);
+        // This does nothing to a direction that is done with.
+        self.cut_as(Why::Other);
     }
 }
 
@@ -343,9 +354,9 @@ impl UdpTraffic {
     // spec: MWIR#udp-connections
     pub async fn receive(&mut self) -> Option<Bytes> {
         let closed = async {
-            // Nothing more comes on the stream but its end.
-            let mut byte = [0];
-            let _ = self.streams.receive.read(&mut byte).await;
+            // Nothing of this version comes on the stream but its end.
+            let mut passed_over = [0; 64];
+            while let Ok(1..) = self.streams.receive.read(&mut passed_over).await {}
         };
         let quiet = async {
             loop {

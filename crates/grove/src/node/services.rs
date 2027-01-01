@@ -11,7 +11,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use noq::{SendStream, VarInt};
+use noq::SendStream;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, BufReader},
     sync::{Semaphore, mpsc, watch},
@@ -23,6 +23,7 @@ use self::traffic::Streams;
 pub use self::traffic::{Local, TcpTraffic, UdpSender, UdpTraffic, Volume};
 use super::{
     Connection, Event, Inner, Node,
+    refusing::Why,
     streams::{Reader, encode_kind, kind, refuse},
 };
 use crate::{
@@ -44,7 +45,6 @@ mod traffic;
 const REDIAL: Duration = Duration::from_secs(2);
 
 /// What a stream is reset with. The other end learns nothing more from it.
-pub(super) const CUT: VarInt = VarInt::from_u32(0);
 
 /// Whatever else a node sends goes ahead of the traffic of services.
 const PRIORITY: i32 = -1;
@@ -422,7 +422,7 @@ impl Inner {
         let _carrying = Carrying::on(self, connection);
         let query = wanted.query();
         let ask = async {
-            let (mut send, receive) = connection.quic().open_bi().await?;
+            let (mut send, receive) = connection.open_two_way(kind::SERVICE_QUERY).await?;
             send.write_all(&encode_kind(kind::SERVICE_QUERY)).await?;
             send.write_all(&query.encode()).await?;
             let _ = send.finish();
@@ -431,7 +431,10 @@ impl Inner {
         match ask.await {
             Ok(Some(offered)) => Ok(offered),
             Ok(None) => Err(Silent::Refused),
-            Err(error) => Err(silence(connection, &error)),
+            Err(error) => {
+                connection.note_refusal(kind::SERVICE_QUERY, &error);
+                Err(silence(connection, &error))
+            }
         }
     }
 
@@ -499,16 +502,15 @@ impl Inner {
     ) -> Result<Result<Connected, NotConnected>, Silent> {
         let carrying = Carrying::on(self, connection);
         let failed = |error: io::Error| silence(connection, &error);
-        let opened = connection.quic().open_bi().await;
-        let (send, receive) = opened.map_err(|error| failed(error.into()))?;
-        let mut streams = Streams::new(send, BufReader::new(receive));
-        // Its packets can come ahead of the answer.
-        let number = streams.number();
-        let packets = (protocol == Protocol::Udp).then(|| connection.take_packets(number));
         let kind = match protocol {
             Protocol::Tcp => kind::TCP,
             Protocol::Udp => kind::UDP,
         };
+        let (send, receive) = connection.open_two_way(kind).await.map_err(failed)?;
+        let mut streams = Streams::new(send, BufReader::new(receive));
+        // Its packets can come ahead of the answer.
+        let number = streams.number();
+        let packets = (protocol == Protocol::Udp).then(|| connection.take_packets(number));
         let asked = [encode_kind(kind), Asked::encode(port, protocol)].concat();
         streams.write(&asked).await.map_err(failed)?;
         let answer = streams.item(MAX_REQUEST).await.map_err(failed)?;
@@ -519,6 +521,7 @@ impl Inner {
             format,
         }) = answer
         else {
+            streams.cut_as(Why::Undecodable);
             return Err(Silent::Refused);
         };
         if let Err(why) = result {
@@ -602,6 +605,7 @@ impl Inner {
                 return answer_no(streams, why, None).await;
             }
             Some(Err(NotAsked::Undecodable)) | None => {
+                streams.cut_as(Why::Undecodable);
                 return Err(io::ErrorKind::InvalidData.into());
             }
         };
@@ -704,6 +708,7 @@ impl Inner {
         let _carrying = Carrying::on(self, connection);
         let asked = streams.item(MAX_REQUEST).await?;
         let Some(query) = asked.as_deref().and_then(Query::decode) else {
+            streams.cut_as(Why::Undecodable);
             return Err(io::ErrorKind::InvalidData.into());
         };
         let peer = connection.peer();
@@ -749,8 +754,12 @@ pub(super) async fn receive_packet(connection: &Connection, mut stream: Reader) 
         Ok(Some((number, payload))) if payload.len() <= MAX_PACKET => {
             connection.pass_packet(number, payload.into());
         }
-        Ok(_) => refuse(stream),
-        Err(error) => debug!(peer = %connection.peer(), "lost a packet: {error}"),
+        Ok(Some(_)) => refuse(stream, Why::Other),
+        Ok(None) => refuse(stream, Why::Undecodable),
+        Err(error) => {
+            debug!(peer = %connection.peer(), "lost a packet: {error}");
+            refuse(stream, Why::of(&error));
+        }
     }
 }
 
@@ -806,12 +815,12 @@ impl Connection {
             let _ = self.quic().send_datagram(datagram.into());
             return;
         }
-        // As the stream has it, but for the kind the datagram began with.
-        let packet = [&encode_kind(kind::LARGE_PACKET), &datagram[1..]].concat();
-        let quic = self.quic().clone();
+        // As the stream has it after its kind.
+        let packet = datagram[1..].to_vec();
+        let connection = self.clone();
         self.large_packets().send(async move {
             let send = async {
-                let mut stream = quic.open_uni().await?;
+                let mut stream = connection.open(kind::LARGE_PACKET).await?;
                 let _ = stream.set_priority(PRIORITY);
                 stream.write_all(&packet).await?;
                 let _ = stream.finish();

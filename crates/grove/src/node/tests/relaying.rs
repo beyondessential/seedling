@@ -941,16 +941,12 @@ async fn a_refused_stream_of_routes_is_followed_by_a_new_one() {
     // refuses what is said next.
     more_than_may_be_held(two);
     one.reach(&nodes[2]).await.unwrap();
-    settle().await;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
     assert!(!to(3), "what was said is forgotten");
 
-    // Writing of this finds the stream refused, and the change after it goes on
-    // a new one.
-    for other in &nodes[3..] {
-        one.reach(other).await.unwrap();
-        tokio::time::sleep(Duration::from_secs(2)).await;
-    }
-    assert!(to(3) && to(4) && to(5));
+    // All of it is said again on a new one, with nothing else having changed.
+    settle().await;
+    assert!(to(3));
 }
 
 /// More routes from the first node than a node may hold, for the second to
@@ -1014,10 +1010,8 @@ async fn a_second_stream_of_routes_refused_in_a_row_waits_longer() {
         until("it was never refused", &|| !to(3)).await;
         waited.push(until("it was never told again", &|| to(3)).await);
     }
-    // A second of gathering before the refusal is found, then the back-off of
-    // one second and another of gathering, and then of two seconds.
-    assert!(waited[0] < Duration::from_millis(3_500), "{waited:?}");
-    assert!(waited[1] > Duration::from_millis(3_500), "{waited:?}");
+    let about = |seconds, waited: Duration| waited.as_secs_f64().round() as u64 == seconds;
+    assert!(about(1, waited[0]) && about(2, waited[1]), "{waited:?}");
 
     // A refusal longer after its stream was opened than the back-off ever
     // waits is of no run of them, and waits from the start again.
@@ -1025,7 +1019,7 @@ async fn a_second_stream_of_routes_refused_in_a_row_waits_longer() {
     more_than_may_be_held(two);
     until("it was never refused", &|| !to(3)).await;
     let after = until("it was never told again", &|| to(3)).await;
-    assert!(after < Duration::from_millis(3_500), "{after:?}");
+    assert!(about(1, after), "{after:?}");
 }
 
 /// Send as fast as it goes for as long as the app is held, and count what

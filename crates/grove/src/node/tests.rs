@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 
+use noq::VarInt;
 use rustls::crypto::aws_lc_rs::kx_group;
 
 use super::*;
@@ -28,6 +29,7 @@ mod saving;
 mod searching;
 mod services;
 mod sharing;
+mod streams;
 mod viewing;
 
 const HOST_SIGNER: NodeType = NodeType::HOST_SIGNER;
@@ -1141,28 +1143,44 @@ async fn a_stream_that_cannot_be_read_is_refused_and_the_connection_goes_on() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
     let (one, two) = (mesh.node(1), mesh.node(2));
     let connection = two.reach(&one).await.unwrap();
-    for (what, parts) in [
-        ("an unknown kind", vec![vec![0x18, 99], vec![0; 100]]),
-        ("a kind that isn't a number", vec![vec![0x41, 1]]),
-        ("a kind in a longer form", vec![vec![0x18, 2]]),
-        ("an indefinite array", vec![vec![2], vec![0x9f]]),
+    for (what, code, parts) in [
+        ("an unknown kind", 1, vec![vec![0x18, 99], vec![0; 100]]),
+        ("a kind of two directions", 0, vec![vec![9], vec![0xa0]]),
+        ("a kind that isn't a number", 2, vec![vec![0x41, 1]]),
+        ("a kind in a longer form", 2, vec![vec![0x18, 2]]),
+        ("an indefinite array", 2, vec![vec![2], vec![0x9f]]),
+        ("routes that are no map", 2, vec![vec![11], vec![0x80]]),
+        ("routes without a relay cost", 2, vec![vec![11], vec![0xa0]]),
         (
             "an array too long",
+            2,
             vec![vec![2], vec![0x82, 0xf6, 0x5a, 0, 0x10, 0, 0]],
         ),
         (
             "a key whose length is in a longer form",
+            2,
             vec![vec![2], vec![0x82, 0x58, 1, 0xff, 0xa0]],
         ),
     ] {
         let stream = send_stream(&connection, &parts).await;
         let stopped = tokio::time::timeout(Duration::from_secs(5), stream.stopped()).await;
-        assert!(matches!(stopped, Ok(Ok(Some(_)))), "{what}");
+        assert_eq!(stopped.expect(what).unwrap(), Some(VarInt::from_u32(code)), "{what}");
     }
-    let (mut send, _receive) = connection.quic().open_bi().await.unwrap();
-    send.write_all(b"\x01").await.unwrap();
-    let stopped = tokio::time::timeout(Duration::from_secs(5), send.stopped()).await;
-    assert!(matches!(stopped, Ok(Ok(Some(_)))));
+    for (what, code, begun) in [
+        ("a kind of one direction", 0, &b"\x01"[..]),
+        ("an unknown kind", 1, b"\x17"),
+        ("a request to connect that lacks a port", 2, b"\x06\xa0"),
+        ("a query that is no map", 2, b"\x09\x80"),
+        ("a request for a path that is no map", 2, b"\x0a\x80"),
+        ("a request for a path that isn't CBOR", 2, b"\x0a\xff"),
+    ] {
+        let (mut send, mut receive) = connection.quic().open_bi().await.unwrap();
+        send.write_all(begun).await.unwrap();
+        let code = Some(VarInt::from_u32(code));
+        let stopped = tokio::time::timeout(Duration::from_secs(5), send.stopped()).await;
+        assert_eq!(stopped.expect(what).unwrap(), code, "{what}");
+        assert_eq!(receive.received_reset().await.unwrap(), code, "{what}");
+    }
 
     assert!(!connection.is_closed());
     let good = signed_secret(2, 1);

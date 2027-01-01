@@ -78,6 +78,7 @@ mod held;
 mod invites;
 mod limits;
 mod lookup;
+mod refusing;
 mod relaying;
 mod routes;
 mod saving;
