@@ -108,7 +108,8 @@ export function takenFrom(
 
 /** The nodes to choose from, those listed that are trusted no longer among
  *  them. */
-function pickable(nodes: MeshNode[], now: MeshExposedService | null): MeshNodeSummary[] {
+function pickable(listed: MeshNode[], now: MeshExposedService | null): MeshNodeSummary[] {
+  const nodes = listed.filter((node) => !node.unread);
   const known = new Set(nodes.map((node) => node.node_id));
   const gone = (now?.nodes ?? []).filter((node) => !known.has(node.node_id));
   return [...nodes.filter((n) => !isDevice(n)), ...nodes.filter(isDevice), ...gone];

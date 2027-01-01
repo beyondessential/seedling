@@ -20,7 +20,8 @@ use crate::{
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct About {
     pub description: Option<Description>,
-    /// Nothing where no admission of it is held.
+    /// Nothing where no admission of it is held, or where that gives a type not
+    /// known here.
     pub node_type: Option<NodeType>,
     pub dormant: bool,
 }
@@ -38,12 +39,21 @@ pub enum Route {
     None,
 }
 
-/// A node that this one trusts, other than itself.
+/// A node that this one trusts, other than itself, or one that is
+/// [unread](Self::unread).
 // spec: MSHM#listing-nodes
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Peer {
     pub node: NodeId,
-    pub node_type: NodeType,
+    /// Nothing for an unread node of a type not known here.
+    pub node_type: Option<NodeType>,
+    /// Whether this node would trust it only if it could read every admission of
+    /// it, and so has no connection with it.
+    // spec: MTRU#unread-node
+    pub unread: bool,
+    /// Whether the two nodes are of versions that can't connect.
+    // spec: MWIR#versions-that-do-not-work-together
+    pub incompatible: bool,
     pub route: Route,
     pub last_connected: Option<SystemTime>,
     pub last_heard: Option<SystemTime>,
@@ -83,6 +93,16 @@ pub struct HeldRemoval {
     pub choices: Choices,
 }
 
+impl super::Changing {
+    /// Every node known of, trusted or not, the identities among them.
+    fn held(&self) -> BTreeSet<NodeId> {
+        let view = self.book.view();
+        let removed = view.all_removed().keys().copied();
+        let own = self.book.identities().iter().copied();
+        view.known().chain(removed).chain(own).collect()
+    }
+}
+
 impl Node {
     pub fn about(&self, node: NodeId) -> About {
         let changing = self.inner.changing.lock().unwrap();
@@ -96,7 +116,7 @@ impl Node {
         About {
             description: said,
             node_type: book.view().known_type(node),
-            dormant: book.standing(node).trusted().is_some() && book.is_dormant(node),
+            dormant: book.others_and_unread().any(|other| other == node) && book.is_dormant(node),
         }
     }
 
@@ -104,23 +124,36 @@ impl Node {
     /// somebody went to great lengths.
     pub fn named(&self, name: MeshName) -> Vec<NodeId> {
         let changing = self.inner.changing.lock().unwrap();
-        let view = changing.book.view();
-        let mut named: BTreeSet<_> = view
-            .known()
-            .chain(view.all_removed().keys().copied())
-            .collect();
-        named.extend(changing.book.identities());
-        named.into_iter().filter(|node| name.is_of(*node)).collect()
+        let held = changing.held().into_iter();
+        held.filter(|node| name.is_of(*node)).collect()
     }
 
-    /// Every node this one trusts but its own identities, in order of their
-    /// IDs.
+    /// Whether this is a node known of, trusted or not.
+    pub fn holds(&self, node: NodeId) -> bool {
+        let changing = self.inner.changing.lock().unwrap();
+        changing.held().contains(&node)
+    }
+
+    // spec: MTRU#unread-node
+    pub fn is_unread(&self, node: NodeId) -> bool {
+        let changing = self.inner.changing.lock().unwrap();
+        changing.book.view().unread().contains_key(&node)
+    }
+
+    /// Every node this one trusts but its own identities, and every unread one,
+    /// in order of their IDs.
     pub fn peers(&self) -> Vec<Peer> {
         let changing = self.inner.changing.lock().unwrap();
         let book = &changing.book;
         let connected = |node| changing.first_with(node, |_| true);
-        book.others()
-            .map(|(node, node_type)| {
+        let trusted = book.others().map(|(node, of)| (node, Some(of), false));
+        let unread = book.view().unread().iter();
+        let unread = unread.map(|(node, unread)| (*node, unread.node_type.known(), true));
+        let mut peers: Vec<_> = trusted.chain(unread).collect();
+        peers.sort_by_key(|(node, ..)| *node);
+        peers
+            .into_iter()
+            .map(|(node, node_type, unread)| {
                 let contact = book.contact(node);
                 let route = if let Some(connection) = connected(node) {
                     match connection.is_direct() {
@@ -144,15 +177,18 @@ impl Node {
                 Peer {
                     node,
                     node_type,
+                    unread,
+                    incompatible: changing.incompatible.contains(&node),
                     route,
                     last_connected: contact.and_then(|last| last.last_connected),
                     last_heard: book.heard(node).and_then(|heard| heard.clock),
                     admitted_by: view
                         .admitted_by(node)
+                        .or_else(|| Some(view.unread().get(&node)?.admitted_by))
                         .expect("a node is trusted by an admission"),
                     admitted_by_revoked: book.statements().admitters(node).any(is_revoked),
                     left_out: match changing.left_out.get(&node) {
-                        Some(left_out) if node_type.host && !direct => {
+                        Some(left_out) if node_type.is_some_and(|of| of.host) && !direct => {
                             // One given since is tried from then on, but at
                             // no other port than it was given with.
                             let given = changing.given.get(&node).into_iter().flatten();

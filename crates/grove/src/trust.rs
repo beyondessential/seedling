@@ -87,6 +87,65 @@ impl NodeType {
     }
 }
 
+/// The type that a statement gives a node, which can be one not known here.
+// spec: MWIR#membership-statements
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum GivenType {
+    Known(NodeType),
+    Unknown(u64),
+}
+
+impl GivenType {
+    pub(crate) fn from_number(number: u64) -> Self {
+        NodeType::from_number(number).map_or(Self::Unknown(number), Self::Known)
+    }
+
+    pub(crate) fn number(self) -> u64 {
+        match self {
+            Self::Known(node_type) => node_type.number(),
+            Self::Unknown(number) => number,
+        }
+    }
+
+    pub fn known(self) -> Option<NodeType> {
+        match self {
+            Self::Known(node_type) => Some(node_type),
+            Self::Unknown(_) => None,
+        }
+    }
+
+    /// Whether it is that of a host, as far as can be told.
+    pub(crate) fn is_host(self) -> bool {
+        self.known().is_some_and(|known| known.host)
+    }
+
+    /// Whether it may admit a node of another type, unless it is known not to.
+    // spec: MTRU#taking-over
+    pub(crate) fn may_admit(self, other: impl Into<Self>) -> bool {
+        match (self, other.into()) {
+            (Self::Known(own), Self::Known(other)) => own.may_admit(other),
+            (Self::Known(own), Self::Unknown(_)) => own.signer,
+            (Self::Unknown(_), _) => true,
+        }
+    }
+
+    /// Whether what it removes counts for others, unless it is known not to.
+    // spec: MTRU#taking-over
+    pub(crate) fn may_remove(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Known(own), Self::Known(other)) => own.signer && own.may_remove(other),
+            (Self::Known(own), Self::Unknown(_)) => own.signer,
+            (Self::Unknown(_), _) => true,
+        }
+    }
+}
+
+impl From<NodeType> for GivenType {
+    fn from(node_type: NodeType) -> Self {
+        Self::Known(node_type)
+    }
+}
+
 /// How one node stands with another.
 // spec: MTRU#trusted-nodes
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -13,7 +13,7 @@ use crate::{
     secret::StealthSecret,
     state::HeldSecret,
     statement::{Admission, Content, Environment, Facts, Signed},
-    trust::NodeType,
+    trust::{GivenType, NodeType},
 };
 
 use super::{
@@ -268,11 +268,11 @@ impl Answer {
         let fields = Fields::unlimited(encoded)?;
         Ok(match fields.unsigned(answer::VERDICT)? {
             answer::ACCEPTED => match fields.node_type(answer::NODE_TYPE)? {
-                Some(node_type) => Self::Accepted {
+                GivenType::Known(node_type) => Self::Accepted {
                     side: Side::read(&fields)?,
                     node_type,
                 },
-                None => Self::Refused(Refusal::TooOld),
+                GivenType::Unknown(_) => Self::Refused(Refusal::TooOld),
             },
             // spec: MWIR#admission-request
             _ => {
@@ -388,11 +388,16 @@ impl Grant {
             let Some(signed) = next else { break };
             if statements.is_empty()
                 && let Some([by, of]) = admitting
-                && !signed
-                    .as_ref()
-                    .is_some_and(|signed| admits(&signed.statement, by, of))
             {
-                return Err(Unread::Undecodable);
+                let first = signed.as_ref().map(|signed| &signed.statement);
+                let first = first.filter(|first| first.signer() == by);
+                let first = first.ok_or(Unread::Undecodable)?;
+                if !admits(first, by, of) {
+                    return Err(match is_unread_of(first, of) {
+                        true => Unread::Limited,
+                        false => Unread::Undecodable,
+                    });
+                }
             }
             let Some(signed) = signed else { continue };
             match (signed.statement.unlimited(), &mut secret) {
@@ -420,6 +425,16 @@ impl Grant {
 fn admission_of(statement: &Facts, node: NodeId) -> Option<Admission> {
     let mut admits = statement.membership()?.admits.iter();
     admits.find(|said| said.node == node).copied()
+}
+
+/// Whether it may admit a node, in a way that can't be read here.
+// spec: MWIR#membership-statements
+fn is_unread_of(statement: &Facts, node: NodeId) -> bool {
+    match statement.unlimited() {
+        Content::Membership(said) => said.unread.iter().any(|said| said.node == node),
+        Content::Unknown(_) => true,
+        _ => false,
+    }
 }
 
 fn admits(statement: &Facts, by: NodeId, of: NodeId) -> bool {

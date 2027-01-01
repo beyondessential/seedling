@@ -390,6 +390,8 @@ The Mesh page MUST show the host's own [node](../mesh/overview.md#node): its des
 It MUST show whether the host [relays](../mesh/relaying.md#relaying) and the rate at which it is relaying, against its limit where it has one and alone where it has none, and MUST list the [pairs of nodes it is relaying for](../mesh/relaying.md#relay-activity) while there are any, keeping both current while the page is open.
 It MUST list every other node the host knows of in its mesh, host nodes apart from device nodes, each with its description, mesh name, node type, whether it is reached directly, through which relays, or not at all, and which node admitted it.
 It MUST show a node that has [no connection open](../mesh/connections.md#open-connections) because none is in use with when it was last connected, and MUST NOT show it as out of reach.
+It MUST list each [unread node](../mesh/trust.md#unread-node) apart from the others, as one that the host can use only once it is upgraded.
+It MUST mark each node that the host takes to run a [version that does not work with its own](../mesh/wire.md#versions-that-do-not-work-together), and MUST NOT show such a node or an unread one as out of reach.
 It MUST list [dormant](../mesh/trust.md#dormant-node) nodes apart from the others, each with when it was last heard from and, for a device node, when it [stops being trusted](../mesh/trust.md#devices-not-heard-from-for-a-year).
 While a former stealth secret is still accepted, it MUST say so, with the nodes not known to hold the current one.
 It MUST mark each node that was admitted by a [revoked](../mesh/trust.md#revoking-a-signer) signer.
@@ -442,7 +444,9 @@ Before the console removes a node, it MUST ask the operator to confirm, stating 
 Where the node is a signer, the console MUST have the operator choose whether it is [retired or revoked](../mesh/trust.md#retired-and-revoked-signers), and MUST NOT choose for them.
 It MUST offer the two as "Replaced or returned" and "Lost or stolen", each with what becomes of the nodes the signer let in.
 The Mesh page MUST name what happens to a node or a person, and SHOULD NOT rely on the operator knowing the terms of the [mesh trust rules](../mesh/trust.md).
-Where it is revoked, the console MUST list [the nodes it let in and the devices it removed](../mesh/trust.md#revoking-a-signer), and MUST let the operator keep or undo each, all at once or one by one.
+Where the host does not know the node's type, the console MUST offer the same choice and MUST NOT require one.
+Before a signer is removed, the console MUST list each [unread node that would stop being one](../mesh/trust.md#retired-and-revoked-signers), saying what it takes for the node to stay.
+Where it is revoked, the console MUST list [the nodes it let in and the removals the operator can undo](../mesh/trust.md#revoking-a-signer), and MUST let the operator keep or undo each, all at once or one by one.
 
 ### A host node's addresses
 

@@ -213,6 +213,12 @@ pub struct Node {
     /// can be given for it as it stands.
     #[serde(default)]
     pub addresses_left_out: Vec<AddressLeftOut>,
+    /// The host would trust it if it could read every admission that it holds.
+    #[serde(default)]
+    pub unread: bool,
+    /// The host and the node run versions that do not work together.
+    #[serde(default)]
+    pub incompatible: bool,
 }
 
 /// A member that has to be there, `null` or not.
@@ -426,6 +432,9 @@ pub struct RemovalParams {
 pub struct Review {
     pub review: String,
     pub node: NodeSummary,
+    /// The unread nodes that would stop being ones.
+    #[serde(default)]
+    pub unread: Vec<NodeSummary>,
     pub admitted: Vec<Admitted>,
     pub removed: Vec<Removed>,
 }
@@ -440,7 +449,7 @@ pub struct Admitted {
     pub kept: bool,
 }
 
-/// A device that the signer being removed had itself removed.
+/// A node whose removal by the signer being removed can be undone.
 // spec: MSHM#reviewing-a-removal
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Removed {
@@ -583,15 +592,23 @@ mod tests {
             admitted_by_revoked: false,
             addresses: vec![],
             addresses_left_out: vec![],
+            unread: false,
+            incompatible: false,
         };
         let mut wire = serde_json::to_value(&node).unwrap();
         assert_eq!(wire["node_type"], "host_member");
         assert_eq!(wire["route"], "none");
         assert_eq!(wire["admitted_by"]["mesh_name"], summary().mesh_name);
         // spec: MPRC#versions
-        // A mesh process of an earlier version says nothing of this.
-        let later = wire.as_object_mut().unwrap().remove("addresses_left_out");
-        assert_eq!(later, Some(json!([])));
+        // A mesh process of an earlier version says nothing of these.
+        for (later, default) in [
+            ("addresses_left_out", json!([])),
+            ("unread", json!(false)),
+            ("incompatible", json!(false)),
+        ] {
+            let said = wire.as_object_mut().unwrap().remove(later);
+            assert_eq!(said, Some(default));
+        }
         assert_eq!(serde_json::from_value::<Node>(wire).unwrap(), node);
     }
 

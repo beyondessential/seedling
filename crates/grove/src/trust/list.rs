@@ -3,10 +3,10 @@ use std::{
     sync::Arc,
 };
 
-use super::{NodeType, Standing};
+use super::{GivenType, NodeType, Standing};
 use crate::{
     id::{NodeId, StatementId},
-    statement::{Admission, Environment, Membership, Reason, Removal},
+    statement::{Admission, Environment, Membership, Reason, Removal, UnknownFields},
 };
 
 /// Every membership statement a node holds that it can act on.
@@ -20,12 +20,25 @@ pub(crate) struct Statements {
 /// statement.
 pub(crate) const UNSIGNED: StatementId = StatementId::from_bytes([0; StatementId::LEN]);
 
+/// The most removals of one node that another signs to say all that others did.
+// spec: MWIR#membership-statements
+const MAX_COPIES: usize = 16;
+
 /// A removal, with who made it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Removed {
     pub(crate) statement: StatementId,
     pub(crate) signer: NodeId,
     pub(crate) removal: Removal,
+}
+
+/// What is known of a node that would be trusted if every admission held could be
+/// read.
+// spec: MTRU#unread-node
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Unread {
+    pub(crate) node_type: GivenType,
+    pub(crate) admitted_by: NodeId,
 }
 
 /// What one node makes of the statements it holds.
@@ -42,6 +55,7 @@ pub(crate) struct View {
     /// The removals of trusted host nodes that this node can only pass on.
     // spec: MTRU#removing-a-host-node
     unconfirmed: BTreeMap<NodeId, Vec<Removed>>,
+    unread: BTreeMap<NodeId, Unread>,
     /// Those that each trusted Canopy node gives.
     environments: BTreeMap<NodeId, Environment>,
 }
@@ -86,8 +100,9 @@ impl Statements {
     /// Every node that has signed an admission of this one.
     pub(crate) fn admitters(&self, node: NodeId) -> impl Iterator<Item = &NodeId> {
         self.by.keys().filter(move |signer| {
-            self.admissions_by(**signer)
-                .any(|(_, said)| said.node == node)
+            self.by(**signer)
+                .flat_map(|(_, said)| said.all_admitted())
+                .any(|(admitted, _)| admitted == node)
         })
     }
 
@@ -96,7 +111,7 @@ impl Statements {
             said.removes.iter().map(move |removal| Removed {
                 statement,
                 signer,
-                removal: *removal,
+                removal: removal.clone(),
             })
         })
     }
@@ -107,10 +122,10 @@ impl Statements {
         self.view(me, true)
     }
 
-    /// The type of each node that `me` would trust if nothing had been removed.
+    /// What `me` would make of them if nothing had been removed.
     // spec: MWIR#kept-membership-statements
-    pub(crate) fn vouched_for(&self, me: NodeId) -> BTreeMap<NodeId, NodeType> {
-        self.view(me, false).trusted
+    pub(crate) fn vouched_for(&self, me: NodeId) -> View {
+        self.view(me, false)
     }
 
     fn view(&self, me: NodeId, heeds_removals: bool) -> View {
@@ -180,6 +195,7 @@ impl Statements {
         view.trusted
             .insert(me, own_type.unwrap_or(NodeType::HOST_SIGNER));
         view.admitted_by.remove(&me);
+        self.find_unread(&mut view, me, &signers, heeds_removals);
 
         if heeds_removals {
             self.sort_removals(&mut view, me, &hosts, &signers);
@@ -197,6 +213,51 @@ impl Statements {
         view
     }
 
+    /// Find the nodes that only something not known here keeps from being
+    /// trusted.
+    // spec: MWIR#membership-statements
+    fn find_unread(&self, view: &mut View, me: NodeId, signers: &[NodeId], heeds_removals: bool) {
+        let mut next: VecDeque<(NodeId, NodeId, GivenType)> = VecDeque::new();
+        for signer in signers {
+            let own_type = GivenType::from(view.trusted[signer]);
+            let unread = self.by(*signer).flat_map(|(_, said)| &said.unread);
+            let counted = unread.filter(|said| *signer == me || own_type.may_admit(said.node_type));
+            next.extend(counted.map(|said| (said.node, *signer, said.node_type)));
+        }
+        if next.is_empty() {
+            return;
+        }
+        let mut removals: BTreeMap<NodeId, Vec<Removed>> = BTreeMap::new();
+        for signer in signers.iter().filter(|_| heeds_removals) {
+            for removed in self.removals_by(*signer) {
+                removals
+                    .entry(removed.removal.node)
+                    .or_default()
+                    .push(removed);
+            }
+        }
+        while let Some((node, admitted_by, node_type)) = next.pop_front() {
+            if view.trusted.contains_key(&node)
+                || view.unread.contains_key(&node)
+                || view.departed.contains(&node)
+            {
+                continue;
+            }
+            let found = Unread {
+                node_type,
+                admitted_by,
+            };
+            view.unread.insert(node, found);
+            let mut removals = removals.get(&node).into_iter().flatten();
+            if removals.any(|removed| view.counts(removed, me)) {
+                view.unread.remove(&node);
+                continue;
+            }
+            let admitted = self.by(node).flat_map(|(_, said)| said.all_admitted());
+            next.extend(admitted.map(|(admitted, node_type)| (admitted, node, node_type)));
+        }
+    }
+
     /// Tell the removals that a node goes by from those it can only pass on.
     // spec: MTRU#trusted-nodes
     // spec: MTRU#removing-a-host-node
@@ -207,12 +268,10 @@ impl Statements {
                 if node == *signer {
                     continue;
                 }
-                let kind = view.type_of(&removed.removal);
-                let counts = *signer == me
-                    || !kind.host && (hosts.contains(signer) || kind == NodeType::DEVICE_MEMBER);
-                let list = if counts {
+                let is_host = view.type_of(&removed.removal).is_host();
+                let list = if view.counts(&removed, me) {
                     &mut view.removed
-                } else if kind.host && hosts.contains(signer) && view.trusted.contains_key(&node) {
+                } else if is_host && hosts.contains(signer) && view.trusted.contains_key(&node) {
                     &mut view.unconfirmed
                 } else {
                     continue;
@@ -222,10 +281,11 @@ impl Statements {
         }
     }
 
-    /// The admissions by a node that count for whoever this is the view of.
+    /// The admissions by a node of others that are trusted, apart from those
+    /// known not to count for whoever this is the view of.
     // spec: MTRU#taking-over
     pub(crate) fn counted_admissions(&self, view: &View, signer: NodeId) -> Vec<Admission> {
-        let Some(signer_type) = view.trusted.get(&signer) else {
+        let Some(signer_type) = view.signer_type(signer) else {
             return Vec::new();
         };
         self.admissions_by(signer)
@@ -240,11 +300,11 @@ impl Statements {
             .collect()
     }
 
-    /// The removals of device nodes by a node that count for whoever this is
-    /// the view of.
+    /// The removals by a node of any not known to be hosts, apart from those
+    /// known not to count for whoever this is the view of.
     // spec: MTRU#taking-over
     pub(crate) fn counted_removals(&self, view: &View, signer: NodeId) -> Vec<Removal> {
-        let Some(signer_type) = view.trusted.get(&signer) else {
+        let Some(signer_type) = view.signer_type(signer) else {
             return Vec::new();
         };
         self.removals_by(signer)
@@ -253,8 +313,7 @@ impl Statements {
                 ..removed.removal
             })
             .filter(|removal| {
-                !removal.node_type.host
-                    && signer_type.signer
+                !removal.node_type.is_host()
                     && signer_type.may_remove(removal.node_type)
                     && removal.node != signer
             })
@@ -262,11 +321,13 @@ impl Statements {
     }
 
     /// What `me` signs to have everything that a signer did, and that counted,
-    /// go on counting. What `me` has signed already is left out.
+    /// go on counting. What `me` has signed already is left out. A node is
+    /// removed more than once where the others said different things of it, so
+    /// this is to be signed [in parts](Membership::in_parts).
     // spec: MTRU#taking-over
     pub(crate) fn taking_over(&self, view: &View, me: NodeId, signers: &[NodeId]) -> Membership {
         let mut admits: BTreeMap<NodeId, Admission> = BTreeMap::new();
-        let mut removes: BTreeMap<NodeId, Removal> = BTreeMap::new();
+        let mut removals = Vec::new();
         for signer in signers {
             for said in self.counted_admissions(view, *signer) {
                 let own = self
@@ -279,20 +340,51 @@ impl Statements {
                         .or_insert(said);
                 }
             }
-            for removal in self.counted_removals(view, *signer) {
-                let own = self
-                    .removals_by(me)
-                    .any(|own| own.removal.node == removal.node);
-                if !own {
-                    removes.entry(removal.node).or_insert(removal);
-                }
-            }
+            removals.extend(self.counted_removals(view, *signer));
         }
         Membership {
             admits: admits.into_values().collect(),
-            removes: removes.into_values().collect(),
+            removes: self.copies_of(removals, me),
             ..Membership::default()
         }
+    }
+
+    /// What `me` has yet to say to remove each of these nodes as others have,
+    /// with everything that they say which isn't known here.
+    // spec: MWIR#membership-statements
+    pub(crate) fn copies_of(
+        &self,
+        removals: impl IntoIterator<Item = Removal>,
+        me: NodeId,
+    ) -> Vec<Removal> {
+        let mut said: BTreeMap<NodeId, BTreeSet<UnknownFields>> = BTreeMap::new();
+        for own in self.removals_by(me) {
+            let own = own.removal;
+            said.entry(own.node).or_default().insert(own.unknown);
+        }
+        let mut copies: BTreeMap<NodeId, BTreeMap<UnknownFields, Removal>> = BTreeMap::new();
+        for removal in removals {
+            let said = said.get(&removal.node);
+            // One that says nothing more covers every other.
+            let is_said = said.is_some_and(|said| {
+                said.contains(&removal.unknown) || said.contains(&UnknownFields::default())
+            });
+            if !is_said {
+                let copies = copies.entry(removal.node).or_default();
+                copies.entry(removal.unknown.clone()).or_insert(removal);
+            }
+        }
+        let copies = copies.into_iter().flat_map(|(node, mut copies)| {
+            let so_far = said.get(&node).map_or(0, BTreeSet::len);
+            if so_far + copies.len() > MAX_COPIES
+                && let Some((_, removal)) = copies.pop_first()
+            {
+                let unknown = UnknownFields::default();
+                copies = BTreeMap::from([(unknown.clone(), Removal { unknown, ..removal })]);
+            }
+            copies.into_values()
+        });
+        copies.collect()
     }
 
     /// Come to hold statements, and bring what `me` makes of them up to date.
@@ -327,7 +419,9 @@ impl Statements {
             };
             let taken = self.taking_over(view, me, &gone);
             if !taken.is_empty() {
-                self.insert(sign(&taken), me, taken);
+                for part in taken.in_parts(Vec::new()) {
+                    self.insert(sign(&part), me, part);
+                }
                 after = self.seen_by(me);
             }
             *view = after;
@@ -401,7 +495,10 @@ impl Statements {
             .flat_map(|(signer, signer_type)| {
                 self.removals_by(*signer).filter(move |removed| {
                     removed.removal.node == node
-                        && signer_type.may_remove(view.type_of(&removed.removal))
+                        && match view.type_of(&removed.removal) {
+                            GivenType::Known(known) => signer_type.may_remove(known),
+                            GivenType::Unknown(_) => true,
+                        }
                 })
             })
             .collect()
@@ -426,9 +523,42 @@ impl View {
     }
 
     // spec: MWIR#membership-statements
-    pub(crate) fn type_of(&self, removal: &Removal) -> NodeType {
-        let known = self.types.get(&removal.node);
-        known.copied().unwrap_or(removal.node_type)
+    pub(crate) fn type_of(&self, removal: &Removal) -> GivenType {
+        let known = self.types.get(&removal.node).copied();
+        known
+            .map(GivenType::Known)
+            .or_else(|| Some(self.unread.get(&removal.node)?.node_type))
+            .unwrap_or(removal.node_type)
+    }
+
+    /// Whether `me`, whose view this is, goes by a removal. Its signer is to be
+    /// one whose statements count.
+    // spec: MTRU#trusted-nodes
+    fn counts(&self, removed: &Removed, me: NodeId) -> bool {
+        let Removed {
+            signer, removal, ..
+        } = removed;
+        let signer_type = self.trusted.get(signer).copied();
+        *signer != removal.node
+            && (*signer == me
+                || match self.type_of(removal) {
+                    GivenType::Known(NodeType::DEVICE_MEMBER) | GivenType::Unknown(_) => true,
+                    GivenType::Known(known) => {
+                        !known.host && signer_type.is_some_and(|own| own.host)
+                    }
+                })
+    }
+
+    /// The type of a node that is trusted or [unread](Self::unread).
+    fn signer_type(&self, node: NodeId) -> Option<GivenType> {
+        let trusted = self.trusted.get(&node).copied().map(GivenType::Known);
+        trusted.or_else(|| Some(self.unread.get(&node)?.node_type))
+    }
+
+    /// The nodes that would be trusted if every admission held could be read.
+    // spec: MTRU#unread-node
+    pub(crate) fn unread(&self) -> &BTreeMap<NodeId, Unread> {
+        &self.unread
     }
 
     pub(crate) fn standing(&self, node: NodeId) -> Standing {
@@ -457,12 +587,14 @@ impl View {
         let types = self.trusted.get(&node).or_else(|| self.types.get(&node));
         types
             .copied()
-            .or_else(|| Some(self.removed(node).first()?.removal.node_type))
+            .or_else(|| self.unread.get(&node)?.node_type.known())
+            .or_else(|| self.removed(node).first()?.removal.node_type.known())
     }
 
-    /// Every node that an admission gone by here is of.
+    /// Every node that an admission gone by here is of, whether or not that can
+    /// be read.
     pub(crate) fn known(&self) -> impl Iterator<Item = NodeId> {
-        self.types.keys().copied()
+        self.types.keys().chain(self.unread.keys()).copied()
     }
 
     /// Whether any admission gone by gives the node a type.

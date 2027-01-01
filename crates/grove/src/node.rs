@@ -286,6 +286,10 @@ struct Changing {
     /// The nodes that an operator has given other addresses for, until they are
     /// tried there.
     given_anew: BTreeSet<NodeId>,
+    /// The nodes that run a version which doesn't work together with this one's,
+    /// by the last that came of trying each.
+    // spec: MWIR#versions-that-do-not-work-together
+    incompatible: BTreeSet<NodeId>,
 }
 
 struct Inner {
@@ -432,6 +436,7 @@ impl Node {
                 seen_at: HashMap::new(),
                 left_out: BTreeMap::new(),
                 given_anew: BTreeSet::new(),
+                incompatible: BTreeSet::new(),
             }),
             going_on: Mutex::default(),
             called: Mutex::default(),
@@ -534,14 +539,15 @@ impl Node {
         Ok(count)
     }
 
-    /// The trusted nodes that are not known to hold the current stealth secret.
+    /// The nodes that are not known to hold the current stealth secret, of those
+    /// that are trusted and those that would be if this node could read every
+    /// admission of them.
     // spec: MCON#rotation
     pub fn nodes_behind(&self) -> Vec<NodeId> {
         let changing = self.inner.changing.lock().unwrap();
         changing
             .book
-            .others()
-            .map(|(node, _)| node)
+            .others_and_unread()
             .filter(|node| !changing.book.is_up_to_date(*node))
             .collect()
     }
@@ -972,7 +978,7 @@ impl Inner {
         let from = Some(connection.number());
         let (membership, others): (Vec<_>, Vec<_>) = heard.into_iter().partition(|signed| {
             let statement = &signed.statement;
-            statement.is_membership() || *statement.unlimited() == Content::Unknown
+            statement.is_membership() || matches!(statement.unlimited(), Content::Unknown(_))
         });
         self.hear_of_membership(membership, connection);
         // spec: MWIR#untrusted-nodes
@@ -997,7 +1003,7 @@ impl Inner {
                 }
                 Content::Announcement(_) => announcements.push(signed),
                 // It travels in certificates.
-                Content::MeshKey(_) | Content::Membership(_) | Content::Unknown => {}
+                Content::MeshKey(_) | Content::Membership(_) | Content::Unknown(_) => {}
             }
         }
         if !announcements.is_empty() {
@@ -1083,8 +1089,10 @@ impl Inner {
                 heard.retain(|signed| {
                     let signer = signed.statement.signer();
                     // This node knows better where it is than any other does.
+                    let book = &changing.book;
                     changing.identity(signer).is_none()
-                        && changing.book.standing(signer).trusted().is_some()
+                        && (book.standing(signer).trusted().is_some()
+                            || book.view().unread().contains_key(&signer))
                 });
                 changing.book.hold_announcements(heard, from)
             })

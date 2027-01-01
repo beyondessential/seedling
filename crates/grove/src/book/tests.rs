@@ -22,7 +22,7 @@ fn latest(number: u64, byte: u8) -> LatestSecret {
 fn signed_body(signer: &IdentityKey, body: &[u8]) -> Signed {
     let encoded = sign_body(signer, body);
     Signed {
-        key: signer.public().clone(),
+        key: signer.public().clone().into(),
         statement: Statement::verify(&encoded, signer.public()).unwrap(),
     }
 }
@@ -403,9 +403,14 @@ fn only_so_many_statements_of_a_secret_are_kept_to_pass_on() {
     assert_eq!(book.saved.limited_secrets.len(), MAX_LIMITED_SECRETS);
 
     let kept = &limited[limited.len() - MAX_LIMITED_SECRETS..];
-    let kept: Vec<_> = kept.iter().map(Signed::id).collect();
+    let kept: BTreeSet<_> = kept.iter().map(Signed::id).collect();
     for book in [&book, &book.again()] {
-        assert_eq!(book.passing(0), kept);
+        assert_eq!(BTreeSet::from_iter(book.passing(0)), kept);
+    }
+
+    // What came first is no more likely to be kept.
+    for signed in &limited[..4] {
+        assert!(book.hold_limited_secret(signed.clone(), None).is_nothing());
     }
 }
 
@@ -425,73 +430,289 @@ fn an_ending_is_kept_while_it_can_be_of_use() {
     let held = book.hold_ending(needed.clone(), None, None);
     assert!(book.take(held));
     assert!(book.hold_ending(needed.clone(), None, None).is_nothing());
-    let others = MAX_ENDINGS as u8 + 4;
-    for byte in 0..others {
-        let held = book.hold_ending(ending(&one, &[byte]), None, None);
-        assert!(book.take(held));
+    let spent = |number: u16| {
+        let mut named = [7; SecretId::LEN];
+        named[..2].copy_from_slice(&number.to_be_bytes());
+        let secrets = vec![SecretId::from_bytes(named)];
+        Signed::by(&one, Content::SecretEnding(SecretEnding { secrets }))
+    };
+    let others: Vec<_> = (0..MAX_ENDINGS as u16 + 20).map(spent).collect();
+    for ending in &others {
+        let held = book.hold_ending(ending.clone(), None, None);
+        book.take(held);
     }
-    let kept = book.passing(0);
-    assert_eq!(kept.len(), MAX_ENDINGS + 1);
-    assert_eq!(kept[0], needed.id(), "whatever its age");
-    let oldest = ending(&one, &[4]).id();
-    assert_eq!(kept[1], oldest, "the oldest of the rest go");
+    let mut first: Vec<_> = others.iter().map(Signed::id).collect();
+    first.sort();
+    first.truncate(MAX_ENDINGS);
+    let mut expected = BTreeSet::from_iter(first.clone());
+    expected.insert(needed.id());
+    assert_eq!(BTreeSet::from_iter(book.passing(0)), expected);
 
+    // It is spent by being acted on, and then has to be among the first as well.
+    // Others may not have it yet, so it is still passed on.
     let retired = book.retire(&book.ended());
     assert!(book.take(retired));
     assert_eq!(numbers(&book), [(1, 201)]);
-    assert!(
-        book.passing(0).contains(&needed.id()),
-        "others may not have it yet"
-    );
+    assert!(book.passing(0).contains(&needed.id()));
+    let held = book.held([id(1), id(2)]).map(|(_, id)| id);
+    let held: BTreeSet<_> = held
+        .filter(|id| !book.statement(*id).is_some_and(|held| held.is_membership()))
+        .collect();
+    first.push(needed.id());
+    first.sort();
+    first.truncate(MAX_ENDINGS);
+    assert_eq!(held, BTreeSet::from_iter(first));
+    let saved: BTreeSet<_> = book.again().endings().map(|(id, _)| id).collect();
+    assert_eq!(saved, held);
+}
+
+fn admission_by(signer: &IdentityKey, node: u32) -> Signed {
+    let mut of = [9; 32];
+    of[..4].copy_from_slice(&node.to_be_bytes());
+    let said = admits(NodeId::from_bytes(of), NodeType::DEVICE_MEMBER);
+    Signed::by(signer, Content::Membership(said))
+}
+
+fn first_ids(signed: &[Signed], most: usize) -> BTreeSet<StatementId> {
+    let ids: BTreeSet<_> = signed.iter().map(Signed::id).collect();
+    ids.into_iter().take(most).collect()
+}
+
+impl Kept {
+    /// What is held of these.
+    fn held_of(&self, signed: &[Signed]) -> BTreeSet<StatementId> {
+        let ids = signed.iter().map(Signed::id);
+        ids.filter(|id| self.holds(*id)).collect()
+    }
+
+    /// Hear of these in two orders, which are to come to the same.
+    fn hear_in_any_order(signed: &[Signed], most: usize, of: impl Fn() -> Self) -> Self {
+        let (mut forwards, mut backwards) = (of(), of());
+        for some in signed.chunks(50) {
+            forwards.hear_of(some.to_vec());
+        }
+        for some in signed.rchunks(70) {
+            backwards.hear_of(some.to_vec());
+        }
+        let kept = first_ids(signed, most);
+        for book in [&forwards, &backwards, &forwards.again()] {
+            assert_eq!(book.held_of(signed), kept);
+        }
+        forwards
+    }
 }
 
 // spec: MWIR#kept-membership-statements
-// spec: MWIR#unknown-kinds
+// spec: MWIR#signed-statements
 #[test]
 fn only_so_much_is_kept_of_what_nothing_vouches_for() {
-    let mut book = book();
-    let strangers = |nodes: std::ops::Range<u32>| -> Vec<Signed> {
-        nodes
-            .map(|node| {
-                let mut of = [9; 32];
-                of[..4].copy_from_slice(&node.to_be_bytes());
-                let said = admits(NodeId::from_bytes(of), NodeType::DEVICE_MEMBER);
-                Signed::by(&identity(50), Content::Membership(said))
-            })
-            .collect()
-    };
-    let before = book.passing_between(0, u64::MAX, None).len();
-    let all = strangers(0..MAX_UNVOUCHED as u32 + 10);
-    let (first, rest) = all.split_at(600);
-    book.hear_of(first.to_vec());
-    book.hear_of(rest.to_vec());
-    for book in [&book, &book.again()] {
-        let passing = book.passing_between(0, u64::MAX, None);
-        assert_eq!(passing.len(), before + MAX_UNVOUCHED);
-        assert!(!book.holds(all[9].id()));
-        assert!(book.holds(all[10].id()));
-    }
+    let stranger = identity(50);
+    let all: Vec<_> = (0..MAX_UNVOUCHED as u32 + 10)
+        .map(|node| admission_by(&stranger, node))
+        .collect();
+    let mut book = Kept::hear_in_any_order(&all, MAX_UNVOUCHED, book);
+    let kept = first_ids(&all, MAX_UNVOUCHED);
+    let (held, over): (Vec<_>, Vec<_>) = all.into_iter().partition(|all| kept.contains(&all.id()));
+    let before = book.revision();
+    book.hear_of(over.clone());
+    assert_eq!(book.revision(), before, "there is nothing new to pass on");
 
     // Once the signer is vouched for, they count and stay.
     let vouched = admission(100, 50, NodeType::HOST_SIGNER);
     book.hear_of(vec![vouched]);
-    assert_eq!(book.others().count(), 3 + MAX_UNVOUCHED);
-    book.hear_of(all[..10].to_vec());
-    assert!(book.holds(all[9].id()));
+    assert_eq!(book.others().count(), 3 + held.len());
+    book.hear_of(over.clone());
+    assert_eq!(book.held_of(&over).len(), over.len());
+}
 
-    let unknown = |number: u8| {
-        let body = cbor::encode(|out| {
-            out.map(3)?.u8(1)?.u8(200)?;
-            out.u8(3)?.bytes(id(1).as_bytes())?;
-            out.u8(4)?.u8(number).map(drop)
-        });
-        signed_body(&identity(1), &body)
+// spec: MWIR#kept-membership-statements
+#[test]
+fn a_device_member_is_kept_to_few_statements_and_its_departure_comes_first() {
+    let phone = identity(60);
+    let trusting = || {
+        let mut book = book();
+        book.hear_of(vec![admission(100, 60, NodeType::DEVICE_MEMBER)]);
+        book
     };
-    for number in 0..MAX_UNKNOWN as u8 + 3 {
-        book.hear_of(vec![unknown(number)]);
+    let all: Vec<_> = (0..MAX_BY_MEMBER as u32 + 10)
+        .map(|node| admission_by(&phone, node))
+        .collect();
+    let mut book = Kept::hear_in_any_order(&all, MAX_BY_MEMBER, trusting);
+    let departure = Membership::departure(phone.node_id(), NodeType::DEVICE_MEMBER);
+    let departure = Signed::by(&phone, Content::Membership(departure));
+    book.hear_of(vec![departure.clone()]);
+    assert!(book.holds(departure.id()));
+    assert_eq!(book.held_of(&all), first_ids(&all, MAX_BY_MEMBER - 1));
+}
+
+/// A statement of a kind not known here, with this many bytes in it.
+fn unknown(signer: &IdentityKey, number: u32, len: usize) -> Signed {
+    let body = cbor::encode(|out| {
+        out.map(4)?.u8(1)?.u8(200)?;
+        out.u8(3)?.bytes(signer.node_id().as_bytes())?;
+        out.u8(4)?.u32(number)?;
+        out.u8(5)?.bytes(&vec![0; len]).map(drop)
+    });
+    signed_body(signer, &body)
+}
+
+/// One that says how to hold it.
+fn renewed(signer: &IdentityKey, about: u8, number: u64, said: u8) -> Signed {
+    let body = cbor::encode(|out| {
+        out.map(4)?.u8(1)?.u8(200)?;
+        out.u8(2)?.map(2)?.u8(1)?.bytes(&[about])?;
+        out.u8(2)?.array(2)?.u8(1)?.u64(number)?;
+        out.u8(3)?.bytes(signer.node_id().as_bytes())?;
+        out.u8(4)?.u8(said).map(drop)
+    });
+    signed_body(signer, &body)
+}
+
+// spec: MWIR#unknown-kinds
+#[test]
+fn only_so_much_is_kept_of_kinds_not_known_here() {
+    let (known, stranger) = (identity(1), identity(50));
+    for (signer, most) in [(&known, MAX_UNKNOWN_EACH), (&stranger, MAX_UNKNOWN)] {
+        let all: Vec<_> = (0..most as u32 + 10)
+            .map(|number| unknown(signer, number, 0))
+            .collect();
+        let mut book = Kept::hear_in_any_order(&all, most, book);
+        let long = unknown(signer, 0, MAX_LIMITED_LEN);
+        book.hear_of(vec![long.clone()]);
+        assert!(!book.holds(long.id()));
     }
-    assert_eq!(book.passing(0).len(), MAX_UNKNOWN);
-    assert!(!book.holds(unknown(2).id()) && book.holds(unknown(3).id()));
+}
+
+// spec: MWIR#unknown-kinds
+#[test]
+fn of_an_unknown_kind_about_one_thing_the_highest_number_is_kept() {
+    let signer = identity(1);
+    let (older, newer) = (renewed(&signer, 1, 1, 0), renewed(&signer, 1, 2, 0));
+    let other = renewed(&signer, 2, 1, 0);
+    let same = [0, 1].map(|said| renewed(&signer, 3, 7, said));
+    let first = same.iter().map(Signed::id).min().unwrap();
+    let all = [&older, &newer, &other, &same[0], &same[1]].map(Clone::clone);
+    let expected = BTreeSet::from([newer.id(), other.id(), first]);
+    for turned in 0..all.len() {
+        let mut order = all.to_vec();
+        order.rotate_left(turned);
+        let (mut one_by_one, mut together) = (book(), book());
+        for signed in order.clone() {
+            one_by_one.hear_of(vec![signed]);
+        }
+        together.hear_of(order);
+        assert_eq!(one_by_one.held_of(&all), expected);
+        assert_eq!(together.held_of(&all), expected);
+    }
+
+    // Which are kept stays the same as later ones take their place.
+    let of = |number: u64| -> Vec<_> {
+        let about = 0..MAX_UNKNOWN as u8 + 20;
+        about
+            .map(|about| renewed(&identity(50), about, number, 0))
+            .collect()
+    };
+    let mut book = book();
+    book.hear_of(of(1));
+    let held = |book: &Kept, number| -> Vec<bool> {
+        of(number)
+            .iter()
+            .map(|signed| book.holds(signed.id()))
+            .collect()
+    };
+    let first = held(&book, 1);
+    assert_eq!(first.iter().filter(|held| **held).count(), MAX_UNKNOWN);
+    book.hear_of(of(2));
+    assert_eq!(held(&book, 2), first);
+    assert!(!held(&book, 1).contains(&true));
+}
+
+// spec: MWIR#announcements
+#[test]
+fn of_two_announcements_with_one_number_the_first_by_id_is_kept() {
+    let one = identity(1);
+    let both = [5, 6].map(|byte| announcement(&one, 1, latest(1, byte)));
+    let first = both.iter().map(Signed::id).min().unwrap();
+    for order in [[0, 1], [1, 0]] {
+        let mut book = book();
+        for which in order {
+            let held = book.hold_announcements(vec![both[which].clone()], None);
+            book.take(held);
+        }
+        assert_eq!(book.passing(0), [first]);
+    }
+}
+
+/// An admission that has to do with something not known here.
+fn admission_of_later_type(signer: &IdentityKey, of: u8) -> Signed {
+    let body = cbor::encode(|out| {
+        out.map(4)?.u8(1)?.u8(4)?;
+        out.u8(3)?.bytes(signer.node_id().as_bytes())?;
+        out.u8(4)?.array(1)?.map(2)?;
+        out.u8(1)?.bytes(id(of).as_bytes())?.u8(2)?.u8(9)?;
+        out.u8(5)?.array(0).map(drop)
+    });
+    signed_body(signer, &body)
+}
+
+// spec: MWIR#membership-statements
+// spec: MWIR#held-statements
+// spec: MCON#rotation
+#[tokio::test(start_paused = true)]
+async fn an_unread_node_is_heard_from_and_holds_up_the_end_of_a_secret() {
+    let mut book = book();
+    book.hear_of(vec![admission_of_later_type(&identity(1), 70)]);
+    assert!(book.standing(id(70)).trusted().is_none());
+    assert_eq!(book.others_and_unread().last(), Some(id(70)));
+    book.hold(0, 1);
+    book.hold(1, 2);
+    let has_latest = |signer| announcement(&identity(signer), 1, latest(1, 2));
+    for signer in [1, 2] {
+        assert!(book.hear_one(has_latest(signer)));
+    }
+    assert_eq!(book.outdated(), []);
+    assert!(book.hear_one(has_latest(70)));
+    assert_eq!(book.outdated(), [secret(1).id()]);
+    assert!(book.passing(0).contains(&has_latest(70).id()));
+
+    // It goes dormant as any other would.
+    let after = announcement(&identity(70), 2, latest(0, 1));
+    assert!(book.hear_one(after));
+    assert_eq!(book.outdated(), []);
+    tokio::time::sleep(DORMANT_AFTER).await;
+    for signer in [1, 2] {
+        assert!(book.hear_one(announcement(&identity(signer), 2, latest(1, 2))));
+    }
+    book.look_for_dormant();
+    assert!(book.is_dormant(id(70)));
+    assert_eq!(book.outdated(), [secret(1).id()]);
+}
+
+// spec: MWIR#held-statements
+#[test]
+fn an_announcement_is_passed_on_only_while_its_signer_belongs() {
+    let mut book = book();
+    let said = announcement(&identity(1), 1, latest(0, 1));
+    assert!(book.hear_one(said.clone()));
+    assert!(book.passing(0).contains(&said.id()));
+    let held = |book: &Kept| {
+        let mut held = book.held([id(100), id(2)]);
+        held.any(|(_, held)| held == said.id())
+    };
+    assert!(held(&book));
+    let removal = Membership {
+        removes: vec![Removal {
+            reason: Some(Reason::Revoked),
+            ..Removal::new(id(1), NodeType::HOST_SIGNER)
+        }],
+        ..Membership::default()
+    };
+    book.hear_of(vec![Signed::by(
+        &identity(100),
+        Content::Membership(removal),
+    )]);
+    assert!(!book.passing(0).contains(&said.id()));
+    assert!(!held(&book));
 }
 
 // spec: MTRU#dormant-node
@@ -534,9 +755,8 @@ fn a_book_catches_up_with_what_another_process_has_saved() {
     let announced = announcement(&identity(3), 1, latest(1, 7));
     let removal = Membership {
         removes: vec![Removal {
-            node: id(4),
-            node_type: NodeType::HOST_SIGNER,
             reason: Some(Reason::Revoked),
+            ..Removal::new(id(4), NodeType::HOST_SIGNER)
         }],
         ..Membership::default()
     };

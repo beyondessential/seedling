@@ -12,11 +12,14 @@ use crate::{
     cbor::{self, Encoding, Writer},
     id::NodeId,
     statement::Invalid,
-    trust::NodeType,
+    trust::GivenType,
 };
 
 /// The fields of one map, each still encoded.
 pub(crate) struct Fields<'a>(BTreeMap<i128, &'a [u8]>);
+
+/// Some fields of a map, each with its key in deterministic encoding.
+pub(crate) type Encoded = BTreeMap<Box<[u8]>, Box<[u8]>>;
 
 /// Why a map that another node sent can't be gone by.
 // spec: MWIR#unknown-fields
@@ -117,10 +120,9 @@ impl<'a> Fields<'a> {
         Ok(items.into_iter().map(Self::decode))
     }
 
-    /// Nothing for a type not known here.
     // spec: MWIR#membership-statements
-    pub(crate) fn node_type(&self, field: i64) -> Result<Option<NodeType>, Invalid> {
-        self.unsigned(field).map(NodeType::from_number)
+    pub(crate) fn node_type(&self, field: i64) -> Result<GivenType, Invalid> {
+        self.unsigned(field).map(GivenType::from_number)
     }
 
     /// One that breaks the rules for a description counts as absent.
@@ -173,6 +175,26 @@ impl<'a> Fields<'a> {
     pub(crate) fn items(&self, field: i64) -> Result<Vec<&'a [u8]>, Invalid> {
         let encoded = self.0.get(&field.into()).ok_or(Invalid::Field)?;
         cbor::items(encoded).ok_or(Invalid::Field)
+    }
+
+    /// Every field but these, by its key in deterministic encoding.
+    pub(crate) fn others(&self, known: &[i64]) -> Encoded {
+        let others = self
+            .0
+            .iter()
+            .filter(|(key, _)| !known.iter().any(|known| i128::from(*known) == **key));
+        others
+            .map(|(key, value)| {
+                let key = Int::try_from(*key).expect("it was read as one");
+                let key = cbor::encode(|out| out.int(key).map(drop));
+                (key.into(), (*value).into())
+            })
+            .collect()
+    }
+
+    /// A map within this one.
+    pub(crate) fn map(&self, field: i64) -> Result<Self, Invalid> {
+        Self::decode(self.0.get(&field.into()).ok_or(Invalid::Field)?)
     }
 
     /// What `read` makes of a field, or nothing where the map leaves it out.

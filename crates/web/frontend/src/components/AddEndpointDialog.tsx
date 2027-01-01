@@ -198,7 +198,7 @@ export function AddEndpointDialog({
 function LinkFields({ onChange }: { onChange: (link: SiteServiceEndpoint | null) => void }) {
   const { data, loading, error } = useOiQuery<MeshNode[]>("/mesh/nodes/list", {});
   const [chosen, setChosen] = useState("");
-  const hosts = (data ?? []).filter((node) => !isDevice(node));
+  const hosts = (data ?? []).filter((node) => !isDevice(node) && !node.unread);
   const node = hosts.find(({ node_id }) => node_id === chosen);
   if (error) return <OiErrorAlert error={error} />;
   if (!loading && hosts.length === 0) {

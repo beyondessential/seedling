@@ -925,9 +925,8 @@ async fn a_removal_by_a_host_not_joined_yet_is_no_bar_to_joining_it() {
     let network = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
     let removes = Membership {
         removes: vec![Removal {
-            node: id(2),
-            node_type: HOST_SIGNER,
             reason: Some(Reason::Revoked),
+            ..Removal::new(id(2), HOST_SIGNER)
         }],
         ..Membership::default()
     };

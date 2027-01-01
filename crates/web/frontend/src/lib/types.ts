@@ -664,6 +664,10 @@ export interface MeshNode extends MeshNodeSummary {
   /** For a host out of direct reach, the addresses it is not tried at, each
    *  with the network it leads over, the containers being the server's own. */
   addresses_left_out: { address: string; network: "tailscale" | "containers" }[];
+  /** Let in by a later version, in a way that the host cannot read. */
+  unread: boolean;
+  /** The host and the node run versions that do not work together. */
+  incompatible: boolean;
 }
 
 export interface MeshInvite {
@@ -704,6 +708,8 @@ export interface MeshRemoval {
 export interface MeshReview {
   review: string;
   node: MeshNodeSummary;
+  /** The unread nodes that would stop being ones. */
+  unread: MeshNodeSummary[];
   admitted: (MeshNodeSummary & { admitted_by: MeshNodeSummary; kept: boolean })[];
   removed: (MeshNodeSummary & {
     removed_by: MeshNodeSummary;

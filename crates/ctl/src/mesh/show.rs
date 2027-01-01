@@ -122,6 +122,12 @@ pub(super) fn nodes(nodes: &[Node], out: &mut impl Write) -> io::Result<()> {
             Route::Direct => "connected".to_owned(),
             Route::Relayed => format!("connected through {}", names(&node.relays)),
             Route::Idle => format!("idle, {last_connected}"),
+            Route::None if node.unread => {
+                "let in by a newer version, so this server has to be upgraded first".to_owned()
+            }
+            Route::None if node.incompatible => {
+                format!("version does not work with this server's, {last_connected}")
+            }
             Route::None => format!("unreachable, {last_connected}"),
         };
         writeln!(
@@ -352,9 +358,13 @@ fn consequence(of: &NodeSummary, by: Option<NodeType>) -> String {
         (_, Some(NodeType::DeviceSigner | NodeType::DeviceMember)) => {
             format!("{node} is cut off from the whole mesh. It needs a new invite to come back.")
         }
-        (_, Some(NodeType::HostSigner | NodeType::HostMember) | None) => format!(
+        (_, Some(NodeType::HostSigner | NodeType::HostMember)) => format!(
             "This server cuts off {node} at once. Each other server does once its own operator \
              confirms. It needs a new invite to come back."
+        ),
+        (_, None) => format!(
+            "This server cuts off {node} at once. Another server may wait for its own operator to \
+             confirm. It needs a new invite to come back."
         ),
     }
 }
@@ -390,6 +400,26 @@ pub(super) fn review(
         let id = one_line(&node.node_id);
         format!("    {result}: {called}  {of_type}{by}  {id}")
     };
+    // spec: MTRU#retired-and-revoked-signers
+    if !review.unread.is_empty() {
+        let only = match reason {
+            Some(Reason::Retired) => "lets them in again or takes them over",
+            Some(Reason::Revoked) | None => "lets them in again",
+        };
+        writeln!(
+            out,
+            "Nodes it let in with a newer version, which stay only where another server {only}:"
+        )?;
+    }
+    for node in &review.unread {
+        let of_type = node_type(node.node_type);
+        writeln!(
+            out,
+            "    {}  {of_type}  {}",
+            name(node),
+            one_line(&node.node_id)
+        )?;
+    }
     if !review.admitted.is_empty() {
         writeln!(out, "Nodes it let in:")?;
     }
@@ -402,10 +432,7 @@ pub(super) fn review(
         writeln!(out, "{line}")?;
     }
     if !review.removed.is_empty() {
-        writeln!(
-            out,
-            "Devices it removed, to undo with --undo or --undo-all:"
-        )?;
+        writeln!(out, "Nodes it removed, to undo with --undo or --undo-all:")?;
     }
     for removed in &review.removed {
         let result = match (removed.undone, removed.trusted_after) {

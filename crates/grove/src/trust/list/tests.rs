@@ -2,6 +2,7 @@ use rand::{RngExt, seq::SliceRandom};
 
 use super::*;
 use crate::{
+    statement::UnreadAdmission,
     testing::admits,
     trust::{Choices, Dropped, LetIn, Position, Review, ReviewError},
 };
@@ -23,12 +24,11 @@ fn statement(number: u64) -> StatementId {
     StatementId::from_bytes(id)
 }
 
-fn removes(node: NodeId, node_type: NodeType, reason: Option<Reason>) -> Membership {
+fn removes(node: NodeId, node_type: impl Into<GivenType>, reason: Option<Reason>) -> Membership {
     Membership {
         removes: vec![Removal {
-            node,
-            node_type,
             reason,
+            ..Removal::new(node, node_type)
         }],
         ..Membership::default()
     }
@@ -98,8 +98,13 @@ impl Mesh {
         choices: &Choices,
     ) -> Result<(StatementId, Review), ReviewError> {
         let plan = server.plan(node, choices)?;
-        let id = self.sign(server.me, plan.said.clone());
-        server.statements.insert(id, server.me, plan.said);
+        let mut last = None;
+        for said in plan.said {
+            let id = self.sign(server.me, said.clone());
+            server.statements.insert(id, server.me, said);
+            last = Some(id);
+        }
+        let id = last.expect("a removal is signed");
         server.view = server.statements.seen_by(server.me);
         Ok((id, plan.review))
     }
@@ -261,11 +266,7 @@ fn the_same_nodes_are_trusted_as_in_the_model_in_whatever_order_statements_come(
                             .map(|bit| Admission::new(node(bit), node_type(bit)))
                             .collect(),
                         removes: bits(said.removes)
-                            .map(|bit| Removal {
-                                node: node(bit),
-                                node_type: node_type(bit),
-                                reason: None,
-                            })
+                            .map(|bit| Removal::new(node(bit), node_type(bit)))
                             .collect(),
                         ..Membership::default()
                     },
@@ -567,7 +568,7 @@ fn only_what_was_kept_of_a_revoked_signer_counts_and_a_signer_not_kept_goes_with
         .iter()
         .map(|gone| (gone.node, gone.reason))
         .collect();
-    let both = [FACILITY, FRIEND].map(|node| (node, Some(Reason::Revoked)));
+    let both = [FRIEND, FACILITY].map(|node| (node, Some(Reason::Revoked)));
     assert_eq!(reasons, both);
 
     // Another host's operator starts from the same choices.
@@ -700,7 +701,173 @@ fn a_node_is_vouched_for_whether_or_not_it_was_removed() {
     mesh.tell(&mut servers[0]);
     let vouched = servers[0].statements.vouched_for(CENTRAL);
     assert_eq!(
-        vouched.keys().copied().collect::<Vec<_>>(),
+        vouched.trusted().keys().copied().collect::<Vec<_>>(),
         [CENTRAL, PHONE, LAPTOP]
     );
+}
+
+/// A statement that admits a node in a way that can't be read here.
+fn admits_unread(node: NodeId, node_type: u64) -> Membership {
+    Membership {
+        unread: vec![UnreadAdmission {
+            node,
+            node_type: GivenType::from_number(node_type),
+        }],
+        ..Membership::default()
+    }
+}
+
+/// A removal that says something not known here, which the number tells from
+/// others.
+fn removes_oddly(node: NodeId, node_type: NodeType, said: u8) -> Membership {
+    Membership {
+        removes: vec![Removal {
+            unknown: UnknownFields::made(&[0x18, 50], &[said]),
+            ..Removal::new(node, node_type)
+        }],
+        ..Membership::default()
+    }
+}
+
+impl Server {
+    fn unread(&self) -> Vec<NodeId> {
+        self.view.unread().keys().copied().collect()
+    }
+}
+
+// spec: MWIR#membership-statements
+// spec: MTRU#unread-node
+#[test]
+fn a_node_is_unread_where_only_what_is_not_known_keeps_it_from_being_trusted() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY]);
+    let [later, its_own, by_phone, by_stranger, limited_host] = [21, 22, 23, 24, 25].map(node);
+    mesh.sign(FACILITY, admits(PHONE, NodeType::DEVICE_SIGNER));
+    mesh.sign(FACILITY, admits_unread(later, 9));
+    // Whatever an unread node admits is unread as well, known or not.
+    mesh.sign(later, admits(its_own, NodeType::DEVICE_MEMBER));
+    mesh.sign(PHONE, admits_unread(by_phone, 9));
+    mesh.sign(FRIEND, admits_unread(by_stranger, 9));
+    // A phone may not admit a host, whatever else it says.
+    mesh.sign(PHONE, admits_unread(limited_host, 1));
+    let central = &mut servers[0];
+    mesh.tell(central);
+    assert_eq!(central.unread(), [later, its_own, by_phone]);
+    assert_eq!(central.others(), [FACILITY, PHONE]);
+    assert_eq!(central.view.standing(later), Standing::Unknown);
+    assert_eq!(central.view.known_type(later), None);
+    assert_eq!(central.view.unread()[&its_own].admitted_by, later);
+
+    // One that can be read has it trusted after all.
+    mesh.sign(CENTRAL, admits(by_phone, NodeType::DEVICE_MEMBER));
+    mesh.tell(central);
+    assert_eq!(central.unread(), [later, its_own]);
+    assert!(central.others().contains(&by_phone));
+
+    // A removal prevails, whatever type it gives.
+    mesh.sign(FACILITY, removes(later, GivenType::Unknown(9), None));
+    mesh.tell(central);
+    assert_eq!(central.unread(), []);
+    assert_eq!(central.view.standing(later), Standing::Removed);
+}
+
+// spec: MTRU#retired-and-revoked-signers
+// spec: MTRU#removing-a-node
+// spec: MSHM#reviewing-a-removal
+#[test]
+fn an_unread_node_can_be_removed_and_shows_where_its_signer_is() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY]);
+    let (later, its_own, tablet) = (node(21), node(22), node(23));
+    mesh.sign(CENTRAL, admits(tablet, NodeType::DEVICE_MEMBER));
+    mesh.sign(FACILITY, admits_unread(later, 9));
+    mesh.sign(later, admits(its_own, NodeType::DEVICE_MEMBER));
+    mesh.sign(later, removes(tablet, NodeType::DEVICE_MEMBER, None));
+    let central = &mut servers[0];
+    mesh.tell(central);
+
+    let retired = Choices {
+        reason: Some(Reason::Retired),
+        ..Choices::default()
+    };
+    for choices in [&retired, &revoked(&[], &[])] {
+        let plan = central.plan(FACILITY, choices).unwrap();
+        assert_eq!(plan.review.unread, [later, its_own]);
+        let removed = plan.said.iter().flat_map(|said| &said.removes);
+        let removed: Vec<_> = removed.map(|removal| removal.node).collect();
+        assert_eq!(removed, [FACILITY]);
+    }
+
+    // Nothing says whether it is a signer, so a reason can be left out, and then
+    // it counts as revoked.
+    let undone = Choices {
+        undo: [tablet].into(),
+        ..Choices::default()
+    };
+    let review = central.plan(later, &Choices::default()).unwrap().review;
+    assert_eq!(review.unread, [its_own]);
+    assert_eq!(review.removed.len(), 1);
+    assert!(!review.removed[0].trusted_after);
+    let (id, review) = mesh.remove(central, later, &undone).unwrap();
+    assert!(review.removed[0].undone && review.removed[0].trusted_after);
+    let said = &central.statements.get(id).unwrap().removes;
+    assert_eq!(said, &[Removal::new(later, GivenType::Unknown(9))]);
+    assert_eq!(central.unread(), []);
+    assert_eq!(central.others(), [FACILITY, tablet]);
+    assert_eq!(
+        central.plan(later, &Choices::default()).unwrap_err(),
+        ReviewError::Gone { node: later }
+    );
+}
+
+// spec: MWIR#membership-statements
+// spec: MTRU#taking-over
+#[test]
+fn what_is_taken_over_says_everything_that_the_removals_did() {
+    for (copies, signed) in [(1, 1), (3, 3), (16, 16), (17, 1)] {
+        let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY]);
+        mesh.sign(FACILITY, admits(FRIEND, NodeType::DEVICE_SIGNER));
+        mesh.sign(FACILITY, admits(LAPTOP, NodeType::DEVICE_MEMBER));
+        for said in 0..copies {
+            mesh.sign(FRIEND, removes_oddly(LAPTOP, NodeType::DEVICE_MEMBER, said));
+        }
+        let central = &mut servers[0];
+        mesh.tell(central);
+        mesh.sign(
+            FACILITY,
+            removes(FRIEND, NodeType::DEVICE_SIGNER, Some(Reason::Retired)),
+        );
+        mesh.tell(central);
+        let own: Vec<_> = central.statements.removals_by(CENTRAL).collect();
+        assert_eq!(own.len(), signed, "of {copies}");
+        let statements: BTreeSet<_> = own.iter().map(|own| own.statement).collect();
+        assert_eq!(statements.len(), signed, "each in one of its own");
+        let plain = own[0].removal.unknown == UnknownFields::default();
+        assert_eq!(plain, copies > 16);
+
+        // Once it has said all of it there is no more to say.
+        let before = mesh.0.len();
+        for said in 0..copies {
+            mesh.sign(FRIEND, removes_oddly(LAPTOP, NodeType::DEVICE_MEMBER, said));
+        }
+        mesh.tell(central);
+        assert_eq!(mesh.0.len(), before + usize::from(copies));
+    }
+}
+
+// spec: MWIR#membership-statements
+// spec: MTRU#removing-a-host-node
+#[test]
+fn confirming_a_removal_says_everything_that_it_did() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY, CLINIC]);
+    for said in 0..2 {
+        mesh.sign(FACILITY, removes_oddly(CLINIC, NodeType::HOST_SIGNER, said));
+    }
+    let central = &mut servers[0];
+    mesh.tell(central);
+    assert!(central.others().contains(&CLINIC));
+    mesh.remove(central, CLINIC, &revoked(&[], &[])).unwrap();
+    let own = central.statements.removals_by(CENTRAL);
+    let own = own.filter(|own| own.removal.node == CLINIC);
+    let said: BTreeSet<_> = own.map(|own| own.removal.unknown).collect();
+    let expected = [0, 1].map(|said| UnknownFields::made(&[0x18, 50], &[said]));
+    assert_eq!(said, BTreeSet::from(expected));
 }

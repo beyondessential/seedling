@@ -28,9 +28,9 @@ use crate::{
     book::{Set, ToPass},
     cbor,
     id::NodeId,
-    key::{PublicKey, Usage},
+    key::{SignerKey, node_id_of},
     secret::SecretId,
-    statement::{Signed, Statement, Unverified, decode_passed, encode_passed},
+    statement::{Signed, Statement, Unverified, decode_streamed, encode_passed},
     transport::Closing,
 };
 
@@ -196,9 +196,10 @@ pub(crate) fn decode_retired(encoded: &[u8]) -> Option<Vec<SecretId>> {
     )
 }
 
-/// The signers that have appeared on a statement stream.
+/// The signers that have appeared on a statement stream, by the key of each. One
+/// whose key can't be used has none.
 #[derive(Default)]
-pub(crate) struct Signers(HashMap<NodeId, PublicKey>);
+pub(crate) struct Signers(HashMap<NodeId, Option<SignerKey>>);
 
 /// Why the rest of a statement stream is not read.
 #[derive(Debug, PartialEq, Eq)]
@@ -209,29 +210,27 @@ impl Signers {
     /// statement to disregard.
     // spec: MWIR#statement-streams
     pub(crate) fn read(&mut self, passed: &[u8]) -> Result<Option<Signed>, Undecodable> {
-        let (key, statement) = decode_passed(passed).ok_or(Undecodable)?;
-        let Ok(statement) = Unverified::decode(statement) else {
+        if !cbor::is_deterministic(passed) {
+            return Err(Undecodable);
+        }
+        let Some((key, statement)) = decode_streamed(passed) else {
             return Ok(None);
         };
-        let signer = statement.signer();
+        // It is gone by for the rest of the stream, whatever becomes of the
+        // statement beside it.
         if let Some(key) = key {
-            match PublicKey::decode(Usage::Identity, key) {
-                Ok(key) if key.node_id() == signer => {
-                    self.0.insert(signer, key);
-                }
-                _ => return Ok(None),
-            }
+            self.0.insert(node_id_of(key), SignerKey::decode(key));
             if self.0.len() > MAX_SIGNERS {
                 return Err(Undecodable);
             }
         }
-        let Some(key) = self.0.get(&signer) else {
+        let Ok(statement) = Unverified::decode(statement) else {
             return Ok(None);
         };
-        Ok(statement.verify(key).ok().map(|statement| Signed {
-            key: key.clone(),
-            statement,
-        }))
+        let Some(Some(key)) = self.0.get(&statement.signer()) else {
+            return Ok(None);
+        };
+        Ok(statement.signed_by(key).ok())
     }
 
     /// Read the next statement of a stream, or nothing at its end.

@@ -32,7 +32,7 @@ use crate::{
     key::strongest,
     secret::SecretId,
     state::{ReachedAddress, StateError},
-    statement::{Content, Signed, Statement},
+    statement::{Content, Signed, Statement, Unverified},
     transport::{Arrival, Closing, Connecting, allow, is_relayed},
     trust::{NodeType, Standing},
 };
@@ -555,7 +555,7 @@ impl Inner {
             peer,
             peer_type: watch::Sender::new(None),
             presented: Signed {
-                key: shaken.shown.identity,
+                key: shaken.shown.identity.into(),
                 statement: shaken.shown.statement,
             },
             counter: shaken.counter,
@@ -688,17 +688,17 @@ impl Inner {
     /// Act on a refusal of this node's counter, and say whether it was one.
     // spec: MIDN#counters
     pub(super) async fn hear_refusal(&self, local: NodeId, statement: &[u8]) -> bool {
-        let handed = {
+        // spec: MWIR#counter-refusals
+        let counter = {
             let changing = self.changing.lock().unwrap();
-            changing
-                .identity(local)
-                .and_then(|identity| Statement::verify(statement, identity.public()).ok())
+            let statement = Unverified::decode(statement).ok();
+            let identity = changing.identity(local);
+            statement.and_then(|statement| statement.counter(identity?.public()))
         };
-        let Some(Content::MeshKey(said)) = handed.as_ref().and_then(|handed| handed.understood())
-        else {
+        let Some(counter) = counter else {
             return false;
         };
-        if let Err(error) = self.overtaken(local, said.counter).await {
+        if let Err(error) = self.overtaken(local, counter).await {
             warn!("could not recover from being overtaken: {error}");
             return false;
         }

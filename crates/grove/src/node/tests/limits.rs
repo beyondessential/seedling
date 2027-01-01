@@ -15,12 +15,17 @@ const SHORT: Duration = Duration::from_millis(500);
 async fn fill(stream: &mut noq::SendStream, begun: Vec<u8>) -> usize {
     let mut sent = 0;
     let mut next = begun;
-    while let Ok(Ok(len)) = timeout(SHORT, stream.write(&next)).await {
+    while sent < MOST
+        && let Ok(Ok(len)) = timeout(SHORT, stream.write(&next)).await
+    {
         sent += len;
-        next = vec![0; 64 << 10];
+        next = vec![0; (64 << 10).min(MOST - sent)];
     }
     sent
 }
+
+/// What keeps a [long statement](long_statement) from being the whole of one.
+const MOST: usize = 1_048_000;
 
 /// The start of a statement stream, up to within a statement as long as any can
 /// be.

@@ -124,6 +124,7 @@ pub fn stands_for(choices: &trust::Choices, review: &trust::Review) -> String {
             dropped.trusted_after,
         ])
     });
+    let unread = review.unread.iter().map(NodeId::to_string);
     let said = json!([
         review.node.to_string(),
         choices.reason.map(|given| reason(given).as_str()),
@@ -131,6 +132,7 @@ pub fn stands_for(choices: &trust::Choices, review: &trust::Review) -> String {
         texts(&choices.undo),
         admitted.collect::<Vec<_>>(),
         removed.collect::<Vec<_>>(),
+        unread.collect::<Vec<_>>(),
     ]);
     let digest = Sha256::digest(said.to_string());
     digest.iter().map(|byte| format!("{byte:02x}")).collect()

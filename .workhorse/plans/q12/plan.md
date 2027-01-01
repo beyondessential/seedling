@@ -26,21 +26,21 @@ Nothing has shipped, so no old form has to be read and no migration has to conve
 
 ### Statements that can't be read
 
-- [ ] `statement.rs`: judge each admission by itself, act on every removal, and take a limited statement that lacks required fields as of an unknown kind
-- [ ] Field 2 of a statement: what it is about, its number, and whether devices need it
-- [ ] `book.rs`: the limits by order, for unknown kinds, disregarded secrets, spent endings and strangers' membership statements, all with one class of signer. The one for spent endings also applies when a secret is retired. A statement that isn't kept isn't passed on, apart from an ending just acted on
-- [ ] A statement is at most 1,000,000 bytes, checked on reading. `taking_over` and a revocation sign several where one isn't enough, saved together, with the removal last
-- [ ] Hold a statement whose key is of an unknown algorithm, with the key as bytes and the number of an announcement as its number. `Signed` is only made by checking a signature today, and the store keeps announcements in a table of their own
-- [ ] Record a signer's key before reading the statement beside it (`Signers::read`), and pass over keys longer than 4,096 bytes
-- [ ] An announcement with a negative key counts as the latest and as heard from, if it doesn't already
-- [ ] Unread nodes: `View` gives them with their type number and who admitted them. Keep their latest announcement, count them before a former secret goes out of use (`outdated`, `nodes_behind`), count them as dormant (`now_dormant`), list them as `unread`, show them before their signer is removed, and let an operator remove one. `reason` is optional where the type isn't known
-- [ ] Limits on the membership statements of a device member and of an unread node, and on the length of those that a limit counts. `vouched_for` gives only trusted nodes to `over_limits` today, and the class takes in unread ones
-- [ ] In `held` and `passing_between`, announcements only by trusted and unread nodes, and secret endings only by trusted host signers
-- [ ] Of two announcements with the same number, keep the one whose ID sorts first. `hold_announcements` keeps the first to come today
-- [ ] A removal keeps the type number it was given, which today becomes 4 for one that isn't known, and is carried over unless it is a host's
-- [ ] A removal keeps the fields the host doesn't know, up to 1,024 bytes, when a host takes over or an operator confirms. Several removals of one node with different such fields are each copied, up to 16. `taking_over` compares by node alone today
-- [ ] `Set::of`: the member set needs at least one admission, and takes in announcements and unknown kinds that say so
-- [ ] `hear_refusal`: act on the counter alone
+- [x] `statement.rs`: judge each admission by itself, act on every removal, and take a limited statement that lacks required fields as of an unknown kind
+- [x] Field 2 of a statement: what it is about, its number, and whether devices need it
+- [x] `book.rs`: the limits by order, for unknown kinds, disregarded secrets, spent endings and strangers' membership statements, all with one class of signer. The one for spent endings also applies when a secret is retired. A statement that isn't kept isn't passed on, apart from an ending just acted on
+- [x] A statement is at most 1,000,000 bytes, checked on reading. `taking_over` and a revocation sign several where one isn't enough, saved together, with the removal last
+- [x] Hold a statement whose key is of an unknown algorithm, with the key as bytes and the number of an announcement as its number. `Signed` is only made by checking a signature today, and the store keeps announcements in a table of their own
+- [x] Record a signer's key before reading the statement beside it (`Signers::read`), and pass over keys longer than 4,096 bytes
+- [x] An announcement with a negative key counts as the latest and as heard from, if it doesn't already
+- [x] Unread nodes: `View` gives them with their type number and who admitted them. Keep their latest announcement, count them before a former secret goes out of use (`outdated`, `nodes_behind`), count them as dormant (`now_dormant`), list them as `unread`, show them before their signer is removed, and let an operator remove one. `reason` is optional where the type isn't known
+- [x] Limits on the membership statements of a device member and of an unread node, and on the length of those that a limit counts. `vouched_for` gives only trusted nodes to `over_limits` today, and the class takes in unread ones
+- [x] In `held` and `passing_between`, announcements only by trusted and unread nodes, and secret endings only by trusted host signers
+- [x] Of two announcements with the same number, keep the one whose ID sorts first. `hold_announcements` keeps the first to come today
+- [x] A removal keeps the type number it was given, which today becomes 4 for one that isn't known, and is carried over unless it is a host's
+- [x] A removal keeps the fields the host doesn't know, up to 1,024 bytes, when a host takes over or an operator confirms. Several removals of one node with different such fields are each copied, up to 16. `taking_over` compares by node alone today
+- [x] `Set::of`: the member set needs at least one admission, and takes in announcements and unknown kinds that say so
+- [x] `hear_refusal`: act on the counter alone
 
 ### Streams, connections and beacons
 

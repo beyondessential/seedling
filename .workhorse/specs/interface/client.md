@@ -394,6 +394,7 @@ Without it, the CLI MUST send no request that changes anything, and MUST report 
 ## Mesh
 
 `mesh status` MUST show the [mesh status](mesh.md#status), and `mesh nodes` MUST [list the nodes](mesh.md#listing-nodes) of the mesh, each with its description, mesh name, node type, route, the relays it is reached through and the node that admitted it, showing an `idle` node with when it was last connected and not as out of reach, marking those admitted by a revoked signer and those that are [dormant](../mesh/trust.md#dormant-node), with when each was last heard from.
+`mesh nodes` MUST mark each [unread node](../mesh/trust.md#unread-node), and each node that the host takes to run a [version that does not work with its own](../mesh/wire.md#versions-that-do-not-work-together), and MUST NOT show either as out of reach.
 `mesh nodes` MUST also mark a node that has addresses the host [leaves out](mesh.md#listing-nodes), naming the [network](../mesh/process.md#excluded-interfaces) that they lead over, and MUST show each of those addresses.
 For such a node, `mesh nodes` MUST show the command that would give it an address and keep those it already has.
 `mesh removals` MUST [list the removals](mesh.md#listing-removals) the host holds, each with its state and signers, and for one awaiting an operator the options that would start from its signer's choices.

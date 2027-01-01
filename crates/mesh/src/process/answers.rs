@@ -412,6 +412,8 @@ impl Process {
                 admitted_by_revoked: peer.admitted_by_revoked,
                 addresses: told.addresses.get(&id).cloned().unwrap_or_default(),
                 addresses_left_out: self.left_out(peer.left_out),
+                unread: peer.unread,
+                incompatible: peer.incompatible,
             }
         });
         Ok(peers.collect())
@@ -644,11 +646,12 @@ impl Process {
         let live = self.live()?;
         let node = &live.node;
         let choices = chosen(node, &params.choices)?;
-        let review = node.review(known(node, &params.node)?, &choices);
+        let review = node.review(removable(node, &params.node)?, &choices);
         let review = review.map_err(|error| of_review(node, error))?;
         Ok(Review {
             review: stands_for(&choices, &review),
             node: summary(node, review.node),
+            unread: review.unread.iter().map(|of| summary(node, *of)).collect(),
             admitted: review
                 .admitted
                 .iter()
@@ -677,7 +680,7 @@ impl Process {
     fn remove(&self, params: RemoveParams, asked_by: &Asker) -> Answer<()> {
         let RemoveParams { removal, review } = params;
         let (_changing, live) = self.change()?;
-        let node = known(&live.node, &removal.node)?;
+        let node = removable(&live.node, &removal.node)?;
         let choices = chosen(&live.node, &removal.choices)?;
         let removed = live.node.remove(node, &choices, asked_by, |now| {
             stands_for(&choices, now) == review
@@ -871,13 +874,24 @@ impl Process {
 /// Find a node by its ID or its name.
 // spec: MSHM#shared-forms
 fn known(node: &Node, text: &str) -> Answer<NodeId> {
-    let found = match forms::named(text)? {
-        Named::Id(id) => {
-            let known = node.about(id).node_type.is_some();
-            known.then_some(id).into_iter().collect()
-        }
+    only(text, held(node, text)?, |found| !node.is_unread(found))
+}
+
+/// Find a node to remove, or that a removal changes things for.
+// spec: MSHM#shared-forms
+fn removable(node: &Node, text: &str) -> Answer<NodeId> {
+    only(text, held(node, text)?, |_| true)
+}
+
+fn held(node: &Node, text: &str) -> Answer<Vec<NodeId>> {
+    Ok(match forms::named(text)? {
+        Named::Id(id) => node.holds(id).then_some(id).into_iter().collect(),
         Named::Name(name) => node.named(name),
-    };
+    })
+}
+
+fn only(text: &str, mut found: Vec<NodeId>, is: impl Fn(NodeId) -> bool) -> Answer<NodeId> {
+    found.retain(|node| is(*node));
     match found[..] {
         [found] => Ok(found),
         [] => Err(OiError::not_found(format!(
@@ -906,7 +920,7 @@ fn chosen(node: &Node, choices: &Choices) -> Answer<trust::Choices> {
     let nodes = |texts: &[String]| -> Answer<BTreeSet<NodeId>> {
         let found = texts
             .iter()
-            .map(|text| known(node, text).map_err(|error| OiError::invalid(error.message)));
+            .map(|text| removable(node, text).map_err(|error| OiError::invalid(error.message)));
         found.collect()
     };
     Ok(trust::Choices {

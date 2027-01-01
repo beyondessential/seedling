@@ -1,6 +1,13 @@
 //! What a node says over the signature of its identity key.
 
-use std::{fmt, net::SocketAddr, ops::Deref, sync::Arc};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    net::SocketAddr,
+    ops::Deref,
+    sync::Arc,
+};
 
 use aws_lc_rs::digest;
 use minicbor::Decoder;
@@ -10,20 +17,39 @@ use snafu::Snafu;
 use crate::{
     address::{Description, MAX_LEARNED, MAX_NAMES, MAX_OWN, NamedPort},
     cbor::{self, Encoding, Writer},
-    fields::{Fields, decode_array, encode_addresses, encode_names},
+    fields::{Encoded, Fields, decode_array, encode_addresses, encode_names},
     id::{NodeId, StatementId},
-    key::{Algorithm, IdentityKey, PublicKey, Usage},
+    key::{Algorithm, IdentityKey, PublicKey, SignerKey, Usage},
     secret::{SecretId, StealthSecret},
-    trust::NodeType,
+    trust::{GivenType, NodeType},
 };
 
 // spec: MWIR#signed-statements
 const CONTEXT: &[u8] = b"bes.grove/1 statement\0";
 
+/// The longest that a statement can be.
+// spec: MWIR#signed-statements
+const MAX_STATEMENT: usize = 1_000_000;
+
+/// How long what several items of a statement come to can be, which leaves room
+/// for the signature and for everything around them.
+const MAX_ITEMS: usize = MAX_STATEMENT - 8_192;
+
+/// The most that the fields of a removal which aren't known here can come to,
+/// for a node to sign them over.
+// spec: MWIR#membership-statements
+const MAX_UNKNOWN_FIELDS: usize = 1_024;
+
 // spec: MWIR#signed-statements
 mod field {
     pub(super) const KIND: i64 = 1;
     pub(super) const SIGNER: i64 = 3;
+
+    // spec: MWIR#unknown-kinds
+    pub(super) const HOLDING: i64 = 2;
+    pub(super) const ABOUT: i64 = 1;
+    pub(super) const NUMBER: i64 = 2;
+    pub(super) const DEVICE_NEED_NOT: i64 = 3;
 
     // spec: MWIR#mesh-key-statements
     pub(super) const COUNTER: i64 = 4;
@@ -64,6 +90,7 @@ mod kind {
     pub(super) const ANNOUNCEMENT: u64 = 3;
     pub(super) const MEMBERSHIP: u64 = 4;
     pub(super) const SECRET_ENDING: u64 = 5;
+    pub(super) const LAST_KNOWN: u64 = SECRET_ENDING;
 }
 
 /// Why a statement is to be disregarded.
@@ -75,6 +102,8 @@ pub enum Invalid {
     Field,
     #[snafu(display("the key it came with is not its signer's"))]
     WrongKey,
+    #[snafu(display("its signer's key is of an algorithm not known here"))]
+    Algorithm,
     #[snafu(display("the signature does not verify"))]
     Signature,
 }
@@ -135,9 +164,17 @@ pub struct Membership {
     /// node.
     // spec: MJN#canopy-nodes
     pub environment: Option<Environment>,
-    /// Whether it admits a node of a type not known here, which is left out of
-    /// `admits`.
-    pub(crate) admits_others: bool,
+    /// The admissions that can't be gone by here, for something in them or beside
+    /// them that isn't known.
+    pub(crate) unread: Vec<UnreadAdmission>,
+}
+
+/// An admission that a node disregards only for what it doesn't know.
+// spec: MWIR#membership-statements
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UnreadAdmission {
+    pub(crate) node: NodeId,
+    pub(crate) node_type: GivenType,
 }
 
 impl Membership {
@@ -145,17 +182,85 @@ impl Membership {
     // spec: MTRU#departure
     pub fn departure(node: NodeId, node_type: NodeType) -> Self {
         Self {
-            removes: vec![Removal {
-                node,
-                node_type,
-                reason: None,
-            }],
+            removes: vec![Removal::new(node, node_type)],
             ..Self::default()
         }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
         self.admits.is_empty() && self.removes.is_empty()
+    }
+
+    /// Every node that it admits, whether or not that can be gone by.
+    pub(crate) fn all_admitted(&self) -> impl Iterator<Item = (NodeId, GivenType)> {
+        let admits = self.admits.iter();
+        let admits = admits.map(|said| (said.node, said.node_type.into()));
+        admits.chain(self.unread.iter().map(|said| (said.node, said.node_type)))
+    }
+
+    /// What to sign to say this and then the removals in `last`, in as few
+    /// statements as can hold it. None of them removes a node twice, and no
+    /// other comes after the first of those in `last` but the rest of them.
+    // spec: MWIR#membership-statements
+    // spec: MSHM#removing-a-node
+    pub(crate) fn in_parts(self, last: Vec<Removal>) -> Vec<Self> {
+        self.in_parts_of(MAX_ITEMS, last)
+    }
+
+    fn in_parts_of(self, most: usize, last: Vec<Removal>) -> Vec<Self> {
+        enum Item {
+            Admits(Admission),
+            Removes(Removal),
+        }
+
+        let environment = self.environment;
+        let empty = || Self {
+            environment: environment.clone(),
+            ..Self::default()
+        };
+        // The second removal of a node waits until the first of every other.
+        let mut times = BTreeMap::new();
+        let mut removes: Vec<_> = self
+            .removes
+            .into_iter()
+            .map(|removal| {
+                let times = times.entry(removal.node).or_insert(0usize);
+                *times += 1;
+                (*times, removal)
+            })
+            .collect();
+        removes.sort_by_key(|(times, _)| *times);
+
+        let admits = self.admits.into_iter().map(|admission| {
+            let len = cbor::encode(|out| encode_admission(out, &admission)).len();
+            (len, Item::Admits(admission))
+        });
+        let removes = removes.into_iter().map(|(_, removal)| removal).chain(last);
+        let removes = removes.map(|removal| {
+            let len = cbor::encode(|out| encode_removal(out, &removal)).len();
+            (len, Item::Removes(removal))
+        });
+        let mut parts = Vec::new();
+        let (mut size, mut removed, mut part) = (0, BTreeSet::new(), empty());
+        for (len, item) in admits.chain(removes) {
+            let is_twice =
+                matches!(&item, Item::Removes(removal) if removed.contains(&removal.node));
+            if size + len > most && size > 0 || is_twice {
+                parts.push(std::mem::replace(&mut part, empty()));
+                size = 0;
+                removed.clear();
+            }
+            size += len;
+            match item {
+                Item::Admits(admission) => part.admits.push(admission),
+                Item::Removes(removal) => {
+                    removed.insert(removal.node);
+                    part.removes.push(removal);
+                }
+            }
+        }
+        parts.push(part);
+        parts
     }
 }
 
@@ -182,13 +287,51 @@ impl Admission {
 
 /// That a node is not to be trusted.
 // spec: MTRU#removal
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Removal {
     pub node: NodeId,
     /// What the signer of the statement knew it as.
-    pub node_type: NodeType,
+    pub node_type: GivenType,
     /// Nothing for a member, or for a node that removes itself.
     pub reason: Option<Reason>,
+    pub unknown: UnknownFields,
+}
+
+impl Removal {
+    pub fn new(node: NodeId, node_type: impl Into<GivenType>) -> Self {
+        Self {
+            node,
+            node_type: node_type.into(),
+            reason: None,
+            unknown: UnknownFields::default(),
+        }
+    }
+}
+
+/// What a removal says that isn't known here, for a node to say the same where
+/// it makes the removal its own.
+// spec: MWIR#membership-statements
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct UnknownFields(Arc<Encoded>);
+
+impl UnknownFields {
+    #[cfg(test)]
+    pub(crate) fn made(key: &[u8], held: &[u8]) -> Self {
+        Self(Arc::new(BTreeMap::from([(key.into(), held.into())])))
+    }
+
+    /// Nothing where there is too much to sign over.
+    fn of(removal: &Fields<'_>) -> Self {
+        let others = removal.others(&[field::NODE, field::NODE_TYPE, field::REASON]);
+        let len: usize = others
+            .iter()
+            .map(|(key, held)| key.len() + held.len())
+            .sum();
+        match len <= MAX_UNKNOWN_FIELDS {
+            true => Self(Arc::new(others)),
+            false => Self::default(),
+        }
+    }
 }
 
 /// Why a signer is removed.
@@ -245,9 +388,47 @@ pub enum Content {
     Announcement(Announcement),
     Membership(Membership),
     SecretEnding(SecretEnding),
-    /// A kind not known here, which is only to be passed on.
-    // spec: MWIR#unknown-kinds
-    Unknown,
+    /// One that is only to be kept and passed on.
+    Unknown(Unknown),
+}
+
+/// A statement of a kind not known here, or one to be taken for such.
+// spec: MWIR#unknown-kinds
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unknown {
+    pub(crate) kind: u64,
+    /// What it is about, where its signer can have several of the kind to say.
+    pub(crate) about: Option<Arc<[u8]>>,
+    /// Nothing where it takes the place of no other.
+    pub(crate) number: Option<AnnouncementNumber>,
+}
+
+/// The statements of an unknown kind of which only the latest is kept.
+// spec: MWIR#unknown-kinds
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Line<'a> {
+    signer: NodeId,
+    kind: u64,
+    about: &'a [u8],
+}
+
+impl Line<'_> {
+    /// What orders it among others.
+    pub(crate) fn place(&self) -> [u8; 32] {
+        let kind = cbor::encode(|out| out.u64(self.kind).map(drop));
+        let joined = [self.signer.as_bytes(), &*kind, self.about].concat();
+        let digest = digest::digest(&digest::SHA256, &joined);
+        digest.as_ref().try_into().expect("SHA-256 gives 32 bytes")
+    }
+}
+
+/// What a statement says of how to hold it.
+// spec: MWIR#unknown-kinds
+#[derive(Default)]
+struct Holding {
+    about: Option<Arc<[u8]>>,
+    number: Option<AnnouncementNumber>,
+    device_need_not: bool,
 }
 
 /// What a statement comes to, without the bytes that show it to others.
@@ -257,6 +438,8 @@ pub struct Facts {
     signer: NodeId,
     content: Content,
     limited: bool,
+    len: usize,
+    concerns: Box<[NodeId]>,
 }
 
 impl Facts {
@@ -290,6 +473,18 @@ impl Facts {
         matches!(self.content, Content::Membership(_))
     }
 
+    /// How many bytes the whole of the statement is.
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    /// The nodes that it is about, where a device that is none of them need not
+    /// hold it. There are none where every node is to.
+    // spec: MWIR#held-statements
+    pub(crate) fn concerns(&self) -> &[NodeId] {
+        &self.concerns
+    }
+
     /// What a statement says of who belongs to the mesh, if it is to be acted
     /// on.
     // spec: MWIR#unknown-fields
@@ -305,6 +500,33 @@ impl Facts {
             Content::Announcement(said) => Some(said.number),
             _ => None,
         }
+    }
+
+    /// Which others of an unknown kind it takes the place of, or has its place
+    /// taken by. Nothing where it has no number.
+    // spec: MWIR#unknown-kinds
+    pub(crate) fn line(&self) -> Option<Line<'_>> {
+        match &self.content {
+            Content::Unknown(said) if said.number.is_some() => Some(Line {
+                signer: self.signer,
+                kind: said.kind,
+                about: said.about.as_deref().unwrap_or_default(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// What puts it ahead of another that it would take the place of, which is
+    /// by its number, and by its ID where the two have the same.
+    // spec: MWIR#announcements
+    // spec: MWIR#unknown-kinds
+    pub(crate) fn rank(&self) -> Option<(AnnouncementNumber, Reverse<StatementId>)> {
+        let number = match &self.content {
+            Content::Announcement(said) => said.number,
+            Content::Unknown(said) => said.number?,
+            _ => return None,
+        };
+        Some((number, Reverse(self.id)))
     }
 
     /// Whether other statements can be judged by this one, so that it goes
@@ -342,14 +564,20 @@ impl Deref for Statement {
 impl Statement {
     pub fn sign(identity: &IdentityKey, content: Content) -> Self {
         let body = encode_body(identity.node_id(), &content);
+        let encoded = sign_body(identity, &body);
+        let concerns = Fields::decode(&body)
+            .map(|fields| fields.concerns(identity.node_id()))
+            .expect("a node can read what it writes");
         Self {
-            encoded: sign_body(identity, &body).into(),
             facts: Arc::new(Facts {
                 id: statement_id(&body),
                 signer: identity.node_id(),
                 content,
                 limited: false,
+                len: encoded.len(),
+                concerns: concerns.into(),
             }),
+            encoded: encoded.into(),
         }
     }
 
@@ -374,14 +602,14 @@ impl Statement {
 /// kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signed {
-    pub key: PublicKey,
+    pub key: SignerKey,
     pub statement: Statement,
 }
 
 impl Signed {
     pub fn by(identity: &IdentityKey, content: Content) -> Self {
         Self {
-            key: identity.public().clone(),
+            key: identity.public().clone().into(),
             statement: Statement::sign(identity, content),
         }
     }
@@ -397,11 +625,8 @@ impl Signed {
 
     pub fn decode(encoded: &[u8]) -> Result<Self, Invalid> {
         let (key, statement) = decode_passed(encoded).ok_or(Invalid::Encoding)?;
-        let key = key
-            .and_then(|key| PublicKey::decode(Usage::Identity, key).ok())
-            .ok_or(Invalid::WrongKey)?;
-        let statement = Statement::verify(statement, &key)?;
-        Ok(Self { key, statement })
+        let key = key.and_then(SignerKey::decode).ok_or(Invalid::WrongKey)?;
+        Unverified::decode(statement)?.signed_by(&key)
     }
 }
 
@@ -424,23 +649,28 @@ pub(crate) fn encode_passed(key: Option<&[u8]>, statement: &[u8]) -> Vec<u8> {
 
 /// Take apart what [`encode_passed`] makes. What is wrong inside the statement
 /// is left for [`Unverified`] to find.
-// spec: MWIR#statement-streams
+// spec: MWIR#node-certificates
 pub(crate) fn decode_passed(encoded: &[u8]) -> Option<(Option<&[u8]>, &[u8])> {
-    let mut decoder = Decoder::new(encoded);
-    if !matches!(decoder.array(), Ok(Some(2))) {
+    let items = cbor::items(encoded)?;
+    (items.len() == 2).then(|| decode_begun(&items)).flatten()
+}
+
+/// The same of an array on a statement stream, which can go on after the two.
+// spec: MWIR#statement-streams
+pub(crate) fn decode_streamed(encoded: &[u8]) -> Option<(Option<&[u8]>, &[u8])> {
+    decode_begun(&cbor::items(encoded)?)
+}
+
+fn decode_begun<'a>(items: &[&'a [u8]]) -> Option<(Option<&'a [u8]>, &'a [u8])> {
+    let [key, statement, ..] = *items else {
         return None;
-    }
+    };
+    let mut decoder = Decoder::new(key);
     let key = match decoder.datatype().ok()? {
-        minicbor::data::Type::Null => {
-            decoder.null().ok()?;
-            None
-        }
+        minicbor::data::Type::Null => None,
         _ => Some(decoder.bytes().ok()?),
     };
-    let statement = &encoded[decoder.position()..];
-    // The head and key have to be in deterministic encoding too, which writing
-    // them again shows.
-    (encoded == encode_passed(key, statement)).then_some((key, statement))
+    Some((key, statement))
 }
 
 /// A statement whose signature has yet to be checked.
@@ -455,6 +685,9 @@ pub(crate) struct Unverified<'a> {
 impl<'a> Unverified<'a> {
     pub(crate) fn decode(encoded: &'a [u8]) -> Result<Self, Invalid> {
         // spec: MWIR#signed-statements
+        if encoded.len() > MAX_STATEMENT {
+            return Err(Invalid::Encoding);
+        }
         let Some((mut decoder, 2)) = cbor::array(encoded) else {
             return Err(Invalid::Encoding);
         };
@@ -481,87 +714,215 @@ impl<'a> Unverified<'a> {
             return Err(Invalid::WrongKey);
         }
         let content = self.fields.content()?;
-        if !key.verifies(&[CONTEXT, self.body].concat(), self.signature) {
-            return Err(Invalid::Signature);
+        self.check(key)?;
+        Ok(self.holding(content))
+    }
+
+    fn check(&self, key: &PublicKey) -> Result<(), Invalid> {
+        match key.verifies(&[CONTEXT, self.body].concat(), self.signature) {
+            true => Ok(()),
+            false => Err(Invalid::Signature),
         }
+    }
+
+    /// Check it by the key that came with it, where that can be done.
+    // spec: MWIR#unknown-kinds
+    pub(crate) fn signed_by(self, key: &SignerKey) -> Result<Signed, Invalid> {
+        let statement = match key {
+            SignerKey::Known(key) => self.verify(key)?,
+            SignerKey::Unknown(_) if key.node_id() != self.signer => {
+                return Err(Invalid::WrongKey);
+            }
+            SignerKey::Unknown(_) => {
+                let content = self.fields.unchecked().ok_or(Invalid::Algorithm)?;
+                self.holding(content)
+            }
+        };
+        Ok(Signed {
+            key: key.clone(),
+            statement,
+        })
+    }
+
+    /// The counter in a mesh key statement by this key, whatever else that has
+    /// or lacks.
+    // spec: MWIR#counter-refusals
+    pub(crate) fn counter(&self, key: &PublicKey) -> Option<u64> {
+        let is_own = key.node_id() == self.signer && self.check(key).is_ok();
+        let kind = self.fields.unsigned(field::KIND).ok()?;
+        (is_own && kind == kind::MESH_KEY)
+            .then(|| self.fields.unsigned(field::COUNTER).ok())
+            .flatten()
+    }
+
+    fn holding(self, content: Content) -> Statement {
+        // What a membership statement says that isn't known here limits no more
+        // than its admissions, which are told apart already.
         // spec: MWIR#unknown-kinds
         // spec: MWIR#unknown-fields
-        let limited = content == Content::Unknown
-            || self.fields.is_limited()
-            || matches!(content, Content::Membership(_)) && self.fields.names_limited()?;
-        Ok(Statement {
+        let limited = match content {
+            Content::Unknown(_) => true,
+            Content::Membership(_) => false,
+            _ => self.fields.is_limited(),
+        };
+        Statement {
             encoded: self.encoded.into(),
             facts: Arc::new(Facts {
                 id: statement_id(self.body),
                 signer: self.signer,
                 content,
                 limited,
+                len: self.encoded.len(),
+                concerns: self.fields.concerns(self.signer).into(),
             }),
-        })
+        }
     }
 }
 
 /// What only a statement's body holds.
 impl Fields<'_> {
-    /// Whether an admission or a removal has a field that limits it.
     // spec: MWIR#membership-statements
-    fn names_limited(&self) -> Result<bool, Invalid> {
-        for named in self.maps(field::ADMITS)?.chain(self.maps(field::REMOVES)?) {
-            if named?.is_limited() {
-                return Ok(true);
+    fn membership(&self) -> Result<Membership, Invalid> {
+        // spec: MWIR#unknown-fields
+        let limited = self.is_limited();
+        let mut said = Membership::default();
+        let mut reads_all = !limited;
+        for removal in self.maps(field::REMOVES)? {
+            match removal.and_then(|removal| removal.removal()) {
+                Ok(removal) => said.removes.push(removal),
+                // The one it would remove may be among those it admits.
+                // spec: MWIR#unknown-items
+                Err(_) => reads_all = false,
             }
         }
-        Ok(false)
+        let environment = self.if_given(field::ENVIRONMENT, |fields, field| {
+            Environment::from_bytes(fields.bytes(field)?).ok_or(Invalid::Field)
+        });
+        said.environment = match environment {
+            Ok(environment) => environment.filter(|_| !limited),
+            Err(_) if limited => None,
+            Err(invalid) => return Err(invalid),
+        };
+        let admits = match self.maps(field::ADMITS) {
+            Ok(admits) => Some(admits),
+            Err(_) if limited => None,
+            Err(invalid) => return Err(invalid),
+        };
+        for fields in admits.into_iter().flatten().flatten() {
+            let Ok((node, node_type, invited_by)) = fields.admission() else {
+                continue;
+            };
+            match node_type {
+                GivenType::Known(node_type) if reads_all && !fields.is_limited() => {
+                    said.admits.push(Admission {
+                        node,
+                        node_type,
+                        invited_by,
+                    });
+                }
+                _ => said.unread.push(UnreadAdmission { node, node_type }),
+            }
+        }
+        Ok(said)
     }
 
     // spec: MWIR#membership-statements
-    fn membership(&self) -> Result<Membership, Invalid> {
-        let mut said = Membership {
-            environment: self
-                .has(field::ENVIRONMENT)
-                .then(|| {
-                    let bytes = self.bytes(field::ENVIRONMENT)?;
-                    Environment::from_bytes(bytes).ok_or(Invalid::Field)
-                })
-                .transpose()?,
-            ..Membership::default()
-        };
-        for admission in self.maps(field::ADMITS)? {
-            let admission = admission?;
-            let node = admission.node(field::NODE)?;
-            let invited_by = admission
-                .has(field::INVITED_BY)
-                .then(|| admission.node(field::INVITED_BY))
-                .transpose()?;
-            match admission.node_type(field::NODE_TYPE)? {
-                Some(node_type) => said.admits.push(Admission {
-                    node,
-                    node_type,
-                    invited_by,
-                }),
-                None => said.admits_others = true,
+    fn admission(&self) -> Result<(NodeId, GivenType, Option<NodeId>), Invalid> {
+        Ok((
+            self.node(field::NODE)?,
+            self.node_type(field::NODE_TYPE)?,
+            self.if_given(field::INVITED_BY, Self::node)?,
+        ))
+    }
+
+    /// One is acted on whatever limits it, and whatever type it gives.
+    // spec: MWIR#membership-statements
+    // spec: MWIR#unknown-fields
+    fn removal(&self) -> Result<Removal, Invalid> {
+        let reason = self.if_given(field::REASON, Self::unsigned)?;
+        Ok(Removal {
+            node: self.node(field::NODE)?,
+            node_type: self.node_type(field::NODE_TYPE)?,
+            reason: reason.map(|reason| match reason == Reason::Retired as u64 {
+                true => Reason::Retired,
+                false => Reason::Revoked,
+            }),
+            unknown: UnknownFields::of(self),
+        })
+    }
+
+    /// What it says of how to hold it, which is nothing where that can't be read.
+    // spec: MWIR#unknown-kinds
+    fn holding(&self) -> Holding {
+        let read = || {
+            let fields = self.map(field::HOLDING)?;
+            if fields.is_limited() {
+                return Err(Invalid::Field);
             }
+            let about = fields.if_given(field::ABOUT, Self::bytes)?;
+            let device_need_not = fields.if_given(field::DEVICE_NEED_NOT, Self::unsigned)?;
+            Ok(Holding {
+                about: about.filter(|about| !about.is_empty()).map(Arc::from),
+                number: fields.if_given(field::NUMBER, Self::announcement_number)?,
+                device_need_not: device_need_not == Some(1),
+            })
+        };
+        read().unwrap_or_default()
+    }
+
+    /// What to make of a statement that is only to be kept and passed on.
+    // spec: MWIR#unknown-kinds
+    fn unknown(&self, kind: u64) -> Unknown {
+        let held = match kind {
+            kind::ANNOUNCEMENT => Holding {
+                number: self.announcement_number(field::ANNOUNCEMENT_NUMBER).ok(),
+                ..Holding::default()
+            },
+            ..=kind::LAST_KNOWN if kind > 0 => Holding::default(),
+            _ => self.holding(),
+        };
+        Unknown {
+            kind,
+            about: held.about,
+            number: held.number,
         }
-        for removal in self.maps(field::REMOVES)? {
-            let removal = removal?;
-            let reason = removal
-                .has(field::REASON)
-                .then(|| removal.unsigned(field::REASON))
-                .transpose()?;
-            said.removes.push(Removal {
-                node: removal.node(field::NODE)?,
-                // A type not known here is no host's as far as this node can
-                // tell, and it goes by the removal all the same.
-                node_type: removal
-                    .node_type(field::NODE_TYPE)?
-                    .unwrap_or(NodeType::DEVICE_MEMBER),
-                reason: reason.map(|reason| match reason == Reason::Retired as u64 {
-                    true => Reason::Retired,
-                    false => Reason::Revoked,
-                }),
+    }
+
+    /// What to make of a statement whose signature can't be checked.
+    // spec: MWIR#unknown-kinds
+    fn unchecked(&self) -> Option<Content> {
+        let kind = self.unsigned(field::KIND).ok()?;
+        (kind != kind::MESH_KEY).then(|| Content::Unknown(self.unknown(kind)))
+    }
+
+    /// The nodes that it is about, where a device that is none of them need not
+    /// hold it. This goes by what it says and not by what is made of that here,
+    /// since nodes of other versions have to come to the same.
+    // spec: MWIR#held-statements
+    fn concerns(&self, signer: NodeId) -> Vec<NodeId> {
+        let members = || {
+            if !self.items(field::REMOVES).ok()?.is_empty() {
+                return None;
+            }
+            let admits = self.maps(field::ADMITS).ok()?.map(|said| {
+                let said = said.ok()?;
+                let node_type = said.node_type(field::NODE_TYPE).ok()?;
+                (node_type == NodeType::DEVICE_MEMBER.into())
+                    .then(|| said.node(field::NODE).ok())
+                    .flatten()
             });
+            admits.collect::<Option<Vec<_>>>()
+        };
+        match self.unsigned(field::KIND) {
+            Ok(kind::MEMBERSHIP) => members().unwrap_or_default(),
+            Ok(kind) if kind == kind::ANNOUNCEMENT || kind > kind::LAST_KNOWN => {
+                match self.holding().device_need_not {
+                    true => vec![signer],
+                    false => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
         }
-        Ok(said)
     }
 
     // spec: MWIR#announcements
@@ -575,7 +936,7 @@ impl Fields<'_> {
 
     // spec: MWIR#algorithms
     fn algorithms(&self, field: i64) -> Result<Vec<Algorithm>, Invalid> {
-        let schemes = self.list(field, |item| item.u64().map_err(|_| Invalid::Field))?;
+        let schemes = self.readable(field, |item| item.u64().map_err(|_| Invalid::Field))?;
         Ok(schemes
             .into_iter()
             .filter_map(|scheme| {
@@ -585,7 +946,31 @@ impl Fields<'_> {
     }
 
     fn content(&self) -> Result<Content, Invalid> {
-        Ok(match self.unsigned(field::KIND)? {
+        let kind = self.unsigned(field::KIND)?;
+        let read = self.content_of(kind);
+        // spec: MWIR#unknown-kinds
+        if read.is_ok() || !self.is_limited() || kind == kind::MESH_KEY {
+            return read;
+        }
+        let number = self.announcement_number(field::ANNOUNCEMENT_NUMBER);
+        Ok(match (kind, number) {
+            (kind::ANNOUNCEMENT, Ok(number)) => Content::Announcement(Announcement {
+                number,
+                addresses: Vec::new(),
+                learned: Vec::new(),
+                names: Vec::new(),
+                description: None,
+                latest_secret: LatestSecret {
+                    number: 0,
+                    id: SecretId::from_bytes([0; SecretId::LEN]),
+                },
+            }),
+            _ => Content::Unknown(self.unknown(kind)),
+        })
+    }
+
+    fn content_of(&self, kind: u64) -> Result<Content, Invalid> {
+        Ok(match kind {
             kind::MESH_KEY => Content::MeshKey(MeshKeyStatement {
                 counter: self.unsigned(field::COUNTER)?,
                 key: PublicKey::decode(Usage::Mesh, self.bytes(field::MESH_KEY)?)
@@ -611,12 +996,12 @@ impl Fields<'_> {
             kind::MEMBERSHIP => Content::Membership(self.membership()?),
             // spec: MWIR#secret-endings
             kind::SECRET_ENDING => Content::SecretEnding(SecretEnding {
-                secrets: self.list(field::ENDED, |item| {
+                secrets: self.readable(field::ENDED, |item| {
                     decode_array(item).map(SecretId::from_bytes)
                 })?,
             }),
             // spec: MWIR#unknown-kinds
-            _ => Content::Unknown,
+            _ => Content::Unknown(self.unknown(kind)),
         })
     }
 }
@@ -640,11 +1025,23 @@ fn encode_admission(out: &mut Writer<'_>, said: &Admission) -> Encoding {
 
 // spec: MWIR#membership-statements
 fn encode_removal(out: &mut Writer<'_>, said: &Removal) -> Encoding {
-    out.map(2 + u64::from(said.reason.is_some()))?;
+    let known = 2 + u64::from(said.reason.is_some());
+    let unknown = &said.unknown.0;
+    // Key 0 is the only one that can come before those known here.
+    let (first, last): (Vec<_>, Vec<_>) = unknown.iter().partition(|(key, _)| ***key == [0]);
+    out.map(known + unknown.len() as u64)?;
+    for (key, held) in first {
+        out.writer_mut().extend_from_slice(key);
+        out.writer_mut().extend_from_slice(held);
+    }
     out.i64(field::NODE)?.bytes(said.node.as_bytes())?;
     out.i64(field::NODE_TYPE)?.u64(said.node_type.number())?;
     if let Some(reason) = said.reason {
         out.i64(field::REASON)?.u64(reason as u64)?;
+    }
+    for (key, held) in last {
+        out.writer_mut().extend_from_slice(key);
+        out.writer_mut().extend_from_slice(held);
     }
     Ok(())
 }
@@ -660,7 +1057,7 @@ fn encode_body(signer: NodeId, content: &Content) -> Vec<u8> {
         ),
         Content::Membership(said) => (kind::MEMBERSHIP, 2 + u64::from(said.environment.is_some())),
         Content::SecretEnding(_) => (kind::SECRET_ENDING, 1),
-        Content::Unknown => unreachable!("a node signs no kind that it does not know"),
+        Content::Unknown(_) => unreachable!("a node signs no kind that it does not know"),
     };
     cbor::encode(|out| {
         out.map(2 + own_fields)?;
@@ -717,7 +1114,7 @@ fn encode_body(signer: NodeId, content: &Content) -> Vec<u8> {
                     out.bytes(secret.as_bytes())?;
                 }
             }
-            Content::Unknown => {}
+            Content::Unknown(_) => {}
         }
         Ok(())
     })
@@ -789,23 +1186,17 @@ mod tests {
                 ],
                 removes: vec![
                     Removal {
-                        node: NodeId::from_bytes([1; 32]),
-                        node_type: NodeType::DEVICE_SIGNER,
                         reason: Some(Reason::Retired),
+                        ..Removal::new(NodeId::from_bytes([1; 32]), NodeType::DEVICE_SIGNER)
                     },
                     Removal {
-                        node: NodeId::from_bytes([2; 32]),
-                        node_type: NodeType::HOST_SIGNER,
                         reason: Some(Reason::Revoked),
+                        ..Removal::new(NodeId::from_bytes([2; 32]), NodeType::HOST_SIGNER)
                     },
-                    Removal {
-                        node: NodeId::from_bytes([3; 32]),
-                        node_type: NodeType::HOST_MEMBER,
-                        reason: None,
-                    },
+                    Removal::new(NodeId::from_bytes([3; 32]), NodeType::HOST_MEMBER),
                 ],
                 environment: Environment::from_bytes(&[4; 16]),
-                admits_others: false,
+                unread: Vec::new(),
             }),
             Content::Membership(Membership::departure(
                 identity().node_id(),
@@ -984,7 +1375,295 @@ mod tests {
     fn a_kind_not_known_here_can_only_be_passed_on() {
         let statement = made(99, 0, |_| Ok(())).unwrap();
         assert_eq!(statement.understood(), None);
-        assert_eq!(statement.unlimited(), &Content::Unknown);
+        assert!(matches!(statement.unlimited(), Content::Unknown(said) if said.kind == 99));
+    }
+
+    fn unknown(statement: &Facts) -> &Unknown {
+        match statement.unlimited() {
+            Content::Unknown(said) => said,
+            other => panic!("one of an unknown kind, not {other:?}"),
+        }
+    }
+
+    // spec: MWIR#unknown-kinds
+    #[test]
+    fn an_unknown_kind_says_how_to_hold_it() {
+        let held = |kind, holding: &dyn Fn(&mut Writer<'_>) -> Encoding| {
+            let identity = identity();
+            let body = cbor::encode(|out| {
+                out.map(3)?.u8(1)?.u64(kind)?.u8(2)?;
+                holding(out)?;
+                out.u8(3)?.bytes(identity.node_id().as_bytes()).map(drop)
+            });
+            Statement::verify(&sign_body(&identity, &body), identity.public()).unwrap()
+        };
+        let signer = identity().node_id();
+        let number = AnnouncementNumber {
+            counter: 7,
+            sequence: 8,
+        };
+        let full = held(99, &|out| {
+            out.map(4)?.u8(1)?.bytes(b"it")?;
+            out.u8(2)?.array(2)?.u8(7)?.u8(8)?;
+            out.u8(3)?.u8(1)?.u8(9)?.u8(0).map(drop)
+        });
+        assert_eq!(unknown(&full).about.as_deref(), Some(&b"it"[..]));
+        assert_eq!(unknown(&full).number, Some(number));
+        assert_eq!(full.concerns(), [signer]);
+
+        // What can't be read of it counts as left out, and so does all of it where
+        // one field can't be.
+        for holding in [
+            |out: &mut Writer<'_>| out.u8(3).map(drop),
+            |out: &mut Writer<'_>| out.map(1)?.u8(1)?.bytes(b"").map(drop),
+            |out: &mut Writer<'_>| {
+                out.map(2)?.u8(1)?.u8(1)?;
+                out.u8(3)?.u8(1).map(drop)
+            },
+            |out: &mut Writer<'_>| {
+                out.map(2)?.u8(3)?.u8(1)?;
+                out.i8(-1)?.u8(0).map(drop)
+            },
+        ] {
+            let statement = held(99, &holding);
+            let said = unknown(&statement);
+            assert_eq!((&said.about, said.number), (&None, None));
+            assert!(statement.concerns().is_empty());
+        }
+    }
+
+    // spec: MWIR#unknown-kinds
+    // spec: MWIR#unknown-fields
+    #[test]
+    fn a_limited_statement_that_lacks_something_is_of_an_unknown_kind() {
+        let limit = |out: &mut Writer<'_>| out.i8(-1)?.u8(0).map(drop);
+        for kind in [2, 5] {
+            assert_eq!(unknown(&made(kind, 1, limit).unwrap()).kind, kind);
+            assert_eq!(made(kind, 0, |_| Ok(())), Err(Invalid::Field));
+        }
+        assert_eq!(made(1, 1, limit), Err(Invalid::Field));
+        assert_eq!(unknown(&made(3, 1, limit).unwrap()).number, None);
+
+        // An announcement takes its place by its number, whatever it lacks.
+        let announced = made(3, 2, |out| {
+            out.u8(4)?.array(2)?.u8(1)?.u8(2)?;
+            limit(out)
+        })
+        .unwrap();
+        assert!(announced.announcement_number().is_some() && announced.understood().is_none());
+
+        // The removals of a membership statement are acted on.
+        assert_eq!(unknown(&made(4, 1, limit).unwrap()).kind, 4);
+        let removing = made(4, 2, |out| {
+            out.u8(5)?.array(2)?.map(3)?;
+            out.u8(1)?.bytes(&[8; 32])?.u8(2)?.u8(9)?;
+            out.i8(-7)?.u8(1)?;
+            // One that can't be read is passed over.
+            out.map(0)?;
+            limit(out)
+        })
+        .unwrap();
+        let said = removing.membership().unwrap();
+        assert_eq!(said.removes.len(), 1);
+        assert_eq!(said.removes[0].node_type, GivenType::Unknown(9));
+    }
+
+    /// A membership statement of these admissions and removals, each written by
+    /// its own.
+    fn of_items(
+        admits: &[&dyn Fn(&mut Writer<'_>) -> Encoding],
+        removes: &[&dyn Fn(&mut Writer<'_>) -> Encoding],
+    ) -> Statement {
+        made(4, 2, |out| {
+            out.u8(4)?.array(admits.len() as u64)?;
+            admits.iter().try_for_each(|item| item(out))?;
+            out.u8(5)?.array(removes.len() as u64)?;
+            removes.iter().try_for_each(|item| item(out))
+        })
+        .unwrap()
+    }
+
+    // spec: MWIR#membership-statements
+    // spec: MWIR#unknown-items
+    // spec: MWIR#held-statements
+    #[test]
+    fn an_admission_is_judged_by_itself_and_by_whether_every_removal_can_be_read() {
+        let member = |out: &mut Writer<'_>| {
+            out.map(2)?.u8(1)?.bytes(&[7; 32])?;
+            out.u8(2)?.u8(4).map(drop)
+        };
+        let host = |out: &mut Writer<'_>| {
+            out.map(2)?.u8(1)?.bytes(&[8; 32])?;
+            out.u8(2)?.u8(1).map(drop)
+        };
+        let lacking = |out: &mut Writer<'_>| out.map(1)?.u8(1)?.bytes(&[9; 32]).map(drop);
+        let admitted = NodeId::from_bytes([7; 32]);
+
+        let alone = of_items(&[&member], &[]);
+        assert_eq!(alone.concerns(), [admitted]);
+        assert_eq!(of_items(&[], &[]).concerns(), []);
+        assert_eq!(of_items(&[&member, &host], &[]).concerns(), []);
+        assert_eq!(of_items(&[&member], &[&host]).concerns(), []);
+
+        let beside = of_items(&[&member, &lacking], &[]);
+        let said = beside.membership().unwrap();
+        assert_eq!((said.admits.len(), said.unread.len()), (1, 0));
+        assert_eq!(beside.concerns(), [], "it can't all be read");
+
+        let unsure = of_items(&[&member], &[&host, &lacking]);
+        let said = unsure.membership().unwrap();
+        assert!(said.admits.is_empty());
+        assert_eq!(said.unread[0].node, admitted);
+        assert_eq!(said.removes.len(), 1);
+    }
+
+    // spec: MWIR#membership-statements
+    #[test]
+    fn what_a_removal_says_that_is_not_known_here_is_written_as_it_was() {
+        let of_len = |len: usize| {
+            let statement = of_items(
+                &[],
+                &[&|out| {
+                    out.map(6)?.u8(0)?.u8(5)?;
+                    out.u8(1)?.bytes(&[8; 32])?.u8(2)?.u8(3)?;
+                    out.u8(3)?.u8(1)?;
+                    out.u8(50)?.bytes(&vec![1; len])?;
+                    out.i8(-4)?.array(1)?.u8(1).map(drop)
+                }],
+            );
+            statement.membership().unwrap().clone()
+        };
+        let said = of_len(900);
+        let copy = Statement::sign(&identity(), Content::Membership(said.clone()));
+        let read = Statement::verify(copy.encoded(), identity().public()).unwrap();
+        assert_eq!(read.membership(), Some(&said));
+        assert_ne!(said.removes[0].unknown, UnknownFields::default());
+        assert_eq!(of_len(1_024).removes[0].unknown, UnknownFields::default());
+    }
+
+    // spec: MWIR#signed-statements
+    // spec: MSHM#removing-a-node
+    #[test]
+    fn what_one_statement_cannot_hold_is_signed_in_several() {
+        let node = |number: u8| NodeId::from_bytes([number; 32]);
+        let removal = |number| Removal::new(node(number), NodeType::DEVICE_MEMBER);
+        let odd = |number| Removal {
+            unknown: UnknownFields::made(&[4], &[1]),
+            ..removal(number)
+        };
+        let all = Membership {
+            admits: (0..20)
+                .map(|number| Admission::new(node(number), NodeType::DEVICE_MEMBER))
+                .collect(),
+            removes: (20..40)
+                .flat_map(|number| [removal(number), odd(number)])
+                .collect(),
+            ..Membership::default()
+        };
+        let last = vec![removal(50), odd(50)];
+        for most in [100, 500, MAX_ITEMS] {
+            let parts = all.clone().in_parts_of(most, last.clone());
+            let admits: Vec<_> = parts.iter().flat_map(|part| part.admits.clone()).collect();
+            assert_eq!(admits, all.admits);
+            let removes: Vec<_> = parts.iter().flat_map(|part| part.removes.clone()).collect();
+            assert!(removes.ends_with(&last));
+            let of = |removes: &[Removal]| removes.iter().cloned().collect::<BTreeSet<_>>();
+            let expected = [&all.removes[..], &last].concat();
+            assert_eq!(of(&removes), of(&expected));
+            for part in &parts {
+                let nodes: BTreeSet<_> = part.removes.iter().map(|gone| gone.node).collect();
+                assert_eq!(nodes.len(), part.removes.len(), "none twice");
+                let signed = Statement::sign(&identity(), Content::Membership(part.clone()));
+                assert!(signed.len() <= most + 8_192);
+            }
+        }
+        // The second removal of a node needs another, and so does that of the last.
+        assert_eq!(all.in_parts(last).len(), 3);
+    }
+
+    // spec: MWIR#signed-statements
+    #[test]
+    fn a_statement_is_at_most_a_million_bytes() {
+        let of = |len: usize| made(99, 1, |out| out.u8(4)?.bytes(&vec![0; len]).map(drop));
+        let rest = of(900_000).unwrap().len() - 900_000;
+        assert_eq!(of(1_000_000 - rest).unwrap().len(), 1_000_000);
+        assert_eq!(of(1_000_001 - rest), Err(Invalid::Encoding));
+    }
+
+    /// A key of an algorithm that isn't known here, and a statement of this kind
+    /// said to be by it.
+    fn by_unknown_algorithm(kind: u8, len: usize) -> (Vec<u8>, Vec<u8>) {
+        let mut key = vec![
+            0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0,
+        ];
+        key.extend([5; 32]);
+        if len > key.len() {
+            let held = len - 18;
+            let length = |len: usize| (len as u16).to_be_bytes();
+            key = [&[0x30, 0x82], &length(len - 4)[..]].concat();
+            key.extend([0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x82]);
+            key.extend(length(held + 1));
+            key.push(0);
+            key.resize(len, 5);
+        }
+        let signer = crate::key::node_id_of(&key);
+        let body = cbor::encode(|out| {
+            out.map(3)?.u8(1)?.u8(kind)?;
+            out.u8(3)?.bytes(signer.as_bytes())?;
+            out.u8(4)?.array(2)?.u8(1)?.u8(2).map(drop)
+        });
+        let encoded = cbor::encode(|out| out.array(2)?.bytes(&body)?.bytes(b"?").map(drop));
+        (key, encoded)
+    }
+
+    // spec: MWIR#unknown-kinds
+    #[test]
+    fn a_statement_that_cannot_be_checked_is_of_an_unknown_kind() {
+        let read = |key: &[u8], statement: &[u8]| {
+            let key = SignerKey::decode(key)?;
+            Unverified::decode(statement).ok()?.signed_by(&key).ok()
+        };
+        for (kind, is_numbered) in [(2, false), (3, true), (4, false), (99, false)] {
+            let (key, encoded) = by_unknown_algorithm(kind, 0);
+            let signed = read(&key, &encoded).unwrap();
+            let said = unknown(&signed.statement);
+            assert_eq!(said.kind, kind.into());
+            assert_eq!(said.number.is_some(), is_numbered);
+            assert_eq!(signed.statement.encoded(), encoded);
+            assert_eq!(Signed::decode(&signed.encode()), Ok(signed));
+        }
+        let (key, encoded) = by_unknown_algorithm(1, 0);
+        assert_eq!(read(&key, &encoded), None, "a mesh key");
+        let (_, encoded) = by_unknown_algorithm(99, 0);
+        assert_eq!(read(identity().public().encoded(), &encoded), None);
+
+        for (len, is_kept) in [(4_096, true), (4_097, false)] {
+            let (key, encoded) = by_unknown_algorithm(99, len);
+            assert_eq!(key.len(), len);
+            assert_eq!(read(&key, &encoded).is_some(), is_kept, "{len}");
+        }
+    }
+
+    // spec: MWIR#counter-refusals
+    #[test]
+    fn the_counter_of_a_mesh_key_statement_is_read_whatever_else_it_has() {
+        let identity = identity();
+        let counter = |kind: u8, more: &[u8]| {
+            let body = cbor::encode(|out| {
+                out.map(3 + u64::from(!more.is_empty()))?.u8(1)?.u8(kind)?;
+                out.u8(3)?.bytes(identity.node_id().as_bytes())?;
+                out.u8(field::COUNTER as u8)?.u8(77)?;
+                out.writer_mut().extend_from_slice(more);
+                Ok(())
+            });
+            let encoded = sign_body(&identity, &body);
+            Unverified::decode(&encoded)
+                .ok()?
+                .counter(identity.public())
+        };
+        assert_eq!(counter(1, &[]), Some(77));
+        assert_eq!(counter(1, &[0x20, 0]), Some(77));
+        assert_eq!(counter(2, &[]), None);
     }
 
     /// A membership statement with one admission and one removal, each with a
@@ -1013,18 +1692,30 @@ mod tests {
         assert_eq!(known.admits.len(), 1);
         assert_eq!(known.removes[0].reason, Some(Reason::Retired));
 
-        let other_type = admitting(9, 1, [50, 50]);
-        assert!(other_type.as_ref().unwrap().understood().is_some());
-        let other_type = said(other_type);
-        assert!(other_type.admits.is_empty() && other_type.admits_others);
+        let unread = |said: &Membership| {
+            assert!(said.admits.is_empty());
+            let unread = said.unread.iter();
+            unread
+                .map(|said| (said.node, said.node_type.number()))
+                .collect::<Vec<_>>()
+        };
+        let admitted = NodeId::from_bytes([7; 32]);
+        let other_type = said(admitting(9, 1, [50, 50]));
+        assert_eq!(unread(&other_type), [(admitted, 9)]);
         assert_eq!(other_type.removes, known.removes);
 
         let other_reason = said(admitting(4, 9, [50, 50]));
         assert_eq!(other_reason.removes[0].reason, Some(Reason::Revoked));
 
-        for limited in [[-1, 50], [50, -1]] {
-            assert_eq!(admitting(4, 1, limited).unwrap().understood(), None);
-        }
+        // A limit on an admission leaves it unread, and one on a removal nothing.
+        // spec: MWIR#unknown-fields
+        let limited = said(admitting(4, 1, [-1, 50]));
+        assert_eq!(unread(&limited), [(admitted, 4)]);
+        assert_eq!(limited.removes, known.removes);
+        let limited = said(admitting(4, 1, [50, -1]));
+        assert_eq!(limited.admits, known.admits);
+        assert_eq!(limited.removes[0].node, known.removes[0].node);
+        assert_ne!(limited.removes[0].unknown, known.removes[0].unknown);
     }
 
     // spec: MWIR#membership-statements

@@ -47,6 +47,14 @@ function Consequence({ node, by }: { node: MeshNodeSummary; by: MeshNodeType | n
   if (isDevice(node)) {
     return <>{subject} is cut off from the whole mesh. It needs a new invite to come back.</>;
   }
+  if (node.node_type === null) {
+    return (
+      <>
+        This server cuts off {subject} at once. Another server may wait for its own operator to
+        confirm. It needs a new invite to come back.
+      </>
+    );
+  }
   return (
     <>
       This server cuts off {subject} at once. Each other server does once its own operator confirms.
@@ -211,7 +219,7 @@ export function RemoveDialog({
       <Typography variant="body2">
         <Consequence node={node} by={by} />
       </Typography>
-      {isSigner(node.node_type) && (
+      {(isSigner(node.node_type) || node.node_type === null) && (
         <Box
           role="radiogroup"
           aria-label="Why it is being removed"
@@ -229,6 +237,22 @@ export function RemoveDialog({
             />
           ))}
         </Box>
+      )}
+      {/* spec: MTRU#retired-and-revoked-signers */}
+      {choices && review && review.unread.length > 0 && (
+        <Results
+          title="Nodes it let in with a newer version"
+          all={null}
+          rows={review.unread.map((n) => ({
+            node: n,
+            by: null,
+            result:
+              choices.reason === "retired"
+                ? "stays only where another server lets it in again or takes it over"
+                : "stays only where another server lets it in again",
+            action: null,
+          }))}
+        />
       )}
       {choices && review && review.admitted.length > 0 && (
         <Results
@@ -262,7 +286,7 @@ export function RemoveDialog({
       )}
       {choices && review && review.removed.length > 0 && (
         <Results
-          title="Devices it removed"
+          title="Nodes it removed"
           all={
             <ChoiceButton
               safe

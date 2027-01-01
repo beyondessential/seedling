@@ -2,7 +2,8 @@
 //! left to the node.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, HashMap, btree_map},
     net::SocketAddr,
     ops::{Bound, Deref},
     sync::Arc,
@@ -22,9 +23,7 @@ use crate::{
         Asker, Change, Contact, Happening, Heard, HeldAnnouncement, HeldSecret, Invite, Kept,
         LearnedAddress, Older, ReachedAddress, RunningTime, Saved, StateError,
     },
-    statement::{
-        Admission, Announcement, Content, Facts, LatestSecret, Membership, Reason, Removal, Signed,
-    },
+    statement::{Announcement, Content, Facts, LatestSecret, Membership, Reason, Removal, Signed},
     trust::{NodeType, Position, Removed, Standing, Statements, UNSIGNED, View},
 };
 
@@ -38,17 +37,38 @@ pub(crate) type ConnectionNumber = u64;
 // spec: MWIR#stealth-secret-statements
 const MAX_LIMITED_SECRETS: usize = 16;
 
+/// How many statements of unknown kinds to keep from all other signers together.
 // spec: MWIR#unknown-kinds
 const MAX_UNKNOWN: usize = 64;
 
+/// How many statements of unknown kinds to keep from each signer that would be
+/// trusted, or unread, if nothing were removed.
+// spec: MWIR#unknown-kinds
+const MAX_UNKNOWN_EACH: usize = 1_024;
+
 /// How many secret endings to keep once this node holds nothing they name, for
 /// those that still do.
-const MAX_ENDINGS: usize = 16;
+// spec: MWIR#secret-endings
+const MAX_ENDINGS: usize = 256;
 
 /// How many membership statements to keep from signers that would not be trusted
 /// even if nothing were removed.
 // spec: MWIR#kept-membership-statements
 const MAX_UNVOUCHED: usize = 1024;
+
+/// How many membership statements to keep from each signer that would be unread if
+/// nothing were removed.
+// spec: MWIR#kept-membership-statements
+const MAX_BY_UNREAD: usize = 1_024;
+
+/// How many membership statements to keep from each device member.
+// spec: MWIR#kept-membership-statements
+const MAX_BY_MEMBER: usize = 64;
+
+/// The longest statement to keep that any of these limits counts.
+// spec: MWIR#kept-membership-statements
+// spec: MWIR#unknown-kinds
+const MAX_LIMITED_LEN: usize = 65_536;
 
 /// How long a node goes unheard before it is dormant.
 // spec: MTRU#dormant-node
@@ -69,6 +89,10 @@ pub(crate) struct Proposal {
     changes: Vec<Change>,
     from: Option<ConnectionNumber>,
     judged: Option<(Statements, View)>,
+    /// The endings among what is dropped that have just been acted on, which are
+    /// still to be passed on.
+    // spec: MWIR#secret-endings
+    acted_on: Vec<StatementId>,
     leaves: bool,
 }
 
@@ -128,6 +152,8 @@ impl From<&Signed> for ToPass {
 struct Passing {
     statement: ToPass,
     from: Option<ConnectionNumber>,
+    /// Whether it is kept as well.
+    is_kept: bool,
 }
 
 /// Which of the two sets that are compared apart a statement is in, for one
@@ -136,25 +162,17 @@ struct Passing {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Set {
     Main = 0,
-    /// The admissions of device members that are neither end.
+    /// What a device that is neither end, and is not what it is about, need not
+    /// hold.
     Member = 1,
 }
 
 impl Set {
     pub(crate) fn of(statement: &Facts, ends: [NodeId; 2]) -> Self {
-        match statement.unlimited() {
-            Content::Membership(said) => {
-                let is_plain = said.removes.is_empty() && !said.admits_others;
-                let is_member = |admission: &Admission| {
-                    admission.node_type == NodeType::DEVICE_MEMBER
-                        && !ends.contains(&admission.node)
-                };
-                match is_plain && said.admits.iter().all(is_member) {
-                    true => Self::Member,
-                    false => Self::Main,
-                }
-            }
-            _ => Self::Main,
+        let concerns = statement.concerns();
+        match !concerns.is_empty() && !concerns.iter().any(|node| ends.contains(node)) {
+            true => Self::Member,
+            false => Self::Main,
         }
     }
 }
@@ -273,7 +291,7 @@ impl Book {
 
     /// Work out again what everything held comes to.
     fn look_at_all(&mut self) {
-        self.view = self.statements.seen_by(self.primary());
+        self.see_as(self.statements.seen_by(self.primary()));
         self.look_for_dormant();
     }
 
@@ -296,6 +314,7 @@ impl Book {
             changes,
             from,
             judged,
+            acted_on,
             leaves,
         } = proposal;
         if leaves {
@@ -304,11 +323,60 @@ impl Book {
             return;
         }
         for change in &changes {
-            self.apply(change, from);
+            match change {
+                Change::Dropped(id) if acted_on.contains(id) => {
+                    self.saved.apply(change);
+                    let number = self.numbers.get(id);
+                    if let Some(passing) = number.and_then(|number| self.passing.get_mut(number)) {
+                        passing.is_kept = false;
+                    }
+                }
+                _ => self.apply(change, from),
+            }
         }
         if let Some((statements, view)) = judged {
             self.statements = statements;
-            self.view = view;
+            self.see_as(view);
+        }
+    }
+
+    /// Go by another view, and pass on what it has to be passed on and the one
+    /// before did not.
+    fn see_as(&mut self, view: View) {
+        let held_back: Vec<_> = self
+            .passing
+            .values()
+            .map(|passing| passing.statement.id())
+            .filter(|id| !self.is_passed_on(&self.passing[&self.numbers[id]].statement))
+            .collect();
+        self.view = view;
+        for id in held_back {
+            let number = self.numbers[&id];
+            if self.is_passed_on(&self.passing[&number].statement)
+                && let Some(passing) = self.passing.remove(&number)
+            {
+                self.revision += 1;
+                self.numbers.insert(id, self.revision);
+                self.passing.insert(self.revision, passing);
+            }
+        }
+    }
+
+    /// Whether others are to have a statement that is held here.
+    // spec: MWIR#held-statements
+    fn is_passed_on(&self, statement: &Facts) -> bool {
+        let signer = statement.signer();
+        match statement.unlimited() {
+            Content::Announcement(_) => {
+                self.is_own(signer)
+                    || self.standing(signer).trusted().is_some()
+                    || self.view.unread().contains_key(&signer)
+            }
+            Content::SecretEnding(_) => {
+                self.is_own(signer)
+                    || self.standing(signer) == Standing::Trusted(NodeType::HOST_SIGNER)
+            }
+            _ => true,
         }
     }
 
@@ -420,7 +488,12 @@ impl Book {
                 // What this node signs over something a peer has passed on is
                 // news to that peer too.
                 let own = self.saved.identities.contains(&signed.statement.signer());
-                self.pass_on(signed.statement.facts().into(), from.filter(|_| !own));
+                let statement = match signed.statement.unlimited() {
+                    // It may have to be passed on once it is no longer saved.
+                    Content::SecretEnding(_) => signed.into(),
+                    _ => signed.statement.facts().into(),
+                };
+                self.pass_on(statement, from.filter(|_| !own));
             }
             Change::Dropped(id) => self.stop_passing(*id),
             Change::Heard { node, .. } => {
@@ -447,7 +520,11 @@ impl Book {
         }
         self.revision += 1;
         self.numbers.insert(statement.id(), self.revision);
-        let passing = Passing { statement, from };
+        let passing = Passing {
+            statement,
+            from,
+            is_kept: true,
+        };
         self.passing.insert(self.revision, passing);
     }
 
@@ -470,6 +547,7 @@ impl Book {
             .passing
             .range((Bound::Excluded(after), Bound::Included(to)))
             .filter(|(_, passing)| connection.is_none() || passing.from != connection)
+            .filter(|(_, passing)| self.is_passed_on(&passing.statement))
             .map(|(_, passing)| passing.statement.clone())
             .collect();
         passing.sort_by_key(|statement| !statement.goes_first());
@@ -480,10 +558,10 @@ impl Book {
     /// connection between these two.
     // spec: MWIR#held-statements
     pub(crate) fn held(&self, ends: [NodeId; 2]) -> impl Iterator<Item = (Set, StatementId)> {
-        self.passing.values().map(move |passing| {
-            let statement = &passing.statement;
-            (Set::of(statement, ends), statement.id())
-        })
+        let held = self.passing.values().filter(|passing| passing.is_kept);
+        let held = held.map(|passing| &passing.statement);
+        held.filter(|statement| self.is_passed_on(statement))
+            .map(move |statement| (Set::of(statement, ends), statement.id()))
     }
 
     pub(crate) fn holds(&self, id: StatementId) -> bool {
@@ -583,9 +661,20 @@ impl Book {
             return Proposal::default();
         }
         // spec: MWIR#stealth-secret-statements
+        let order = |signed: &Signed| {
+            let number = match signed.statement.unlimited() {
+                Content::Secret(said) => Some(said.number),
+                _ => None,
+            };
+            (Reverse(number), signed.id())
+        };
         let mut kept = self.saved.limited_secrets.clone();
         kept.push(signed);
-        kept.drain(..kept.len().saturating_sub(MAX_LIMITED_SECRETS));
+        kept.sort_by_key(order);
+        kept.truncate(MAX_LIMITED_SECRETS);
+        if kept == self.saved.limited_secrets {
+            return Proposal::default();
+        }
         Proposal::new(vec![Change::LimitedSecrets(kept)], from)
     }
 
@@ -593,30 +682,56 @@ impl Book {
     // spec: MCON#rotation
     pub(crate) fn retire(&self, listed: &[SecretId]) -> Proposal {
         let former = self.former().map(|held| held.secret.id());
-        let retired = former.filter(|id| listed.contains(id));
-        Proposal::new(retired.map(Change::Retired).collect(), None)
+        let retired: Vec<_> = former.filter(|id| listed.contains(id)).collect();
+        let held = self.secrets().iter().map(|held| held.secret.id());
+        let held: Vec<_> = held.filter(|id| !retired.contains(id)).collect();
+        let over = self.endings_over(&held, None);
+        let acted_on = self.endings().filter(|(id, named)| {
+            over.contains(id) && named.iter().any(|named| retired.contains(named))
+        });
+        let acted_on = acted_on.map(|(id, _)| id).collect();
+        let changes = retired.iter().copied().map(Change::Retired);
+        let changes = changes.chain(over.into_iter().map(Change::Dropped));
+        Proposal {
+            acted_on,
+            ..Proposal::new(changes.collect(), None)
+        }
     }
 
+    /// Every ending held, whether or not it is acted on.
     fn endings(&self) -> impl Iterator<Item = (StatementId, &Vec<SecretId>)> {
-        self.saved
-            .statements
-            .iter()
-            .filter_map(|(id, (_, facts))| match facts.understood() {
-                Some(Content::SecretEnding(said)) => Some((*id, &said.secrets)),
-                _ => None,
-            })
+        let statements = self.saved.statements.iter();
+        statements.filter_map(|(id, (_, facts))| Some((*id, secrets_ended_by(facts)?)))
+    }
+
+    /// The endings to let go of once `held` are the secrets held, with `new` as
+    /// one more.
+    // spec: MWIR#secret-endings
+    fn endings_over(&self, held: &[SecretId], new: Option<&Facts>) -> Vec<StatementId> {
+        let new = new.and_then(|facts| Some((facts.id(), secrets_ended_by(facts)?)));
+        let mut spent: Vec<_> = self
+            .endings()
+            .chain(new)
+            .filter(|(_, named)| !named.iter().any(|named| held.contains(named)))
+            .map(|(id, _)| id)
+            .collect();
+        spent.sort();
+        spent.split_off(spent.len().min(MAX_ENDINGS))
     }
 
     /// Every secret that a host signer has ended.
     // spec: MCON#rotation
     pub(crate) fn ended(&self) -> Vec<SecretId> {
-        self.endings()
-            .flat_map(|(_, named)| named.iter().copied())
+        let statements = self.saved.statements.values();
+        let acted_on = statements.filter(|(_, facts)| facts.understood().is_some());
+        acted_on
+            .filter_map(|(_, facts)| secrets_ended_by(facts))
+            .flatten()
+            .copied()
             .collect()
     }
 
-    /// Keep an ending to act on and pass on. The oldest of those that name
-    /// nothing held here make way.
+    /// Keep an ending to act on and pass on.
     // spec: MWIR#secret-endings
     pub(crate) fn hold_ending(
         &self,
@@ -627,18 +742,13 @@ impl Book {
         if self.holds(signed.id()) {
             return Proposal::default();
         }
-        let mut done: Vec<_> = self
-            .endings()
-            .filter(|(_, named)| {
-                let mut held = self.secrets().iter().map(|held| held.secret.id());
-                !held.any(|held| named.contains(&held))
-            })
-            .map(|(id, _)| (self.saved.statements[&id].0, id))
-            .collect();
-        done.sort();
-        let over = (done.len() + 1).saturating_sub(MAX_ENDINGS);
+        let held: Vec<_> = self.secrets().iter().map(|held| held.secret.id()).collect();
+        let over = self.endings_over(&held, Some(signed.statement.facts()));
+        if over.contains(&signed.id()) {
+            return Proposal::default();
+        }
         let mut changes = vec![Change::Statement(signed)];
-        changes.extend(done[..over].iter().map(|(_, id)| Change::Dropped(*id)));
+        changes.extend(over.into_iter().map(Change::Dropped));
         changes.extend(happened.map(|(count, asker)| {
             Change::happened(Happening::FormerSecretsEnded { count }, asker)
         }));
@@ -649,15 +759,15 @@ impl Book {
         &self.saved.retired
     }
 
-    /// The former secrets that every trusted node but those that are dormant is
-    /// known to hold a later one than.
+    /// The former secrets that every node of the mesh but those that are dormant
+    /// is known to hold a later one than.
     // spec: MCON#rotation
     pub(crate) fn outdated(&self) -> Vec<SecretId> {
         self.former()
             .filter(|former| {
-                self.others()
-                    .filter(|(node, _)| !self.dormant.contains(node))
-                    .all(|(node, _)| {
+                self.others_and_unread()
+                    .filter(|node| !self.dormant.contains(node))
+                    .all(|node| {
                         self.latest_secret_of(node)
                             .is_some_and(|said| self.is_later(said, former))
                     })
@@ -732,8 +842,8 @@ impl Book {
             let before = held
                 .get(&node)
                 .or_else(|| self.saved.announcements.get(&node));
-            let number = signed.statement.announcement_number();
-            if before.is_some_and(|held| number <= held.number()) {
+            let rank = signed.statement.rank();
+            if before.is_some_and(|held| rank <= held.newest.rank()) {
                 continue;
             }
             let older = Older::beside(&signed.statement, before);
@@ -763,8 +873,7 @@ impl Book {
     // spec: MTRU#dormant-node
     fn now_dormant(&self) -> BTreeSet<NodeId> {
         let now = self.ran();
-        self.others()
-            .map(|(node, _)| node)
+        self.others_and_unread()
             .filter(|node| {
                 self.heard(*node)
                     .is_some_and(|heard| now.saturating_sub(heard.at) >= DORMANT_AFTER)
@@ -884,6 +993,70 @@ impl Book {
     }
 }
 
+/// Where something comes among others, by whether it goes ahead and then by these
+/// bytes.
+fn first_by(ahead: bool, then: &[u8; 32]) -> [u8; 33] {
+    let mut place = [0; 33];
+    place[0] = u8::from(!ahead);
+    place[1..].copy_from_slice(then);
+    place
+}
+
+/// Where a membership statement comes among those by a node that isn't to say
+/// much.
+// spec: MWIR#kept-membership-statements
+fn place_of_membership(facts: &Facts) -> [u8; 33] {
+    let removes = facts
+        .membership()
+        .into_iter()
+        .flat_map(|said| &said.removes);
+    let departs = removes
+        .map(|removal| removal.node)
+        .any(|node| node == facts.signer());
+    first_by(departs, facts.id().as_bytes())
+}
+
+/// Where a statement of an unknown kind comes among others, which stays the same
+/// as later ones take its place.
+// spec: MWIR#unknown-kinds
+fn place_of_unknown(facts: &Facts) -> [u8; 33] {
+    let value = facts.line().map(|line| line.place());
+    first_by(false, value.as_ref().unwrap_or(facts.id().as_bytes()))
+}
+
+/// The latest of those that take each other's place, and every one that takes that
+/// of no other.
+// spec: MWIR#unknown-kinds
+fn latest_of_each<'a>(facts: Vec<&'a Facts>, superseded: &mut Vec<StatementId>) -> Vec<&'a Facts> {
+    let mut latest: BTreeMap<_, &Facts> = BTreeMap::new();
+    let mut kept = Vec::new();
+    for facts in facts {
+        let Some(line) = facts.line() else {
+            kept.push(facts);
+            continue;
+        };
+        match latest.entry(line) {
+            btree_map::Entry::Vacant(first) => {
+                first.insert(facts);
+            }
+            btree_map::Entry::Occupied(mut held) if facts.rank() > held.get().rank() => {
+                superseded.push(held.insert(facts).id());
+            }
+            btree_map::Entry::Occupied(_) => superseded.push(facts.id()),
+        }
+    }
+    kept.extend(latest.into_values());
+    kept
+}
+
+/// The secrets that a statement names, where it ends any.
+fn secrets_ended_by(facts: &Facts) -> Option<&Vec<SecretId>> {
+    match facts.unlimited() {
+        Content::SecretEnding(said) => Some(&said.secrets),
+        _ => None,
+    }
+}
+
 /// What forgets an invite, which was cancelled where someone asked for it.
 fn ending(id: InviteId, cancelled: Option<&Asker>) -> Vec<Change> {
     let told = Happening::InviteCancelled { invite: id };
@@ -904,6 +1077,14 @@ impl Book {
             .iter()
             .filter(|(node, _)| !self.is_own(**node))
             .map(|(node, node_type)| (*node, *node_type))
+    }
+
+    /// Every other trusted node, and every one that would be if this node could
+    /// read all that it holds.
+    // spec: MTRU#unread-node
+    pub(crate) fn others_and_unread(&self) -> impl Iterator<Item = NodeId> {
+        let unread = self.view.unread().keys().copied();
+        self.others().map(|(node, _)| node).chain(unread)
     }
 
     pub(crate) fn other_hosts(&self) -> impl Iterator<Item = NodeId> {
@@ -983,7 +1164,7 @@ impl Book {
             id
         };
         statements.hear(heard, me, &mut view, &mut sign);
-        if let Some(said) = says.filter(|said| !said.is_empty()) {
+        for said in says.into_iter().filter(|said| !said.is_empty()) {
             let id = sign(&said);
             statements.hear([(id, me, said)], me, &mut view, &mut sign);
         }
@@ -999,14 +1180,16 @@ impl Book {
             })
             .collect();
         changes.extend(first_held);
-        let dropped = self.over_limits(&changes, &statements, me);
-        for id in &dropped {
-            statements.remove(*id);
-        }
+        let dropped = self.drop_over_limits(&changes, &mut statements, me);
         if !dropped.is_empty() {
             view = statements.seen_by(me);
         }
-        changes.extend(dropped.into_iter().map(Change::Dropped));
+        // What is new and not kept is as if it had never come.
+        changes.retain(
+            |change| !matches!(change, Change::Statement(signed) if dropped.contains(&signed.id())),
+        );
+        let held = dropped.into_iter().filter(|id| self.holds(*id));
+        changes.extend(held.map(Change::Dropped));
         changes.extend(self.followed(&view, me, asked_by));
 
         Proposal {
@@ -1015,38 +1198,117 @@ impl Book {
         }
     }
 
-    /// The statements to let go of, the longest held first.
-    fn over_limits(
+    /// Let go of the statements that are more than a node keeps. Which those are
+    /// depends on what they say and not on when they came, so that nodes given
+    /// the same ones keep the same ones.
+    // spec: MWIR#signed-statements
+    fn drop_over_limits(
         &self,
         changes: &[Change],
-        statements: &Statements,
+        statements: &mut Statements,
         me: NodeId,
-    ) -> Vec<StatementId> {
-        let mut held: Vec<_> = self.saved.statements.values().collect();
-        held.sort_by_key(|(number, _)| *number);
+    ) -> BTreeSet<StatementId> {
+        let held = self.saved.statements.values().map(|(_, facts)| facts);
         let new = changes.iter().filter_map(|change| match change {
             Change::Statement(signed) => Some(signed.statement.facts()),
             _ => None,
         });
-        let all: Vec<_> = held.iter().map(|(_, facts)| facts).chain(new).collect();
-        let over = |most: usize, counted: &dyn Fn(&Facts) -> bool| {
-            let counted: Vec<_> = all.iter().filter(|facts| counted(facts)).collect();
-            let over = counted.len().saturating_sub(most);
-            let over = counted[..over].iter().map(|facts| facts.id());
-            over.collect::<Vec<_>>()
-        };
-        // spec: MWIR#unknown-kinds
-        let mut dropped = over(MAX_UNKNOWN, &|facts| *facts.unlimited() == Content::Unknown);
-        // spec: MWIR#kept-membership-statements
-        let memberships = all.iter().filter(|facts| facts.is_membership());
-        if memberships.count() > MAX_UNVOUCHED {
-            let vouched = statements.vouched_for(me);
-            dropped.extend(over(MAX_UNVOUCHED, &|facts| {
-                let signer = facts.signer();
-                facts.is_membership() && !vouched.contains_key(&signer) && !self.is_own(signer)
-            }));
+        let mut all: BTreeMap<_, _> = held.chain(new).map(|facts| (facts.id(), facts)).collect();
+        all.retain(|_, facts| {
+            facts.is_membership() || matches!(facts.unlimited(), Content::Unknown(_))
+        });
+        let mut dropped = BTreeSet::new();
+        // Letting go of what an unread node has said can leave another unknown.
+        loop {
+            let over = self.over_limits(all.values().copied(), statements, me);
+            if over.is_empty() {
+                return dropped;
+            }
+            for id in over {
+                all.remove(&id);
+                statements.remove(id);
+                dropped.insert(id);
+            }
         }
-        dropped
+    }
+
+    fn over_limits<'a>(
+        &self,
+        all: impl Iterator<Item = &'a Arc<Facts>>,
+        statements: &Statements,
+        me: NodeId,
+    ) -> Vec<StatementId> {
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        enum Counted {
+            Membership,
+            Unknown,
+        }
+
+        let mut by: BTreeMap<(Counted, NodeId), Vec<&Facts>> = BTreeMap::new();
+        for facts in all {
+            let counted = match facts.is_membership() {
+                true => Counted::Membership,
+                false => Counted::Unknown,
+            };
+            by.entry((counted, facts.signer())).or_default().push(facts);
+        }
+        // Whom this node would trust takes work to find, and is no use to know
+        // while none of the limits could have been reached.
+        let total = |of| -> usize {
+            let counted = by.iter().filter(|((counted, _), _)| *counted == of);
+            counted.map(|(_, facts)| facts.len()).sum()
+        };
+        let mut lists = by.values();
+        let may_be_over = total(Counted::Membership) > MAX_UNVOUCHED
+            || total(Counted::Unknown) > MAX_UNKNOWN
+            || lists.any(|facts| {
+                facts.len() > MAX_BY_MEMBER
+                    || facts.iter().any(|facts| facts.len() > MAX_LIMITED_LEN)
+            });
+        let vouched = may_be_over.then(|| statements.vouched_for(me));
+
+        let (mut over, mut superseded) = (Vec::new(), Vec::new());
+        let mut keep = |most: usize, mut facts: Vec<&Facts>, rank: &dyn Fn(&Facts) -> [u8; 33]| {
+            let is_long = |facts: &&Facts| facts.len() > MAX_LIMITED_LEN;
+            over.extend(
+                facts
+                    .extract_if(.., |facts| is_long(facts))
+                    .map(|facts| facts.id()),
+            );
+            facts.sort_by_cached_key(|facts| rank(facts));
+            let most = most.min(facts.len());
+            over.extend(facts[most..].iter().map(|facts| facts.id()));
+        };
+        let (mut strangers, mut others) = (Vec::new(), Vec::new());
+        for ((counted, signer), mut facts) in by {
+            if counted == Counted::Unknown {
+                facts = latest_of_each(facts, &mut superseded);
+            }
+            let Some(vouched) = &vouched else { continue };
+            let is_unread = vouched.unread().contains_key(&signer);
+            let trusted = vouched.standing(signer).trusted();
+            let is_known = is_unread || trusted.is_some() || self.is_own(signer);
+            match counted {
+                // spec: MWIR#unknown-kinds
+                Counted::Unknown if is_known => keep(MAX_UNKNOWN_EACH, facts, &place_of_unknown),
+                Counted::Unknown => others.extend(facts),
+                // spec: MWIR#kept-membership-statements
+                Counted::Membership if is_unread => {
+                    keep(MAX_BY_UNREAD, facts, &place_of_membership)
+                }
+                Counted::Membership if trusted == Some(NodeType::DEVICE_MEMBER) => {
+                    keep(MAX_BY_MEMBER, facts, &place_of_membership);
+                }
+                Counted::Membership if is_known => {}
+                Counted::Membership => strangers.extend(facts),
+            }
+        }
+        keep(MAX_UNKNOWN, others, &place_of_unknown);
+        keep(MAX_UNVOUCHED, strangers, &|facts| {
+            first_by(false, facts.id().as_bytes())
+        });
+        over.extend(superseded);
+        over
     }
 
     /// The first of some removals that this node held.
@@ -1146,21 +1408,23 @@ impl Book {
         // It isn't signed yet, and so has no ID.
         statements.insert(UNSIGNED, self.primary(), says.clone());
         let view = statements.seen_by(self.primary());
-        let mut adopted = BTreeMap::new();
+        let mut adopted = Vec::new();
         for removed in statements.removals_by(from) {
             let node = removed.removal.node;
-            let node_type = view.type_of(&removed.removal);
+            let Some(node_type) = view.type_of(&removed.removal).known() else {
+                continue;
+            };
             if node_type.host && node != from && !self.is_own(node) && view.removed(node).is_empty()
             {
                 let reason = removed.removal.reason.unwrap_or(Reason::Revoked);
-                adopted.entry(node).or_insert(Removal {
-                    node,
-                    node_type,
+                adopted.push(Removal {
+                    node_type: node_type.into(),
                     reason: node_type.signer.then_some(reason),
+                    ..removed.removal
                 });
             }
         }
-        adopted.into_values().collect()
+        statements.copies_of(adopted, self.primary())
     }
 
     /// The statements that have a node trusted here, for a peer that may not
@@ -1177,8 +1441,8 @@ impl Book {
 /// Changes to go by, and whose they are.
 pub(crate) struct Judging<'a> {
     pub(crate) changes: Vec<Change>,
-    /// What this node has to say once it goes by all of those.
-    pub(crate) says: Option<Membership>,
+    /// What this node has to say once it goes by all of those, in order.
+    pub(crate) says: Vec<Membership>,
     pub(crate) from: Option<ConnectionNumber>,
     pub(crate) asked_by: &'a Asker,
 }
@@ -1187,7 +1451,7 @@ impl Default for Judging<'_> {
     fn default() -> Self {
         Self {
             changes: Vec::new(),
-            says: None,
+            says: Vec::new(),
             from: None,
             asked_by: &Asker::NOBODY,
         }

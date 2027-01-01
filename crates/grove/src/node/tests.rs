@@ -1145,8 +1145,6 @@ async fn a_stream_that_cannot_be_read_is_refused_and_the_connection_goes_on() {
         ("an unknown kind", vec![vec![0x18, 99], vec![0; 100]]),
         ("a kind that isn't a number", vec![vec![0x41, 1]]),
         ("a kind in a longer form", vec![vec![0x18, 2]]),
-        ("no array", vec![vec![2], vec![0]]),
-        ("an array of the wrong length", vec![vec![2], vec![0x81, 0]]),
         ("an indefinite array", vec![vec![2], vec![0x9f]]),
         (
             "an array too long",
@@ -1170,7 +1168,17 @@ async fn a_stream_that_cannot_be_read_is_refused_and_the_connection_goes_on() {
     let good = signed_secret(2, 1);
     let key = identity(2).public().clone();
     let passed = encode_passed(Some(key.encoded()), good.encoded());
-    let _stream = send_stream(&connection, &[vec![2], passed]).await;
+    // What isn't a key and a statement is passed over, and so is what follows
+    // the two.
+    // spec: MWIR#statement-streams
+    let parts = [
+        vec![2],
+        vec![0],
+        vec![0x81, 0],
+        vec![0xa0],
+        [&[0x83], &passed[1..], &[0]].concat(),
+    ];
+    let _stream = send_stream(&connection, &parts).await;
     settle().await;
     assert_eq!(one.holds(), 2);
 }

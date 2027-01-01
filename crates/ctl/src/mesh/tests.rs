@@ -98,6 +98,19 @@ Clinic (n.mesh.internal)  host signer  idle, last connected 2026-12-25T10:00:00Z
 }
 
 // spec: CLI#mesh
+#[test]
+fn a_node_that_another_version_keeps_apart_is_not_shown_as_out_of_reach() {
+    let shown = |change| written(|out| show::nodes(&[entry("none", change)], out));
+    let unread = shown(json!({"unread": true, "node_type": null}));
+    assert!(unread.contains("has to be upgraded first"), "{unread}");
+    let apart = shown(json!({"incompatible": true}));
+    assert!(apart.contains("does not work with"), "{apart}");
+    for shown in [unread, apart] {
+        assert!(!shown.contains("unreachable"), "{shown}");
+    }
+}
+
+// spec: CLI#mesh
 // spec: MSHM#listing-nodes
 #[test]
 fn a_node_kept_off_a_network_comes_with_the_command_that_allows_it() {
@@ -260,6 +273,7 @@ fn a_review_shows_what_becomes_of_everything_in_it() {
         let signer = node("s", Some("Stolen"));
         json!({
             "review": "r", "node": signer,
+            "unread": [of("u", json!({"node_type": null}))],
             "admitted": [
                 of("a", json!({"admitted_by": signer, "kept": true})),
                 of("b", json!({"admitted_by": node("a", None), "kept": false})),
@@ -281,10 +295,12 @@ fn a_review_shows_what_becomes_of_everything_in_it() {
 This server cuts off Stolen (s.mesh.internal) at once. \
 Each other server does once its own operator confirms. It needs a new invite to come back.
 Lost or stolen: choose which of the nodes it let in stay, with --keep or --keep-all.
+Nodes it let in with a newer version, which stay only where another server lets them in again:
+    u.mesh.internal  unknown type  u
 Nodes it let in:
     stays: a.mesh.internal  host signer  a
     removed: b.mesh.internal  host signer, let in by a.mesh.internal  b
-Devices it removed, to undo with --undo or --undo-all:
+Nodes it removed, to undo with --undo or --undo-all:
     comes back: c.mesh.internal  host signer  c
     stays removed, by another node as well: d.mesh.internal  host signer  d
     stays removed: e.mesh.internal  host signer  e
@@ -302,6 +318,7 @@ fn what_a_removal_does_depends_on_who_removes_what() {
                 node_type: Some(of),
                 ..node("n", None)
             },
+            unread: vec![],
             admitted: vec![],
             removed: vec![],
         };

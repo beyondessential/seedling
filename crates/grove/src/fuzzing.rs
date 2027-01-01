@@ -21,7 +21,7 @@ use crate::{
         compression::{Block, Decompressor, HEAD, MAX_BLOCK},
         decode_offered,
     },
-    statement::{Statement, encode_passed, sign_body},
+    statement::{Content, Statement, encode_passed, sign_body},
     ticket::Ticket,
     transport::{inspect_first_packet, read_connection_id},
 };
@@ -83,7 +83,11 @@ pub fn statement(data: &[u8]) {
         assert_eq!(statement.encoded(), signed);
         assert_eq!(statement.signer(), IDENTITY.node_id());
         if statement.understood().is_some() {
-            let content = statement.unlimited().clone();
+            let mut content = statement.unlimited().clone();
+            // A node writes only what it can read.
+            if let Content::Membership(said) = &mut content {
+                said.unread.clear();
+            }
             let again = Statement::sign(&IDENTITY, content.clone());
             assert_eq!(*again.unlimited(), content);
             let read = Statement::verify(again.encoded(), IDENTITY.public()).unwrap();

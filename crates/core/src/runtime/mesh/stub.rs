@@ -366,7 +366,7 @@ impl Pretence {
     fn review(&self, params: &RemovalParams) -> Result<Review, OiError> {
         let subject = self.node(&params.node)?.node.clone();
         let Choices { reason, keep, undo } = &params.choices;
-        if reason.is_none() {
+        if reason.is_none() && subject.node_type.is_some() {
             return Err(OiError::invalid(
                 "say whether the signer is retired or revoked",
             ));
@@ -393,6 +393,7 @@ impl Pretence {
         Ok(Review {
             review: json!([subject.node_id, params.choices, self.removals.len()]).to_string(),
             node: subject,
+            unread: Vec::new(),
             admitted,
             removed,
         })
@@ -466,7 +467,7 @@ impl StubMesh {
     /// The few hosts there are in the mesh that any ticket leads to.
     fn join(&self, so: &mut Pretence) {
         let first = self.next();
-        for _ in 0..5 {
+        for _ in 0..7 {
             self.next();
         }
         let own = self.next();
@@ -480,6 +481,12 @@ impl StubMesh {
         let mut old = named(3, "Old server", NodeType::HostMember);
         old.dormant = true;
         let outpost = named(4, "Eastern outpost", NodeType::HostMember);
+        let depot = named(5, "Depot", NodeType::HostMember);
+        // One let in by a later version, as a type that this one doesn't know.
+        let later = NodeSummary {
+            node_type: None,
+            ..named(6, "Ward display", NodeType::HostMember)
+        };
         let hour = SignedDuration::from_hours(1);
         let now = Timestamp::now();
         let node = |node: &NodeSummary, route, by: &NodeSummary, ago: i32| Node {
@@ -493,6 +500,8 @@ impl StubMesh {
             admitted_by_revoked: false,
             addresses: Vec::new(),
             addresses_left_out: Vec::new(),
+            unread: false,
+            incompatible: false,
         };
         let left_out = Node {
             addresses_left_out: ["100.64.0.22", "192.168.20.4"]
@@ -511,6 +520,15 @@ impl StubMesh {
             Node {
                 relays: vec![clinic.clone()],
                 ..node(&outpost, Route::Relayed, &clinic, 0)
+            },
+            Node {
+                incompatible: true,
+                ..node(&depot, Route::None, &clinic, 50)
+            },
+            Node {
+                unread: true,
+                last_connected_at: None,
+                ..node(&later, Route::None, &central, 2)
             },
         ];
         so.relayed = vec![

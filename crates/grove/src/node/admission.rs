@@ -314,10 +314,10 @@ impl Node {
                 let node_type = NodeType::HOST_SIGNER;
                 Ok(Judging {
                     changes: changing.with_identity(node, node_type, asked_by),
-                    says: Some(Membership {
+                    says: vec![Membership {
                         admits: vec![Admission::new(node, node_type)],
                         ..Membership::default()
-                    }),
+                    }],
                     asked_by,
                     ..Judging::default()
                 })
@@ -417,7 +417,7 @@ impl Changing {
         changes.extend(self.book.new_among(given.statements.clone()));
         Judging {
             changes,
-            says: Some(says),
+            says: says.in_parts(Vec::new()),
             asked_by,
             ..Judging::default()
         }

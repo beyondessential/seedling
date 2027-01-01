@@ -42,6 +42,8 @@ const node = (id: string, members: Partial<MeshNode> = {}): MeshNode => ({
   admitted_by_revoked: false,
   addresses: [],
   addresses_left_out: [],
+  unread: false,
+  incompatible: false,
   relays: [],
   ...members,
 });
@@ -158,6 +160,22 @@ describe("Mesh", () => {
     const devices = screen.getByRole("table", { name: "Device nodes" });
     expect(devices.textContent).toContain("idle1h ago");
     expect(devices.textContent).not.toContain("unreachable");
+  });
+
+  it("shows a node that another version keeps apart as that, and not as unreachable", async () => {
+    const display = node("display", {
+      description: "Ward display",
+      node_type: null,
+      route: "none",
+      unread: true,
+    });
+    show({ nodes: [{ ...facility, route: "none", incompatible: true }, display] });
+    expect((await rowOf("Facility C")).textContent).toContain("incompatible version");
+    const newer = screen.getByRole("table", { name: "Let in by a newer version" });
+    expect(within(newer).getByText("Ward display")).toBeTruthy();
+    expect(button("Remove Ward display…")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Addresses for Ward display…" })).toBeNull();
+    expect(screen.queryByText("unreachable")).toBeNull();
   });
 
   it("puts nodes not heard from apart, and marks what a lost signer let in", async () => {
@@ -653,6 +671,7 @@ function reviewed(params: unknown): MeshReview {
   return {
     review: JSON.stringify(params),
     node: phone,
+    unread: [],
     admitted: revoked
       ? [{ ...tablet, admitted_by: phone, kept: keep.includes("tablet") }]
       : [],
@@ -691,6 +710,29 @@ describe("Removing", () => {
     const choices = { node: "phone", reason: "revoked", keep: ["tablet"], undo: ["lost"] };
     await sent("/mesh/removals/add", { ...choices, review: JSON.stringify(choices) });
     await closed();
+  });
+
+  it("lists the nodes that only a newer version can read", async () => {
+    const display = summary("display", { description: "Ward display", node_type: null });
+    show(
+      {},
+      {
+        "/mesh/removals/review": (params: unknown) => ({
+          ...reviewed(params),
+          unread: [display],
+        }),
+      },
+    );
+    await rowOf("Front desk phone");
+    fireEvent.click(button("Remove Front desk phone…"));
+    fireEvent.click(dialog().getByRole("radio", { name: "Replaced or returned" }));
+    const newer = await screen.findByRole("table", {
+      name: "Nodes it let in with a newer version",
+    });
+    expect(within(newer).getByText("Ward display")).toBeTruthy();
+    expect(within(newer).getByText(/or takes it over/)).toBeTruthy();
+    fireEvent.click(dialog().getByRole("radio", { name: "Lost or stolen" }));
+    await waitFor(() => expect(within(newer).queryByText(/or takes it over/)).toBeNull());
   });
 
   it("says that a server is cut off elsewhere only as its operators confirm", async () => {

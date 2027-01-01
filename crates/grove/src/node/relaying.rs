@@ -395,6 +395,8 @@ impl PathStream {
     /// stream or sent what no version would.
     async fn item(&mut self) -> Option<Vec<u8>> {
         tokio::select! {
+            // One that refuses stops the stream once its answer has arrived.
+            biased;
             item = next_item(&mut self.receive) => item,
             _ = self.send.stopped() => None,
         }
@@ -445,6 +447,7 @@ async fn next_item(receive: &mut Reader) -> Option<Vec<u8>> {
 async fn pass_on_said(from: &mut Reader, to: &mut SendStream, mut heard: impl FnMut(&[u8])) {
     loop {
         let item = tokio::select! {
+            biased;
             item = next_item(from) => item,
             _ = to.stopped() => None,
         };

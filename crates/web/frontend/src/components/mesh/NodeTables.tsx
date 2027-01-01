@@ -26,7 +26,7 @@ function At({ at, as = formatRelative }: { at: string; as?: (at: string) => stri
 // spec: UI#mesh
 function typeIn(node: MeshNode): string {
   if (node.node_type === null) return "unknown";
-  if (node.dormant) return TYPE_NAMES[node.node_type].toLowerCase();
+  if (node.dormant || node.unread) return TYPE_NAMES[node.node_type].toLowerCase();
   return isSigner(node.node_type) ? "signer" : "member";
 }
 
@@ -34,6 +34,7 @@ function typeIn(node: MeshNode): string {
  *  One with no connection because there is no use for one is not out of reach. */
 // spec: UI#mesh
 function RouteCell({ node }: { node: MeshNode }) {
+  if (node.unread) return <>after this server is upgraded</>;
   if (node.dormant) return node.last_heard_at ? <At at={node.last_heard_at} /> : <>never</>;
   if (node.route === "direct") return <>direct</>;
   // spec: UI#mesh
@@ -43,7 +44,12 @@ function RouteCell({ node }: { node: MeshNode }) {
       {node.route === "idle" ? (
         "idle"
       ) : (
-        <Chip size="small" variant="outlined" color="warning" label="unreachable" />
+        <Chip
+          size="small"
+          variant="outlined"
+          color="warning"
+          label={node.incompatible ? "incompatible version" : "unreachable"}
+        />
       )}
       <Typography variant="caption" sx={{ ...secondary, display: "block" }}>
         {node.last_connected_at ? <At at={node.last_connected_at} /> : "never reached"}
@@ -106,7 +112,7 @@ function ActionsCell({ node, onAddresses, onRemove }: { node: MeshNode } & NodeA
   return (
     <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
       {/* spec: UI#a-host-nodes-addresses */}
-      {!isDevice(node) && (
+      {!isDevice(node) && !node.unread && (
         <IconActionButton
           safety="write"
           tooltip="Addresses…"
@@ -130,14 +136,19 @@ function ActionsCell({ node, onAddresses, onRemove }: { node: MeshNode } & NodeA
 
 // spec: UI#mesh
 export function NodeTables({ nodes, onAddresses, onRemove }: { nodes: MeshNode[] } & NodeActions) {
-  const active = nodes.filter((n) => !n.dormant);
+  const active = nodes.filter((n) => !n.dormant && !n.unread);
   const kinds = [
     { title: "Host nodes", reached: "Route", of: active.filter((n) => !isDevice(n)) },
     { title: "Device nodes", reached: "Route", of: active.filter(isDevice) },
     {
       title: "Not heard from in 30 days",
       reached: "Last heard from",
-      of: nodes.filter((n) => n.dormant),
+      of: nodes.filter((n) => n.dormant && !n.unread),
+    },
+    {
+      title: "Let in by a newer version",
+      reached: "Route",
+      of: nodes.filter((n) => n.unread),
     },
   ];
   return (
@@ -149,7 +160,7 @@ export function NodeTables({ nodes, onAddresses, onRemove }: { nodes: MeshNode[]
             key={title}
             title={title}
             columns={["Node", "Type", reached, "Let in by"]}
-            lastWidth={of.every(isDevice) ? undefined : 100}
+            lastWidth={of.every((n) => isDevice(n) || n.unread) ? undefined : 100}
           >
             {of.map((node) => (
               <TableRow key={node.node_id}>
