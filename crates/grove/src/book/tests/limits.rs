@@ -658,10 +658,10 @@ fn nothing_is_made_of_what_is_not_to_be_kept_and_little_of_what_cannot_count() {
         (book.held_of(heard).len(), WORKED_OUT.get())
     };
     let over = naming(&unread, 0, MAX_NAMED as u8 + 1);
-    for _ in 0..2 {
+    for to_find_who_is_under_which_limit in [1, 0] {
         let (held, worked_out) = hear(&over);
         assert_eq!(held, 0);
-        assert_eq!(worked_out, 1, "to find who is under which limit");
+        assert_eq!(worked_out, to_find_who_is_under_which_limit);
     }
     for (batch, signer) in [(1, &unread), (2, &identity(50))] {
         let most = naming(signer, batch, MAX_NAMED as u8);

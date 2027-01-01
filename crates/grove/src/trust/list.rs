@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, VecDeque, btree_map},
     sync::Arc,
@@ -22,7 +23,8 @@ pub(crate) struct Statements {
     said: BTreeMap<StatementId, (NodeId, Arc<Membership>)>,
     by: BTreeMap<NodeId, BTreeSet<StatementId>>,
     /// Whom a node was last found to [vouch for](Self::vouched_for), and which node.
-    /// It is forgotten with each statement that comes or goes.
+    /// It is forgotten with each statement that comes or goes by a signer that it
+    /// [went by](View::went_by).
     vouched: RefCell<Option<(NodeId, Arc<View>)>>,
 }
 
@@ -73,20 +75,28 @@ pub(crate) struct View {
     called_by_hosts: BTreeMap<NodeId, BTreeSet<GivenType>>,
     /// Those that each trusted Canopy node gives.
     environments: BTreeMap<NodeId, Environment>,
+    /// The signers that whom to trust was worked out from.
+    went_by: BTreeSet<NodeId>,
 }
 
 impl Statements {
+    fn changed_by(&mut self, signer: NodeId) {
+        let vouched = self.vouched.get_mut();
+        vouched.take_if(|(_, view)| view.went_by.contains(&signer));
+    }
+
     pub(crate) fn insert(&mut self, id: StatementId, signer: NodeId, said: Membership) {
-        self.vouched.take();
+        self.changed_by(signer);
         self.said.insert(id, (signer, Arc::new(said)));
         self.by.entry(signer).or_default().insert(id);
     }
 
     pub(crate) fn remove(&mut self, id: StatementId) {
-        if let Some((signer, _)) = self.said.remove(&id)
-            && let btree_map::Entry::Occupied(mut held) = self.by.entry(signer)
-        {
-            self.vouched.take();
+        let Some((signer, _)) = self.said.remove(&id) else {
+            return;
+        };
+        self.changed_by(signer);
+        if let btree_map::Entry::Occupied(mut held) = self.by.entry(signer) {
             held.get_mut().remove(&id);
             if held.get().is_empty() {
                 held.remove();
@@ -143,18 +153,35 @@ impl Statements {
         self.view(me, true)
     }
 
-    /// What `me` would make of them if nothing had been removed, going by what each
-    /// node admits that a host signer calls a device signer, whatever another calls
-    /// it. Of those that would be unread, this finds only the ones that a signer admits.
+    /// What `me` would make of them and of the `new` ones if nothing had been
+    /// removed, going by what each node admits that a host signer calls a device
+    /// signer, whatever another calls it. Of those that would be unread, this finds
+    /// only the ones that a signer admits.
     // spec: MWIR#kept-membership-statements
-    pub(crate) fn vouched_for(&self, me: NodeId) -> Arc<View> {
+    pub(crate) fn vouched_for(
+        &self,
+        me: NodeId,
+        new: &[(StatementId, NodeId, &Membership)],
+    ) -> Arc<View> {
+        // By anyone else, they change nothing, and could come again and again.
+        let goes_by_new = |view: &View| {
+            let mut signers = new.iter().map(|(_, signer, _)| signer);
+            signers.any(|signer| view.went_by.contains(signer))
+        };
         if let Some((node, view)) = &*self.vouched.borrow()
             && *node == me
+            && !goes_by_new(view)
         {
             return view.clone();
         }
-        let view = Arc::new(self.view(me, false));
-        self.vouched.replace(Some((me, view.clone())));
+        let mut all = Cow::Borrowed(self);
+        for (id, signer, said) in new {
+            all.to_mut().insert(*id, *signer, (*said).clone());
+        }
+        let view = Arc::new(all.view(me, false));
+        if !goes_by_new(&view) {
+            self.vouched.replace(Some((me, view.clone())));
+        }
         view
     }
 
@@ -262,6 +289,7 @@ impl Statements {
                 })
                 .collect();
         }
+        view.went_by = signers.into_iter().collect();
         view
     }
 

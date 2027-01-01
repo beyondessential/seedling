@@ -1202,18 +1202,9 @@ impl Book {
         let all = held.chain(new.clone()).map(|facts| (facts.id(), facts));
         let all: BTreeMap<_, _> = all.collect();
         let vouched = || {
-            let mut said = new
-                .filter_map(|facts| Some((facts, facts.membership()?)))
-                .peekable();
-            // Nothing else changes whom it would vouch for.
-            if said.peek().is_none() {
-                return self.statements.vouched_for(me);
-            }
-            let mut statements = self.statements.clone();
-            for (facts, said) in said {
-                statements.insert(facts.id(), facts.signer(), said.clone());
-            }
-            statements.vouched_for(me)
+            let said =
+                new.filter_map(|facts| Some((facts.id(), facts.signer(), facts.membership()?)));
+            self.statements.vouched_for(me, &said.collect::<Vec<_>>())
         };
         let own = [self.identities(), &[me]].concat();
         limits::over_limits(all.into_values(), vouched, &own)

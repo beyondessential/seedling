@@ -834,7 +834,7 @@ fn a_node_is_vouched_for_whether_or_not_it_was_removed() {
     mesh.sign(PHONE, admits(LAPTOP, NodeType::DEVICE_MEMBER));
     mesh.sign(FRIEND, admits(node(9), NodeType::DEVICE_MEMBER));
     mesh.tell(&mut servers[0]);
-    let vouched = servers[0].statements.vouched_for(CENTRAL);
+    let vouched = servers[0].statements.vouched_for(CENTRAL, &[]);
     assert_eq!(
         vouched.trusted().keys().copied().collect::<Vec<_>>(),
         [CENTRAL, PHONE, LAPTOP]
@@ -851,14 +851,23 @@ fn whom_a_node_would_vouch_for_is_never_out_of_date() {
         NodeType::DEVICE_MEMBER,
     ];
     let mut rng = rand::rng();
-    let mut changed = 0;
+    let any = |rng: &mut rand::rngs::ThreadRng| {
+        let [signer, pick] = [(); 2].map(|()| nodes[rng.random_range(0..nodes.len())]);
+        let node_type = types[rng.random_range(0..types.len())];
+        let said = match rng.random_range(0..6) {
+            0 => admits_unread(pick, node_type.number()),
+            1 => admits_unread(pick, 9),
+            2 => removes(pick, node_type, None),
+            _ => admits(pick, node_type),
+        };
+        (signer, said)
+    };
+    let (mut changed, mut found_again) = (0, 0);
     for _ in 0..200 {
         let mut statements = Statements::default();
         let mut held = BTreeMap::new();
         let mut before = None;
         for number in 0..30 {
-            let pick = nodes[rng.random_range(0..nodes.len())];
-            let node_type = types[rng.random_range(0..types.len())];
             let gone = held.keys().copied().nth(rng.random_range(0..20));
             match gone {
                 Some(gone) => {
@@ -866,11 +875,7 @@ fn whom_a_node_would_vouch_for_is_never_out_of_date() {
                     statements.remove(gone);
                 }
                 None => {
-                    let signer = nodes[rng.random_range(0..nodes.len())];
-                    let said = match rng.random_range(0..4) {
-                        0 => admits_unread(pick, node_type.number()),
-                        _ => admits(pick, node_type),
-                    };
+                    let (signer, said) = any(&mut rng);
                     held.insert(statement(number), (signer, said.clone()));
                     statements.insert(statement(number), signer, said);
                 }
@@ -880,13 +885,30 @@ fn whom_a_node_would_vouch_for_is_never_out_of_date() {
                 anew.insert(*id, *signer, said.clone());
             }
             for me in [CENTRAL, FACILITY, CENTRAL] {
-                assert_eq!(statements.vouched_for(me), anew.clone().vouched_for(me));
+                let new: Vec<_> = (0..rng.random_range(0..3)).map(|_| any(&mut rng)).collect();
+                let new = new.iter().zip(100..);
+                let new = new.map(|((signer, said), number)| (statement(number), *signer, said));
+                let new: Vec<_> = new.collect();
+                let mut with_new = anew.clone();
+                for (id, signer, said) in &new {
+                    with_new.insert(*id, *signer, (*said).clone());
+                }
+                // Both ways round, as either can leave what the other goes by.
+                WORKED_OUT.set(0);
+                let found = [&[], &new[..], &[]].map(|new| statements.vouched_for(me, new));
+                found_again += usize::from(WORKED_OUT.get() == 0);
+                let [anew, with_new] = [&anew, &with_new].map(|all| all.view(me, false));
+                assert_eq!(
+                    found.each_ref().map(|found| &**found),
+                    [&anew, &with_new, &anew]
+                );
             }
-            let now = statements.vouched_for(CENTRAL);
+            let now = statements.vouched_for(CENTRAL, &[]);
             changed += usize::from(before.replace(now.clone()).is_some_and(|was| was != now));
         }
     }
     assert!(changed > 200);
+    assert!(found_again > 200, "what was found is used again");
 }
 
 // spec: MTRU#trusted-nodes
