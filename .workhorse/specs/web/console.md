@@ -440,6 +440,8 @@ Before the console removes a node, it MUST ask the operator to confirm, stating 
 | --- | --- |
 | a device node | it is cut off from the whole mesh, and needs a new invite to come back |
 | a host node | this server cuts it off at once, each other server does once its own operator confirms, and it needs a new invite to come back |
+| a node whose type the host does not know | this server cuts it off at once, another server may wait for its own operator to confirm, and it needs a new invite to come back |
+| any node, where this server is a host member | this server cuts it off, and no other node does |
 
 Where the node is a signer, the console MUST have the operator choose whether it is [retired or revoked](../mesh/trust.md#retired-and-revoked-signers), and MUST NOT choose for them.
 It MUST offer the two as "Replaced or returned" and "Lost or stolen", each with what becomes of the nodes the signer let in.
