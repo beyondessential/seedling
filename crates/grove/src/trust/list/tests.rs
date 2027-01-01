@@ -1097,6 +1097,29 @@ fn nobody_goes_with_an_unread_node_that_is_revoked_whomever_it_names() {
     }
 }
 
+// spec: MTRU#retired-and-revoked-signers
+// spec: MSHM#reviewing-a-removal
+#[test]
+fn a_node_that_a_removal_has_trusted_is_not_shown_to_drop_out() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY]);
+    let tablet = node(21);
+    mesh.sign(CENTRAL, admits(PHONE, NodeType::DEVICE_SIGNER));
+    mesh.sign(PHONE, admits(tablet, NodeType::DEVICE_MEMBER));
+    mesh.sign(
+        FACILITY,
+        admits_unread(tablet, NodeType::DEVICE_SIGNER.number()),
+    );
+    let central = &mut servers[0];
+    mesh.tell(central);
+    assert_eq!(central.unread(), [tablet]);
+    for choices in [retired(), revoked(&[], &[])] {
+        let (mut mesh, mut central) = (Mesh(mesh.0.clone()), central.clone());
+        let (_, review) = mesh.remove(&mut central, FACILITY, &choices).unwrap();
+        assert!(central.trusts(tablet));
+        assert_eq!(review.unread, []);
+    }
+}
+
 // spec: MSHM#reviewing-a-removal
 #[test]
 fn nobody_is_shown_to_go_with_a_member_whatever_it_has_signed() {

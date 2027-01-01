@@ -85,7 +85,7 @@ The person removing a signer MUST choose whether the signer is retired or revoke
 
 The removal of a [member](overview.md#signer-and-member) carries no such choice.
 
-Before an operator removes a signer, either way, the runtime MUST show them each [unread node](#unread-node) that would stop being one, and MUST say that such a node stays in the mesh only where another host lets it in again or, for a signer that is retired, can take it over.
+Before an operator removes a signer, either way, the runtime MUST show them each [unread node](#unread-node) that would stop being one and would not be trusted instead, and MUST say that such a node stays in the mesh only where another host lets it in again or, for a signer that is retired, can take it over.
 The host MUST NOT remove any of those along with the signer.
 
 > [!NOTE]

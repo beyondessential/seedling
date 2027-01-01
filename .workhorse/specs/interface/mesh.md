@@ -257,7 +257,7 @@ The result is an object with these members:
 | `review` | string | a value that stands for the choices made and what this result shows |
 | `node` | object | a node summary of the node to be removed |
 | `admitted` | array | each node the host trusts that the signer [let in, however many admissions deep](../mesh/trust.md#revoking-a-signer), other than the host's own identities, as a node summary that also has `admitted_by`, a node summary, and `kept`, a boolean |
-| `unread` | array | a node summary of each [unread node](../mesh/trust.md#retired-and-revoked-signers) that would stop being one |
+| `unread` | array | a node summary of each [unread node](../mesh/trust.md#retired-and-revoked-signers) that would stop being one and would not be trusted instead |
 | `removed` | array | each node whose [removal the operator can undo](../mesh/trust.md#revoking-a-signer), whether the signer removed it or a signer in `admitted` which is not kept did, as a node summary that also has `removed_by`, a node summary, `undone`, a boolean, and `trusted_after`, whether the host would trust it afterwards |
 
 `admitted` and `removed` MUST be empty unless the signer is being revoked, and MUST be empty where it is an unread node, which has [admitted and removed nobody](../mesh/trust.md#revoking-a-signer) as far as the host is concerned.

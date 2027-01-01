@@ -183,6 +183,7 @@ impl Position<'_> {
         before
             .filter(|node| **node != removed && !self.own.contains(node))
             .filter(|node| !after.unread().contains_key(*node))
+            .filter(|node| after.standing(**node).trusted().is_none())
             .copied()
             .collect()
     }
