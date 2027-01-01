@@ -165,6 +165,45 @@ describe("Mesh", () => {
     expect(screen.getByText(/Facility C and 40 more still have the old one/)).toBeTruthy();
   });
 
+  /** Nodes that are there only to be many. */
+  const many = (count: number, changes: Partial<MeshNode> = {}) =>
+    Array.from({ length: count }, (_, n) =>
+      node(`n${n}`, { description: `Node ${n}`, ...changes }),
+    );
+
+  // spec: UI#mesh
+  it("draws the first of a great many nodes, and the others once asked", async () => {
+    show({
+      nodes: [...many(450), phone],
+      more: 7,
+      secret_behind: many(50),
+      secret_behind_unlisted: 1,
+    });
+    const hosts = await screen.findByRole("table", { name: "Host nodes" });
+    const drawn = () => within(hosts).getAllByRole("row").length - 1;
+    expect(drawn()).toBe(200);
+    expect(screen.getByText("and 250 more")).toBeTruthy();
+    expect(screen.getByText("and 7 more")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Show more: Device nodes" })).toBeNull();
+    expect(screen.getByText(/, Node 9 and 41 more still have the old one/)).toBeTruthy();
+
+    fireEvent.click(button("Show more: Host nodes"));
+    expect(drawn()).toBe(400);
+    expect(screen.getByText("and 50 more")).toBeTruthy();
+    fireEvent.click(button("Show more: Host nodes"));
+    expect(drawn()).toBe(450);
+    expect(screen.queryByRole("button", { name: "Show more: Host nodes" })).toBeNull();
+    expect(screen.getByText("and 7 more")).toBeTruthy();
+  });
+
+  it("draws all of a hundred servers at once", async () => {
+    show({ nodes: many(100) });
+    const hosts = await screen.findByRole("table", { name: "Host nodes" });
+    expect(within(hosts).getAllByRole("row")).toHaveLength(101);
+    expect(screen.queryByText(/^and .* more/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Show more/ })).toBeNull();
+  });
+
   it("names the environment only where there is one", async () => {
     show({ canopy_nodes: [summary("canopy", { description: "Canopy production" })] });
     expect(await screen.findByText("Canopy production")).toBeTruthy();
@@ -854,6 +893,58 @@ describe("Removing", () => {
     });
     expect(await dialog().findByText("stays")).toBeTruthy();
     expect(dialog().getByText(left)).toBeTruthy();
+  });
+
+  // spec: UI#mesh
+  it("has all the nodes chosen only where the server listed them all", async () => {
+    const ids = Array.from({ length: 300 }, (_, n) => `n${n}`);
+    let unlisted = 0;
+    const { sent } = show(
+      {},
+      {
+        "/mesh/removals/review": (params: unknown) => {
+          const { keep } = params as { keep: string[] };
+          return {
+            ...reviewed(params),
+            admitted: ids.map((id) => ({
+              ...summary(id, { description: id, node_type: "device_member" }),
+              admitted_by: phone,
+              kept: keep.includes(id),
+            })),
+            admitted_unlisted: unlisted,
+          };
+        },
+      },
+    );
+    const review = async () => {
+      await rowOf("Front desk phone");
+      fireEvent.click(button("Remove Front desk phone…"));
+      fireEvent.click(dialog().getByRole("radio", { name: "Lost or stolen" }));
+      const letIn = await dialog().findByRole("table", { name: "Nodes it let in" });
+      expect(within(letIn).getAllByText("removed")).toHaveLength(200);
+      return letIn;
+    };
+    const kept = (keep: string[]) =>
+      sent("/mesh/removals/review", { node: "phone", reason: "revoked", keep, undo: [] });
+
+    await review();
+    expect(dialog().getByText("and 100 more, removed")).toBeTruthy();
+    press("Keep all");
+    await kept(ids);
+    expect(await dialog().findByText("and 100 more")).toBeTruthy();
+    press("Cancel");
+    await closed();
+
+    unlisted = 5;
+    const letIn = await review();
+    expect(dialog().getByText("and 105 more, removed")).toBeTruthy();
+    press("Keep these");
+    await kept(ids.slice(0, 200));
+    expect(await within(letIn).findAllByText("stays")).toHaveLength(200);
+    expect(dialog().getByText("and 105 more, removed")).toBeTruthy();
+    press("Show more: Nodes it let in");
+    expect(within(letIn).getAllByText("removed")).toHaveLength(100);
+    expect(dialog().getByText("and 5 more, removed")).toBeTruthy();
   });
 
   // spec: MSHM#listing-removals

@@ -405,7 +405,7 @@ The result is `{}`.
 `/mesh/secret/end-former` takes no parameters and [ends the former stealth secrets](../mesh/connections.md#rotation) the host still accepts.
 The result is `{ "ended": <integer> }`, how many it ended.
 The server MUST refuse the request with `requirements_invalid` where the host accepts no former secret.
-A client MUST show the operator the `secret_behind` nodes from the [status](#status) first, and MUST tell them that a node which has not received the current secret by then can return only with a new [invite](../mesh/joining.md#invites).
+A client MUST show the operator the `secret_behind` nodes from the [status](#status) first, or the first of them and how many more there are, and MUST tell them that a node which has not received the current secret by then can return only with a new [invite](../mesh/joining.md#invites).
 
 > [!NOTE]
 > A [dormant](../mesh/trust.md#dormant-node) node does not hold a former secret open, so a host signer stops accepting one by itself once every node that is not dormant is known to hold a later one.

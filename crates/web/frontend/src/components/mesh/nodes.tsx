@@ -1,5 +1,6 @@
 import {
   Box,
+  Button,
   Paper,
   Table,
   TableBody,
@@ -9,7 +10,7 @@ import {
   TableRow,
   Typography,
 } from "@mui/material";
-import { Children, type ReactNode } from "react";
+import { Children, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { MeshNodeSummary, MeshNodeType } from "../../lib/types";
 
@@ -46,16 +47,51 @@ export function nameOf(node: MeshNodeSummary): string {
   return node.description ?? node.mesh_name;
 }
 
-/** Names as a sentence lists them: "A, B and C", or "A, B and 3 more" where the
- *  server left some out. */
+/** How many nodes a sentence names. */
+const NAMED = 10;
+
+/** Names as a sentence lists them: "A, B and C", or "A, B and 3 more" where there
+ *  are too many to name or the server left some out. */
+// spec: UI#mesh
 export function listOf(nodes: MeshNodeSummary[], unlisted = 0): string {
-  const names = nodes.map(nameOf);
-  if (unlisted > 0) names.push(`${unlisted.toLocaleString()} more`);
+  const names = nodes.slice(0, NAMED).map(nameOf);
+  const more = nodes.length - names.length + unlisted;
+  if (more > 0) names.push(`${more.toLocaleString()} more`);
   const last = names.pop();
   return names.length > 0 ? `${names.join(", ")} and ${last}` : (last ?? "");
 }
 
-/** The end of a list that the server left some out of. */
+/** How many rows a table draws at first. */
+const ROWS = 200;
+
+/** The rows of a table as far as it draws them. */
+export interface Rows<T> {
+  drawn: T[];
+  /** How many it does not draw yet. */
+  left: number;
+  drawMore: () => void;
+}
+
+/** Draws the first rows of a table, and twice as many each time more are asked for. */
+// spec: UI#mesh
+export function useRows<T>(all: T[]): Rows<T> {
+  const [count, setCount] = useState(ROWS);
+  const drawn = all.slice(0, count);
+  return { drawn, left: all.length - drawn.length, drawMore: () => setCount((now) => now * 2) };
+}
+
+/** The way to the rows that a table does not draw yet. */
+// spec: UI#mesh
+export function ShowMore({ of, rows }: { of: string; rows: Rows<unknown> }) {
+  if (rows.left === 0) return null;
+  return (
+    <Button size="small" aria-label={`Show more: ${of}`} onClick={rows.drawMore}>
+      Show more
+    </Button>
+  );
+}
+
+/** The end of a list that is not shown whole. */
 // spec: UI#mesh
 export function More({ unlisted, result }: { unlisted: number; result?: string }) {
   if (unlisted === 0) return null;

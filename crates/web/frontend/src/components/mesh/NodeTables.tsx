@@ -1,7 +1,7 @@
 import BlockIcon from "@mui/icons-material/Block";
 import CancelIcon from "@mui/icons-material/Cancel";
 import EditIcon from "@mui/icons-material/Edit";
-import { Chip, Divider, Stack, TableCell, TableRow, Typography } from "@mui/material";
+import { Box, Chip, Divider, Stack, TableCell, TableRow, Typography } from "@mui/material";
 import { useDialogAction } from "../../hooks/useDialogAction";
 import { formatRelative, formatUntil } from "../../lib/relative";
 import type { MeshInvite, MeshNode, MeshNodes, MeshNodeSummary } from "../../lib/types";
@@ -15,8 +15,10 @@ import {
   nameOf,
   NodeName,
   secondary,
+  ShowMore,
   TableSection,
   TYPE_NAMES,
+  useRows,
 } from "./nodes";
 
 function At({ at, as = formatRelative }: { at: string; as?: (at: string) => string }) {
@@ -172,14 +174,52 @@ function ActionsCell({ node, onAddresses, onRemove }: { node: MeshNode } & NodeA
   );
 }
 
+interface Kind {
+  title: string;
+  /** What the column says of how a node is reached. */
+  reached: string;
+  of: MeshNode[];
+}
+
+function NodeTable({ title, reached, of, onAddresses, onRemove }: Kind & NodeActions) {
+  const rows = useRows(of);
+  return (
+    <Box>
+      <TableSection
+        title={title}
+        columns={["Node", "Type", reached, "Let in by"]}
+        lastWidth={of.every((n) => isDevice(n) || n.unread) ? undefined : 100}
+      >
+        {rows.drawn.map((node) => (
+          <TableRow key={node.node_id}>
+            <TableCell>
+              <NodeName node={node} />
+            </TableCell>
+            <TableCell>{typeIn(node)}</TableCell>
+            <TableCell>
+              <RouteCell node={node} />
+              <LeftOut node={node} onAddresses={onAddresses} />
+            </TableCell>
+            <TableCell>
+              <LetInBy node={node} />
+            </TableCell>
+            <ActionsCell node={node} onAddresses={onAddresses} onRemove={onRemove} />
+          </TableRow>
+        ))}
+      </TableSection>
+      <More unlisted={rows.left} />
+      <ShowMore of={title} rows={rows} />
+    </Box>
+  );
+}
+
 // spec: UI#mesh
 export function NodeTables({
   nodes: { nodes, unlisted },
-  onAddresses,
-  onRemove,
+  ...actions
 }: { nodes: MeshNodes } & NodeActions) {
   const active = nodes.filter((n) => !n.dormant && !n.unread);
-  const kinds = [
+  const kinds: Kind[] = [
     { title: "Host nodes", reached: "Route", of: active.filter((n) => !isDevice(n)) },
     { title: "Device nodes", reached: "Route", of: active.filter(isDevice) },
     {
@@ -197,30 +237,8 @@ export function NodeTables({
     <Stack spacing={4} divider={<Divider />}>
       {kinds
         .filter(({ of }) => of.length > 0)
-        .map(({ title, reached, of }) => (
-          <TableSection
-            key={title}
-            title={title}
-            columns={["Node", "Type", reached, "Let in by"]}
-            lastWidth={of.every((n) => isDevice(n) || n.unread) ? undefined : 100}
-          >
-            {of.map((node) => (
-              <TableRow key={node.node_id}>
-                <TableCell>
-                  <NodeName node={node} />
-                </TableCell>
-                <TableCell>{typeIn(node)}</TableCell>
-                <TableCell>
-                  <RouteCell node={node} />
-                  <LeftOut node={node} onAddresses={onAddresses} />
-                </TableCell>
-                <TableCell>
-                  <LetInBy node={node} />
-                </TableCell>
-                <ActionsCell node={node} onAddresses={onAddresses} onRemove={onRemove} />
-              </TableRow>
-            ))}
-          </TableSection>
+        .map((kind) => (
+          <NodeTable key={kind.title} {...kind} {...actions} />
         ))}
       {unlisted > 0 && <More unlisted={unlisted} />}
     </Stack>
