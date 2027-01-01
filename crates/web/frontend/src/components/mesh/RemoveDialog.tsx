@@ -108,6 +108,7 @@ function Results({
     <Box>
       <TableSection
         title={title}
+        heading="h3"
         action={all}
         columns={["Node", "Result"]}
         lastWidth={acts ? "auto" : null}

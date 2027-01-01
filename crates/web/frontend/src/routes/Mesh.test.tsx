@@ -175,6 +175,8 @@ describe("Mesh", () => {
       nodes: [backup, { ...facility, route: "none", last_connected_at: ago(72) }, phone],
     });
     const hosts = await screen.findByRole("table", { name: "Host nodes" });
+    expect(screen.getByRole("heading", { level: 5, name: "Mesh" })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 6, name: "Host nodes" })).toBeTruthy();
     expect(within(hosts).queryByText("Front desk phone")).toBeNull();
     const gone = await rowOf("Facility C");
     expect(gone.textContent).toContain("last connected 3d agounreachable");
@@ -803,6 +805,14 @@ describe("Removing", () => {
     fireEvent.click(lost);
     const letIn = await screen.findByRole("table", { name: "Nodes it let in" });
     expect(within(letIn).getByText("removed")).toBeTruthy();
+    // Each list is a section of the dialog, under its title.
+    for (const [level, name] of [
+      [2, "Remove Front desk phone?"],
+      [3, "Nodes it let in"],
+      [3, "Nodes it removed"],
+    ] as const) {
+      expect(dialog().getByRole("heading", { level, name })).toBeTruthy();
+    }
     press("Keep all");
     expect(await within(letIn).findByText("stays")).toBeTruthy();
     press("Undo the removal of Pharmacy tablet");

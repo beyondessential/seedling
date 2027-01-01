@@ -90,6 +90,7 @@ export function SubpageTitle({ children }: { children: string }) {
  *  what can be done to each row. A `lastWidth` of null leaves that column out. */
 export function TableSection({
   title,
+  heading = "h6",
   action,
   columns,
   lastWidth = 60,
@@ -97,6 +98,8 @@ export function TableSection({
   children,
 }: {
   title: string;
+  /** The level of the title: below a page's own, or a dialog's. */
+  heading?: "h6" | "h3";
   action?: ReactNode;
   columns: string[];
   lastWidth?: number | "auto" | null;
@@ -107,7 +110,11 @@ export function TableSection({
   return (
     <Box>
       <Box sx={{ display: "flex", alignItems: "center", mb: 1, gap: 1 }}>
-        <Typography variant="subtitle1" sx={{ fontWeight: 600, flexGrow: 1 }}>
+        <Typography
+          variant="subtitle1"
+          component={heading}
+          sx={{ fontWeight: 600, flexGrow: 1 }}
+        >
           {title}
         </Typography>
         {action}
