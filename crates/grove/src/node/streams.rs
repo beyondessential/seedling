@@ -60,10 +60,10 @@ const MAX_SIGNERS: usize = 10_000;
 // spec: MWIR#what-is-sent
 const MAX_COMPARED: usize = 16_777_216;
 
-/// How long a summary is at the most, which is one with the hashes of every
-/// bucket of both sets.
-// spec: MWIR#held-statements
-const MAX_SUMMARY: usize = 8_200;
+/// How long a summary is at the most. One of this version is never over 8,203
+/// bytes, and a later one can say more.
+// spec: MWIR#what-is-sent
+const MAX_SUMMARY: usize = 65_536;
 
 /// How many streams of one kind of the node's own to read at once on each
 /// connection. The formats have a use for two or three of any, and the rest wait
@@ -187,10 +187,13 @@ fn encode_retired(retired: &BTreeSet<SecretId>) -> Vec<u8> {
 }
 
 pub(crate) fn decode_retired(encoded: &[u8]) -> Option<Vec<SecretId>> {
-    let (mut decoder, len) = cbor::array(encoded)?;
-    (0..len)
-        .map(|_| Some(SecretId::from_bytes(decoder.bytes().ok()?.try_into().ok()?)))
-        .collect()
+    let listed = cbor::items(encoded)?.into_iter();
+    Some(
+        listed
+            .filter_map(|id| minicbor::Decoder::new(id).bytes().ok()?.try_into().ok())
+            .map(SecretId::from_bytes)
+            .collect(),
+    )
 }
 
 /// The signers that have appeared on a statement stream.

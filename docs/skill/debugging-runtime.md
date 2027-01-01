@@ -110,8 +110,9 @@ On the host that has the link:
    service to be missing there.
 3. `seedling-ctl mesh connections list --direction out`. A refused connection says which
    end it failed at: `node_unreachable`, `not_offered`, `target_refused` or
-   `target_unreachable`, or `given_up` where the client stopped waiting first. **No entry at all** means that the connection never reached the
-   mesh process.
+   `target_unreachable`, `not_understood` where the node that has the service runs too old
+   a version for what was asked, or `given_up` where the client stopped waiting first.
+   **No entry at all** means that the connection never reached the mesh process.
 4. In that case, `ip link show sdl-mesh`, `ip -6 route show fd6d:6573:6800::/64` (which
    should go to it), and `nft list table inet seedling_net` for the translation of the mount.
    `tcpdump -ni sdl-mesh` shows whether the packets arrive.

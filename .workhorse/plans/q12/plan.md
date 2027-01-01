@@ -16,13 +16,13 @@ Nothing has shipped, so no old form has to be read and no migration has to conve
 
 ### Messages as maps
 
-- [ ] `service.rs`: the request, its answer and each offered service. Result 4 for a negative key, whether or not the service exists. A compression format that wasn't offered resets the stream
-- [ ] `relaying/wire.rs`: the route, the path request, its answer and the change of use. Result 6 for a negative key. A use that isn't known counts as in use
-- [ ] `node/relaying.rs`: a relay passes on the bytes it received, in both directions once the path is open, and keeps the number of a use it doesn't know. The start of a path ignores maps that come back
-- [ ] `node/held.rs`: the summary, read up to 65,536 bytes. A list of buckets or IDs may be longer than two. Hashes are used even where what is asked for isn't known
-- [ ] Reject negative keys in a change of routes and a service query, and keys that aren't integers in a query
-- [ ] `node/admission/wire.rs` and `node/admission.rs`: reasons 6 and 7, and an answer with an unknown node type counts as 7
-- [ ] The web interface and the CLI show the connection log's `not_understood`
+- [x] `service.rs`: the request, its answer and each offered service. Result 4 for a negative key, whether or not the service exists. A compression format that wasn't offered resets the stream
+- [x] `relaying/wire.rs`: the route, the path request, its answer and the change of use. Result 6 for a negative key. A use that isn't known counts as in use
+- [x] `node/relaying.rs`: a relay passes on the bytes it received, in both directions once the path is open, and keeps the number of a use it doesn't know. The start of a path ignores maps that come back
+- [x] `node/held.rs`: the summary, read up to 65,536 bytes. A list of buckets or IDs may be longer than two. Hashes are used even where what is asked for isn't known
+- [x] Reject negative keys in a change of routes and a service query, and keys that aren't integers in a query
+- [x] `node/admission/wire.rs` and `node/admission.rs`: reasons 6 and 7, and an answer with an unknown node type counts as 7
+- [x] The web interface and the CLI show the connection log's `not_understood`
 
 ### Statements that can't be read
 
@@ -55,7 +55,7 @@ Nothing has shipped, so no old form has to be read and no migration has to conve
 - [ ] The text of `mesh_port_blocked` names a version as a cause
 - [ ] Beacons of 46 to 1,200 bytes are read, and the answer stays at 46
 - [ ] A relay no longer looks at the first byte of a packet, and the end of a path still does
-- [ ] Ports are more than 16 bits in requests and answers. One above 65,535 is answered with 1, left out of what a peer offers and of a search, and refused as an endpoint. The connection log records it: `TurnedAway`, `Subject` and `LoggedConnection` hold 16 bits, and the column needs no migration
+- [x] Ports are more than 16 bits in requests and answers. One above 65,535 is answered with 1, left out of what a peer offers and of a search, and refused as an endpoint. The connection log records it: `TurnedAway`, `Subject` and `LoggedConnection` hold 16 bits, and the column needs no migration
 
 ### Tests
 

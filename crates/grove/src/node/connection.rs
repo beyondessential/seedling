@@ -84,6 +84,9 @@ pub enum End {
     OutOfUse,
     /// The other end asked for it to be opened again.
     Again,
+    /// The two run versions that don't work together.
+    // spec: MWIR#versions-that-do-not-work-together
+    Incompatible,
     /// It was lost, or closed for a reason not known here.
     Lost,
 }
@@ -376,6 +379,7 @@ impl End {
             Some(Closing::Refused) => Self::Refused,
             Some(Closing::OutOfUse) => Self::OutOfUse,
             Some(Closing::Again) => Self::Again,
+            Some(Closing::Incompatible) => Self::Incompatible,
             None => Self::Lost,
         }
     }
@@ -401,8 +405,8 @@ pub(super) enum Failure {
     Lost { source: ConnectionError },
     #[snafu(display("the other end's certificate was refused: {source}"))]
     Certificate { source: Refused },
-    #[snafu(display("the mesh keys are not of the strongest algorithm both ends accept"))]
-    WeakAlgorithm,
+    #[snafu(display("the two nodes run versions that do not work together"))]
+    Incompatible,
     #[snafu(display("{peer} is not trusted"))]
     NotTrusted { peer: NodeId },
     #[snafu(display("{peer} is this node itself"))]
@@ -411,6 +415,17 @@ pub(super) enum Failure {
     CounterBehind { peer: NodeId },
     #[snafu(display("{source}"), context(false))]
     State { source: StateError },
+}
+
+impl Failure {
+    /// How to close the connection that it came of.
+    // spec: MWIR#connection-checks
+    pub(super) fn closing(&self) -> Closing {
+        match self {
+            Self::Incompatible => Closing::Incompatible,
+            _ => Closing::Refused,
+        }
+    }
 }
 
 /// A connection just opened, closed again unless it is [taken](Self::take).
@@ -494,8 +509,8 @@ impl Inner {
             }
             Ok(Ok(quic)) => quic,
         };
-        let refuse = |failure| {
-            quic.close(Closing::Refused.code(), b"");
+        let refuse = |failure: Failure| {
+            quic.close(failure.closing().code(), b"");
             Err(failure)
         };
         let Some(outcome) = handshake.outcome() else {
@@ -507,7 +522,7 @@ impl Inner {
         let strongest = strongest(&self.accepted.mesh, &shown.mesh_key.mesh_algorithms);
         if strongest != Some(outcome.presented) || strongest != Some(shown.mesh_key.key.algorithm())
         {
-            return refuse(Failure::WeakAlgorithm);
+            return refuse(Failure::Incompatible);
         }
         let peer = shown.identity.node_id();
         if self.changing.lock().unwrap().identity(peer).is_some() {

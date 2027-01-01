@@ -80,7 +80,7 @@ pub struct Subject {
     pub node: NodeId,
     pub description: Option<String>,
     pub service: Option<String>,
-    pub port: u16,
+    pub port: u32,
     pub protocol: Protocol,
 }
 

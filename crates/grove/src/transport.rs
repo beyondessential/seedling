@@ -601,10 +601,18 @@ pub(crate) enum Closing {
     OutOfUse = 2,
     /// The other end is to connect again if it has a use for a connection.
     Again = 3,
+    /// The two ends run versions that don't work together.
+    // spec: MWIR#versions-that-do-not-work-together
+    Incompatible = 4,
 }
 
 impl Closing {
-    pub(crate) const ALL: [Self; 3] = [Self::Refused, Self::OutOfUse, Self::Again];
+    pub(crate) const ALL: [Self; 4] = [
+        Self::Refused,
+        Self::OutOfUse,
+        Self::Again,
+        Self::Incompatible,
+    ];
 
     pub(crate) const fn code(self) -> VarInt {
         VarInt::from_u32(self as u32)

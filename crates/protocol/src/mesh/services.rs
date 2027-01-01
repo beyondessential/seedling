@@ -213,6 +213,7 @@ pub enum RefusedFor {
     TargetRefused,
     TargetUnreachable,
     NodeUnreachable,
+    NotUnderstood,
     GivenUp,
 }
 
@@ -223,6 +224,7 @@ impl RefusedFor {
             Self::TargetRefused => "target_refused",
             Self::TargetUnreachable => "target_unreachable",
             Self::NodeUnreachable => "node_unreachable",
+            Self::NotUnderstood => "not_understood",
             Self::GivenUp => "given_up",
         }
     }
@@ -267,7 +269,8 @@ pub struct LoggedConnection {
     pub mesh_name: String,
     pub description: Option<String>,
     pub service: Option<String>,
-    pub port: u16,
+    /// One above 65,535 is that of a service which nodes have of themselves.
+    pub port: u32,
     pub protocol: Protocol,
     pub state: ConnectionState,
     pub reason: Option<RefusedFor>,
@@ -323,6 +326,7 @@ mod tests {
             RefusedFor::TargetRefused,
             RefusedFor::TargetUnreachable,
             RefusedFor::NodeUnreachable,
+            RefusedFor::NotUnderstood,
             RefusedFor::GivenUp,
         ] {
             assert_eq!(word(reason), reason.as_str());

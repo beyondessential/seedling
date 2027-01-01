@@ -21,6 +21,7 @@ use super::{
 use crate::{
     address::{Place, mesh_address},
     book::Judging,
+    fields::Unread,
     id::{InviteId, NodeId},
     key::IdentityKey,
     state::{Asker, Change, Contact, Happening, HeldSecret, Invite, ReachedAddress, StateError},
@@ -91,6 +92,10 @@ pub enum JoinError {
     CutOff { sought: Sought },
     #[snafu(display("the other node refused"))]
     RefusedByPeer { refusal: Refusal },
+    /// One of the two said something that the other's version doesn't know.
+    // spec: MWIR#versions-that-do-not-work-together
+    #[snafu(display("the two nodes run versions that do not work together"))]
+    Incompatible,
     #[snafu(display("this node refused"))]
     RefusedHere { refusal: Refusal },
     #[snafu(display("the node that answered was refused: {reason}"))]
@@ -106,6 +111,15 @@ impl JoinError {
     fn cut_off() -> Self {
         Self::CutOff {
             sought: Sought::default(),
+        }
+    }
+
+    /// How to close the connection that it came of.
+    // spec: MWIR#admission
+    fn closing(&self) -> Closing {
+        match self {
+            Self::Incompatible => Closing::Incompatible,
+            _ => Closing::Refused,
         }
     }
 
@@ -557,7 +571,7 @@ impl Inner {
                 Ok(Tried::Done(redeemed)) => return Ok(redeemed),
                 Ok(Tried::CounterBehind) => {}
                 Err(error) => {
-                    candidate.close(Closing::Refused);
+                    candidate.close(error.closing());
                     return Err(error);
                 }
             }
@@ -599,14 +613,17 @@ impl Inner {
             .ok()
             .flatten();
         let answer = Answer::decode(&answer.ok_or_else(JoinError::cut_off)?);
-        let (theirs, node_type) =
-            match answer.ok().context(UnacceptableSnafu { reason: MISPOKE })? {
-                Answer::Refused(refusal) => {
-                    candidate.close(Closing::Again);
-                    return RefusedByPeerSnafu { refusal }.fail();
-                }
-                Answer::Accepted { side, node_type } => (side, node_type),
-            };
+        let (theirs, node_type) = match answer {
+            Ok(Answer::Accepted { side, node_type }) => (side, node_type),
+            Ok(Answer::Refused(refusal)) => {
+                candidate.close(Closing::Again);
+                return RefusedByPeerSnafu { refusal }.fail();
+            }
+            Err(Unread::Limited) => return IncompatibleSnafu.fail(),
+            Err(Unread::Undecodable) => {
+                return UnacceptableSnafu { reason: MISPOKE }.fail();
+            }
+        };
 
         let (mut redeemed, grant) = {
             let changing = self.changing.lock().unwrap();
@@ -625,7 +642,10 @@ impl Inner {
         let sent = self.write_grant(&grant, &mut send).await;
         sent.ok_or_else(JoinError::cut_off)?;
         let given = Grant::read(&mut receive, Some([peer, redeeming.local])).await;
-        let given = given.ok_or_else(JoinError::cut_off)?;
+        let given = given.map_err(|unread| match unread {
+            Unread::Limited => JoinError::Incompatible,
+            Unread::Undecodable => JoinError::cut_off(),
+        })?;
         redeemed.removed = {
             let changing = &mut *self.changing.lock().unwrap();
             let secret = changing.taken_from_issuer(&grant, &given, peer, &theirs)?;
@@ -676,8 +696,8 @@ impl Inner {
             answered = self.consider(&candidate, invite.id) => answered,
             () = self.counter_refused(&candidate) => Ok(()),
         };
-        if answered.is_err() {
-            candidate.close(Closing::Refused);
+        if let Err(failure) = &answered {
+            candidate.close(failure.closing());
         }
         answered
     }
@@ -691,23 +711,29 @@ impl Inner {
         let peer = candidate.peer();
         let asked = timeout(SILENCE, async {
             let (send, mut receive) = streams::accept_admission(&candidate.0.quic).await.ok()?;
-            let request = Request::decode(&read_map(&mut receive).await?).ok()?;
+            let request = Request::decode(&read_map(&mut receive).await?);
             Some((send, receive, request))
         });
         let asked = asked.await.ok().flatten();
         let (mut send, mut receive, request) = asked.ok_or(Failure::NoAnswer)?;
 
-        let judged = {
-            let changing = &mut *self.changing.lock().unwrap();
-            changing
-                .judge_request(candidate, invite, &request)
-                .map(|(_, node_type)| {
-                    let ours = Side::of(changing);
-                    (ours, node_type, self.start_joining(changing, Some(peer)))
-                })
+        let judged = match request {
+            Ok(request) => {
+                let changing = &mut *self.changing.lock().unwrap();
+                changing
+                    .judge_request(candidate, invite, &request)
+                    .map(|(_, node_type)| {
+                        let ours = Side::of(changing);
+                        let holding = self.start_joining(changing, Some(peer));
+                        (ours, node_type, holding, request)
+                    })
+            }
+            // spec: MWIR#unknown-fields
+            Err(Unread::Limited) => Err(Refusal::NotUnderstood),
+            Err(Unread::Undecodable) => return Err(Failure::NoAnswer),
         };
         let answer = match &judged {
-            Ok((side, node_type, _)) => Answer::Accepted {
+            Ok((side, node_type, ..)) => Answer::Accepted {
                 side: side.clone(),
                 node_type: *node_type,
             },
@@ -718,7 +744,7 @@ impl Inner {
         };
         let told = timeout(SILENCE, send.write_raw(&answer.encode())).await;
         let told = told.is_ok_and(|told| told.is_ok());
-        let Ok((ours, _, holding)) = judged else {
+        let Ok((ours, _, holding, request)) = judged else {
             send.finish();
             candidate.closed().await;
             candidate.close(Closing::Again);
@@ -728,7 +754,10 @@ impl Inner {
             return Err(Failure::NoAnswer);
         }
         let given = Grant::read(&mut receive, None).await;
-        let given = given.ok_or(Failure::NoAnswer)?;
+        let given = given.map_err(|unread| match unread {
+            Unread::Limited => Failure::Incompatible,
+            Unread::Undecodable => Failure::NoAnswer,
+        })?;
         let grant = {
             let changing = &mut *self.changing.lock().unwrap();
             let joining = changing.joining.as_ref().map(|joining| joining.number);
@@ -1033,12 +1062,12 @@ impl From<Failure> for JoinError {
             },
             Failure::Lost { .. } | Failure::CounterBehind { .. } => Self::cut_off(),
             Failure::State { source } => source.into(),
-            Failure::Certificate { .. }
-            | Failure::WeakAlgorithm
-            | Failure::NotTrusted { .. }
-            | Failure::Itself { .. } => Self::Unacceptable {
-                reason: failure.to_string(),
-            },
+            Failure::Incompatible => Self::Incompatible,
+            Failure::Certificate { .. } | Failure::NotTrusted { .. } | Failure::Itself { .. } => {
+                Self::Unacceptable {
+                    reason: failure.to_string(),
+                }
+            }
         }
     }
 }

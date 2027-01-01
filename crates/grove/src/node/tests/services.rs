@@ -253,8 +253,9 @@ async fn no_service_and_no_access_look_the_same_to_whoever_asks() {
     let turned_away = |service: Option<&str>| TurnedAway {
         peer: two.id(),
         service: service.map(called),
-        port: SYNC,
+        port: SYNC.into(),
         protocol: Protocol::Tcp,
+        why: Refusal::NotOffered,
     };
     let told: Vec<_> = { one }
         .told()

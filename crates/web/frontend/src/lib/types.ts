@@ -764,6 +764,7 @@ export type MeshRefusal =
   | "target_refused"
   | "target_unreachable"
   | "node_unreachable"
+  | "not_understood"
   | "given_up";
 
 /** An entry of `/mesh/connections/list`. */

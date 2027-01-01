@@ -7,6 +7,7 @@ use aws_lc_rs::digest::{SHA256, digest};
 use crate::{
     book::Set,
     cbor,
+    fields::Fields,
     id::{NodeId, StatementId},
 };
 
@@ -135,13 +136,17 @@ impl Summary {
     };
 
     pub(crate) fn encode(&self) -> Vec<u8> {
-        let joined = |hashes: &Option<Hashes>| hashes.as_deref().unwrap_or_default().concat();
+        let given = self.hashes.iter().flatten().count() as u64;
         cbor::encode(|out| {
-            out.array(3)?
-                .u64(self.asks as u64)?
-                .bytes(&joined(&self.hashes[0]))?
-                .bytes(&joined(&self.hashes[1]))
-                .map(drop)
+            out.map(1 + given)?
+                .i64(summary::ASKS)?
+                .u64(self.asks as u64)?;
+            for (key, hashes) in summary::HASHES.into_iter().zip(&self.hashes) {
+                if let Some(hashes) = hashes {
+                    out.i64(key)?.bytes(&hashes.concat())?;
+                }
+            }
+            Ok(())
         })
     }
 
@@ -150,23 +155,41 @@ impl Summary {
     }
 }
 
+mod summary {
+    pub(super) const ASKS: i64 = 1;
+    /// Of the main set, and then of the member set.
+    pub(super) const HASHES: [i64; 2] = [2, 3];
+}
+
+// spec: MWIR#what-is-sent
 fn read_summary(encoded: &[u8]) -> Option<Summary> {
-    let (mut decoder, 3) = cbor::array(encoded)? else {
-        return None;
+    let fields = Fields::unlimited(encoded).ok()?;
+    let hashes = summary::HASHES.map(|key| {
+        let (hashes, over) = fields.bytes(key).ok()?.as_chunks();
+        (over.is_empty() && hashes.len() == BUCKETS).then(|| hashes.to_vec())
+    });
+    let number = fields.unsigned(summary::ASKS).ok()?;
+    let asks = match Asks::ALL.into_iter().find(|asks| *asks as u64 == number) {
+        Some(asks) => asks,
+        // One that asks for something not known here shows by what it gives
+        // which of the sets it keeps.
+        None => match &hashes {
+            [Some(_), Some(_)] => Asks::Both,
+            [Some(_), None] => Asks::Main,
+            [None, _] => return None,
+        },
     };
-    let number = decoder.u64().ok()?;
-    let asks = Asks::ALL.into_iter().find(|asks| *asks as u64 == number)?;
-    let mut hashes = |given: bool| {
-        let (hashes, over) = decoder.bytes().ok()?.as_chunks();
-        let expected = if given { BUCKETS } else { 0 };
-        (over.is_empty() && hashes.len() == expected).then(|| given.then(|| hashes.to_vec()))
-    };
-    Some(Summary {
-        asks,
-        hashes: [
-            hashes(asks != Asks::Admissions)?,
-            hashes(asks == Asks::Both)?,
-        ],
+    Some(match (asks, hashes) {
+        (Asks::Admissions, _) => Summary {
+            asks,
+            hashes: [None, None],
+        },
+        (Asks::Main, [Some(main), _]) => Summary {
+            asks,
+            hashes: [Some(main), None],
+        },
+        (Asks::Both, hashes @ [Some(_), Some(_)]) => Summary { asks, hashes },
+        (Asks::Main | Asks::Both, _) => return None,
     })
 }
 
@@ -174,8 +197,9 @@ fn encode_pair(main: &[u8], member: &[u8]) -> Vec<u8> {
     cbor::encode(|out| out.array(2)?.bytes(main)?.bytes(member).map(drop))
 }
 
+// spec: MWIR#held-statements
 fn decode_pair(encoded: &[u8]) -> Option<[&[u8]; 2]> {
-    let (mut decoder, 2) = cbor::array(encoded)? else {
+    let (mut decoder, 2..) = cbor::array(encoded)? else {
         return None;
     };
     Some([decoder.bytes().ok()?, decoder.bytes().ok()?])
@@ -258,14 +282,36 @@ mod tests {
             (Asks::Both, 2, [true, true]),
         ] {
             let summary = held.summary(asks);
-            assert_eq!(summary.encode()[..2], [0x83, number]);
+            let fields = 0xa1 + given.iter().filter(|given| **given).count() as u8;
+            assert_eq!(summary.encode()[..3], [fields, 1, number]);
             assert_eq!(summary.hashes.each_ref().map(Option::is_some), given);
             assert_eq!(Summary::decode(&summary.encode()), summary);
         }
-        assert_eq!(
-            held.summary(Asks::Admissions).encode(),
-            [0x83, 0, 0x40, 0x40]
-        );
+        assert_eq!(held.summary(Asks::Admissions).encode(), [0xa1, 1, 0]);
+        assert_eq!(held.summary(Asks::Both).encode().len(), 8_203);
+    }
+
+    // spec: MWIR#what-is-sent
+    #[test]
+    fn what_is_asked_for_shows_by_the_hashes_where_it_is_not_known() {
+        let held = holding(&[id(1, 1)], &[id(2, 2)]);
+        let asking = |asks, number: u8| {
+            let mut written = held.summary(asks).encode();
+            written[2] = number;
+            Summary::decode(&written)
+        };
+        assert_eq!(asking(Asks::Both, 9), held.summary(Asks::Both));
+        assert_eq!(asking(Asks::Main, 9), held.summary(Asks::Main));
+        assert_eq!(asking(Asks::Admissions, 9), Summary::UNREADABLE);
+        // It asks for the main set alone, whatever else it gives.
+        assert_eq!(asking(Asks::Both, 1), held.summary(Asks::Main));
+
+        let mut more = held.summary(Asks::Both).encode();
+        more[0] += 1;
+        let known = [&more[..], &[0x18, 99, 0xf5]].concat();
+        assert_eq!(Summary::decode(&known), held.summary(Asks::Both));
+        let limited = [&more[..], &[0x20, 0xf5]].concat();
+        assert_eq!(Summary::decode(&limited), Summary::UNREADABLE);
     }
 
     // spec: MWIR#held-statements
@@ -295,10 +341,11 @@ mod tests {
         for unreadable in [
             &[][..],
             &[0x80],
-            &[0x83, 3, 0x40, 0x40],
-            &[0x83, 0, 0x41, 1, 0x40],
-            &[0x83, 1, 0x40, 0x40],
-            &[0x83, 0x18, 0, 0x40, 0x40],
+            &[0xa0],
+            &[0xa1, 1, 3],
+            &[0xa2, 1, 1, 2, 0x40],
+            &[0xa1, 1, 2],
+            &[0xa1, 1, 0x18, 0],
         ] {
             assert_eq!(Summary::decode(unreadable), Summary::UNREADABLE);
         }
@@ -314,5 +361,10 @@ mod tests {
         assert_eq!(decode_named(Some(&[0x82, 0x41, 1, 0x40])), Named::default());
         let some = [BTreeSet::from([1, 200]), BTreeSet::from([3])];
         assert_eq!(decode_buckets(Some(&encode_buckets(&some))), some);
+        // Items yet to be thought of.
+        let longer = [&[0x83][..], &encode_buckets(&some)[1..], &[0xf6]].concat();
+        assert_eq!(decode_buckets(Some(&longer)), some);
+        let name = [&[0x83, 0x50][..], &[7; HASH], &[0x40, 0xf6]].concat();
+        assert_eq!(decode_named(Some(&name))[0], HashSet::from([[7; HASH]]));
     }
 }

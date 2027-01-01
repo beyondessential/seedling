@@ -458,7 +458,7 @@ impl Failure {
             | Self::NoRoom
             | Self::Lost { .. }
             | Self::Certificate { .. }
-            | Self::WeakAlgorithm => false,
+            | Self::Incompatible => false,
         }
     }
 }
@@ -471,7 +471,7 @@ impl From<Failure> for ConnectError {
             Failure::NotTrusted { peer } => Self::NotTrusted { node: peer },
             Failure::State { source } => source.into(),
             Failure::CounterBehind { .. } => Self::Counter,
-            Failure::Certificate { .. } | Failure::WeakAlgorithm | Failure::Itself { .. } => {
+            Failure::Certificate { .. } | Failure::Incompatible | Failure::Itself { .. } => {
                 Self::Refused {
                     reason: failure.to_string(),
                 }

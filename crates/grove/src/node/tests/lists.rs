@@ -374,7 +374,8 @@ async fn a_connection_says_by_its_code_how_it_ended() {
         (2, End::OutOfUse),
         (3, End::Again),
         (0, End::Lost),
-        (4, End::Lost),
+        (4, End::Incompatible),
+        (5, End::Lost),
         (1000, End::Lost),
     ] {
         let connection = two.reach(&one).await.unwrap();

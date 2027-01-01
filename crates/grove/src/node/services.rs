@@ -31,7 +31,7 @@ use crate::{
     id::NodeId,
     service::{
         ANSWER_LIMIT, Answer, Asked, Datagram, Exposed, Format, MAX_OFFERED, MAX_PACKET,
-        MAX_REQUEST, Offered, Protocol, Query, Refusal, ServiceName, Wanted, choose,
+        MAX_REQUEST, NotAsked, Offered, Protocol, Query, Refusal, ServiceName, Wanted, choose,
         decode_offered, encode_offered,
     },
 };
@@ -69,10 +69,10 @@ struct Using {
 }
 
 impl Services {
-    fn find(&self, protocol: Protocol, port: u16) -> Option<&Arc<Exposed>> {
+    fn find(&self, protocol: Protocol, port: u64) -> Option<&Arc<Exposed>> {
         self.exposed
             .iter()
-            .find(|service| service.protocol == protocol && service.port == port)
+            .find(|service| service.protocol == protocol && u64::from(service.port) == port)
     }
 }
 
@@ -140,8 +140,11 @@ pub struct TurnedAway {
     pub peer: NodeId,
     /// Nothing where this node has none there.
     pub service: Option<ServiceName>,
-    pub port: u16,
+    /// Up to 65,535 for one that an app could link to.
+    // spec: MSVC#built-in-services
+    pub port: u32,
     pub protocol: Protocol,
+    pub why: Refusal,
 }
 
 /// A peer's request for a connection to a service it may use, which waits for
@@ -192,7 +195,7 @@ impl Request {
             name: Some(self.service.name.clone()),
             format: self.format,
         };
-        self.streams.write(&answer.encode(protocol)).await?;
+        self.streams.write(&answer.encode()).await?;
         let stop = Some((self.stop, self.in_use));
         Ok(match packets {
             None => Open::Tcp(TcpTraffic::new(
@@ -217,7 +220,7 @@ impl Request {
         let Self {
             service, streams, ..
         } = self;
-        answer_no(streams, service.protocol, why, Some(service.name.clone())).await
+        answer_no(streams, why, Some(service.name.clone())).await
     }
 }
 
@@ -230,7 +233,6 @@ impl fmt::Debug for Request {
 // spec: MWIR#connection-requests
 async fn answer_no(
     mut streams: Streams,
-    protocol: Protocol,
     why: Refusal,
     name: Option<ServiceName>,
 ) -> io::Result<()> {
@@ -239,7 +241,7 @@ async fn answer_no(
         name,
         format: None,
     };
-    streams.write(&answer.encode(protocol)).await?;
+    streams.write(&answer.encode()).await?;
     streams.finish().await
 }
 
@@ -548,7 +550,7 @@ impl Inner {
             let Using { peer, service, .. } = using;
             let node_type = changing.book.standing(*peer).trusted();
             let is_allowed = services
-                .find(service.protocol, service.port)
+                .find(service.protocol, service.port.into())
                 .filter(|now| now.name == service.name)
                 .zip(own.zip(node_type))
                 .is_some_and(|(now, (own, node_type))| now.allows(own, *peer, node_type));
@@ -591,8 +593,17 @@ impl Inner {
     ) -> io::Result<()> {
         let carrying = Carrying::on(&self, connection);
         let asked = streams.item(MAX_REQUEST).await?;
-        let Some(asked) = asked.and_then(|asked| Asked::decode(&asked, protocol)) else {
-            return Err(io::ErrorKind::InvalidData.into());
+        let asked = match asked.map(|asked| Asked::decode(&asked, protocol)) {
+            Some(Ok(asked)) => asked,
+            // spec: MWIR#unknown-fields
+            Some(Err(NotAsked::Limited(port))) => {
+                let why = Refusal::NotUnderstood;
+                self.note_turned_away(connection, port, protocol, why).await;
+                return answer_no(streams, why, None).await;
+            }
+            Some(Err(NotAsked::Undecodable)) | None => {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
         };
         let peer = connection.peer();
         let found = {
@@ -601,11 +612,11 @@ impl Inner {
             let node_type = changing.book.standing(peer).trusted();
             let services = &mut *self.services.lock().unwrap();
             let service = services.find(protocol, asked.port).cloned();
-            let allowed = service.as_ref().filter(|service| {
+            let allowed = service.filter(|service| {
                 own.zip(node_type)
                     .is_some_and(|(own, node_type)| service.allows(own, peer, node_type))
             });
-            match allowed.cloned() {
+            match allowed {
                 Some(service) => {
                     let number = services.uses_so_far;
                     services.uses_so_far += 1;
@@ -621,7 +632,7 @@ impl Inner {
                     );
                     Ok((service, number, stopped))
                 }
-                None => Err(service),
+                None => Err(()),
             }
         };
         match found {
@@ -645,17 +656,41 @@ impl Inner {
                 .await;
                 Ok(())
             }
-            Err(service) => {
-                self.tell(Event::TurnedAway(TurnedAway {
-                    peer,
-                    service: service.map(|service| service.name.clone()),
-                    port: asked.port,
-                    protocol,
-                }))
-                .await;
-                answer_no(streams, protocol, Refusal::NotOffered, None).await
+            Err(()) => {
+                let why = Refusal::NotOffered;
+                self.note_turned_away(connection, Some(asked.port), protocol, why)
+                    .await;
+                answer_no(streams, why, None).await
             }
         }
+    }
+
+    /// Tell the program of a request that was turned away, unless it was for no
+    /// port that a service could have.
+    async fn note_turned_away(
+        &self,
+        connection: &Connection,
+        port: Option<u64>,
+        protocol: Protocol,
+        why: Refusal,
+    ) {
+        let Some(port) = port.and_then(|port| u32::try_from(port).ok()) else {
+            return;
+        };
+        let service = {
+            let services = self.services.lock().unwrap();
+            services
+                .find(protocol, port.into())
+                .map(|service| service.name.clone())
+        };
+        self.tell(Event::TurnedAway(TurnedAway {
+            peer: connection.peer(),
+            service,
+            port,
+            protocol,
+            why,
+        }))
+        .await;
     }
 
     // spec: MWIR#service-queries

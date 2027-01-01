@@ -44,6 +44,7 @@ const REFUSALS: Record<MeshRefusal, string> = {
   target_refused: "refused by its target",
   target_unreachable: "target out of reach",
   node_unreachable: "node out of reach",
+  not_understood: "not understood",
   given_up: "given up on",
 };
 

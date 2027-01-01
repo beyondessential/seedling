@@ -506,8 +506,12 @@ impl Fields<'_> {
     /// Whether an admission or a removal has a field that limits it.
     // spec: MWIR#membership-statements
     fn names_limited(&self) -> Result<bool, Invalid> {
-        let named = [self.maps(field::ADMITS)?, self.maps(field::REMOVES)?];
-        Ok(named.iter().flatten().any(Self::is_limited))
+        for named in self.maps(field::ADMITS)?.chain(self.maps(field::REMOVES)?) {
+            if named?.is_limited() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     // spec: MWIR#membership-statements
@@ -523,6 +527,7 @@ impl Fields<'_> {
             ..Membership::default()
         };
         for admission in self.maps(field::ADMITS)? {
+            let admission = admission?;
             let node = admission.node(field::NODE)?;
             let invited_by = admission
                 .has(field::INVITED_BY)
@@ -538,6 +543,7 @@ impl Fields<'_> {
             }
         }
         for removal in self.maps(field::REMOVES)? {
+            let removal = removal?;
             let reason = removal
                 .has(field::REASON)
                 .then(|| removal.unsigned(field::REASON))

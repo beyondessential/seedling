@@ -3,9 +3,10 @@
 
 use std::{collections::BTreeSet, fmt, str::FromStr, time::Duration};
 
+use minicbor::Decoder;
 use snafu::Snafu;
 
-use crate::{cbor, id::NodeId, trust::NodeType};
+use crate::{cbor, fields::Fields, id::NodeId, statement::Invalid, trust::NodeType};
 
 pub(crate) mod compression;
 
@@ -170,6 +171,10 @@ pub enum Refusal {
     TargetUnreachable,
     /// The exposing node could not be reached, or did not answer in time.
     NodeUnreachable,
+    /// The request has something in it that the exposing node's version does not
+    /// know and can't pass over.
+    // spec: MWIR#unknown-fields
+    NotUnderstood,
 }
 
 /// A compression format, by the number it has on the wire.
@@ -187,41 +192,68 @@ pub(crate) fn choose(formats: &[u64]) -> Option<Format> {
         .then_some(Format::Zstandard)
 }
 
+mod request {
+    pub(super) const PORT: i64 = 1;
+    pub(super) const FORMATS: i64 = 2;
+}
+
 /// What a client's node asks for on the stream of a connection.
 // spec: MWIR#connection-requests
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Asked {
-    pub(crate) port: u16,
+    /// One above 65,535 is for a service that nodes have of themselves.
+    // spec: MSVC#built-in-services
+    pub(crate) port: u64,
     /// The numbers of the compression formats it has, for TCP.
     pub(crate) formats: Vec<u64>,
+}
+
+/// Why a request can't be gone by.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NotAsked {
+    /// It is limited in a way not known here, and is for this port where it says
+    /// which.
+    // spec: MWIR#unknown-fields
+    Limited(Option<u64>),
+    Undecodable,
 }
 
 impl Asked {
     pub(crate) fn encode(port: u16, protocol: Protocol) -> Vec<u8> {
         cbor::encode(|out| match protocol {
             Protocol::Tcp => {
-                out.array(2)?.u16(port)?.array(1)?;
+                out.map(2)?.i64(request::PORT)?.u16(port)?;
+                out.i64(request::FORMATS)?.array(1)?;
                 out.u8(Format::Zstandard as u8).map(drop)
             }
-            Protocol::Udp => out.array(1)?.u16(port).map(drop),
+            Protocol::Udp => out.map(1)?.i64(request::PORT)?.u16(port).map(drop),
         })
     }
 
-    pub(crate) fn decode(encoded: &[u8], protocol: Protocol) -> Option<Self> {
-        let (mut decoder, len) = cbor::array(encoded)?;
-        let port = decoder.u16().ok()?;
+    pub(crate) fn decode(encoded: &[u8], protocol: Protocol) -> Result<Self, NotAsked> {
+        let undecodable = |_: Invalid| NotAsked::Undecodable;
+        let fields = Fields::decode(encoded).map_err(undecodable)?;
+        let port = fields.unsigned(request::PORT);
+        if fields.is_limited() {
+            return Err(NotAsked::Limited(port.ok()));
+        }
         let formats = match protocol {
-            Protocol::Tcp if len >= 2 => {
-                let formats = decoder.array().ok()??;
-                (0..formats)
-                    .map(|_| decoder.u64().ok())
-                    .collect::<Option<_>>()?
-            }
-            Protocol::Tcp => return None,
-            Protocol::Udp => Vec::new(),
+            Protocol::Tcp => fields.if_given(request::FORMATS, |fields, field| {
+                fields.readable(field, |item| item.u64().map_err(|_| Invalid::Field))
+            }),
+            Protocol::Udp => Ok(None),
         };
-        Some(Self { port, formats })
+        Ok(Self {
+            port: port.map_err(undecodable)?,
+            formats: formats.map_err(undecodable)?.unwrap_or_default(),
+        })
     }
+}
+
+mod answer {
+    pub(super) const RESULT: i64 = 1;
+    pub(super) const NAME: i64 = 2;
+    pub(super) const FORMAT: i64 = 3;
 }
 
 /// What the exposing node says to a request.
@@ -234,28 +266,28 @@ pub(crate) struct Answer {
 }
 
 impl Answer {
-    pub(crate) fn encode(&self, protocol: Protocol) -> Vec<u8> {
-        let result = match self.result {
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let Self {
+            result,
+            name,
+            format,
+        } = self;
+        let result = match result {
             Ok(()) => 0,
             Err(Refusal::NotOffered) => 1,
             Err(Refusal::TargetRefused) => 2,
             Err(Refusal::TargetUnreachable | Refusal::NodeUnreachable) => 3,
+            Err(Refusal::NotUnderstood) => 4,
         };
         cbor::encode(|out| {
-            out.array(match protocol {
-                Protocol::Tcp => 3,
-                Protocol::Udp => 2,
-            })?
-            .u8(result)?;
-            match &self.name {
-                Some(name) => out.str(name.as_str())?,
-                None => out.null()?,
-            };
-            if protocol == Protocol::Tcp {
-                match self.format {
-                    Some(format) => out.u8(format as u8)?,
-                    None => out.null()?,
-                };
+            out.map(1 + u64::from(name.is_some()) + u64::from(format.is_some()))?
+                .i64(answer::RESULT)?
+                .u8(result)?;
+            if let Some(name) = name {
+                out.i64(answer::NAME)?.str(name.as_str())?;
+            }
+            if let Some(format) = format {
+                out.i64(answer::FORMAT)?.u8(*format as u8)?;
             }
             Ok(())
         })
@@ -263,33 +295,32 @@ impl Answer {
 
     /// Nothing where it makes no sense, or names a format this node hasn't.
     pub(crate) fn decode(encoded: &[u8], protocol: Protocol) -> Option<Self> {
-        let (mut decoder, len) = cbor::array(encoded)?;
-        let result = match decoder.u64().ok()? {
-            0 => Ok(()),
-            1 => Err(Refusal::NotOffered),
-            2 => Err(Refusal::TargetRefused),
+        let fields = Fields::unlimited(encoded).ok()?;
+        let (result, is_named) = match fields.unsigned(answer::RESULT).ok()? {
+            0 => (Ok(()), true),
+            1 => (Err(Refusal::NotOffered), false),
+            2 => (Err(Refusal::TargetRefused), true),
+            3 => (Err(Refusal::TargetUnreachable), true),
+            4 => (Err(Refusal::NotUnderstood), false),
             // spec: MWIR#connection-requests
-            _ => Err(Refusal::TargetUnreachable),
+            _ => (Err(Refusal::TargetUnreachable), false),
         };
-        let name = match decoder.datatype().ok()? {
-            minicbor::data::Type::Null => {
-                decoder.null().ok()?;
-                None
-            }
-            _ => decoder.str().ok()?.parse().ok(),
-        };
+        let name = fields.if_given(answer::NAME, Fields::text).ok()?;
+        if is_named && name.is_none() {
+            return None;
+        }
         let format = match protocol {
-            Protocol::Tcp if len >= 3 => match decoder.datatype().ok()? {
-                minicbor::data::Type::Null => None,
-                _ => Some(choose(&[decoder.u64().ok()?])?),
-            },
-            Protocol::Tcp => return None,
+            Protocol::Tcp => fields.if_given(answer::FORMAT, Fields::unsigned).ok()?,
             Protocol::Udp => None,
         };
         Some(Self {
             result,
-            name,
-            format,
+            // spec: MWIR#connection-requests
+            name: name.and_then(|name| name.parse().ok()),
+            format: match format {
+                Some(format) => Some(choose(&[format])?),
+                None => None,
+            },
         })
     }
 }
@@ -327,9 +358,9 @@ pub(crate) struct Query<'a> {
 }
 
 mod entry {
-    pub(super) const NAME: u64 = 1;
-    pub(super) const TAGS: u64 = 2;
-    pub(super) const PROTOCOL: u64 = 3;
+    pub(super) const NAME: i64 = 1;
+    pub(super) const TAGS: i64 = 2;
+    pub(super) const PROTOCOL: i64 = 3;
 }
 
 impl<'a> Query<'a> {
@@ -343,43 +374,33 @@ impl<'a> Query<'a> {
         cbor::encode(|out| {
             out.map(entries.into_iter().filter(|given| *given).count() as u64)?;
             if let Some(name) = name {
-                out.u64(entry::NAME)?.str(name)?;
+                out.i64(entry::NAME)?.str(name)?;
             }
             if !tags.is_empty() {
-                out.u64(entry::TAGS)?.array(tags.len() as u64)?;
+                out.i64(entry::TAGS)?.array(tags.len() as u64)?;
                 for tag in tags {
                     out.str(tag)?;
                 }
             }
             if let Some(protocol) = protocol {
-                out.u64(entry::PROTOCOL)?.u64(*protocol)?;
+                out.i64(entry::PROTOCOL)?.u64(*protocol)?;
             }
             Ok(())
         })
     }
 
-    /// Nothing where it makes no sense.
+    /// Nothing where it makes no sense. A tag that can't be read is passed over,
+    /// so that the answer is wider and not narrower for it.
     pub(crate) fn decode(encoded: &'a [u8]) -> Option<Self> {
-        if !cbor::is_deterministic(encoded) {
-            return None;
-        }
-        let mut decoder = minicbor::Decoder::new(encoded);
-        let mut query = Self::default();
-        for _ in 0..decoder.map().ok()?? {
-            let key = cbor::raw(&mut decoder)?;
-            match minicbor::Decoder::new(key).u64() {
-                Ok(entry::NAME) => query.name = Some(decoder.str().ok()?),
-                Ok(entry::TAGS) => {
-                    let tags = decoder.array().ok()??;
-                    query.tags = (0..tags)
-                        .map(|_| decoder.str().ok())
-                        .collect::<Option<_>>()?;
-                }
-                Ok(entry::PROTOCOL) => query.protocol = Some(decoder.u64().ok()?),
-                _ => decoder.skip().ok()?,
-            }
-        }
-        Some(query)
+        let fields = Fields::unlimited(encoded).ok()?;
+        let tags = fields.if_given(entry::TAGS, |fields, field| {
+            fields.readable(field, decode_text)
+        });
+        Some(Self {
+            name: fields.if_given(entry::NAME, Fields::text).ok()?,
+            tags: tags.ok()?.unwrap_or_default().into_iter().collect(),
+            protocol: fields.if_given(entry::PROTOCOL, Fields::unsigned).ok()?,
+        })
     }
 
     /// Whether a service has all that this asks for.
@@ -401,18 +422,38 @@ impl<'a> Query<'a> {
     }
 }
 
+fn decode_text<'a>(item: &mut Decoder<'a>) -> Result<&'a str, Invalid> {
+    item.str().map_err(|_| Invalid::Field)
+}
+
+mod offered {
+    pub(super) const NAME: i64 = 1;
+    pub(super) const PORT: i64 = 2;
+    pub(super) const PROTOCOL: i64 = 3;
+    pub(super) const TAGS: i64 = 4;
+}
+
 // spec: MWIR#service-queries
 pub(crate) fn encode_offered<'a>(services: impl ExactSizeIterator<Item = &'a Exposed>) -> Vec<u8> {
     cbor::encode(|out| {
         out.array(services.len() as u64)?;
         for service in services {
-            out.array(4)?
-                .str(service.name.as_str())?
-                .u16(service.port)?
-                .u8(service.protocol.number())?
-                .array(service.tags.len() as u64)?;
-            for tag in &service.tags {
-                out.str(tag.as_str())?;
+            let Exposed {
+                name,
+                port,
+                protocol,
+                tags,
+                ..
+            } = service;
+            out.map(3 + u64::from(!tags.is_empty()))?;
+            out.i64(offered::NAME)?.str(name.as_str())?;
+            out.i64(offered::PORT)?.u16(*port)?;
+            out.i64(offered::PROTOCOL)?.u8(protocol.number())?;
+            if !tags.is_empty() {
+                out.i64(offered::TAGS)?.array(tags.len() as u64)?;
+                for tag in tags {
+                    out.str(tag.as_str())?;
+                }
             }
         }
         Ok(())
@@ -422,38 +463,35 @@ pub(crate) fn encode_offered<'a>(services: impl ExactSizeIterator<Item = &'a Exp
 /// The services of an answer, less any that no node could expose. Nothing where
 /// the whole makes no sense.
 // spec: MWIR#service-queries
+// spec: MWIR#unknown-items
 pub(crate) fn decode_offered(encoded: &[u8]) -> Option<Vec<Offered>> {
-    let (mut decoder, len) = cbor::array(encoded)?;
-    let mut services = Vec::new();
-    for _ in 0..len {
-        let one = cbor::raw(&mut decoder)?;
-        services.extend(decode_one(one));
-    }
+    let mut services: Vec<_> = cbor::items(encoded)?
+        .into_iter()
+        .filter_map(decode_one)
+        .collect();
     services.sort();
     Some(services)
 }
 
 fn decode_one(encoded: &[u8]) -> Option<Offered> {
-    let mut decoder = minicbor::Decoder::new(encoded);
-    let len = decoder.array().ok()??;
-    if len < 4 {
-        return None;
-    }
-    let name = decoder.str().ok()?.parse().ok()?;
-    let port = decoder.u16().ok().filter(|port| *port != 0)?;
-    let protocol = Protocol::from_number(decoder.u64().ok()?)?;
-    let tags = decoder.array().ok()??;
-    if tags > MAX_TAGS as u64 {
-        return None;
-    }
-    let tags = (0..tags)
-        .map(|_| decoder.str().ok()?.parse().ok())
-        .collect::<Option<_>>()?;
+    let fields = Fields::unlimited(encoded).ok()?;
+    let port = fields.unsigned(offered::PORT).ok()?;
+    let tags = fields.if_given(offered::TAGS, |fields, field| {
+        fields.readable(field, decode_text)
+    });
     Some(Offered {
-        name,
-        port,
-        protocol,
-        tags,
+        name: fields.text(offered::NAME).ok()?.parse().ok()?,
+        // One above 65,535 is of a service that nodes have of themselves.
+        // spec: MSVC#built-in-services
+        port: u16::try_from(port).ok().filter(|port| *port != 0)?,
+        protocol: Protocol::from_number(fields.unsigned(offered::PROTOCOL).ok()?)?,
+        tags: tags
+            .ok()?
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|tag| tag.parse().ok())
+            .take(MAX_TAGS)
+            .collect(),
     })
 }
 
@@ -506,7 +544,7 @@ impl<'a> Datagram<'a> {
 
 /// A CBOR unsigned integer in deterministic encoding, and what follows it.
 fn split_number(encoded: &[u8]) -> Option<(u64, &[u8])> {
-    let mut decoder = minicbor::Decoder::new(encoded);
+    let mut decoder = Decoder::new(encoded);
     let number = decoder.u64().ok()?;
     let (head, rest) = encoded.split_at_checked(decoder.position())?;
     cbor::is_deterministic(head).then_some((number, rest))
@@ -549,28 +587,48 @@ mod tests {
     #[test]
     fn a_request_is_written_and_read() {
         for (protocol, port, written) in [
-            (Protocol::Tcp, 5432, "821915388101"),
-            (Protocol::Udp, 53, "811835"),
+            (Protocol::Tcp, 5432, "a201191538028101"),
+            (Protocol::Udp, 53, "a1011835"),
         ] {
             assert_eq!(hex::encode(Asked::encode(port, protocol)), written);
             let read = Asked::decode(&hex(written), protocol).unwrap();
-            assert_eq!(read.port, port);
+            assert_eq!(read.port, port.into());
         }
-        // Other formats, and items yet to be thought of.
-        let read = Asked::decode(&hex("83183583070201f6"), Protocol::Tcp).unwrap();
-        assert_eq!((read.port, read.formats), (53, vec![7, 2, 1]));
-
+        for (text, port, formats, why) in [
+            ("a20118350283070201", 53, &[7, 2, 1][..], "other formats"),
+            ("a1011835", 53, &[], "no formats"),
+            (
+                "a201183502820af6",
+                53,
+                &[10],
+                "a format that isn't a number",
+            ),
+            ("a201183518c800", 53, &[], "a field that isn't known"),
+            ("a1011a00010000", 65_536, &[], "a port that no app has"),
+        ] {
+            let read = Asked::decode(&hex(text), Protocol::Tcp);
+            let formats = formats.to_vec();
+            assert_eq!(read, Ok(Asked { port, formats }), "{why}");
+        }
         for (text, why) in [
             ("", "nothing"),
-            ("80", "no port"),
-            ("8118ff", "no formats"),
-            ("821a0001000080", "a port that isn't one"),
-            ("82183501", "formats that aren't an array"),
-            ("82183581f6", "a format that isn't a number"),
-            ("821900358101", "a longer number than needed"),
-            ("821835810100", "more after the end"),
+            ("a0", "no port"),
+            ("80", "no map"),
+            ("a10120", "a port that isn't one"),
+            ("a20118350201", "formats that aren't an array"),
+            ("a101190035", "a longer number than needed"),
+            ("a101183500", "more after the end"),
         ] {
-            assert_eq!(Asked::decode(&hex(text), Protocol::Tcp), None, "{why}");
+            let read = Asked::decode(&hex(text), Protocol::Tcp);
+            assert_eq!(read, Err(NotAsked::Undecodable), "{why}");
+        }
+        for (text, port) in [
+            ("a20118352000", Some(53)),
+            ("a12000", None),
+            ("a201f62000", None),
+        ] {
+            let read = Asked::decode(&hex(text), Protocol::Udp);
+            assert_eq!(read, Err(NotAsked::Limited(port)), "{text}");
         }
     }
 
@@ -586,54 +644,66 @@ mod tests {
             (
                 Protocol::Tcp,
                 answer(Ok(()), Some("central"), Some(Format::Zstandard)),
-                "83006763656e7472616c01",
+                "a30100026763656e7472616c0301",
             ),
             (
                 Protocol::Tcp,
                 answer(Ok(()), Some("abc"), None),
-                "830063616263f6",
+                "a201000263616263",
             ),
             (
                 Protocol::Tcp,
                 answer(Err(Refusal::NotOffered), None, None),
-                "8301f6f6",
+                "a10101",
             ),
             (
                 Protocol::Udp,
                 answer(Err(Refusal::TargetRefused), Some("abc"), None),
-                "820263616263",
+                "a201020263616263",
             ),
             (
                 Protocol::Udp,
                 answer(Err(Refusal::TargetUnreachable), Some("abc"), None),
-                "820363616263",
+                "a201030263616263",
+            ),
+            (
+                Protocol::Udp,
+                answer(Err(Refusal::NotUnderstood), None, None),
+                "a10104",
             ),
         ] {
-            assert_eq!(hex::encode(answer.encode(protocol)), written);
+            assert_eq!(hex::encode(answer.encode()), written);
             assert_eq!(Answer::decode(&hex(written), protocol), Some(answer));
         }
         let read = |text, protocol| Answer::decode(&hex(text), protocol);
-        assert_eq!(
-            read("831863f6f6", Protocol::Tcp),
-            Some(answer(Err(Refusal::TargetUnreachable), None, None)),
-            "a result that isn't known"
-        );
-        assert_eq!(
-            read("8300623d3df6", Protocol::Tcp),
-            Some(answer(Ok(()), None, None)),
-            "a name that breaks the rules"
-        );
-        assert_eq!(
-            read("830063616263182a", Protocol::Tcp),
-            None,
-            "a format nobody offered"
-        );
-        assert_eq!(read("820063616263", Protocol::Tcp), None, "no format");
-        assert_eq!(
-            read("820001", Protocol::Udp),
-            None,
-            "a name that isn't text"
-        );
+        for (text, expected, why) in [
+            (
+                "a1011863",
+                answer(Err(Refusal::TargetUnreachable), None, None),
+                "a result that isn't known",
+            ),
+            (
+                "a2010002623d3d",
+                answer(Ok(()), None, None),
+                "a name that breaks the rules",
+            ),
+            (
+                "a30100026361626318c800",
+                answer(Ok(()), Some("abc"), None),
+                "a field that isn't known",
+            ),
+        ] {
+            assert_eq!(read(text, Protocol::Tcp), Some(expected), "{why}");
+        }
+        for (text, why) in [
+            ("a30100026361626303182a", "a format nobody offered"),
+            ("a10100", "no name"),
+            ("a2010002f6", "a name that isn't text"),
+            ("a10263616263", "no result"),
+            ("a30100026361626320f5", "a limit that isn't known"),
+        ] {
+            assert_eq!(read(text, Protocol::Tcp), None, "{why}");
+        }
     }
 
     // spec: MWIR#service-queries
@@ -677,8 +747,8 @@ mod tests {
         );
         for (ignored, why) in [
             ("a10063616263", "a key that isn't known"),
-            ("a1636162630a", "a key that isn't a number"),
             ("a10280", "no tags"),
+            ("a1028101", "a tag that isn't text"),
         ] {
             assert_eq!(
                 Query::decode(&hex(ignored)),
@@ -693,7 +763,8 @@ mod tests {
             ("a203060163616263", "keys out of order"),
             ("a10143616263", "a name that isn't text"),
             ("a10263616263", "tags that are no array"),
-            ("a1028101", "a tag that isn't text"),
+            ("a1636162630a", "a key that isn't a number"),
+            ("a12000", "a limit that isn't known"),
             ("a10363746370", "a protocol that isn't a number"),
             ("a10320", "a protocol below nothing"),
         ] {
@@ -745,7 +816,7 @@ mod tests {
         let written = encode_offered([&exposed].into_iter());
         assert_eq!(
             hex::encode(&written),
-            "81846763656e7472616c1901bb11826674616d616e756473796e63"
+            "81a4016763656e7472616c021901bb031104826674616d616e756473796e63"
         );
         let Exposed {
             name: called,
@@ -770,26 +841,39 @@ mod tests {
             let text = format!("{:02x}{}", 0x80 + services.len(), services.concat());
             decode_offered(&hex(&text)).map(|offered| offered.len())
         };
-        let good = "846361626318350680";
-        let too_many = format!("846361626318350691{}", "63616263".repeat(17));
+        let good = "a301636162630218350306";
         for (bad, why) in [
-            ("8462616218350680".into(), "its name"),
-            ("8463616263000680".into(), "its port"),
-            ("846361626318350180".into(), "its protocol"),
-            ("8463616263183506816161".into(), "a tag"),
-            ("8363616263183506".into(), "no tags"),
-            ("01".into(), "no array"),
-            (too_many, "too many tags"),
+            ("a3016261620218350306", "its name"),
+            ("a30163616263021a000100000306", "a port that no app has"),
+            ("a301636162630218350301", "its protocol"),
+            ("a20163616263021835", "no protocol"),
+            ("a4016361626302183503062000", "a limit that isn't known"),
+            ("01", "no map"),
         ] {
-            assert_eq!(offered(&[good, &bad]), Some(1), "{why}");
+            assert_eq!(offered(&[good, bad]), Some(1), "{why}");
         }
-        let longer = "856361626318350680f5";
-        assert_eq!(
-            offered(&[good, longer]),
-            Some(2),
-            "more items than are known"
-        );
+        for (kept, why) in [
+            ("a4016361626302183503060480", "no tags"),
+            ("a401636162630218350306048201f6", "tags that aren't text"),
+            ("a4016361626302183503061863f5", "a field that isn't known"),
+        ] {
+            assert_eq!(offered(&[good, kept]), Some(2), "{why}");
+        }
         assert_eq!(decode_offered(&hex("a0")), None);
+    }
+
+    // spec: MWIR#service-queries
+    #[test]
+    fn a_service_keeps_the_first_tags_that_are_in_the_form_of_one() {
+        let tags = |count: usize| {
+            let tags: String = (0..count)
+                .map(|n| format!("637461{:02x}", 0x61 + n))
+                .collect();
+            format!("81a401636162630218350306049{}6161{tags}", (count + 1) - 16)
+        };
+        let read = decode_offered(&hex(&tags(20))).unwrap();
+        assert_eq!(read[0].tags.len(), 16);
+        assert_eq!(read[0].tags[0].as_str(), "taa");
     }
 
     // spec: MWIR#service-datagrams

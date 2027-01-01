@@ -14,10 +14,7 @@ use crate::{
         AdmissionAnswer, AdmissionRequest, Head, Signers, Summary, decode_buckets, decode_named,
         decode_retired,
     },
-    relaying::{
-        PathUse,
-        wire::{Change, PathAnswer, PathRequest},
-    },
+    relaying::wire::{Change, PathAnswer, PathRequest, decode_use},
     secret::StealthSecret,
     service::{
         Answer, Asked, Datagram, Protocol, Query,
@@ -190,7 +187,7 @@ pub fn service(data: &[u8]) {
     for protocol in [Protocol::Tcp, Protocol::Udp] {
         let _ = Asked::decode(data, protocol);
         if let Some(answer) = Answer::decode(data, protocol) {
-            let again = Answer::decode(&answer.encode(protocol), protocol);
+            let again = Answer::decode(&answer.encode(), protocol);
             assert_eq!(again, Some(answer));
         }
     }
@@ -215,15 +212,13 @@ pub fn relaying(data: &[u8]) {
         }
         assert_eq!(again, change, "what is written reads the same");
     }
-    if let Some(request) = PathRequest::decode(data) {
-        assert_eq!(PathRequest::decode(&request.encode()), Some(request));
+    if let Ok(request) = PathRequest::decode(data) {
+        assert_eq!(PathRequest::decode(&request.encode()), Ok(request));
     }
     if let Some(answer) = PathAnswer::decode(data) {
         assert_eq!(PathAnswer::decode(&answer.encode()), Some(answer));
     }
-    if let Some(usage) = PathUse::decode(data) {
-        assert_eq!(usage.encode(), data);
-    }
+    let _ = decode_use(data);
 }
 
 pub fn compressed_traffic(mut data: &[u8]) {

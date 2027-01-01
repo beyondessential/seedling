@@ -277,5 +277,6 @@ pub fn refused_for(why: Refusal) -> services::RefusedFor {
         Refusal::TargetRefused => services::RefusedFor::TargetRefused,
         Refusal::TargetUnreachable => services::RefusedFor::TargetUnreachable,
         Refusal::NodeUnreachable => services::RefusedFor::NodeUnreachable,
+        Refusal::NotUnderstood => services::RefusedFor::NotUnderstood,
     }
 }

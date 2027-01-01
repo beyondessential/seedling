@@ -8,11 +8,11 @@ use crate::{
     address::Description,
     book::ToPass,
     cbor::{self, Encoding, Writer},
-    fields::Fields,
+    fields::{Fields, Unread},
     id::NodeId,
     secret::StealthSecret,
     state::HeldSecret,
-    statement::{Admission, Content, Environment, Facts, Invalid, Signed},
+    statement::{Admission, Content, Environment, Facts, Signed},
     trust::NodeType,
 };
 
@@ -119,23 +119,31 @@ impl Side {
         Ok(())
     }
 
-    fn read(fields: &Fields<'_>) -> Result<Self, Invalid> {
-        let hosts = fields.maps(side::HOSTS)?.into_iter().map(|host| {
-            if host.is_limited() {
-                return Err(Invalid::Field);
-            }
+    /// A host or an environment that can't be read is as good as a limit, since
+    /// leaving it out would hide it from whoever decides.
+    // spec: MWIR#unknown-fields
+    // spec: MWIR#unknown-items
+    fn read(fields: &Fields<'_>) -> Result<Self, Unread> {
+        let hosts = fields.maps(side::HOSTS)?.map(|host| {
+            let host = host.ok().filter(|host| !host.is_limited());
+            let host = host.ok_or(Unread::Limited)?;
             Ok(Host {
-                node: host.node(side::HOST)?,
+                node: host.node(side::HOST).map_err(|_| Unread::Limited)?,
                 description: host.description(side::DESCRIPTION),
             })
         });
+        let hosts = hosts.collect::<Result<_, Unread>>()?;
+        let given = fields.items(side::ENVIRONMENTS)?.into_iter();
+        let environments = given.map(|item| {
+            let bytes = minicbor::Decoder::new(item).bytes().ok();
+            bytes
+                .and_then(Environment::from_bytes)
+                .ok_or(Unread::Limited)
+        });
         Ok(Self {
-            hosts: hosts.collect::<Result<_, _>>()?,
+            hosts,
+            environments: environments.collect::<Result<_, _>>()?,
             devices: fields.unsigned(side::DEVICES)?,
-            environments: fields
-                .environments(side::ENVIRONMENTS)?
-                .into_iter()
-                .collect(),
         })
     }
 }
@@ -155,11 +163,11 @@ impl Request {
         })
     }
 
-    pub(crate) fn decode(encoded: &[u8]) -> Result<Self, Invalid> {
-        let fields = known_fields(encoded)?;
+    pub(crate) fn decode(encoded: &[u8]) -> Result<Self, Unread> {
+        let fields = Fields::unlimited(encoded)?;
         Ok(Self {
-            token: fields.bytes(request::TOKEN)?.to_vec(),
             side: Side::read(&fields)?,
+            token: fields.bytes(request::TOKEN)?.to_vec(),
         })
     }
 }
@@ -181,6 +189,10 @@ pub enum Refusal {
     AddressTaken,
     /// The node is joining another, or is leaving its mesh.
     Busy,
+    /// The request had something that the other node's version doesn't know.
+    NotUnderstood,
+    /// The node that presented the ticket has to run a later version first.
+    TooOld,
     /// The node that redeems the ticket is a host member that trusts others,
     /// and whatever it admits counts for itself alone.
     HostMember,
@@ -196,12 +208,14 @@ pub enum Refusal {
 
 impl Refusal {
     /// Those that the end which issued the ticket gives.
-    const NUMBERED: [Self; 5] = [
+    const NUMBERED: [Self; 7] = [
         Self::Ticket,
         Self::OtherEnvironment,
         Self::Removed,
         Self::AddressTaken,
         Self::Busy,
+        Self::NotUnderstood,
+        Self::TooOld,
     ];
 
     fn number(self) -> Option<u64> {
@@ -250,12 +264,15 @@ impl Answer {
         })
     }
 
-    pub(crate) fn decode(encoded: &[u8]) -> Result<Self, Invalid> {
-        let fields = known_fields(encoded)?;
+    pub(crate) fn decode(encoded: &[u8]) -> Result<Self, Unread> {
+        let fields = Fields::unlimited(encoded)?;
         Ok(match fields.unsigned(answer::VERDICT)? {
-            answer::ACCEPTED => Self::Accepted {
-                side: Side::read(&fields)?,
-                node_type: fields.node_type(answer::NODE_TYPE)?.ok_or(Invalid::Field)?,
+            answer::ACCEPTED => match fields.node_type(answer::NODE_TYPE)? {
+                Some(node_type) => Self::Accepted {
+                    side: Side::read(&fields)?,
+                    node_type,
+                },
+                None => Self::Refused(Refusal::TooOld),
             },
             // spec: MWIR#admission-request
             _ => {
@@ -263,15 +280,6 @@ impl Answer {
                 Self::Refused(reason.map_or(Refusal::Unexplained, Refusal::of))
             }
         })
-    }
-}
-
-// spec: MWIR#unknown-fields
-fn known_fields(encoded: &[u8]) -> Result<Fields<'_>, Invalid> {
-    let fields = Fields::decode(encoded)?;
-    match fields.is_limited() {
-        true => Err(Invalid::Field),
-        false => Ok(fields),
     }
 }
 
@@ -297,8 +305,8 @@ impl Head {
         })
     }
 
-    pub(crate) fn decode(encoded: &[u8]) -> Result<Self, Invalid> {
-        let fields = known_fields(encoded)?;
+    pub(crate) fn decode(encoded: &[u8]) -> Result<Self, Unread> {
+        let fields = Fields::unlimited(encoded)?;
         if !fields.has(grant::SECRET_NUMBER) && !fields.has(grant::SECRET) {
             return Ok(Self(None));
         }
@@ -354,13 +362,16 @@ impl Giving {
 }
 
 impl Grant {
-    /// Read a grant, or nothing where there is any reason not to act on it.
+    /// Read a grant, or say why it isn't to be acted on.
     /// `admitting` gives the two nodes of which the first has to begin by
     /// admitting the second.
     // spec: MWIR#admission-grants
-    pub(super) async fn read(stream: &mut Reader, admitting: Option<[NodeId; 2]>) -> Option<Self> {
-        let head = timeout(SILENCE, read_map(stream)).await.ok()??;
-        let Head(secret) = Head::decode(&head).ok()?;
+    pub(super) async fn read(
+        stream: &mut Reader,
+        admitting: Option<[NodeId; 2]>,
+    ) -> Result<Self, Unread> {
+        let head = timeout(SILENCE, read_map(stream)).await.ok().flatten();
+        let Head(secret) = Head::decode(&head.ok_or(Unread::Undecodable)?)?;
         let mut secret = secret.map(|(number, secret)| HeldSecret {
             number,
             secret,
@@ -369,14 +380,19 @@ impl Grant {
 
         let mut signers = Signers::default();
         let mut statements = Vec::new();
-        while let Some(signed) = timeout(SILENCE, signers.next(stream)).await.ok()?.ok()? {
+        loop {
+            let next = timeout(SILENCE, signers.next(stream)).await;
+            let Ok(Ok(next)) = next else {
+                return Err(Unread::Undecodable);
+            };
+            let Some(signed) = next else { break };
             if statements.is_empty()
                 && let Some([by, of]) = admitting
                 && !signed
                     .as_ref()
                     .is_some_and(|signed| admits(&signed.statement, by, of))
             {
-                return None;
+                return Err(Unread::Undecodable);
             }
             let Some(signed) = signed else { continue };
             match (signed.statement.unlimited(), &mut secret) {
@@ -390,7 +406,9 @@ impl Grant {
             }
         }
         let whole = admitting.is_none() || !statements.is_empty();
-        whole.then_some(Self { secret, statements })
+        whole
+            .then_some(Self { secret, statements })
+            .ok_or(Unread::Undecodable)
     }
 
     /// What the first statement admits a node as.
@@ -487,13 +505,52 @@ mod tests {
         assert_eq!(decode("a10102"), unexplained, "no reason");
         let more = decode("a60101028003000480050218c800");
         assert!(matches!(more, Ok(Answer::Accepted { .. })), "a field more");
-        assert!(decode("a601010280030004800502").is_err());
-        assert!(decode("a201022000").is_err(), "a limit not known here");
-        assert!(decode("a0").is_err());
-        assert!(
-            decode("a50101028003000480050a").is_err(),
+        let undecodable = Err(Unread::Undecodable);
+        assert_eq!(decode("a601010280030004800502"), undecodable);
+        assert_eq!(decode("a0"), undecodable);
+        let limited = Err(Unread::Limited);
+        assert_eq!(decode("a201022000"), limited, "a limit not known here");
+        assert_eq!(
+            decode("a50101028003000480050a"),
+            Ok(Answer::Refused(Refusal::TooOld)),
             "a type not known here"
         );
+        for (hosts, environments) in [
+            ("81a0", "80"),
+            ("8105", "80"),
+            ("80", "8105"),
+            ("80", "8140"),
+        ] {
+            let answer = format!("a5010102{hosts}030004{environments}0502");
+            let read = Answer::decode(&hex::decode(&answer).unwrap());
+            assert_eq!(read, limited, "{answer}");
+        }
+    }
+
+    // spec: MWIR#admission-request
+    // spec: MWIR#unknown-fields
+    #[test]
+    fn a_request_says_whether_it_asks_for_something_not_known_here() {
+        let decode = |text: &str| Request::decode(&hex::decode(text).unwrap()).map(drop);
+        let node = "01".repeat(32);
+        assert_eq!(decode("a4014107028003000480"), Ok(()));
+        assert_eq!(decode("a501410702800300048018c800"), Ok(()), "a field more");
+        for limited in [
+            "a50141070280030004802000".to_owned(),
+            "a12000".to_owned(),
+            format!("a40141070281a2015820{node}200003000480"),
+            "a40141070281a003000480".to_owned(),
+            "a401410702800300048105".to_owned(),
+        ] {
+            assert_eq!(decode(&limited), Err(Unread::Limited), "{limited}");
+        }
+        for undecodable in ["a30141070280030004", "a3028003000480", "a30141070280"] {
+            assert_eq!(
+                decode(undecodable),
+                Err(Unread::Undecodable),
+                "{undecodable}"
+            );
+        }
     }
 
     // spec: MJN#joining-two-hosts
