@@ -678,6 +678,18 @@ async fn relayed_by_one() -> (Mesh, Running, Running, Running) {
     (mesh, one, two, three)
 }
 
+// spec: MWIR#closing-connections
+#[tokio::test(start_paused = true)]
+async fn a_host_of_another_version_is_left_for_longer_through_relays_too() {
+    let mesh = hosts(3, &[(1, 3)]);
+    let (two, three) = (mesh.node(2), mesh.node(3));
+    three.reach(&two).await.unwrap();
+    let one = mesh.host(1);
+    one.reach(&two).await.unwrap();
+    let waits = finding::waits_to_be_told_of_versions(&one, &three, 11).await;
+    finding::assert_grows(&waits);
+}
+
 /// Whether a path through relays goes over this connection, as one of its hops.
 fn carries_a_path(connection: &Connection) -> bool {
     connection.is_direct() && !connection.onwards().lock().unwrap().is_empty()

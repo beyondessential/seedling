@@ -87,8 +87,12 @@ impl Inner {
             let mut wait = FIRST_WAIT;
             loop {
                 stirred.borrow_and_update();
-                let missing = self.changing.lock().unwrap().misses_a_neighbour();
-                if !missing {
+                let (missing, is_put_off) = {
+                    let changing = self.changing.lock().unwrap();
+                    (changing.misses_a_neighbour(), !changing.put_off.is_empty())
+                };
+                // One that closes each connection is no more within reach.
+                if !missing && !is_put_off {
                     wait = FIRST_WAIT;
                 }
                 tokio::select! {

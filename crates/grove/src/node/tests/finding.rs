@@ -8,6 +8,7 @@ use crate::{
     beacon::{self, Beacon, QUIC_BIT},
     state::{Contact, ReachedAddress},
     testing::Datagram,
+    transport::Closing,
 };
 
 pub(super) const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -127,6 +128,82 @@ async fn a_host_that_is_away_for_hours_is_found_when_it_comes_back() {
     let _two = mesh.start(mesh.setup(2));
     minutes(6).await;
     assert_eq!(one.reaches(2), 1);
+}
+
+/// How many seconds one node takes to connect to another again, each of the
+/// times that the other closes the connection for the version that the one runs.
+pub(super) async fn waits_to_be_told_of_versions(
+    one: &Running,
+    other: &Running,
+    times: usize,
+) -> Vec<u64> {
+    let seed = other.host;
+    let connects = async || {
+        let begun = Instant::now();
+        while one.reaches(seed) == 0 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        begun.elapsed().as_secs()
+    };
+    connects().await;
+    let mut waits = Vec::new();
+    for _ in 0..times {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        for connection in other.node.connections() {
+            if connection.peer() == one.id() {
+                connection.close_as(Closing::Incompatible);
+            }
+        }
+        while one.reaches(seed) > 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        waits.push(connects().await);
+    }
+    waits
+}
+
+/// Each wait is twice the one before and up to half shorter, until it is 5
+/// minutes.
+pub(super) fn assert_grows(waits: &[u64]) {
+    for (nth, wait) in waits.iter().enumerate() {
+        let longest = 300.min(1 << nth);
+        // Opening the connection takes a moment too.
+        assert!((longest / 2..=longest + 1).contains(wait), "{waits:?}");
+    }
+}
+
+// spec: MWIR#closing-connections
+#[tokio::test(start_paused = true)]
+async fn a_host_told_that_its_version_does_not_work_waits_longer_each_time() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let one = mesh.start(mesh.finder(1).knowing([reached(2, address(2), false)]));
+    let two = mesh.node(2);
+    assert_grows(&waits_to_be_told_of_versions(&one, &two, 11).await);
+
+    // A connection that lasts has it begin again.
+    minutes(6).await;
+    assert_grows(&waits_to_be_told_of_versions(&one, &two, 3).await);
+    // So does one that ends in any other way.
+    settle().await;
+    two.node.connections()[0].close_as(Closing::Again);
+    minutes(1).await;
+    assert_grows(&waits_to_be_told_of_versions(&one, &two, 3).await);
+}
+
+// spec: MWIR#closing-connections
+// spec: MWIR#beacon-sending
+#[tokio::test(start_paused = true)]
+async fn beacons_lead_no_sooner_to_a_host_of_another_version() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let one = mesh.start(mesh.on_lan(1));
+    let two = mesh.start(Setup {
+        finds_hosts: false,
+        ..mesh.on_lan(2)
+    });
+    // A beacon goes out at no set time after a connection closes, but longer and
+    // longer after the last one.
+    let waits = waits_to_be_told_of_versions(&one, &two, 12).await;
+    assert!(waits.iter().sum::<u64>() > 120, "{waits:?}");
 }
 
 // spec: MCON#finding-peers

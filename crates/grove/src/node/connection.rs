@@ -889,6 +889,7 @@ impl Inner {
             let number = connection.number();
             self.relaying
                 .table(|table| table.parted(peer, number, is_last, idle));
+            changing.put_off_after(connection, end, is_last);
             if connection.is_trusted() && is_last {
                 changing.ended.insert(peer, end);
                 if idle && !connection.is_direct() {

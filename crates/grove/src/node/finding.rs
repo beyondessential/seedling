@@ -366,6 +366,29 @@ impl Changing {
         }
     }
 
+    /// Have the wait before connecting again to a node grow with each connection
+    /// in a row that it closes for the version that this one runs, as it does
+    /// where the node can't be reached. One that lasts for longer than any wait,
+    /// or that ends in another way and was the last, has it begin again.
+    // spec: MWIR#closing-connections
+    pub(super) fn put_off_after(&mut self, connection: &Connection, end: End, is_last: bool) {
+        let (node, is_of_versions) = (connection.peer(), end == End::Incompatible);
+        if connection.opened().elapsed() > LAST_WAIT || (is_last && !is_of_versions) {
+            self.put_off.remove(&node);
+        }
+        if is_of_versions && connection.is_trusted() {
+            let wait = self.put_off.get(&node).map(|wait| *wait * 2);
+            let wait = wait.map_or(FIRST_WAIT, |wait| wait.min(LAST_WAIT));
+            self.put_off.insert(node, wait);
+        }
+    }
+
+    /// How long a node is put off for after the last connection with it, if it
+    /// is.
+    fn put_off_for(&self, node: NodeId) -> Option<Duration> {
+        self.put_off.get(&node).copied().map(shortened)
+    }
+
     /// How long to wait before connecting to a node, going by how the last
     /// connection with it ended.
     fn delay_for(&mut self, node: NodeId) -> Duration {
@@ -374,7 +397,10 @@ impl Changing {
             Some(End::Refused) => shortened(AFTER_REFUSAL),
             // Two hosts that start or lose each other at the same moment would
             // otherwise often connect twice.
-            _ => rand::rng().random_range(Duration::ZERO..=FIRST_WAIT),
+            _ => {
+                let soon = rand::rng().random_range(Duration::ZERO..=FIRST_WAIT);
+                self.put_off_for(node).unwrap_or(soon)
+            }
         }
     }
 }
@@ -455,6 +481,7 @@ impl Inner {
         let connected = changing.directly_connected();
         let hosts: Vec<_> = changing.book.other_hosts().collect();
         let reaches_none = !hosts.iter().any(|node| connected.contains(node));
+        changing.put_off.retain(|node, _| hosts.contains(node));
         let sought: BTreeSet<_> = hosts
             .into_iter()
             .filter(|node| !connected.contains(node))
@@ -505,7 +532,10 @@ impl Inner {
         let mut pathless = BTreeSet::new();
         for node in sought.iter().filter(|node| through_relays(node)) {
             let seek = search.relayed.entry(*node);
-            let seek = seek.or_insert_with(|| Seek::after(alone_for()));
+            let seek = seek.or_insert_with(|| {
+                let put_off = changing.put_off_for(*node).unwrap_or_default();
+                Seek::after(alone_for().max(put_off))
+            });
             if !seek.is_due() {
                 continue;
             }
@@ -530,9 +560,13 @@ impl Inner {
         if sought.is_empty() || !reaches_none {
             search.anybody.take_if(|seek| !seek.trying);
         } else {
-            let anybody = search.anybody.get_or_insert_with(|| Seek {
-                wait: ANYBODY_AFTER,
-                ..Seek::after(shortened(ANYBODY_AFTER))
+            let anybody = search.anybody.get_or_insert_with(|| {
+                let put_off = changing.put_off.values().copied();
+                let wait = put_off.fold(ANYBODY_AFTER, Duration::max);
+                Seek {
+                    wait,
+                    ..Seek::after(shortened(wait))
+                }
             });
             if anybody.is_due() {
                 anybody.trying = true;

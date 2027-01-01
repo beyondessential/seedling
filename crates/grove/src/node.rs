@@ -274,6 +274,10 @@ struct Changing {
     joining: Option<Joining>,
     /// How the last connection with each node ended, until it's acted on.
     ended: HashMap<NodeId, End>,
+    /// The wait before connecting again to each node that has closed the last
+    /// connections with it for the version that this one runs.
+    // spec: MWIR#closing-connections
+    put_off: BTreeMap<NodeId, Duration>,
     /// Where to try each node, as an operator gave it.
     given: BTreeMap<NodeId, Vec<Place>>,
     /// The nodes whose last connection went through relays, and was closed for
@@ -432,6 +436,7 @@ impl Node {
                 connections: HashMap::new(),
                 joining: None,
                 ended: HashMap::new(),
+                put_off: BTreeMap::new(),
                 given: BTreeMap::new(),
                 reached_by_relays: BTreeSet::new(),
                 seen_at: HashMap::new(),
