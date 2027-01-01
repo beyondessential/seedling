@@ -68,7 +68,7 @@ Nothing has shipped, so no old form has to be read and no migration has to conve
 - [x] Each cause of a mismatch gives its alert, and another node at the address doesn't
 - [x] A signer revoked in a statement that also has a limited admission isn't trusted
 - [x] A node handed its own statement with a mesh key of an unknown algorithm raises its counter
-- [ ] The fuzz targets in `fuzzing.rs` read the new forms
+- [x] The fuzz targets in `fuzzing.rs` read the new forms
 
 ## Left to later versions
 
