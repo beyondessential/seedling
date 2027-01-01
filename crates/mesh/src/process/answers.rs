@@ -711,10 +711,7 @@ impl Process {
         let live = self.live()?;
         let node = &live.node;
         let mut held = node.removals();
-        held.sort_by_cached_key(|held| {
-            let weight = listing::among_removed(node.bearing(held.node));
-            (held.state, weight, held.node)
-        });
+        listing::of_removals(node, &mut held);
         // Half of the room is for the choices, in even shares.
         let undecided = held.iter().filter(|held| {
             let choices = &held.choices;

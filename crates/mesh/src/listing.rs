@@ -3,7 +3,7 @@
 
 use grove::{
     id::NodeId,
-    node::{Bearing, Node},
+    node::{Bearing, HeldRemoval, Node},
 };
 use seedling_protocol::REQUEST_LIMIT;
 use serde::Serialize;
@@ -92,44 +92,50 @@ fn is_host(of: &Bearing) -> bool {
     of.node_type.is_some_and(|known| known.host)
 }
 
+/// Put the entries in order of what `key` makes of each and its node, and then by
+/// node ID.
+fn in_order<E, K: Ord>(
+    node: &Node,
+    entries: &mut [E],
+    id: impl Fn(&E) -> NodeId,
+    key: impl Fn(&E, Bearing) -> K,
+) {
+    if entries.len() < 2 {
+        return;
+    }
+    let of = node.bearings(entries.iter().map(&id));
+    entries.sort_by_cached_key(|entry| {
+        let id = id(entry);
+        (key(entry, of[&id]), id)
+    });
+}
+
 /// Put the nodes first that matter most to an operator, and last those that
 /// anybody could have made up who holds the key of a device.
 // spec: MSHM#long-lists
 pub fn by_weight<E>(node: &Node, entries: &mut [E], id: impl Fn(&E) -> NodeId) {
-    entries.sort_by_cached_key(|entry| {
-        let id = id(entry);
-        (weight(node.bearing(id)), id)
-    });
-}
-
-fn weight(of: Bearing) -> u8 {
-    match of {
+    in_order(node, entries, id, |_, of| match of {
         of if of.trusted && is_host(&of) => 0,
         Bearing { by_host: true, .. } => 1,
         Bearing { met: true, .. } => 2,
         _ => 3,
-    }
-}
-
-/// Put those first whose removal takes the most with it.
-// spec: MSHM#reviewing-a-removal
-pub fn for_review<E>(node: &Node, entries: &mut [E], id: impl Fn(&E) -> NodeId) {
-    entries.sort_by_cached_key(|entry| {
-        let id = id(entry);
-        let of = node.bearing(id);
-        let is_signer = of.node_type.is_some_and(|known| known.signer);
-        (!is_signer, !is_host(&of), !of.met, id)
     });
 }
 
-/// How much it matters to show that a node has been removed.
+/// Put those first that nobody can have made up, and of those the ones whose
+/// removal takes the most with it.
+// spec: MSHM#reviewing-a-removal
+pub fn for_review<E>(node: &Node, entries: &mut [E], id: impl Fn(&E) -> NodeId) {
+    in_order(node, entries, id, |_, of| {
+        let is_signer = of.node_type.is_some_and(|known| known.signer);
+        (!of.by_host, !is_signer, !is_host(&of), !of.met)
+    });
+}
+
 // spec: MSHM#listing-removals
-pub fn among_removed(of: Bearing) -> u8 {
-    match of {
-        of if is_host(&of) => 0,
-        Bearing { met: true, .. } => 1,
-        _ => 2,
-    }
+pub fn of_removals(node: &Node, held: &mut [HeldRemoval]) {
+    let key = |held: &HeldRemoval, of: Bearing| (held.state, !of.by_host, !is_host(&of), !of.met);
+    in_order(node, held, |held| held.node, key);
 }
 
 #[cfg(test)]

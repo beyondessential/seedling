@@ -1,7 +1,7 @@
 //! What is answered while a stolen device has made up more nodes than an answer
 //! has room for.
 
-use grove::state::Contact;
+use grove::{state::Contact, statement::Removal};
 use seedling_protocol::REQUEST_LIMIT;
 
 use super::*;
@@ -34,8 +34,9 @@ fn made_up(n: usize) -> NodeId {
 }
 
 /// A host in a mesh with another and its tablet, where the stolen device was
-/// let in by `admission`. The last that it made up has been connected with.
-async fn overrun(made: usize, admission: impl FnOnce() -> Signed) -> Host {
+/// let in by `admission`. The last that it made up has been connected with, and
+/// it has removed the nodes `removed`.
+async fn overrun(made: usize, removed: &[NodeId], admission: impl FnOnce() -> Signed) -> Host {
     let directory = TempDir::new().unwrap();
     let kept = files(&directory).begin(false).unwrap();
     let by =
@@ -58,6 +59,13 @@ async fn overrun(made: usize, admission: impl FnOnce() -> Signed) -> Host {
     for n in 0..made / EACH {
         let nodes = (n * EACH..(n + 1) * EACH).map(|n| (made_up(n), NodeType::DEVICE_MEMBER));
         said.push(by(&stolen, admits(nodes)));
+    }
+    if !removed.is_empty() {
+        let removes = removed.iter().copied();
+        let removes = removes.map(|node| Removal::new(node, NodeType::DEVICE_MEMBER));
+        let mut removing = Membership::default();
+        removing.removes = removes.collect();
+        said.push(by(&stolen, removing));
     }
     kept.store.save(&said, None).unwrap();
     drop(kept);
@@ -137,7 +145,7 @@ async fn a_stolen_phone_that_made_up_nodes_is_seen_and_removed() {
     let phone = (key(STOLEN).node_id(), NodeType::DEVICE_SIGNER);
     // More than a list or a review has room for.
     let made = 200 * EACH;
-    let host = overrun(made, || {
+    let host = overrun(made, &[], || {
         Signed::by(&key(OTHER), Content::Membership(admits([phone])))
     })
     .await;
@@ -180,7 +188,7 @@ async fn a_stolen_device_of_a_later_type_that_made_up_nodes_is_seen_and_removed(
     let stolen = key(STOLEN).node_id();
     // More than any list has room for.
     let made = 400 * EACH;
-    let host = overrun(made, || {
+    let host = overrun(made, &[], || {
         let node = [&[1][..], &byte_string(stolen.as_bytes())].concat();
         let admits = [&[4, 0x81, 0xa2][..], &node, &[2, 9]].concat();
         Signed::decode(&signed_as(OTHER, 4, &[admits, vec![5, 0x80]])).unwrap()
@@ -198,4 +206,37 @@ async fn a_stolen_device_of_a_later_type_that_made_up_nodes_is_seen_and_removed(
         &[key(OTHER).node_id(), key(TABLET).node_id()],
     )
     .await;
+}
+
+// spec: MSHM#reviewing-a-removal
+// spec: MSHM#listing-removals
+#[tokio::test]
+async fn a_real_device_that_a_stolen_phone_removed_comes_before_those_it_made_up() {
+    let phone = (key(STOLEN).node_id(), NodeType::DEVICE_SIGNER);
+    let tablet = key(TABLET).node_id();
+    let met = made_up(EACH - 1);
+    let removed = [made_up(0), met, tablet];
+    let host = overrun(EACH, &removed, || {
+        Signed::by(&key(OTHER), Content::Membership(admits([phone])))
+    })
+    .await;
+    let in_order = [tablet, met, made_up(0)].map(|node| node.to_string());
+    let removals: mesh::RemovalsResult = host.ask("/mesh/removals/list", Value::Null).await;
+    assert_eq!(
+        ids(removals.removals.iter().map(|held| &held.node)),
+        in_order
+    );
+    let revoked = json!({"node": phone.0.to_string(), "reason": "revoked"});
+    let review: mesh::Review = host.ask("/mesh/removals/review", revoked.clone()).await;
+    assert_eq!(
+        ids(review.removed.iter().map(|dropped| &dropped.node)),
+        in_order
+    );
+    removes(&host, revoked, &[key(OTHER).node_id()]).await;
+    let removals: mesh::RemovalsResult = host.ask("/mesh/removals/list", Value::Null).await;
+    let listed = ids(removals.removals.iter().map(|held| &held.node));
+    let mut let_in = [phone.0, tablet].map(|node| node.to_string());
+    let_in.sort();
+    assert_eq!(listed[..2], let_in);
+    assert_eq!(listed[2], met.to_string());
 }

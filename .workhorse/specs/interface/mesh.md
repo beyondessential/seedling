@@ -40,15 +40,18 @@ It MUST NOT refuse a request because a long list does not fit.
 Where an answer has several long lists, the server MUST leave each of them a share of the room, however long the others are.
 Leaving an entry out MUST NOT change what the request does, nor what any other request does to the node left out.
 
+A node is let in by a host where the host holds an [admission](../mesh/trust.md#membership-statement) of it by one of its own identities or by a host signer that it trusts, whether or not it can read that admission, and whether or not the node has been removed since.
+
 Where a list is said to be in order of weight, what matters comes first as follows, and those alike in this come in order of their node IDs:
 
 1. host nodes that the host trusts;
-2. other nodes admitted by one of the host's own identities, or by a host node that is not an [unread node](../mesh/trust.md#unread-node);
+2. other nodes that are let in by a host;
 3. other nodes that the host has been connected with or has [heard from](../mesh/trust.md#nodes-not-heard-from);
 4. every other node.
 
 > [!NOTE]
 > A device can admit no host node that a host would trust, so the nodes that it makes up come after every real server, and after each device that a server let in.
+> It can have the nodes that it makes up be heard from, and can remove them along with real ones, so neither tells a real node from a made-up one.
 > The room is enough for a mesh of several thousand nodes to be listed whole.
 
 ## Refusals
@@ -297,7 +300,7 @@ The result is an object with these members:
 | `removed` | array | each node whose [removal the operator can undo](../mesh/trust.md#revoking-a-signer), whether the signer removed it or a signer in `admitted` which is not kept did, as a node summary that also has `removed_by`, a node summary, `undone`, a boolean, and `trusted_after`, whether the host would trust it afterwards |
 | `removed_unlisted` | integer | how many nodes `removed` [leaves out](#long-lists) |
 
-The nodes in `admitted`, `unread` and `removed` MUST be in this order: signers before members, then host nodes before device nodes, then those the host has been connected with or has [heard from](../mesh/trust.md#nodes-not-heard-from) before the rest, and then by node ID.
+The nodes in `admitted`, `unread` and `removed` MUST be in this order: those [let in by a host](#long-lists) before the rest, then signers before members, then host nodes before device nodes, then those the host has been connected with or has [heard from](../mesh/trust.md#nodes-not-heard-from) before the rest, and then by node ID.
 Where a list is too long, the server MUST leave out a node that `keep` or `undo` names only once it has left out every one that they do not.
 `review` MUST stand for every node that the lists would hold if none were left out.
 The server MUST take in `keep` and `undo` a node that the lists leave out, and MUST go on without keeping or undoing one that neither names.
@@ -338,7 +341,7 @@ Everything the request asks for MUST be in one [membership statement](../mesh/tr
 
 | member | type | meaning |
 | --- | --- | --- |
-| `removals` | array | an entry for each node that has been removed, in the order of the table of states below, and of those in one state host nodes first, then those the host has been connected with or has [heard from](../mesh/trust.md#nodes-not-heard-from), and then the rest |
+| `removals` | array | an entry for each node that has been removed, in the order of the table of states below, and of those in one state those [let in by a host](#long-lists) first, then host nodes, then those the host has been connected with or has [heard from](../mesh/trust.md#nodes-not-heard-from), and then the rest |
 | `unlisted` | integer | how many nodes `removals` [leaves out](#long-lists) |
 
 Each entry has these members.

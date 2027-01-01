@@ -77,8 +77,8 @@ pub struct Bearing {
     /// What is known of it, as in [`About`].
     pub node_type: Option<NodeType>,
     pub trusted: bool,
-    /// Whether one of this node's identities admitted it, or a host that isn't
-    /// unread.
+    /// Whether one of this node's identities or a host signer that it trusts has
+    /// admitted it, even where it has been removed since.
     pub by_host: bool,
     /// Whether it has been connected with or heard from.
     pub met: bool,
@@ -135,25 +135,30 @@ impl Node {
         }
     }
 
-    pub fn bearing(&self, node: NodeId) -> Bearing {
+    /// What there is to tell of each of these nodes, for what one look through the
+    /// admissions by hosts costs.
+    pub fn bearings(&self, nodes: impl IntoIterator<Item = NodeId>) -> BTreeMap<NodeId, Bearing> {
         let changing = self.inner.changing.lock().unwrap();
         let book = &changing.book;
         let view = book.view();
-        let admitted_by = view.admitted_by(node);
-        let admitted_by = admitted_by.or_else(|| Some(view.unread().get(&node)?.admitted_by));
-        Bearing {
+        let trusted = view.trusted().iter();
+        let hosts = trusted.filter(|(_, trusted)| trusted.host && trusted.signer);
+        let hosts = hosts.map(|(host, _)| *host);
+        let by_hosts: BTreeSet<_> = hosts
+            .chain(book.identities().iter().copied())
+            .flat_map(|host| book.statements().all_admitted_by(host))
+            .collect();
+        let bearing = |node| Bearing {
             node_type: view.known_type(node),
             trusted: view.standing(node).trusted().is_some(),
-            by_host: admitted_by.is_some_and(|by| {
-                book.is_own(by)
-                    || !view.unread().contains_key(&by)
-                        && view.known_type(by).is_some_and(|by| by.host)
-            }),
+            by_host: by_hosts.contains(&node),
             met: book
                 .contact(node)
                 .is_some_and(|last| last.last_connected.is_some())
                 || book.heard(node).is_some_and(|heard| heard.clock.is_some()),
-        }
+        };
+        let nodes = nodes.into_iter();
+        nodes.map(|node| (node, bearing(node))).collect()
     }
 
     /// Every node known of that goes by this name, of which there is one unless

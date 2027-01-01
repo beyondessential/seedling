@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     address::MeshName,
     cbor,
+    statement::Removal,
     testing::{admission_of_later_type, signed_body},
 };
 
@@ -135,30 +136,38 @@ async fn a_peer_let_in_by_a_revoked_signer_is_marked_though_another_admits_the_s
 async fn a_node_that_a_device_lets_in_is_told_from_one_that_a_host_does() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
     let mut saved = admitted(&[1], &mesh.nodes);
+    let removal = Membership {
+        removes: vec![Removal::new(id(7), DEVICE_MEMBER)],
+        ..Membership::default()
+    };
     for said in [
         admission(2, 3, DEVICE_SIGNER),
         admission(3, 4, DEVICE_MEMBER),
         admission_of_later_type(&identity(2), 5),
         admission(5, 6, HOST_SIGNER),
+        admission(2, 7, DEVICE_MEMBER),
+        Signed::by(&identity(3), Content::Membership(removal)),
     ] {
         saved.apply(&Change::Statement(said));
     }
     let one = mesh.restored(1, saved);
+    let bearings = one.node.bearings((2..=7).map(id));
     for (node, trusted, by_host) in [
         (2, true, true),
         (3, true, true),
         (4, true, false),
         (5, false, true),
         (6, false, false),
+        (7, false, true),
     ] {
-        let bearing = one.node.bearing(id(node));
+        let bearing = bearings[&id(node)];
         assert_eq!(bearing.trusted, trusted, "{node}");
         assert_eq!(bearing.by_host, by_host, "{node}");
         assert!(!bearing.met, "{node}");
     }
     mesh.node(2).reach(&one).await.unwrap();
     settle().await;
-    assert!(one.node.bearing(id(2)).met);
+    assert!(one.node.bearings([id(2)])[&id(2)].met);
 }
 
 // spec: MSHM#listing-removals
