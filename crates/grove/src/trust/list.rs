@@ -561,6 +561,15 @@ impl View {
         &self.unread
     }
 
+    /// Whether a node is unread by the admission of a signer, and not only by that
+    /// of another unread node.
+    // spec: MWIR#kept-membership-statements
+    pub(crate) fn is_unread_by_signer(&self, node: NodeId) -> bool {
+        // A signer comes first among those that admit a node.
+        let admitted_by = self.unread.get(&node).map(|unread| unread.admitted_by);
+        admitted_by.is_some_and(|signer| self.trusted.contains_key(&signer))
+    }
+
     pub(crate) fn standing(&self, node: NodeId) -> Standing {
         if let Some(node_type) = self.trusted.get(&node) {
             Standing::Trusted(*node_type)
