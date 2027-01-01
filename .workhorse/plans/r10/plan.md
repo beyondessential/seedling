@@ -155,12 +155,14 @@ What the figures have to answer:
 | How often are relays used, and for whom? | how each server is reached, and by way of which others |
 | Is UDP 6374 open where it should be? | the servers out of reach, and why |
 | Do links carry large enough packets? | the largest packet found for each link, and how often it shrank |
-| Does IPv6 get used? | the kind of address each connection uses |
+| Which networks do links run over, and does IPv6 get used? | the address each connection uses, and whether it leads over the tailnet |
 | Do connections last? | connections opened and lost, and restarts of the mesh process |
 
 - **Totals, not rates,** since the mesh process started, with when that was. A report that never arrives then loses detail and not the count.
-- **Every 15 minutes rather than every minute.** At about 250 bytes for each other server, a host in a mesh of 20 would otherwise add about 7 MB a day to Canopy's history. Every 15 minutes it is under half a megabyte.
-- **Nothing about a phone or laptop but how many there are.** Where and when one connects says where a person is. No address of any node goes in either, only its kind.
+- **Every 15 minutes rather than every minute.** At about 300 bytes for each other server, a host in a mesh of 20 would otherwise add about 8 MB a day to Canopy's history. Every 15 minutes it is about half a megabyte.
+- **Nothing is held back from Canopy for privacy.** In most deployments Canopy will have a node in the mesh, which sees what any other node does, so addresses go in, and so do the links to phones and laptops once those can join. Félix settled this on 1 January 2027.
+- **What Canopy's node will see for itself stays out**, unless it is needed beside the figures. That node will hold every membership statement, and each node's announced addresses, description and latest stealth secret, so the report doesn't count or repeat them.
+- **The links themselves have to be reported.** No node sees the delay, loss or traffic between two others, which address they use, or why one can't reach the other. Routes tell a neighbour only the best path and its cost, as they stand now. How each server is reached goes in the report as well, since the first release comes before Canopy's node and the figures mean little without it.
 - **Only direct connections are measured,** as grove already does for its route costs. The servers at each end of a relayed path report their own hops.
 - **A server that can't reach Canopy** is still covered from the other side by the servers that reach it.
 
