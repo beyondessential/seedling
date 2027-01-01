@@ -868,6 +868,42 @@ fn a_node_is_unread_where_only_what_is_not_known_keeps_it_from_being_trusted() {
     assert_eq!(central.view.standing(later), Standing::Removed);
 }
 
+// spec: MTRU#trusted-nodes
+// spec: MWIR#membership-statements
+#[test]
+fn an_unread_node_is_never_taken_for_one_of_a_later_step() {
+    for of_earlier_step in [
+        NodeType::HOST_SIGNER,
+        NodeType::HOST_MEMBER,
+        NodeType::DEVICE_SIGNER,
+    ] {
+        let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY, CLINIC]);
+        let later = node(21);
+        mesh.sign(CENTRAL, admits(PHONE, NodeType::DEVICE_SIGNER));
+        mesh.sign(PHONE, admits(later, NodeType::DEVICE_MEMBER));
+        mesh.sign(PHONE, removes(later, NodeType::DEVICE_MEMBER, None));
+        let central = &mut servers[0];
+        mesh.tell(central);
+        assert_eq!(central.view.standing(later), Standing::Removed);
+
+        // Whoever says otherwise, and however it is said.
+        mesh.sign(FACILITY, admits_unread(later, 4));
+        mesh.sign(CLINIC, admits_unread(later, of_earlier_step.number()));
+        mesh.tell(central);
+        assert_eq!(central.unread(), [later]);
+        assert_eq!(central.view.standing(later), Standing::Unknown);
+        assert_eq!(central.view.known_type(later), Some(of_earlier_step));
+    }
+
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL]);
+    let tablet = node(22);
+    mesh.sign(CENTRAL, admits(PHONE, NodeType::DEVICE_SIGNER));
+    mesh.sign(CENTRAL, admits_unread(tablet, 4));
+    mesh.sign(PHONE, admits(tablet, NodeType::DEVICE_MEMBER));
+    mesh.tell(&mut servers[0]);
+    assert!(servers[0].trusts(tablet), "it is of the same step");
+}
+
 // spec: MTRU#retired-and-revoked-signers
 // spec: MTRU#removing-a-node
 // spec: MSHM#reviewing-a-removal

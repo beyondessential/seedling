@@ -71,6 +71,16 @@ impl NodeType {
         }
     }
 
+    /// The step in which a node of this type comes to be trusted.
+    // spec: MTRU#trusted-nodes
+    fn step(self) -> u8 {
+        match (self.host, self.signer) {
+            (true, _) => 1,
+            (false, true) => 2,
+            (false, false) => 3,
+        }
+    }
+
     const NUMBERED: [Self; 4] = [
         Self::HOST_SIGNER,
         Self::HOST_MEMBER,

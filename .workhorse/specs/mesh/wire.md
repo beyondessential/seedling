@@ -422,6 +422,8 @@ Another node is an [unread node](trust.md#unread-node) to it where it does not t
 - a signer whose admissions count for the node, by an admission it cannot read;
 - another unread node, by any admission.
 
+Where a node cannot read an admission of another node, and that admission is its own or by a host signer that it trusts and gives a type that it knows, it MUST NOT take the other node for one of a later [step](trust.md#trusted-nodes) than that of the type, whatever any other admission says.
+
 A node MUST keep the latest announcement by each unread node and pass it on, and MUST act on it only to work out when a [former stealth secret](connections.md#rotation) is out of use, and to tell what it knows of that node.
 
 Where a host removes a node because another node has, whether by [taking over](trust.md#taking-over) or as its [operator confirms](trust.md#removing-a-host-node), its removal MUST have each field of the other that the host does not know, unless those come to more than 1,024 bytes.
@@ -436,6 +438,8 @@ A node that [takes over](trust.md#taking-over) from a signer MUST go by the type
 > The removal of a phone can reach a host before any admission of it, and the host then has only the removal to tell it from a server, whose removal its own operator would have to confirm.
 >
 > A node of a type that came later would otherwise have its announcements stop at every older host, and the nodes beyond would take it to have gone.
+>
+> A stolen device signer could otherwise admit a host that is unread to older ones as a device member, and have them go by its removal of that host.
 >
 > A later version may have removals that are less than for good.
 > An older host acts on one as on any other, and a copy without the limit would make it so for every node.

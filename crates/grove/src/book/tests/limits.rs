@@ -119,6 +119,35 @@ fn a_device_member_is_kept_to_few_statements_and_its_departure_comes_first() {
     assert_eq!(book.held_of(&all), first_ids(&all, MAX_BY_MEMBER - 1));
 }
 
+/// A later version can let in a host by an admission that isn't known here.
+// spec: MWIR#kept-membership-statements
+// spec: MWIR#membership-statements
+#[test]
+fn a_host_that_is_unread_is_not_kept_to_few_statements_by_a_device() {
+    let (signer, host) = (identity(1), identity(70));
+    let limited = cbor::encode(|out| {
+        out.map(4)?.u8(1)?.u8(4)?;
+        out.u8(3)?.bytes(signer.node_id().as_bytes())?;
+        out.u8(4)?.array(1)?;
+        out.map(3)?.u8(1)?.bytes(host.node_id().as_bytes())?;
+        out.u8(2)?.u8(1)?.i8(-1)?.bool(true)?;
+        out.u8(5)?.array(0).map(drop)
+    });
+    let trusting = || {
+        let mut book = book();
+        book.hear_of(vec![
+            signed_body(&signer, &limited),
+            admission(1, 60, NodeType::DEVICE_SIGNER),
+            admission(60, 70, NodeType::DEVICE_MEMBER),
+        ]);
+        book
+    };
+    let all: Vec<_> = (0..MAX_BY_MEMBER as u32 + 10)
+        .map(|node| admission_by(&host, node))
+        .collect();
+    Kept::hear_in_any_order(&all, all.len(), trusting);
+}
+
 /// What `signer` says to admit all of these.
 fn admission_of_all(signer: &IdentityKey, nodes: impl IntoIterator<Item = NodeId>) -> Signed {
     let admits = nodes

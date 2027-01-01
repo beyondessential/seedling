@@ -181,6 +181,16 @@ impl Statements {
             }
         }
 
+        let unread = hosts.iter().flat_map(|host| self.by(*host));
+        let unread = unread.flat_map(|(_, said)| &said.unread);
+        let mut unread_steps: BTreeMap<NodeId, u8> = BTreeMap::new();
+        for said in unread {
+            if let Some(known) = said.node_type.known() {
+                let first = unread_steps.entry(said.node).or_insert(known.step());
+                *first = known.step().min(*first);
+            }
+        }
+
         let mut signers = hosts.clone();
         for step in [NodeType::DEVICE_SIGNER, NodeType::DEVICE_MEMBER] {
             let refused = removed_by(&signers);
@@ -188,6 +198,11 @@ impl Statements {
                 for (_, said) in self.admissions_by(signer) {
                     let known = view.types.get(&said.node);
                     if said.node_type != step || known.is_some_and(|known| *known != step) {
+                        continue;
+                    }
+                    // spec: MWIR#membership-statements
+                    let first = unread_steps.get(&said.node);
+                    if first.is_some_and(|first| *first < step.step()) {
                         continue;
                     }
                     view.note_type(said);
@@ -240,6 +255,11 @@ impl Statements {
         if next.is_empty() {
             return;
         }
+        // The first to come gives a node its type, which is never to be that of a
+        // later step than another says.
+        let step = |given: GivenType| given.known().unwrap_or(NodeType::DEVICE_MEMBER).step();
+        next.make_contiguous()
+            .sort_by_key(|(_, _, node_type)| step(*node_type));
         let mut removals: BTreeMap<NodeId, Vec<Removed>> = BTreeMap::new();
         for signer in signers.iter().filter(|_| heeds_removals) {
             for removed in self.removals_by(*signer) {
