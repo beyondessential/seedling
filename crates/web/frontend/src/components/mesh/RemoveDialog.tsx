@@ -1,5 +1,5 @@
 import { Alert, Box, Button, LinearProgress, TableCell, TableRow, Typography } from "@mui/material";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useOiAction } from "../../hooks/useOiAction";
 import type {
   MeshNodeSummary,
@@ -144,6 +144,7 @@ export function RemoveDialog({
   const removing = useOiAction();
   const [asked, setAsked] = useState<Asked | null>(null);
   const [outdated, setOutdated] = useState(false);
+  const noReasonId = useId();
   const loading = reviewing.loading || removing.loading;
 
   const ask = async (choices: Choices): Promise<MeshReview | null> => {
@@ -223,6 +224,7 @@ export function RemoveDialog({
         <Box
           role="radiogroup"
           aria-label="Why it is being removed"
+          aria-describedby={node.node_type === null ? noReasonId : undefined}
           sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, gap: 1 }}
         >
           {REASONS.map(({ reason, label, detail }) => (
@@ -237,6 +239,11 @@ export function RemoveDialog({
             />
           ))}
         </Box>
+      )}
+      {node.node_type === null && (
+        <Typography id={noReasonId} variant="body2" sx={{ color: "text.secondary" }}>
+          If you choose neither, it counts as lost or stolen.
+        </Typography>
       )}
       {/* spec: MTRU#retired-and-revoked-signers */}
       {choices && review && review.unread.length > 0 && (
