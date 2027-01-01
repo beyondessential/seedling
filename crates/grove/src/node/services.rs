@@ -807,7 +807,7 @@ impl Connection {
                 let _ = stream.set_priority(PRIORITY);
                 stream.write_all(&packet).await?;
                 let _ = stream.finish();
-                drop(place);
+                drop((place, packet));
                 connection.heed(kind::LARGE_PACKET, &stream).await;
                 io::Result::Ok(())
             };
