@@ -131,7 +131,9 @@ impl Node {
     /// Whether this is a node known of, trusted or not.
     pub fn holds(&self, node: NodeId) -> bool {
         let changing = self.inner.changing.lock().unwrap();
-        changing.held().contains(&node)
+        let book = &changing.book;
+        let view = book.view();
+        view.knows(node) || !view.removed(node).is_empty() || book.is_own(node)
     }
 
     // spec: MTRU#unread-node

@@ -601,6 +601,11 @@ impl View {
         self.types.keys().chain(self.unread.keys()).copied()
     }
 
+    /// Whether it is one of those [known](Self::known).
+    pub(crate) fn knows(&self, node: NodeId) -> bool {
+        self.types.contains_key(&node) || self.unread.contains_key(&node)
+    }
+
     /// Whether any admission gone by gives the node a type.
     pub(crate) fn has_type(&self, node: NodeId) -> bool {
         self.types.contains_key(&node)

@@ -113,6 +113,10 @@ async fn a_node_is_found_by_its_name_and_described() {
 
     assert_eq!(one.node.named(MeshName::of(id(2))), [id(2)]);
     assert_eq!(one.node.named(MeshName::of(id(9))), []);
+    assert_eq!(
+        [1, 2, 9].map(|of| one.node.holds(id(of))),
+        [true, true, false]
+    );
     for running in [&one, &two] {
         let about = running.node.about(id(2));
         assert_eq!(about.description.unwrap().as_str(), "Kiribati central");
@@ -140,6 +144,7 @@ async fn another_identity_of_a_node_is_no_unread_peer_of_it() {
     let peers: BTreeSet<_> = one.node.peers().iter().map(|peer| peer.node).collect();
     assert_eq!(peers, [id(2), id(6)].into());
     assert!(one.node.is_unread(id(6)) && !one.node.is_unread(id(5)));
+    assert!(one.node.holds(id(6)) && one.node.holds(id(5)));
     let behind: BTreeSet<_> = one.node.nodes_behind().into_iter().collect();
     assert_eq!(behind, [id(2), id(6)].into());
 
