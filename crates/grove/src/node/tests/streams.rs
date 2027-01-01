@@ -14,14 +14,14 @@ const OTHER: VarInt = VarInt::from_u32(0);
 const UNKNOWN_KIND: VarInt = VarInt::from_u32(1);
 
 /// The far end of a connection, which says nothing of its own accord.
-struct Far {
-    quic: noq::Connection,
+pub(super) struct Far {
+    pub(super) quic: noq::Connection,
     /// The streams that have been opened to it and not been asked for.
     others: Vec<(u64, Reader)>,
 }
 
 impl Far {
-    async fn connect(from: &Running, to: &Running) -> Self {
+    pub(super) async fn connect(from: &Running, to: &Running) -> Self {
         let inner = &from.node.inner;
         let tls = inner.handshake(from.id(), None).client();
         let connecting = inner

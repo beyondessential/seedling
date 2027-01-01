@@ -16,6 +16,7 @@ use tokio::{
 use super::{
     finding::HOUR,
     services::{App, joined, joined_for_udp, sync, time},
+    streams::Far,
     *,
 };
 use crate::{
@@ -349,6 +350,126 @@ async fn a_request_that_makes_no_sense_opens_nothing() {
     settle().await;
     assert!(!connection.is_closed());
     assert_eq!(asks_for(&nodes[0], &[2], 3).await, Ok(()));
+}
+
+/// A stream of a path, ahead of anything being said on it.
+async fn path_stream(connection: &noq::Connection) -> (SendStream, Reader) {
+    let (mut send, receive) = connection.open_bi().await.unwrap();
+    send.write_all(&[10]).await.unwrap();
+    (send, BufReader::new(receive))
+}
+
+async fn hears(from: &mut Reader) -> Vec<u8> {
+    let item = crate::cbor::read_item(from, MAX_REQUEST);
+    let item = tokio::time::timeout(Duration::from_secs(20), item).await;
+    item.expect("something").unwrap().expect("an item")
+}
+
+/// The map that asks for a path through these nodes, with this use and with
+/// these fields after it.
+fn asked_by_a_later_version(nodes: &[u8], usage: u64, more: &[(i64, u64)]) -> Vec<u8> {
+    crate::cbor::encode(|out| {
+        out.map(2 + more.len() as u64)?;
+        out.u8(1)?.array(nodes.len() as u64)?;
+        for node in nodes {
+            out.bytes(id(*node).as_bytes())?;
+        }
+        out.u8(2)?.u64(usage)?;
+        for (key, value) in more {
+            out.i64(*key)?.u64(*value)?;
+        }
+        Ok(())
+    })
+}
+
+// spec: MWIR#paths-through-relays
+// spec: MWIR#unknown-fields
+#[tokio::test(start_paused = true)]
+async fn what_a_relay_does_not_know_goes_through_it_in_both_directions() {
+    let mesh = Mesh::new(&[HOST_SIGNER; 3]);
+    let (one, two, three) = (mesh.node(1), mesh.node(2), mesh.node(3));
+    let near = one.reach(&two).await.unwrap();
+    let far = Far::connect(&three, &two).await;
+    settle().await;
+
+    let (mut asks, mut answered) = path_stream(near.quic()).await;
+    let asked = asked_by_a_later_version(&[1, 2, 3], 99, &[(200, 7)]);
+    asks.write_all(&asked).await.unwrap();
+    let (mut answers, receive) = far.quic.accept_bi().await.unwrap();
+    let (kind, mut asked_far) = streams::read_kind(receive).await.unwrap();
+    assert_eq!(kind, Some(10));
+    assert_eq!(hears(&mut asked_far).await, asked);
+
+    let open = crate::cbor::encode(|out| {
+        out.map(3)?.u8(1)?.u8(0)?.u8(2)?.bytes(id(3).as_bytes())?;
+        out.u8(200)?.str("more")?;
+        Ok(())
+    });
+    answers.write_all(&open).await.unwrap();
+    assert_eq!(hears(&mut answered).await, open);
+    let usage = || two.node.relayed()[0].usage;
+    assert_eq!(usage(), PathUse::InUse, "one not known here");
+
+    // {2: 2}, {2: 99, 200: 1}, {200: 1}, {-1: 0, 2: 2} and 5, by turns from
+    // either end.
+    for (said, then) in [
+        ("a10202", PathUse::Backup),
+        ("a202186318c801", PathUse::InUse),
+        ("a118c801", PathUse::InUse),
+        ("a202022000", PathUse::InUse),
+        ("05", PathUse::InUse),
+    ] {
+        let said = hex::decode(said).unwrap();
+        asks.write_all(&said).await.unwrap();
+        assert_eq!(hears(&mut asked_far).await, said);
+        assert_eq!(usage(), then);
+        answers.write_all(&said).await.unwrap();
+        assert_eq!(hears(&mut answered).await, said);
+        assert_eq!(usage(), then, "only the start says how it is used");
+    }
+}
+
+// spec: MWIR#paths-through-relays
+// spec: MWIR#unknown-fields
+#[tokio::test(start_paused = true)]
+async fn a_path_opens_for_a_use_not_known_and_not_for_a_limit() {
+    let (_mesh, nodes) = five_in_a_row(0, 0).await;
+    let connection = nodes[0].node.connections().remove(0);
+    let not_understood = |from| PathAnswer {
+        outcome: Outcome::Refused(Refusal::NotUnderstood),
+        from: id(from),
+    };
+    // The first relay reads it before it goes any further.
+    for path in [&[1, 2][..], &[1, 2, 3]] {
+        let asked = asked_by_a_later_version(path, 1, &[(-1, 0)]);
+        let answer = requests(&connection, &asked).await;
+        assert_eq!(answer, Some(not_understood(2).encode()), "{path:?}");
+    }
+    let (mut asks, mut answered) = path_stream(connection.quic()).await;
+    let asked = asked_by_a_later_version(&[1, 2, 3, 4], 99, &[(200, 7)]);
+    asks.write_all(&asked).await.unwrap();
+    let open = PathAnswer {
+        outcome: Outcome::Open,
+        from: id(4),
+    };
+    assert_eq!(hears(&mut answered).await, open.encode());
+    assert!(
+        nodes[1..3]
+            .iter()
+            .all(|relay| relay.node.relayed().len() == 1)
+    );
+    // The end makes nothing of these, and the path stays open.
+    for ignored in ["a118c801", "a202022000", "05"] {
+        asks.write_all(&hex::decode(ignored).unwrap())
+            .await
+            .unwrap();
+    }
+    settle().await;
+    assert!(
+        nodes[1..3]
+            .iter()
+            .all(|relay| relay.node.relayed().len() == 1)
+    );
 }
 
 // spec: MWIR#untrusted-nodes

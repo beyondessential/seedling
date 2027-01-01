@@ -16,11 +16,12 @@ use tokio::{
 use super::{
     super::services::{Silent, read_offered},
     finding::{HOUR, minutes, reached},
+    streams::Far,
     *,
 };
 use crate::address::mesh_address;
 use crate::service::{
-    ANSWER_LIMIT, Access, Exposed, Protocol, QUIET_LIMIT, Refusal, ServiceName, Wanted,
+    ANSWER_LIMIT, Access, Datagram, Exposed, Protocol, QUIET_LIMIT, Refusal, ServiceName, Wanted,
     decode_offered, encode_offered,
 };
 use crate::testing::Link;
@@ -444,6 +445,57 @@ async fn packets_go_both_ways_however_large() {
     assert_eq!(other.receive().await, None);
     near.sender().send(b"still open");
     assert_eq!(far.receive().await.unwrap(), &b"still open"[..]);
+}
+
+// spec: MWIR#udp-connections
+#[tokio::test(start_paused = true)]
+async fn what_follows_the_answer_to_a_udp_request_is_passed_over() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let (one, two) = (mesh.node(1), mesh.node(2));
+    let far = Far::connect(&two, &one).await;
+    settle().await;
+    let asking = one.asks(&two, TIME, Protocol::Udp);
+    let (mut answers, _asked) = far.quic.accept_bi().await.unwrap();
+    let more = hex::decode("a20100026474696d65a118c80105").unwrap();
+    answers.write_all(&more).await.unwrap();
+    let Open::Udp(mut near) = asking.await.unwrap().unwrap().open else {
+        panic!("not UDP");
+    };
+    let number = noq::VarInt::from(answers.id()).into_inner();
+    for packet in [&b"first"[..], b"second"] {
+        let datagram = Datagram::Packet(number, packet).encode();
+        far.quic.send_datagram(datagram.into()).unwrap();
+        assert_eq!(near.receive().await.unwrap(), packet);
+        answers.write_all(&[0xa0]).await.unwrap();
+        settle().await;
+    }
+    answers.finish().unwrap();
+    assert_eq!(near.receive().await, None);
+}
+
+// spec: MWIR#connection-requests
+// spec: MWIR#unknown-fields
+#[tokio::test(start_paused = true)]
+async fn a_request_with_a_limit_not_known_here_is_answered_and_told_of() {
+    let (_mesh, one, mut two) = pair(vec![sync()]).await;
+    let connection = one.node.connections().remove(0);
+    two.told();
+    // To a service there is, to one there isn't, and to no port at all.
+    for request in ["06a2011901bb2000", "07a201182a2000", "06a12000"] {
+        let (mut send, mut receive) = connection.quic().open_bi().await.unwrap();
+        send.write_all(&hex::decode(request).unwrap())
+            .await
+            .unwrap();
+        let answer = receive.read_to_end(100).await.unwrap();
+        assert_eq!(hex::encode(answer), "a10104", "{request}");
+    }
+    let told = two.told().into_iter().filter_map(|event| match event {
+        Event::TurnedAway(TurnedAway { port, why, .. }) => Some((port, why)),
+        _ => None,
+    });
+    let why = Refusal::NotUnderstood;
+    assert_eq!(told.collect::<Vec<_>>(), [(443, why), (42, why)]);
+    assert!(!connection.is_closed());
 }
 
 // spec: MWIR#first-packets
