@@ -6,7 +6,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use noq::SendStream;
+use noq::{SendStream, VarInt};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, BufReader},
@@ -382,31 +382,58 @@ fn asked_by_a_later_version(nodes: &[u8], usage: u64, more: &[(i64, u64)]) -> Ve
     })
 }
 
+/// Three hosts, the second of which relays for the others on each path that a
+/// test opens, with either end of it played by the test.
+struct Between {
+    near: Connection,
+    far: Far,
+    two: Running,
+    _others: (Mesh, Running, Running),
+}
+
+impl Between {
+    async fn new() -> Self {
+        let mesh = Mesh::new(&[HOST_SIGNER; 3]);
+        let (one, two, three) = (mesh.node(1), mesh.node(2), mesh.node(3));
+        let near = one.reach(&two).await.unwrap();
+        let far = Far::connect(&three, &two).await;
+        settle().await;
+        Self {
+            near,
+            far,
+            two,
+            _others: (mesh, one, three),
+        }
+    }
+
+    /// Open a path, and give what each end has of it.
+    async fn open(&self) -> [(SendStream, Reader); 2] {
+        let (mut asks, mut answered) = path_stream(self.near.quic()).await;
+        let asked = asked_by_a_later_version(&[1, 2, 3], 99, &[(200, 7)]);
+        asks.write_all(&asked).await.unwrap();
+        let (mut answers, receive) = self.far.quic.accept_bi().await.unwrap();
+        let (kind, mut asked_far) = streams::read_kind(receive).await.unwrap();
+        assert_eq!(kind, Some(10));
+        assert_eq!(hears(&mut asked_far).await, asked);
+
+        let open = crate::cbor::encode(|out| {
+            out.map(3)?.u8(1)?.u8(0)?.u8(2)?.bytes(id(3).as_bytes())?;
+            out.u8(200)?.str("more")?;
+            Ok(())
+        });
+        answers.write_all(&open).await.unwrap();
+        assert_eq!(hears(&mut answered).await, open);
+        [(asks, answered), (answers, asked_far)]
+    }
+}
+
 // spec: MWIR#paths-through-relays
 // spec: MWIR#unknown-fields
 #[tokio::test(start_paused = true)]
 async fn what_a_relay_does_not_know_goes_through_it_in_both_directions() {
-    let mesh = Mesh::new(&[HOST_SIGNER; 3]);
-    let (one, two, three) = (mesh.node(1), mesh.node(2), mesh.node(3));
-    let near = one.reach(&two).await.unwrap();
-    let far = Far::connect(&three, &two).await;
-    settle().await;
-
-    let (mut asks, mut answered) = path_stream(near.quic()).await;
-    let asked = asked_by_a_later_version(&[1, 2, 3], 99, &[(200, 7)]);
-    asks.write_all(&asked).await.unwrap();
-    let (mut answers, receive) = far.quic.accept_bi().await.unwrap();
-    let (kind, mut asked_far) = streams::read_kind(receive).await.unwrap();
-    assert_eq!(kind, Some(10));
-    assert_eq!(hears(&mut asked_far).await, asked);
-
-    let open = crate::cbor::encode(|out| {
-        out.map(3)?.u8(1)?.u8(0)?.u8(2)?.bytes(id(3).as_bytes())?;
-        out.u8(200)?.str("more")?;
-        Ok(())
-    });
-    answers.write_all(&open).await.unwrap();
-    assert_eq!(hears(&mut answered).await, open);
+    let between = Between::new().await;
+    let [(mut asks, mut answered), (mut answers, mut asked_far)] = between.open().await;
+    let two = &between.two;
     let usage = || two.node.relayed()[0].usage;
     assert_eq!(usage(), PathUse::InUse, "one not known here");
 
@@ -426,6 +453,94 @@ async fn what_a_relay_does_not_know_goes_through_it_in_both_directions() {
         answers.write_all(&said).await.unwrap();
         assert_eq!(hears(&mut answered).await, said);
         assert_eq!(usage(), then, "only the start says how it is used");
+    }
+}
+
+/// What one end of a path does as the other says its last and finishes.
+#[derive(Clone, Copy, Debug)]
+enum Other {
+    SaysNothing,
+    SaysItsLastToo,
+    IsCutOff,
+}
+
+// spec: MWIR#paths-through-relays
+#[tokio::test(start_paused = true)]
+async fn what_is_said_last_on_a_path_gets_through_a_relay() {
+    let between = Between::new().await;
+    for from_start in [true, false] {
+        for other in [Other::SaysNothing, Other::SaysItsLastToo, Other::IsCutOff] {
+            let what = format!("{from_start}, {other:?}");
+            let [start, end] = between.open().await;
+            let ((mut says, mut told), (mut far_says, mut heard)) = match from_start {
+                true => (start, end),
+                false => (end, start),
+            };
+            let last = hex::decode("a118c801").unwrap();
+            says.write_all(&last).await.unwrap();
+            says.finish().unwrap();
+            match other {
+                Other::SaysNothing => {}
+                Other::SaysItsLastToo => {
+                    far_says.write_all(&last).await.unwrap();
+                    far_says.finish().unwrap();
+                }
+                // As it might be for having nothing more to say itself.
+                Other::IsCutOff => {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                    far_says.reset(VarInt::from_u32(0)).unwrap();
+                }
+            }
+            assert_eq!(hears(&mut heard).await, last, "{what}");
+            let end = crate::cbor::read_item(&mut heard, MAX_REQUEST).await;
+            assert!(matches!(end, Ok(None)), "{what}: {end:?}");
+            assert_eq!(between.two.node.relayed(), [], "{what}");
+            if let Other::SaysItsLastToo = other {
+                assert_eq!(hears(&mut told).await, last, "{what}");
+                let end = crate::cbor::read_item(&mut told, MAX_REQUEST).await;
+                assert!(matches!(end, Ok(None)), "{what}: {end:?}");
+            }
+
+            // One that never ends its own side does not keep the path.
+            let begun = Instant::now();
+            let _ = told.get_mut().received_reset().await;
+            assert!(begun.elapsed() < Duration::from_secs(4), "{what}");
+        }
+    }
+}
+
+// spec: MWIR#paths-through-relays
+#[tokio::test(start_paused = true)]
+async fn the_answer_to_a_path_that_is_closed_at_once_still_arrives() {
+    let (_mesh, nodes) = five_in_a_row(0, 0).await;
+    let connection = nodes[0].node.connections().remove(0);
+    let open = PathAnswer {
+        outcome: Outcome::Open,
+        from: id(2),
+    };
+    let answer = requests(&connection, &request(&[1, 2])).await;
+    assert_eq!(answer, Some(open.encode()));
+}
+
+// spec: MWIR#streams
+// spec: MWIR#paths-through-relays
+#[tokio::test(start_paused = true)]
+async fn nonsense_on_an_open_path_is_refused_as_such_both_ways() {
+    let between = Between::new().await;
+    for from_start in [true, false] {
+        let [start, end] = between.open().await;
+        let ((mut says, mut told), (far_says, mut heard)) = match from_start {
+            true => (start, end),
+            false => (end, start),
+        };
+        says.write_all(b"\x18\x01").await.unwrap();
+        let (undecodable, other) = (VarInt::from_u32(2), VarInt::from_u32(0));
+        assert_eq!(says.stopped().await.unwrap(), Some(undecodable));
+        let reset = told.get_mut().received_reset().await.unwrap();
+        assert_eq!(reset, Some(undecodable), "{from_start}");
+        assert_eq!(far_says.stopped().await.unwrap(), Some(other));
+        let reset = heard.get_mut().received_reset().await.unwrap();
+        assert_eq!(reset, Some(other), "{from_start}");
     }
 }
 
