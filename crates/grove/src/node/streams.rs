@@ -35,6 +35,10 @@ use crate::{
     transport::Closing,
 };
 
+mod two_way;
+
+pub(super) use self::two_way::{TwoWay, finish, next_item};
+
 // spec: MWIR#streams
 pub(super) mod kind {
     pub(in super::super) const COUNTER_REFUSAL: u64 = 1;
@@ -131,11 +135,6 @@ pub(super) fn refuse(stream: Reader, why: Why) {
     let _ = stream.into_inner().stop(why.code());
 }
 
-fn refuse_both(mut send: SendStream, receive: Reader, why: Why) {
-    let _ = send.reset(why.code());
-    refuse(receive, why);
-}
-
 /// Send a refusal, and wait until the other end has all of it.
 // spec: MWIR#counter-refusals
 pub(super) async fn send_refusal(quic: &noq::Connection, highest: &Statement) -> io::Result<()> {
@@ -176,7 +175,7 @@ pub(super) async fn accept_admission(quic: &noq::Connection) -> io::Result<(Pass
         let (send, receive) = quic.accept_bi().await?;
         match read_kind(receive).await? {
             (Some(kind::ADMISSION), receive) => return Ok((Passed::on(send), receive)),
-            (kind, receive) => refuse_both(send, receive, Why::for_kind(kind)),
+            (kind, receive) => TwoWay::accepted(send, receive).cut_as(Why::for_kind(kind)),
         }
     }
 }
@@ -691,16 +690,17 @@ impl Inner {
                 return;
             }
         };
+        let mut stream = TwoWay::accepted(send, receive);
         // spec: MWIR#untrusted-nodes
         if !connection.trusted().await {
-            return refuse_both(send, receive, Why::for_kind(kind));
+            return stream.cut_as(Why::for_kind(kind));
         }
         match kind {
-            Some(kind::PATH) => self.answer_path(connection, send, receive).await,
+            Some(kind::PATH) => self.answer_path(connection, stream).await,
             Some(kind @ (kind::TCP | kind::UDP | kind::SERVICE_QUERY)) => {
-                self.receive_service(connection, kind, send, receive).await;
+                self.receive_service(connection, kind, stream).await;
             }
-            _ => refuse_both(send, receive, Why::for_kind(kind)),
+            _ => stream.cut_as(Why::for_kind(kind)),
         }
     }
 

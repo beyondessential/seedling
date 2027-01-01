@@ -6,12 +6,12 @@ use std::{
     time::Duration,
 };
 
-use noq::{ReadError, RecvStream, SendStream, VarInt, WriteError};
+use noq::{SendStream, VarInt, WriteError};
 use tokio::time::{Instant, sleep_until};
 
 use super::{
     Connection,
-    streams::{encode_kind, kind},
+    streams::{kind, open},
 };
 
 /// Why a stream is refused or reset.
@@ -52,21 +52,10 @@ impl Why {
     }
 }
 
-/// The code that the other end refused or reset a stream with, where that is
-/// what an error comes of.
-fn refused_with(error: &io::Error) -> Option<VarInt> {
-    let source = error.get_ref()?;
-    if let Some(WriteError::Stopped(code)) = source.downcast_ref() {
-        return Some(*code);
-    }
-    match source.downcast_ref() {
-        Some(ReadError::Reset(code)) => Some(*code),
-        _ => None,
-    }
-}
-
+/// Whether a write failed for the other end having refused the stream.
 pub(super) fn is_refusal(error: &io::Error) -> bool {
-    refused_with(error).is_some()
+    let source = error.get_ref().and_then(|source| source.downcast_ref());
+    matches!(source, Some(WriteError::Stopped(_)))
 }
 
 /// The kinds of stream that the other end of a connection doesn't know.
@@ -74,7 +63,7 @@ pub(super) fn is_refusal(error: &io::Error) -> bool {
 pub(super) struct UnknownKinds(AtomicU64);
 
 impl UnknownKinds {
-    fn note(&self, kind: u64, code: VarInt) {
+    pub(super) fn note(&self, kind: u64, code: VarInt) {
         if code == Why::UnknownKind.code() {
             self.0.fetch_or(1 << kind, Ordering::Relaxed);
         }
@@ -89,50 +78,44 @@ impl Connection {
     /// Open a stream of one direction, and begin it with its kind.
     // spec: MWIR#streams
     pub(super) async fn open(&self, kind: u64) -> io::Result<SendStream> {
-        self.knows(kind)?;
-        let mut stream = self.quic().open_uni().await?;
-        self.watch(kind, &stream);
-        stream.write_all(&encode_kind(kind)).await?;
+        let stream = self.open_unheeded(kind).await?;
+        tokio::spawn(self.heed(kind, &stream));
         Ok(stream)
     }
 
-    /// Open a stream of both directions, for the kind to be the first thing
-    /// written to it.
-    // spec: MWIR#streams
-    pub(super) async fn open_two_way(&self, kind: u64) -> io::Result<(SendStream, RecvStream)> {
+    /// Open a stream as [`Self::open`] does, for the caller to
+    /// [heed](Self::heed) once it has written all of it.
+    pub(super) async fn open_unheeded(&self, kind: u64) -> io::Result<SendStream> {
         self.knows(kind)?;
-        let (send, receive) = self.quic().open_bi().await?;
-        self.watch(kind, &send);
-        Ok((send, receive))
+        open(self.quic(), kind).await
     }
 
-    fn knows(&self, kind: u64) -> io::Result<()> {
+    /// Wait until the other end has all of a stream or has refused it, and
+    /// learn from that whether it knows the kind. This would never end for a
+    /// stream that is reset at this end, which none of one direction is.
+    // spec: MWIR#streams
+    pub(super) fn heed(
+        &self,
+        kind: u64,
+        stream: &SendStream,
+    ) -> impl Future<Output = ()> + Send + use<> {
+        let (stopped, connection) = (stream.stopped(), self.downgrade());
+        async move {
+            if let Ok(Some(code)) = stopped.await
+                && let Some(connection) = connection.upgrade()
+            {
+                connection.unknown_kinds().note(kind, code);
+            }
+        }
+    }
+
+    pub(super) fn knows(&self, kind: u64) -> io::Result<()> {
         match self.unknown_kinds().has(kind) {
             true => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "the other end knows no stream of this kind",
             )),
             false => Ok(()),
-        }
-    }
-
-    fn watch(&self, kind: u64, stream: &SendStream) {
-        let (stopped, connection) = (stream.stopped(), self.downgrade());
-        tokio::spawn(async move {
-            if let Ok(Some(code)) = stopped.await
-                && let Some(connection) = connection.upgrade()
-            {
-                connection.unknown_kinds().note(kind, code);
-            }
-        });
-    }
-
-    /// Learn from a stream having failed once all that it was to say had been
-    /// received.
-    // spec: MWIR#streams
-    pub(super) fn note_refusal(&self, kind: u64, error: &io::Error) {
-        if let Some(code) = refused_with(error) {
-            self.unknown_kinds().note(kind, code);
         }
     }
 }

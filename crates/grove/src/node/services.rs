@@ -11,20 +11,19 @@ use std::{
 };
 
 use bytes::Bytes;
-use noq::SendStream;
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, BufReader},
-    sync::{Semaphore, mpsc, watch},
+    io::AsyncReadExt,
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch},
     time::{Instant, timeout},
 };
 use tracing::debug;
 
-use self::traffic::Streams;
+use self::traffic::was_cut;
 pub use self::traffic::{Local, TcpTraffic, UdpSender, UdpTraffic, Volume};
 use super::{
     Connection, Event, Inner, Node,
     refusing::Why,
-    streams::{Reader, encode_kind, kind, refuse},
+    streams::{Reader, TwoWay, kind, refuse},
 };
 use crate::{
     book::ConnectionNumber,
@@ -150,7 +149,7 @@ pub struct TurnedAway {
 pub struct Request {
     service: Arc<Exposed>,
     connection: Connection,
-    streams: Streams,
+    stream: TwoWay,
     format: Option<Format>,
     stop: watch::Receiver<bool>,
     in_use: Use,
@@ -170,7 +169,7 @@ impl Request {
     // spec: MWIR#connection-requests
     pub async fn withdrawn(&mut self) {
         tokio::select! {
-            () = self.streams.cut() => {}
+            () = was_cut(&mut self.stream.receive) => {}
             _ = self.stop.wait_for(|stop| *stop) => {}
         }
     }
@@ -186,25 +185,25 @@ impl Request {
         }
         // It has to be known by its number before the first packet comes.
         let protocol = self.service.protocol;
-        let number = self.streams.number();
+        let number = self.stream.number();
         let packets = (protocol == Protocol::Udp).then(|| self.connection.take_packets(number));
         let answer = Answer {
             result: Ok(()),
             name: Some(self.service.name.clone()),
             format: self.format,
         };
-        self.streams.write(&answer.encode()).await?;
+        self.stream.write(&answer.encode()).await?;
         let stop = Some((self.stop, self.in_use));
         Ok(match packets {
             None => Open::Tcp(TcpTraffic::new(
-                self.streams,
+                self.stream,
                 self.format,
                 stop,
                 self.carrying,
             )),
             Some(packets) => Open::Udp(UdpTraffic::new(
                 self.connection,
-                self.streams,
+                self.stream,
                 packets,
                 stop,
                 self.carrying,
@@ -216,9 +215,9 @@ impl Request {
     // spec: MWIR#connection-requests
     pub async fn refuse(self, why: Refusal) -> io::Result<()> {
         let Self {
-            service, streams, ..
+            service, stream, ..
         } = self;
-        answer_no(streams, why, Some(service.name.clone())).await
+        answer_no(stream, why, Some(service.name.clone())).await
     }
 }
 
@@ -229,18 +228,14 @@ impl fmt::Debug for Request {
 }
 
 // spec: MWIR#connection-requests
-async fn answer_no(
-    mut streams: Streams,
-    why: Refusal,
-    name: Option<ServiceName>,
-) -> io::Result<()> {
+async fn answer_no(mut stream: TwoWay, why: Refusal, name: Option<ServiceName>) -> io::Result<()> {
     let answer = Answer {
         result: Err(why),
         name,
         format: None,
     };
-    streams.write(&answer.encode()).await?;
-    streams.finish().await
+    stream.write(&answer.encode()).await?;
+    stream.finish().await
 }
 
 /// Why a stream that was asked something on said nothing.
@@ -323,19 +318,13 @@ impl Node {
     }
 }
 
-/// Read what a peer offers, or nothing where that makes no sense. The peer can
-/// have ignored whatever narrows the query.
+/// What a peer offers by its answer, or nothing where that makes no sense. The
+/// peer can have ignored whatever narrows the query.
 // spec: MWIR#service-queries
-pub(super) async fn read_offered(
-    stream: &mut (impl AsyncRead + Unpin),
-    query: &Query<'_>,
-) -> io::Result<Option<Vec<Offered>>> {
-    let answer = cbor::read_item(stream, MAX_OFFERED).await?;
-    let offered = answer.and_then(|answer| decode_offered(&answer));
-    Ok(offered.map(|mut offered| {
-        offered.retain(|one| query.finds(&one.name, one.protocol, &one.tags));
-        offered
-    }))
+pub(super) fn read_offered(answer: &[u8], query: &Query<'_>) -> Option<Vec<Offered>> {
+    let mut offered = decode_offered(answer)?;
+    offered.retain(|one| query.finds(&one.name, one.protocol, &one.tags));
+    Some(offered)
 }
 
 /// What to do about a node that there is no connection with, and that this one
@@ -419,21 +408,18 @@ impl Inner {
         // spec: MCON#open-connections
         let _carrying = Carrying::on(self, connection);
         let query = wanted.query();
-        let ask = async {
-            let (mut send, receive) = connection.open_two_way(kind::SERVICE_QUERY).await?;
-            send.write_all(&encode_kind(kind::SERVICE_QUERY)).await?;
-            send.write_all(&query.encode()).await?;
-            let _ = send.finish();
-            read_offered(&mut BufReader::new(receive), &query).await
-        };
-        match ask.await {
-            Ok(Some(offered)) => Ok(offered),
-            Ok(None) => Err(Silent::Refused),
-            Err(error) => {
-                connection.note_refusal(kind::SERVICE_QUERY, &error);
-                Err(silence(connection, &error))
-            }
-        }
+        let failed = |error: io::Error| silence(connection, &error);
+        let opened = TwoWay::open(connection, kind::SERVICE_QUERY).await;
+        let mut stream = opened.map_err(failed)?;
+        stream.write(&query.encode()).await.map_err(failed)?;
+        // What came of this shows in whether there is an answer.
+        let _ = stream.finish().await;
+        let answer = stream.item(MAX_OFFERED).await.map_err(failed)?;
+        let offered = answer.and_then(|answer| read_offered(&answer, &query));
+        offered.ok_or_else(|| {
+            stream.cut_as(Why::Undecodable);
+            Silent::Refused
+        })
     }
 
     /// The connection to begin something on with a node, as soon as there is
@@ -504,14 +490,14 @@ impl Inner {
             Protocol::Tcp => kind::TCP,
             Protocol::Udp => kind::UDP,
         };
-        let (send, receive) = connection.open_two_way(kind).await.map_err(failed)?;
-        let mut streams = Streams::new(send, BufReader::new(receive));
+        let mut stream = TwoWay::open(connection, kind).await.map_err(failed)?;
+        let _ = stream.send.set_priority(PRIORITY);
         // Its packets can come ahead of the answer.
-        let number = streams.number();
+        let number = stream.number();
         let packets = (protocol == Protocol::Udp).then(|| connection.take_packets(number));
-        let asked = [encode_kind(kind), Asked::encode(port, protocol)].concat();
-        streams.write(&asked).await.map_err(failed)?;
-        let answer = streams.item(MAX_REQUEST).await.map_err(failed)?;
+        let asked = Asked::encode(port, protocol);
+        stream.write(&asked).await.map_err(failed)?;
+        let answer = stream.item(MAX_REQUEST).await.map_err(failed)?;
         let answer = answer.and_then(|answer| Answer::decode(&answer, protocol));
         let Some(Answer {
             result,
@@ -519,18 +505,18 @@ impl Inner {
             format,
         }) = answer
         else {
-            streams.cut_as(Why::Undecodable);
+            stream.cut_as(Why::Undecodable);
             return Err(Silent::Refused);
         };
         if let Err(why) = result {
-            let _ = streams.finish().await;
+            let _ = stream.finish().await;
             return Ok(Err(NotConnected { service, why }));
         }
         let open = match packets {
-            None => Open::Tcp(TcpTraffic::new(streams, format, None, carrying)),
+            None => Open::Tcp(TcpTraffic::new(stream, format, None, carrying)),
             Some(packets) => Open::Udp(UdpTraffic::new(
                 connection.clone(),
-                streams,
+                stream,
                 packets,
                 None,
                 carrying,
@@ -567,14 +553,13 @@ impl Inner {
         self: Arc<Self>,
         connection: &Connection,
         kind: u64,
-        send: SendStream,
-        receive: Reader,
+        mut stream: TwoWay,
     ) {
-        let mut streams = Streams::new(send, receive);
+        let _ = stream.send.set_priority(PRIORITY);
         let served = match kind {
-            kind::TCP => self.serve(connection, streams, Protocol::Tcp).await,
-            kind::UDP => self.serve(connection, streams, Protocol::Udp).await,
-            kind::SERVICE_QUERY => self.answer_query(connection, &mut streams).await,
+            kind::TCP => self.serve(connection, stream, Protocol::Tcp).await,
+            kind::UDP => self.serve(connection, stream, Protocol::Udp).await,
+            kind::SERVICE_QUERY => self.answer_query(connection, &mut stream).await,
             // Only the kinds above come here. Dropping both directions resets
             // them, as a stream of a kind that is not acted on is.
             // spec: MWIR#streams
@@ -589,21 +574,21 @@ impl Inner {
     async fn serve(
         self: Arc<Self>,
         connection: &Connection,
-        mut streams: Streams,
+        mut stream: TwoWay,
         protocol: Protocol,
     ) -> io::Result<()> {
         let carrying = Carrying::on(&self, connection);
-        let asked = streams.item(MAX_REQUEST).await?;
+        let asked = stream.item(MAX_REQUEST).await?;
         let asked = match asked.map(|asked| Asked::decode(&asked, protocol)) {
             Some(Ok(asked)) => asked,
             // spec: MWIR#unknown-fields
             Some(Err(NotAsked::Limited(port))) => {
                 let why = Refusal::NotUnderstood;
                 self.note_turned_away(connection, port, protocol, why).await;
-                return answer_no(streams, why, None).await;
+                return answer_no(stream, why, None).await;
             }
             Some(Err(NotAsked::Undecodable)) | None => {
-                streams.cut_as(Why::Undecodable);
+                stream.cut_as(Why::Undecodable);
                 return Err(io::ErrorKind::InvalidData.into());
             }
         };
@@ -649,7 +634,7 @@ impl Inner {
                 self.tell(Event::Requested(Request {
                     service,
                     connection: connection.clone(),
-                    streams,
+                    stream,
                     format,
                     stop,
                     in_use,
@@ -662,7 +647,7 @@ impl Inner {
                 let why = Refusal::NotOffered;
                 self.note_turned_away(connection, Some(asked.port), protocol, why)
                     .await;
-                answer_no(streams, why, None).await
+                answer_no(stream, why, None).await
             }
         }
     }
@@ -700,13 +685,13 @@ impl Inner {
     async fn answer_query(
         self: &Arc<Self>,
         connection: &Connection,
-        streams: &mut Streams,
+        stream: &mut TwoWay,
     ) -> io::Result<()> {
         // spec: MCON#open-connections
         let _carrying = Carrying::on(self, connection);
-        let asked = streams.item(MAX_REQUEST).await?;
+        let asked = stream.item(MAX_REQUEST).await?;
         let Some(query) = asked.as_deref().and_then(Query::decode) else {
-            streams.cut_as(Why::Undecodable);
+            stream.cut_as(Why::Undecodable);
             return Err(io::ErrorKind::InvalidData.into());
         };
         let peer = connection.peer();
@@ -727,8 +712,8 @@ impl Inner {
                 .collect();
             encode_offered(offered.into_iter())
         };
-        streams.write(&offered).await?;
-        streams.finish().await
+        stream.write(&offered).await?;
+        stream.finish().await
     }
 }
 
@@ -816,12 +801,14 @@ impl Connection {
         // As the stream has it after its kind.
         let packet = datagram[1..].to_vec();
         let connection = self.clone();
-        self.large_packets().send(async move {
+        self.large_packets().send(|place| async move {
             let send = async {
-                let mut stream = connection.open(kind::LARGE_PACKET).await?;
+                let mut stream = connection.open_unheeded(kind::LARGE_PACKET).await?;
                 let _ = stream.set_priority(PRIORITY);
                 stream.write_all(&packet).await?;
                 let _ = stream.finish();
+                drop(place);
+                connection.heed(kind::LARGE_PACKET, &stream).await;
                 io::Result::Ok(())
             };
             if let Err(error) = send.await {
@@ -844,15 +831,15 @@ impl Default for LargePackets {
 }
 
 impl LargePackets {
-    /// Send a packet, or drop it where too many are still being sent.
-    fn send(&self, send: impl Future<Output = ()> + Send + 'static) {
-        let Ok(place) = self.0.clone().try_acquire_owned() else {
-            return;
-        };
-        tokio::spawn(async move {
-            send.await;
-            drop(place);
-        });
+    /// Send a packet, or drop it where too many are still being sent, which one
+    /// is for as long as it holds on to its place.
+    fn send<F>(&self, send: impl FnOnce(OwnedSemaphorePermit) -> F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        if let Ok(place) = self.0.clone().try_acquire_owned() {
+            tokio::spawn(send(place));
+        }
     }
 }
 
@@ -882,8 +869,9 @@ mod tests {
     /// was taken on.
     fn begin(large: &LargePackets) -> (bool, oneshot::Sender<()>) {
         let (finish, finished) = oneshot::channel();
-        large.send(async move {
+        large.send(|place| async move {
             let _ = finished.await;
+            drop(place);
         });
         // One that is dropped drops what would have told it to finish.
         (!finish.is_closed(), finish)

@@ -447,6 +447,34 @@ async fn packets_go_both_ways_however_large() {
     assert_eq!(far.receive().await.unwrap(), &b"still open"[..]);
 }
 
+// spec: MWIR#streams
+#[tokio::test(start_paused = true)]
+async fn nothing_goes_on_for_a_stream_that_is_over() {
+    let (_mesh, one, mut two) = pair(vec![sync(), time()]).await;
+    settle().await;
+    let tasks = || {
+        tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks()
+    };
+    let before = tasks();
+    for _ in 0..20 {
+        let [near, mut far] = joined_for_udp(&one, &mut two).await;
+        near.sender().send(&[7; 9000]);
+        assert_eq!(far.receive().await.unwrap().len(), 9000);
+        drop([near, far]);
+        // One that is given up before it is answered.
+        let asking = one.asks(&two, SYNC, Protocol::Tcp);
+        let mut request = two.requested().await;
+        asking.abort();
+        request.withdrawn().await;
+        drop(request);
+        one.node.services_of(two.id()).await.unwrap();
+    }
+    settle().await;
+    assert_eq!(tasks(), before);
+}
+
 // spec: MWIR#udp-connections
 #[tokio::test(start_paused = true)]
 async fn what_follows_the_answer_to_a_udp_request_is_passed_over() {
@@ -595,7 +623,7 @@ async fn a_peer_that_ignores_what_narrows_a_query_is_narrowed_here() {
         ..Wanted::default()
     };
     let all = encode_offered([&sync(), &time()].into_iter());
-    let read = read_offered(&mut &all[..], &wanted.query()).await.unwrap();
+    let read = read_offered(&all, &wanted.query());
     let names: Vec<_> = read.unwrap().into_iter().map(|one| one.name).collect();
     assert_eq!(names, [called("time")]);
 }

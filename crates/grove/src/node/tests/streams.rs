@@ -4,10 +4,15 @@
 use noq::VarInt;
 use tokio::time::timeout;
 
-use super::*;
+use super::{
+    services::{SYNC, TIME},
+    *,
+};
 use crate::{
     cbor::read_item,
     node::streams::{Reader, Signers, encode_kind, kind, read_kind},
+    service::{Datagram, Protocol},
+    testing::Link,
 };
 
 const OTHER: VarInt = VarInt::from_u32(0);
@@ -175,4 +180,70 @@ async fn a_query_refused_for_its_kind_is_not_asked_again_there() {
     assert_eq!(asks().await, None);
     let again = timeout(Duration::from_secs(5), far.quic.accept_bi()).await;
     assert!(again.is_err());
+}
+
+// spec: MWIR#streams
+#[tokio::test(start_paused = true)]
+async fn a_kind_refused_in_one_direction_alone_is_not_opened_again() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let (one, two) = (mesh.node(1), mesh.node(2));
+    let far = Far::connect(&two, &one).await;
+    settle().await;
+    let ask = |wanted| {
+        let (node, of) = (one.node.clone(), two.id());
+        let asked = async move {
+            match wanted {
+                kind::TCP => node.connect_service(of, SYNC, Protocol::Tcp).await.is_ok(),
+                kind::UDP => node.connect_service(of, TIME, Protocol::Udp).await.is_ok(),
+                _ => node.inner.open_path(id(9), &[of]).await.is_ok(),
+            }
+        };
+        tokio::spawn(timeout(Duration::from_secs(20), asked))
+    };
+    for wanted in [kind::TCP, kind::UDP, kind::PATH] {
+        let asking = ask(wanted);
+        let (_send, receive) = far.quic.accept_bi().await.unwrap();
+        let (begun, receive) = read_kind(receive).await.unwrap();
+        assert_eq!(begun, Some(wanted));
+        // Nothing is said in the other direction.
+        receive.into_inner().stop(UNKNOWN_KIND).unwrap();
+        assert_ne!(asking.await.unwrap(), Ok(true));
+        let again = ask(wanted);
+        let opened = timeout(Duration::from_secs(30), far.quic.accept_bi()).await;
+        assert!(opened.is_err(), "{wanted}");
+        assert_eq!(again.await.unwrap(), Ok(false));
+    }
+}
+
+// spec: MWIR#streams
+// spec: MWIR#udp-connections
+#[tokio::test(start_paused = true)]
+async fn no_more_large_packets_are_sent_to_an_end_that_knows_none() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let (one, two) = (mesh.node(1), mesh.node(2));
+    let mut far = Far::connect(&two, &one).await;
+    settle().await;
+    let asking = one.asks(&two, TIME, Protocol::Udp);
+    let (mut answers, _asked) = far.quic.accept_bi().await.unwrap();
+    let open = hex::decode("a20100026474696d65").unwrap();
+    answers.write_all(&open).await.unwrap();
+    let Open::Udp(near) = asking.await.unwrap().unwrap().open else {
+        panic!("not UDP");
+    };
+    // All of it is written at once, and it is refused before the rest comes.
+    let slow = Link {
+        rate: Some(1_000_000),
+        ..Link::default()
+    };
+    mesh.network.link(address(1), address(2), slow);
+    near.sender().send(&[7; 60_000]);
+    let (stream, _) = far.next(kind::LARGE_PACKET).await.unwrap();
+    stream.into_inner().stop(UNKNOWN_KIND).unwrap();
+    settle().await;
+    near.sender().send(&[7; 2000]);
+    assert!(far.next(kind::LARGE_PACKET).await.is_none());
+    near.sender().send(b"small");
+    let packet = far.quic.read_datagram().await.unwrap();
+    let number = noq::VarInt::from(answers.id()).into_inner();
+    assert_eq!(packet, Datagram::Packet(number, b"small").encode());
 }
