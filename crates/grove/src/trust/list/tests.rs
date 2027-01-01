@@ -1401,3 +1401,55 @@ fn what_goes_with_a_revoked_signer_is_removed_with_everything_that_another_said(
     };
     assert_eq!(own, [expected]);
 }
+
+// spec: MWIR#membership-statements
+// spec: MTRU#retired-and-revoked-signers
+#[test]
+fn an_unread_node_is_a_signer_if_any_host_that_admits_it_says_so() {
+    let (member, signer) = (NodeType::HOST_MEMBER, NodeType::HOST_SIGNER);
+    let (phone, tablet) = (NodeType::DEVICE_SIGNER, NodeType::DEVICE_MEMBER);
+    let later = node(21);
+    let among = |by: [NodeId; 2], types: [u64; 2]| {
+        let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY, CLINIC]);
+        for device in [PHONE, FRIEND] {
+            mesh.sign(CENTRAL, admits(device, phone));
+        }
+        for (by, node_type) in by.into_iter().zip(types) {
+            mesh.sign(by, admits_unread(later, node_type));
+        }
+        mesh.tell(&mut servers[0]);
+        (mesh, servers.remove(0))
+    };
+    for turned in [false, true] {
+        let turn = |mut types: [u64; 2]| {
+            if turned {
+                types.reverse();
+            }
+            types
+        };
+        let (mut mesh, mut central) = among(
+            [FACILITY, CLINIC],
+            turn([member, signer].map(NodeType::number)),
+        );
+        assert_eq!(central.view.known_type(later), Some(signer));
+        let refused = central.plan(later, &Choices::default()).unwrap_err();
+        assert_eq!(refused, ReviewError::NoReason { node: later });
+        mesh.remove(&mut central, later, &retired()).unwrap();
+        assert_eq!(central.unread(), []);
+
+        // One that says more than is known here goes ahead of any other.
+        let (_, central) = among([FACILITY, CLINIC], turn([tablet.number(), 9]));
+        assert_eq!(central.view.known_type(later), None);
+        // Of two steps, it is the earlier.
+        let (_, central) = among(
+            [FACILITY, CLINIC],
+            turn([member, phone].map(NodeType::number)),
+        );
+        assert_eq!(central.view.known_type(later), Some(member));
+        // What a device says is only for where no host says anything.
+        let (_, central) = among([FACILITY, PHONE], [9, tablet.number()]);
+        assert_eq!(central.view.known_type(later), None);
+        let (_, central) = among([FRIEND, PHONE], turn([9, tablet.number()]));
+        assert_eq!(central.view.known_type(later), None);
+    }
+}

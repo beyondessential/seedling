@@ -315,7 +315,10 @@ impl Statements {
         signers: &[NodeId],
         heeds_removals: bool,
     ) {
-        let mut next: VecDeque<(NodeId, NodeId, GivenType)> = VecDeque::new();
+        // The first to come gives a node its type, which is never to be that of a
+        // later step than another says. No device has a say in it where a host does,
+        // and a host that gives a type not known here knows of more than others.
+        let mut first: BTreeMap<_, (NodeId, GivenType)> = BTreeMap::new();
         for signer in signers {
             // A device signer can have been trusted as a host member.
             let is_host = hosts.contains(signer);
@@ -326,20 +329,23 @@ impl Statements {
             };
             let unread = self.by(*signer).flat_map(|(_, said)| &said.unread);
             let counted = unread.filter(|said| *signer == me || own_type.may_admit(said.node_type));
-            next.extend(counted.map(|said| (said.node, *signer, said.node_type)));
+            for said in counted {
+                let known = said.node_type.known();
+                let step = known.unwrap_or(NodeType::DEVICE_MEMBER).step();
+                let place = (step, !is_host, known.is_some(), said.node);
+                first
+                    .entry(place)
+                    .and_modify(|(_, given)| *given = given.and(said.node_type))
+                    .or_insert((*signer, said.node_type));
+            }
         }
-        if next.is_empty() {
+        if first.is_empty() {
             return;
         }
-        // The first to come gives a node its type, which is never to be that of a
-        // later step than another says. No device has a say in it where a host does,
-        // and a host that gives a type not known here knows of more than others.
-        next.make_contiguous()
-            .sort_by_cached_key(|(_, signer, given)| {
-                let known = given.known();
-                let step = known.unwrap_or(NodeType::DEVICE_MEMBER).step();
-                (step, !hosts.contains(signer), known.is_some())
-            });
+        let first = first.into_iter();
+        let mut next: VecDeque<_> = first
+            .map(|((.., node), (signer, node_type))| (node, signer, node_type))
+            .collect();
         let mut removals: BTreeMap<NodeId, Vec<Removed>> = BTreeMap::new();
         for signer in signers.iter().filter(|_| heeds_removals) {
             for removed in self.removals_by(*signer) {

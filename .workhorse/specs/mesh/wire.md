@@ -453,6 +453,7 @@ Where that would be more than 16 removals of the one node, the host MUST instead
 A node MUST take a removed signer as revoked where the removal does not say that it is retired.
 
 Where the admissions that [count](trust.md#trusted-nodes) for a node in one step give it several types, the node MUST take it for a signer if any of them does.
+It MUST do the same for an unread node where several host signers admit it, or several device signers do and no host signer does.
 A node MUST go by the type in a removal only where no admission that it goes by gives the removed node a type, and none makes that node an unread node or would if no unread node had been removed.
 
 > [!NOTE]

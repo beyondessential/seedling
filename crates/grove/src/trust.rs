@@ -130,6 +130,16 @@ impl GivenType {
         }
     }
 
+    /// The type of a node that some admissions give as this, and others as that. One
+    /// not known here stays as it is.
+    // spec: MWIR#membership-statements
+    fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Known(one), Self::Known(other)) => one.and(other).into(),
+            _ => self,
+        }
+    }
+
     /// Whether it is that of a host, as far as can be told.
     pub(crate) fn is_host(self) -> bool {
         self.known().is_some_and(|known| known.host)
