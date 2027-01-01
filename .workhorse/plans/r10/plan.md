@@ -128,11 +128,35 @@ What #G12 found measuring BBR3 on a simulated network, which the mesh works arou
 | 5% | 0.9 | 2.5 | 6.5 |
 | 8% | 0.7 | 1.0 | 4.0 |
 
-Two of the 12 runs over two links with the limit raised carried nothing, which hasn't been looked into. A raised limit also takes more from others on the same line: somebody testing pull request 936 found a Cubic connection left with 90 KB/s beside it, against 700 beside an unchanged one. `noq` has no setting for the limit, and that person has asked for one there.
+Two of the 12 runs over two links with the limit raised carried nothing, for the reason given below. A raised limit also takes more from others on the same line: somebody testing pull request 936 found a Cubic connection left with 90 KB/s beside it, against 700 beside an unchanged one. `noq` has no setting for the limit, and that person has asked for one there.
 
 **The mesh stays on BBR3, and can improve on it with what a released `noq` allows,** as Félix settled on 1 January 2027. It doesn't switch to a controller from elsewhere, and it doesn't wait for `noq`'s own BBR3 improvements. So grove's wrapper can work around faults, and can change how BBR3 deals with loss.
 
-`noq` 1.7.0 has no public setting for the loss limit: of `Bbr3Config`, only the initial window can be set. The wrapper does decide which lost packets BBR3 is told of, through `on_packet_lost`, so it could keep quiet about those below a limit of its own. From reading the source that should have the effect of a higher limit, but it hasn't been tried. Before it is built, it needs measuring against the table above, the two runs that carried nothing need explaining, and so does what it takes from other connections on the same line. [Figures for Canopy](#figures-for-canopy) would then show how it does at real sites.
+`noq` 1.7.0 has no public setting for the loss limit: of `Bbr3Config`, only the initial window can be set. But grove's wrapper decides which lost packets BBR3 is told of. Measured on 1 January 2027, keeping quiet about them until losses pass a limit of the wrapper's own does as well as changing the constant did. The prototype is in `.workhorse/working-docs/r10/prototypes/loss`. Medians of 20 runs of 10 seconds on a simulated 10 Mbit/s link with 30 ms each way, in Mbit/s:
+
+| loss | one link, now | over 10% | over 20% | nested over two links, now | over 10% | over 20% |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0% | 8.9 | 8.9 | 8.9 | 8.1 | 8.2 | 8.4 |
+| 1% | 7.8 | 8.7 | 8.7 | 4.8 | 7.9 | 8.0 |
+| 3% | 5.0 | 8.2 | 8.1 | 2.4 | 5.6 | 7.0 |
+| 5% | 2.6 | 7.0 | 7.1 | 0.8 | 2.0 | 5.6 |
+| 8% | 1.2 | 3.7 | 6.2 | 0.3 | 0.4 | 2.1 |
+
+"Over 20%" has BBR3 told of losses only while more than 20% of about the last 64 packets were lost. Losses that came in runs of four packets on average gave smaller gains of the same kind. Passing on one loss in ten did less well up to 5%.
+
+- **What it takes from others.** Beside one Cubic connection on the same 10 Mbit/s link without loss, a mesh connection left it this much, in Mbit/s, where the last column is what another Cubic connection left it:
+
+| the link's queue holds | now | over 10% | over 20% | Cubic |
+| --- | --- | --- | --- | --- |
+| 25 ms | 3.8 | 2.8 | 2.3 | 4.7 |
+| 100 ms | 6.2 | 5.3 | 5.2 | 4.9 |
+| 400 ms | 7.2 | 7.1 | 7.0 | 5.5 |
+
+  So it takes more than its share only where the queue is short. With 3% loss the Cubic connection got 1.2 Mbit/s whatever was beside it. Beside BBR3 as it is now with no loss, the two stayed about even; with 3% loss, it was left about 2.2 in place of 2.9.
+- **Delay.** On a link without loss, the round trip under load didn't change. With loss the middle one stayed the same and the highest twentieth rose by up to about 65 ms: nested over two links losing 5%, from 128 to 192 ms.
+- **Not covered:** real links, links much faster or slower than 10 Mbit/s, and nested connections sharing a line.
+
+**The runs that carried nothing had nothing to do with the limit.** After several bursts of loss `noq` takes it that the link no longer carries large packets, goes down to 1,200 bytes, and waits a minute before trying larger ones. A hop then has no room for the packets of a path through it, which need `HOP_ROOM`, and `Hop::send` drops every one. BBR3 as it is now does this too: of 16 three-minute runs through one hop with 5% or 8% loss, two stopped for over 60 seconds and closed. With `black_hole_cooldown`, a public setting, at 2 seconds in place of 60, 5 of 32 runs had such a drop, none closed, and the longest stop was 4.4 seconds.
 
 One thing to look for in those figures is delay under load. `rayfish`, which also runs on `noq`, measured its BBR3 as slower than Cubic on a 100 Mbit/s link with a 40 ms round trip and up to 2% loss, with round trips of up to a second under load from a full queue. It carries TCP inside datagrams and ran a different build, so its speeds don't carry over to the mesh, and ours had BBR3 well ahead on lossy links. The mesh's delay under load hasn't been measured.
 
