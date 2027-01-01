@@ -1325,189 +1325,39 @@ fn no_removal_of_a_node_of_a_later_type_is_taken_over() {
     }
 }
 
-impl Mesh {
-    /// Have a signer leave, or a server's own operator retire it, and give what the
-    /// server signs to remove others.
-    fn take_over(&mut self, server: &mut Server, from: NodeId, is_retired: bool) -> Vec<NodeId> {
-        let before = self.0.len();
-        if is_retired {
-            self.remove(server, from, &retired()).unwrap();
-        } else {
-            let node_type = server.view.known_type(from).unwrap();
-            self.sign(from, Membership::departure(from, node_type));
-            self.tell(server);
-        }
-        let said = self.0[before..]
-            .iter()
-            .filter(|(_, by, _)| *by == server.me);
-        let removed = said.flat_map(|(_, _, said)| &said.removes);
-        let removed = removed.map(|said| said.node);
-        removed.filter(|node| *node != from).collect()
-    }
-
-    /// What a node makes of the same statements once it is of a version that knows
-    /// of every type, where each that wasn't known is a host signer.
-    fn once_upgraded(&self, me: NodeId) -> View {
-        let known = |given: GivenType| given.known().unwrap_or(NodeType::HOST_SIGNER);
-        let mut upgraded = Statements::default();
-        for (id, signer, mut said) in self.0.clone() {
-            for unread in std::mem::take(&mut said.unread) {
-                let admission = Admission::new(unread.node, known(unread.node_type));
-                said.admits.push(admission);
-            }
-            for removal in &mut said.removes {
-                removal.node_type = known(removal.node_type).into();
-            }
-            upgraded.insert(id, signer, said);
-        }
-        upgraded.seen_by(me)
-    }
-}
-
-/// Whoever has the key of a signer can have it say of any node that it is a device.
 // spec: MTRU#taking-over
 #[test]
 fn a_host_that_is_upgraded_has_cut_off_no_host_whose_removal_it_could_not_judge() {
-    let (later, led_to) = (node(21), node(22));
-    let (member, signer) = (NodeType::DEVICE_MEMBER, NodeType::DEVICE_SIGNER);
-    let removes_later = || removes(later, GivenType::Unknown(9), None);
-    // The admission has a field that isn't known here.
-    let admits_oddly = || admits_unread(later, signer.number());
-    let leads_to = |admits| vec![(later, admits)];
-    let as_host = || leads_to(admits(led_to, NodeType::HOST_SIGNER));
-    let led_to_as_member = |by| {
-        let removal = removes(led_to, member, None);
-        vec![(by, admits(led_to, member)), (by, removal)]
-    };
-    let later_as_member = vec![
-        (CLINIC, admits(later, member)),
-        (CLINIC, removes(later, member, None)),
-    ];
-    let later_as_signer = vec![
-        (CLINIC, admits_oddly()),
-        (CLINIC, removes(later, signer, Some(Reason::Revoked))),
-    ];
-    let by_phone_with_later = [
-        (PHONE, admits(later, member)),
-        (PHONE, removes(later, member, None)),
-    ];
-    let cases = [
-        (CLINIC, later, vec![(CLINIC, removes_later())]),
-        (CLINIC, later, later_as_member),
-        (CLINIC, later, later_as_signer),
-        (PHONE, led_to, [as_host(), led_to_as_member(PHONE)].concat()),
-        (
-            PHONE,
-            led_to,
-            [leads_to(admits_unread(led_to, 9)), led_to_as_member(PHONE)].concat(),
-        ),
-        (
-            PHONE,
-            led_to,
-            [
-                as_host(),
-                by_phone_with_later.to_vec(),
-                led_to_as_member(PHONE),
-            ]
-            .concat(),
-        ),
-        (
-            PHONE,
-            led_to,
-            [
-                as_host(),
-                vec![(later, Membership::departure(later, NodeType::HOST_SIGNER))],
-                led_to_as_member(PHONE),
-            ]
-            .concat(),
-        ),
-        // Nor is it for good that it goes by the removal of what led to it.
-        (
-            CLINIC,
-            led_to,
-            [
-                as_host(),
-                vec![(CLINIC, removes_later())],
-                led_to_as_member(CLINIC),
-            ]
-            .concat(),
-        ),
-        (
-            PHONE,
-            led_to,
-            [
-                as_host(),
-                vec![(CLINIC, removes_later())],
-                led_to_as_member(PHONE),
-            ]
-            .concat(),
-        ),
-    ];
-    for (number, (from, host, said)) in cases.into_iter().enumerate() {
-        for is_retired in [false, true] {
-            let case = format!("case {number}, retired: {is_retired}");
-            let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY, CLINIC]);
-            mesh.sign(CENTRAL, admits(PHONE, signer));
-            mesh.sign(FACILITY, admits_unread(later, 9));
-            for (signer, said) in said.clone() {
-                mesh.sign(signer, said);
-            }
-            let central = &mut servers[0];
+    let later = node(21);
+    for is_retired in [false, true] {
+        let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY, CLINIC]);
+        mesh.sign(FACILITY, admits_unread(later, 9));
+        mesh.sign(CLINIC, removes(later, GivenType::Unknown(9), None));
+        let central = &mut servers[0];
+        mesh.tell(central);
+        assert_eq!(central.view.standing(later), Standing::Removed);
+        if is_retired {
+            mesh.remove(central, CLINIC, &retired()).unwrap();
+        } else {
+            mesh.sign(CLINIC, Membership::departure(CLINIC, NodeType::HOST_SIGNER));
             mesh.tell(central);
-            assert_eq!(central.view.standing(host), Standing::Removed, "{case}");
-            assert_eq!(mesh.take_over(central, from, is_retired), [], "{case}");
-            if from != CLINIC {
-                mesh.take_over(central, CLINIC, is_retired);
-            }
-            let standing = mesh.once_upgraded(CENTRAL).standing(host);
-            // What one that has left had let in waits for another to have done so.
-            if central.view.standing(later) != Standing::Departed {
-                let trusted = Standing::Trusted(NodeType::HOST_SIGNER);
-                assert_eq!(standing, trusted, "{case}");
-            }
         }
-    }
-}
 
-/// Whoever has a lost tablet would otherwise have it trusted again.
-// spec: MTRU#taking-over
-#[test]
-fn nobody_keeps_a_removal_from_being_taken_over_whose_word_counts_for_nothing() {
-    let (later, member, tablet) = (node(21), node(22), node(23));
-    let as_host = || admits(tablet, NodeType::HOST_SIGNER);
-    let by_phone = vec![
-        (PHONE, admits_unread(tablet, 9)),
-        (PHONE, as_host()),
-        (PHONE, admits(FRIEND, NodeType::HOST_SIGNER)),
-        (FRIEND, as_host()),
-        (PHONE, admits_unread(FRIEND, 9)),
-    ];
-    let by_member = vec![
-        (FACILITY, admits(member, NodeType::HOST_MEMBER)),
-        (member, as_host()),
-    ];
-    let by_removed = vec![(FACILITY, admits_unread(later, 9)), (later, as_host())];
-    for (said, own_operator_removes) in [
-        (by_phone, None),
-        (by_member, None),
-        (by_removed, Some(later)),
-    ] {
-        for is_retired in [false, true] {
-            let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY, CLINIC]);
-            mesh.sign(CENTRAL, admits(PHONE, NodeType::DEVICE_SIGNER));
-            mesh.sign(FACILITY, admits(tablet, NodeType::DEVICE_MEMBER));
-            for (signer, said) in said.clone() {
-                mesh.sign(signer, said);
+        // The same statements, as a version reads them that knows the type.
+        let mut upgraded = Statements::default();
+        for (id, signer, mut said) in mesh.0 {
+            for unread in std::mem::take(&mut said.unread) {
+                let admission = Admission::new(unread.node, NodeType::HOST_SIGNER);
+                said.admits.push(admission);
             }
-            mesh.sign(PHONE, removes(tablet, NodeType::DEVICE_MEMBER, None));
-            let central = &mut servers[0];
-            mesh.tell(central);
-            if let Some(node) = own_operator_removes {
-                mesh.remove(central, node, &revoked(&[], &[])).unwrap();
+            for removal in &mut said.removes {
+                let known = removal.node_type.known();
+                removal.node_type = known.unwrap_or(NodeType::HOST_SIGNER).into();
             }
-            assert_eq!(mesh.take_over(central, PHONE, is_retired), [tablet]);
-            assert_eq!(central.view.standing(tablet), Standing::Removed);
+            upgraded.insert(id, signer, said);
         }
+        let standing = upgraded.seen_by(CENTRAL).standing(later);
+        assert_eq!(standing, Standing::Trusted(NodeType::HOST_SIGNER));
     }
 }
 

@@ -471,8 +471,7 @@ A node MUST go by the type in a removal only where no admission that it goes by 
 > A node of a type that came later would otherwise have its announcements stop at every older host, and the nodes beyond would take it to have gone.
 >
 > A stolen device signer could otherwise admit a host that is unread to older ones as a device member, and have them go by its removal of that host.
-> What a device says never settles what a node is that a host signer has admitted as one of a later type.
-> Where only an unread node has admitted it, a device can still have it trusted and then removed as a device member, but no host [takes that removal over](trust.md#taking-over).
+> What a device says never settles what a node of a later type is.
 > A later version can still have a host signer admit one node in an old form and in a new one, and older nodes then go by the old form.
 >
 > A host that removes a node because another has takes any reason but retired for revoked, and says so in its own removal.

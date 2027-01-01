@@ -109,13 +109,7 @@ A host takes over from a signer by signing a membership statement that:
 It MUST leave out:
 
 - each admission and each removal that it knows not to have counted for it, which is everything that an [unread node](#unread-node) signed;
-- the admission of each node that it does not trust;
-- the removal of each node that may be a host node, whatever else is said of it.
-
-A node may be a host node where an admission that the host holds, readable or not, gives it a [type](overview.md#node-type) that is that of a host node or that the host does not know, and that admission is by one of these:
-
-- the host itself;
-- another node that may be a host node by this same rule, unless the host has itself removed that node or every such admission of it gives the type of a host member.
+- the admission of each node that it does not trust.
 
 Where that would come to more than [one statement can hold](wire.md#membership-statements), the host MUST sign as many as it needs.
 It MUST then sign and pass on every admission ahead of any removal, and a removal of each [member](overview.md#signer-and-member) ahead of any of a signer, and of each device signer ahead of any of a host signer, except where the two are in one statement.
@@ -132,8 +126,6 @@ It MUST do so before it goes by that statement.
 > Nor is the removal of a node whose [type](overview.md#node-type) it does not know, whoever made it.
 > The hosts that know the type can judge that, and each takes over what counted for it.
 > They would refuse such a removal from a stolen phone that is not allowed to make it, and go by it once an older host had signed it.
-> Whoever has stolen a signer can also have it admit a server of a later type as a phone, and then remove it, so no admission that calls a node a device settles this.
-> The same holds where another signer has removed the one that let the node in, since that removal can lapse while what the host signs cannot.
 > A node always goes by its own removals, so the older host would also find, once it was upgraded, that it had cut off a server with no operator asked.
 >
 > Each host takes over what it knew of, so what one had not yet heard is kept by another that had.

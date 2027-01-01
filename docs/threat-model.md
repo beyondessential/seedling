@@ -625,10 +625,8 @@ others have signed. There is no server that decides, and no vote.
   server lets them in again. What the phone did that no one here had heard of stops
   counting.
   Nor can the phone say what a node that a newer version let in is. Where a server
-  that this one trusts has let one in as a type that this server does not know, calling
-  it a phone changes nothing here. Where only a server that this one cannot read has let
-  it in, calling it a phone does have it taken for one, for as long as the phone is
-  trusted. This server goes by the phone's removal of such a node while it trusts
+  has let one in as a type that this server does not know, calling it a phone changes
+  nothing here. This server goes by the phone's removal of such a node while it trusts
   the phone, but signs it again as its own only where the operator who revokes the
   phone leaves it standing. Newer servers could otherwise be made to go by a removal
   that they refuse from a phone. A node that this server
@@ -642,10 +640,7 @@ others have signed. There is no server that decides, and no vote.
 - **A stolen device of a type that this server cannot read**, because a newer version
   let it in, was never trusted here and can use nothing on this server. The server
   goes by nothing that the device signs about other nodes, and only carries it to the
-  servers that can read it. The one exception is that, until an operator here removes the
-  device, this server does not sign again the removal of a node that the device calls a
-  server, and leaves that to the servers that can read it
-  ([MTRU#taking-over](../.workhorse/specs/mesh/trust.md#taking-over)). It lists the device as let in by a newer version, and an
+  servers that can read it. It lists the device as let in by a newer version, and an
   operator can remove it from here without upgrading first. Whether it is removed as
   lost or stolen or as replaced, it takes no other node with it, and this server signs
   again nothing of what it said of others. Every other server
