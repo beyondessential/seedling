@@ -5,8 +5,11 @@ use crate::{
     cbor,
     key::IdentityKey,
     state::MemoryState,
-    statement::{AnnouncementNumber, SecretEnding, SecretStatement, Statement, sign_body},
-    testing::{admission, admits, id, identity},
+    statement::{AnnouncementNumber, SecretEnding, SecretStatement},
+    testing::{
+        admission, admission_of_later_type, admits, ending, id, identity, limited_secret, renewed,
+        signed_body, unknown,
+    },
 };
 
 fn secret(byte: u8) -> StealthSecret {
@@ -16,15 +19,6 @@ fn secret(byte: u8) -> StealthSecret {
 fn latest(number: u64, byte: u8) -> LatestSecret {
     let id = secret(byte).id();
     LatestSecret { number, id }
-}
-
-/// A statement with this body, whatever is in it.
-fn signed_body(signer: &IdentityKey, body: &[u8]) -> Signed {
-    let encoded = sign_body(signer, body);
-    Signed {
-        key: signer.public().clone().into(),
-        statement: Statement::verify(&encoded, signer.public()).unwrap(),
-    }
 }
 
 fn announcement(signer: &IdentityKey, sequence: u64, latest: LatestSecret) -> Signed {
@@ -55,19 +49,6 @@ fn limited_announcement(signer: &IdentityKey, sequence: u64) -> Signed {
         out.u8(7)?.bytes(&[0; 16])?;
         out.u8(9)?.array(0)?;
         out.u8(10)?.array(0)?;
-        out.i8(-1)?.bool(true)?;
-        Ok(())
-    });
-    signed_body(signer, &body)
-}
-
-fn limited_secret(signer: &IdentityKey, number: u64) -> Signed {
-    let body = cbor::encode(|out| {
-        out.map(5)?;
-        out.u8(1)?.u8(2)?;
-        out.u8(3)?.bytes(signer.node_id().as_bytes())?;
-        out.u8(4)?.u64(number)?;
-        out.u8(5)?.bytes(secret(number as u8).as_bytes())?;
         out.i8(-1)?.bool(true)?;
         Ok(())
     });
@@ -414,11 +395,6 @@ fn only_so_many_statements_of_a_secret_are_kept_to_pass_on() {
     }
 }
 
-fn ending(signer: &IdentityKey, bytes: &[u8]) -> Signed {
-    let secrets = bytes.iter().map(|byte| secret(*byte).id()).collect();
-    Signed::by(signer, Content::SecretEnding(SecretEnding { secrets }))
-}
-
 // spec: MWIR#secret-endings
 #[test]
 fn an_ending_is_kept_while_it_can_be_of_use() {
@@ -545,29 +521,6 @@ fn a_device_member_is_kept_to_few_statements_and_its_departure_comes_first() {
     assert_eq!(book.held_of(&all), first_ids(&all, MAX_BY_MEMBER - 1));
 }
 
-/// A statement of a kind not known here, with this many bytes in it.
-fn unknown(signer: &IdentityKey, number: u32, len: usize) -> Signed {
-    let body = cbor::encode(|out| {
-        out.map(4)?.u8(1)?.u8(200)?;
-        out.u8(3)?.bytes(signer.node_id().as_bytes())?;
-        out.u8(4)?.u32(number)?;
-        out.u8(5)?.bytes(&vec![0; len]).map(drop)
-    });
-    signed_body(signer, &body)
-}
-
-/// One that says how to hold it.
-fn renewed(signer: &IdentityKey, about: u8, number: u64, said: u8) -> Signed {
-    let body = cbor::encode(|out| {
-        out.map(4)?.u8(1)?.u8(200)?;
-        out.u8(2)?.map(2)?.u8(1)?.bytes(&[about])?;
-        out.u8(2)?.array(2)?.u8(1)?.u64(number)?;
-        out.u8(3)?.bytes(signer.node_id().as_bytes())?;
-        out.u8(4)?.u8(said).map(drop)
-    });
-    signed_body(signer, &body)
-}
-
 // spec: MWIR#unknown-kinds
 #[test]
 fn only_so_much_is_kept_of_kinds_not_known_here() {
@@ -641,18 +594,6 @@ fn of_two_announcements_with_one_number_the_first_by_id_is_kept() {
         }
         assert_eq!(book.passing(0), [first]);
     }
-}
-
-/// An admission that has to do with something not known here.
-fn admission_of_later_type(signer: &IdentityKey, of: u8) -> Signed {
-    let body = cbor::encode(|out| {
-        out.map(4)?.u8(1)?.u8(4)?;
-        out.u8(3)?.bytes(signer.node_id().as_bytes())?;
-        out.u8(4)?.array(1)?.map(2)?;
-        out.u8(1)?.bytes(id(of).as_bytes())?.u8(2)?.u8(9)?;
-        out.u8(5)?.array(0).map(drop)
-    });
-    signed_body(signer, &body)
 }
 
 // spec: MWIR#membership-statements

@@ -119,6 +119,9 @@ struct Shared {
     out_of_use: AtomicBool,
     reception: watch::Sender<Reception>,
     compared: watch::Sender<Compared>,
+    /// How many statements have been sent on it.
+    #[cfg(test)]
+    pub(super) passed_on: AtomicUsize,
     unknown_kinds: UnknownKinds,
     /// How many connections to services it carries, and paths through relays.
     carries: AtomicUsize,
@@ -364,6 +367,11 @@ impl Connection {
             }
             _ = self.closed() => *self.0.reception.borrow(),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn passed_on(&self) -> &AtomicUsize {
+        &self.0.passed_on
     }
 
     pub(super) fn compared(&self) -> watch::Receiver<Compared> {
@@ -615,6 +623,8 @@ impl Inner {
             out_of_use: AtomicBool::new(false),
             reception: watch::Sender::new(Reception::Waiting),
             compared: watch::Sender::default(),
+            #[cfg(test)]
+            passed_on: AtomicUsize::new(0),
             unknown_kinds: UnknownKinds::default(),
             carries: AtomicUsize::new(0),
             onwards: Onwards::default(),

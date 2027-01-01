@@ -20,9 +20,11 @@ use rand::{RngExt, SeedableRng, rngs::StdRng};
 use tokio::{sync::mpsc, time::Instant};
 
 use crate::{
+    cbor,
     id::NodeId,
     key::IdentityKey,
-    statement::{Admission, Content, Membership, Signed},
+    secret::StealthSecret,
+    statement::{Admission, Content, Membership, SecretEnding, Signed, Statement, sign_body},
     trust::NodeType,
 };
 
@@ -44,6 +46,72 @@ pub(crate) fn admits(node: NodeId, node_type: NodeType) -> Membership {
 pub(crate) fn admission(by: u8, of: u8, node_type: NodeType) -> Signed {
     let said = admits(id(of), node_type);
     Signed::by(&identity(by), Content::Membership(said))
+}
+
+/// A statement with this body, whatever is in it.
+pub(crate) fn signed_body(signer: &IdentityKey, body: &[u8]) -> Signed {
+    let encoded = sign_body(signer, body);
+    Signed {
+        key: signer.public().clone().into(),
+        statement: Statement::verify(&encoded, signer.public()).unwrap(),
+    }
+}
+
+pub(crate) fn limited_secret(signer: &IdentityKey, number: u64) -> Signed {
+    let body = cbor::encode(|out| {
+        out.map(5)?;
+        out.u8(1)?.u8(2)?;
+        out.u8(3)?.bytes(signer.node_id().as_bytes())?;
+        out.u8(4)?.u64(number)?;
+        out.u8(5)?
+            .bytes(StealthSecret::from_bytes([number as u8; 32]).as_bytes())?;
+        out.i8(-1)?.bool(true)?;
+        Ok(())
+    });
+    signed_body(signer, &body)
+}
+
+pub(crate) fn ending(signer: &IdentityKey, bytes: &[u8]) -> Signed {
+    let secrets = bytes
+        .iter()
+        .map(|byte| StealthSecret::from_bytes([*byte; 32]).id())
+        .collect();
+    Signed::by(signer, Content::SecretEnding(SecretEnding { secrets }))
+}
+
+/// A statement of a kind not known here, with this many bytes in it.
+pub(crate) fn unknown(signer: &IdentityKey, number: u32, len: usize) -> Signed {
+    let body = cbor::encode(|out| {
+        out.map(4)?.u8(1)?.u8(200)?;
+        out.u8(3)?.bytes(signer.node_id().as_bytes())?;
+        out.u8(4)?.u32(number)?;
+        out.u8(5)?.bytes(&vec![0; len]).map(drop)
+    });
+    signed_body(signer, &body)
+}
+
+/// One that says how to hold it.
+pub(crate) fn renewed(signer: &IdentityKey, about: u8, number: u64, said: u8) -> Signed {
+    let body = cbor::encode(|out| {
+        out.map(4)?.u8(1)?.u8(200)?;
+        out.u8(2)?.map(2)?.u8(1)?.bytes(&[about])?;
+        out.u8(2)?.array(2)?.u8(1)?.u64(number)?;
+        out.u8(3)?.bytes(signer.node_id().as_bytes())?;
+        out.u8(4)?.u8(said).map(drop)
+    });
+    signed_body(signer, &body)
+}
+
+/// An admission that has to do with something not known here.
+pub(crate) fn admission_of_later_type(signer: &IdentityKey, of: u8) -> Signed {
+    let body = cbor::encode(|out| {
+        out.map(4)?.u8(1)?.u8(4)?;
+        out.u8(3)?.bytes(signer.node_id().as_bytes())?;
+        out.u8(4)?.array(1)?.map(2)?;
+        out.u8(1)?.bytes(id(of).as_bytes())?.u8(2)?.u8(9)?;
+        out.u8(5)?.array(0).map(drop)
+    });
+    signed_body(signer, &body)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

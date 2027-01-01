@@ -17,11 +17,11 @@ fn is_apart(from: &Running, other: &Running) -> bool {
 
 /// A mesh key statement of a node, for a key it holds, that says this besides or
 /// instead.
-fn mesh_key_said(seed: u8, key: &[u8], limited: bool) -> Vec<u8> {
+fn mesh_key_said(seed: u8, counter: u64, key: &[u8], limited: bool) -> Vec<u8> {
     let body = cbor::encode(|out| {
         out.map(7 + u64::from(limited))?;
         out.u8(1)?.u8(1)?.u8(3)?.bytes(id(seed).as_bytes())?;
-        out.u8(4)?.u64(9)?.u8(5)?.bytes(key)?;
+        out.u8(4)?.u64(counter)?.u8(5)?.bytes(key)?;
         out.u8(6)?.array(1)?.str("x")?.u8(7)?.array(1)?.str("x")?;
         out.u8(99)?.u8(0)?;
         if limited {
@@ -73,7 +73,7 @@ fn mismatches() -> [(&'static str, Accepted, Alter); 3] {
         ("no mesh key algorithm in common", only_weaker(), |_| {}),
         ("a limited statement", Accepted::default(), |two| {
             presents(two, |key| {
-                let said = mesh_key_said(2, key.public.encoded(), true);
+                let said = mesh_key_said(2, 9, key.public.encoded(), true);
                 (identity(2).public().encoded().to_vec(), said)
             });
         }),
@@ -82,7 +82,7 @@ fn mismatches() -> [(&'static str, Accepted, Alter); 3] {
             Accepted::default(),
             |two| {
                 presents(two, |_| {
-                    let said = mesh_key_said(2, &on_another_curve(), false);
+                    let said = mesh_key_said(2, 9, &on_another_curve(), false);
                     (identity(2).public().encoded().to_vec(), said)
                 });
             },
@@ -136,7 +136,7 @@ async fn an_identity_key_of_an_unknown_algorithm_is_of_another_version() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
     let (one, two) = (mesh.node(1), mesh.node(2));
     presents(&two, |key| {
-        let said = mesh_key_said(2, key.public.encoded(), false);
+        let said = mesh_key_said(2, 9, key.public.encoded(), false);
         (of_another_algorithm(identity(2).public().encoded()), said)
     });
     let failed = two.reach(&one).await.unwrap_err();
@@ -150,6 +150,30 @@ async fn an_identity_key_of_an_unknown_algorithm_is_of_another_version() {
     assert!(!is_apart(&one, &two));
 }
 
+// spec: MWIR#counter-refusals
+// spec: MIDN#counters
+#[tokio::test(start_paused = true)]
+async fn a_node_is_overtaken_by_a_statement_whose_key_it_cannot_use() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let one = mesh.node(1);
+    let far = one.counter() + (1 << 20);
+    for (key, limited) in [
+        (on_another_curve(), false),
+        (
+            MeshKey::generate(Algorithm::EcdsaP384)
+                .public
+                .encoded()
+                .to_vec(),
+            true,
+        ),
+    ] {
+        let counter = one.counter().max(far) + 1;
+        let said = mesh_key_said(1, counter, &key, limited);
+        assert!(one.node.inner.hear_refusal(id(1), &said).await);
+        assert!(one.counter() > counter);
+    }
+}
+
 // spec: MWIR#versions-that-do-not-work-together
 #[tokio::test(start_paused = true)]
 async fn another_node_at_the_address_says_nothing_of_versions() {
@@ -161,7 +185,7 @@ async fn another_node_at_the_address_says_nothing_of_versions() {
     for alter in [false, true] {
         if alter {
             presents(&three, |key| {
-                let said = mesh_key_said(3, key.public.encoded(), true);
+                let said = mesh_key_said(3, 9, key.public.encoded(), true);
                 (identity(3).public().encoded().to_vec(), said)
             });
         }
