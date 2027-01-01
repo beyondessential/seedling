@@ -17,6 +17,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [x] The crypto provider back in the protocol crate, before R10's first pull request (#K11)
 - [ ] Mesh messages that are arrays used as structs become maps, before the first release
 - [ ] What a stolen signer removed can still be undone after it signs its own departure, before the first release
+- [ ] Servers vouching to each other for when they first held each statement, before the first release
 - [ ] Trust in a device that nobody has heard from for a year ends, before the first release
 - [ ] BES's own private enterprise number, as soon as Félix has registered it, out of order if need be
 - [x] Membership, and joining by ticket (#L11)
@@ -28,7 +29,6 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [ ] In Canopy: relaying, and serving its API over the mesh
 - [ ] Canopy calls over the mesh, and journal copies
 - [ ] Draining the mesh process onto a newer version on upgrade
-- [ ] Servers vouching for when they first held each statement
 - [x] Service discovery (#M12)
 - [ ] In Canopy: the join page, with the mesh app to install
 - [ ] Phones and laptops
@@ -519,8 +519,8 @@ Two attacks in `holes.als` and two TLC runs, `Spreading-unmarked` and `Spreading
 
 **When each statement was first held (Félix, 1 January 2027).** The second half of the proposal has servers vouch for what they have already seen, so that an operator revoking a signer can tell last year's admissions from last night's. It guides the operator and never decides who is trusted, so clocks can't make servers disagree, and there was nothing in it to model.
 
-- **In the first release,** each server records when it first held each statement, and the review shows it. That is a column in `mesh.db`, and no message changes.
-- **After it,** servers share signed records of those times. This can wait without losing any history, since a record can give times from before records existed. #Q12 had thought it couldn't. It matters to a server that joined later or was rebuilt, which has only seen old statements arrive all at once.
+- **Each server records when it first held each statement,** and the review shows it. That is a column in `mesh.db`, and comes with the marked copies.
+- **Servers share signed records of those times,** on a card of its own. Félix chose on 1 January 2027 to have that in the first release too. It matters to a server that joined later or was rebuilt, which has only seen old statements arrive all at once.
 - **Records are signed sparingly.** At one a day from each of 20 servers they could come to about 25 MB a year. A server has nothing to add where two others have already vouched for the same statements, which brings the most down to about 4 MB, however many servers there are.
 
 **The secret goes with the server that rotated it (#Q12).** A node takes a new stealth secret only from a host signer it trusts, so a site that was offline refuses it once the server that signed it has left or been removed. It stays on the former secret, which every signer then goes on accepting. The same card has any host signer sign the current secret again once it no longer trusts the one that did. Until then, rotating again puts it right, and the console names the nodes that are behind. `Secret.tla` leaves out who signs a secret, so it doesn't show this.
