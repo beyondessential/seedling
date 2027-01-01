@@ -51,10 +51,14 @@ A node's type MUST be set when it is admitted, by the [admission](trust.md#admis
 It MUST NOT change afterwards, and a signer MUST NOT admit a node as any other type than the one it was first admitted as.
 Where the admissions of a node that count give it different types, other nodes MUST take it to be a host node if any of them does, and a signer if any of them does.
 A host in a [mesh of one](joining.md#mesh-of-one) MUST be a host signer.
+A host MUST take itself for a host node, and MUST disregard an [admission](trust.md#admission) of it as a device node, whoever signed it.
+It MUST take itself for a host signer where no admission of it as a host node counts.
 
 > [!NOTE]
 > A node that is to have another type joins again with a new identity.
 > A stolen phone cannot have a server removed by calling it a device, since the server is still [admitted as a host node](trust.md#trusted-nodes).
+> Nor can it do so to a mesh's only server, which no other server has admitted.
+> That server would otherwise take itself for a device, and could neither admit anyone nor remove the phone.
 
 A host that joins a mesh MUST join it as a host signer unless the operator admitting it chooses host member.
 Canopy takes part in a mesh as a host signer too, by a [Canopy node](joining.md#canopy-nodes).
