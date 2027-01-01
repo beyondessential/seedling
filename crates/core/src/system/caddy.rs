@@ -1,5 +1,6 @@
 mod cert_observation;
 mod config;
+mod forwarding;
 mod image;
 mod proxy;
 mod service_listener;

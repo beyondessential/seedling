@@ -10,7 +10,7 @@ use crate::{
         types::{
             HttpServiceRef, L4Proto, L4Route, ProxyConfig, ProxyListener, ProxyListenerProto,
             ProxyRoute, ProxyRouteHandler, RedirectSegment, RouteHeaderOps, RouteProxy,
-            ServiceListener,
+            ServiceListener, VirtualHost,
         },
     },
 };
@@ -270,11 +270,38 @@ fn request(addr: &str, port: u16, path: &str, fields: &[&str]) -> String {
 #[test]
 #[ignore = "needs a container runtime and the proxy image; run by the caddy-config workflow"]
 fn requests_reach_their_route_with_their_forwarding_fields_in_the_proxy_image() {
-    let mut config = build_caddy_config(&served());
+    let mut served = served();
+    // The same routes at ingresses the proxy terminates HTTP for.
+    for (hostname, port, tls_acme) in [("any.example", 8, false), ("web.internal", 9443, true)] {
+        served.listeners.push(ProxyListener {
+            port,
+            proto: if tls_acme {
+                ProxyListenerProto::Https
+            } else {
+                ProxyListenerProto::Http
+            },
+        });
+        served.virtual_hosts.push(VirtualHost {
+            hostname: hostname.to_owned(),
+            port,
+            tls_acme,
+            redirect: None,
+            routes: served.service_listeners[0].routes.clone(),
+        });
+    }
+    let mut config = build_caddy_config(&served);
     config["apps"]["http"]["servers"]["site"] = pod("site", 9001);
     config["apps"]["http"]["servers"]["api"] = pod("api", 9002);
 
     let direct = |path: &str, fields: &[&str]| request("::1", 61000, path, fields);
+    let ingress = |path: &str, fields: &[&str]| request("127.0.0.1", 8, path, fields);
+    let over_tls = |port: u16| {
+        format!(
+            "for i in 1 2 3 4 5; do wget -q -O - --no-check-certificate \
+             --header 'X-Forwarded-For: 198.51.100.7' https://web.internal:{port}/api \
+             2>/tmp/err && break; sleep 1; done; cat /tmp/err"
+        )
+    };
     let forged = [
         "X-Forwarded-For: 198.51.100.7",
         "X-Real-IP: 198.51.100.7",
@@ -298,13 +325,12 @@ fn requests_reach_their_route_with_their_forwarding_fields_in_the_proxy_image() 
             ("replace", direct("/replace", &["X-Real-IP: 198.51.100.7"])),
             ("remove", direct("/remove", &[])),
             ("plain", request("127.0.0.1", 8080, "/api", &forged)),
-            (
-                "tls",
-                "for i in 1 2 3 4 5; do wget -q -O - --no-check-certificate \
-                 --header 'X-Forwarded-For: 198.51.100.7' https://web.internal:8443/api \
-                 2>/tmp/err && break; sleep 1; done; cat /tmp/err"
-                    .to_owned(),
-            ),
+            ("tls", over_tls(8443)),
+            ("http", ingress("/api", &forged)),
+            ("http-add", ingress("/add", &forged)),
+            ("http-replace", ingress("/replace", &forged)),
+            ("http-remove", ingress("/remove", &forged)),
+            ("https", over_tls(9443)),
             ("v4", request("127.0.0.1", 61000, "/", &[])),
         ],
     );
@@ -355,6 +381,38 @@ fn requests_reach_their_route_with_their_forwarding_fields_in_the_proxy_image() 
     assert_eq!(answers["tls"].line("pod"), "api");
     assert_eq!(answers["tls"].fields()[..2], ["127.0.0.1", "https"]);
     assert_eq!(answers["tls"].fields()[3], "8443");
+
+    let http = [
+        "127.0.0.1",
+        "http",
+        "any.example:8",
+        "8",
+        "",
+        "for=\"127.0.0.1\";proto=\"http\";host=\"any.example:8\"",
+    ];
+    assert_eq!(answers["http"].line("pod"), "api");
+    assert_eq!(answers["http"].fields(), http);
+    // Field lines are joined here with a comma alone, so this is two of them.
+    for (name, client) in [
+        ("http-add", "127.0.0.1,203.0.113.9"),
+        ("http-replace", "203.0.113.9"),
+        ("http-remove", ""),
+    ] {
+        assert_eq!(answers[name].fields()[0], client, "{name}");
+        assert_eq!(answers[name].fields()[1..], http[1..], "{name}");
+    }
+    assert_eq!(answers["https"].line("pod"), "api");
+    assert_eq!(
+        answers["https"].fields(),
+        [
+            "127.0.0.1",
+            "https",
+            "web.internal:9443",
+            "9443",
+            "",
+            "for=\"127.0.0.1\";proto=\"https\";host=\"web.internal:9443\"",
+        ]
+    );
 
     assert!(
         !answers["v4"].0.contains("pod="),
