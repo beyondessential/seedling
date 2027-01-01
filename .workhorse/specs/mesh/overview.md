@@ -121,4 +121,3 @@ Traffic between two nodes MUST be readable only by those two nodes, whichever no
 
 > [!NOTE]
 > A mesh carries whatever its apps send, which can include patient data.
-> [Diagnostic journals](services.md#journal-copies) never hold any, whatever carries them.

@@ -27,10 +27,6 @@ A [site service](../runtime/site-resources.md#site-service) endpoint whose traff
 
 A service Seedling exposes and uses itself, with no operator setting it up.
 
-### Diagnostic journal
-
-The record a host keeps of its own diagnostic observations, for Canopy.
-
 ## Exposed services
 
 An exposed service has these members:
@@ -94,7 +90,7 @@ The runtime MUST NOT open a connection to a peer's service other than for a link
 > A container cannot reach a mesh address by knowing it, as [mesh addresses](../runtime/infrastructure.md#mesh-addresses) sets out.
 >
 > A peer lets this host use its built-in services because the host is a server of the mesh, and cannot tell an app's connection from the runtime's own.
-> A link to one would let an app read other hosts' journals, or call Canopy, as if it were the host.
+> A link to one would let an app call Canopy as if it were the host.
 
 When a peer refuses a link's connection because it exposes no such service to the host, the runtime MUST hold a [`site_service_endpoint_refused`](../runtime/faults.md#ingress-and-service-faults) fault for the site service.
 While it holds the fault, the runtime MUST ask the peer which services it [offers](#discovery) at least every 5 minutes while it can reach it, and MUST take the link to be refused no longer once the peer offers the service or accepts a connection to it.
@@ -189,10 +185,9 @@ Seedling's built-in services are:
 
 | service | what it is for |
 | --- | --- |
-| [journal copies](#journal-copies) | hosts keeping copies of one another's diagnostic journals |
 | [Canopy calls](../runtime/canopy.md#canopy-through-the-mesh) | a host with no route to Canopy of its own reaching it through its peers |
 
-While its host is in a mesh, the runtime MUST expose journal copies, and MUST use the built-in services of its peers without an operator linking them.
+While its host is in a mesh, the runtime MUST use the built-in services of its peers without an operator linking them.
 Canopy MUST expose Canopy calls on each [Canopy node](joining.md#canopy-nodes).
 A node that tells a host node which services it [offers](#discovery) MUST include its built-in services.
 A host node MUST refuse a built-in service to every device node.
@@ -200,21 +195,6 @@ Built-in services MUST be recorded in the [connection log](#connection-log) as e
 An operator MAY turn each one off on their own host, which stops the host both exposing it and using its peers'.
 
 The names of built-in services begin with `seedling-`, which is a [reserved name](../runtime/identity.md#reserved-names).
-
-### Journal copies
-
-Hosts in a mesh MUST copy one another's diagnostic journals, and a host that can reach Canopy MUST upload the entries it holds that Canopy does not, whichever host they are from.
-A journal entry MUST be signed by the host it is from, and a host MUST NOT accept one whose signature does not match.
-A diagnostic journal MUST NOT hold patient data.
-Hosts MUST [compress](#compression) journal copies, and compression MUST NOT be a setting of this service.
-
-A host MUST discard entries that Canopy has confirmed it holds.
-A host MUST hold its peers' entries within a fixed amount of storage, divided evenly between the hosts they are from, and MUST discard the oldest of a host's entries when that host's share is full.
-When it runs short of storage, a host MUST discard its peers' entries before its own.
-
-> [!NOTE]
-> A host with no word from Canopy cannot know what Canopy already holds, so the limit is what stops its copies from growing.
-> The records of a host that never comes back still reach Canopy, through any peer that had copied them.
 
 ## Connection log
 
