@@ -353,7 +353,7 @@ fn a_review_shows_what_becomes_of_everything_in_it() {
         };
         let signer = node("s", Some("Stolen"));
         json!({
-            "review": "r", "node": signer,
+            "review": "r", "node": signer, "node_is_unread": false,
             "unread": [of("u", json!({"node_type": null}))],
             "admitted": [
                 of("a", json!({"admitted_by": signer, "kept": true})),
@@ -375,7 +375,7 @@ fn a_review_shows_what_becomes_of_everything_in_it() {
             undo: vec!["c".into(), "d".into()],
         };
         let by = Some(NodeType::HostSigner);
-        written(|out| show::review(review, by, &choices, false, out))
+        written(|out| show::review(review, by, &choices, out))
     };
     assert_eq!(
         shown(&review, &["a"]),
@@ -419,7 +419,8 @@ fn a_node_of_unknown_type_with_no_reason_given_is_said_to_count_as_lost_or_stole
         let mut of = serde_json::to_value(node("n", None)).unwrap();
         of["node_type"] = node_type;
         let review: Review = serde_json::from_value(json!({
-            "review": "r", "node": of, "unread": [], "admitted": admitted, "removed": [],
+            "review": "r", "node": of, "node_is_unread": of["node_type"].is_null(),
+            "unread": [], "admitted": admitted, "removed": [],
             "admitted_unlisted": 0, "removed_unlisted": 0,
         }))
         .unwrap();
@@ -428,7 +429,7 @@ fn a_node_of_unknown_type_with_no_reason_given_is_said_to_count_as_lost_or_stole
             ..Choices::default()
         };
         let by = Some(NodeType::HostSigner);
-        written(|out| show::review(&review, by, &choices, false, out))
+        written(|out| show::review(&review, by, &choices, out))
     };
     let counts = "It counts as lost or stolen unless --retired is given.";
     let alone = "o node that this server trusts goes with it.\n";
@@ -473,6 +474,7 @@ fn what_a_node_that_cannot_be_read_did_is_said_to_be_settled_elsewhere() {
                 node_type,
                 ..node("n", None)
             },
+            node_is_unread: is_unread,
             ..review_of_nothing()
         };
         let choices = Choices {
@@ -480,7 +482,7 @@ fn what_a_node_that_cannot_be_read_did_is_said_to_be_settled_elsewhere() {
             ..Choices::default()
         };
         let by = Some(NodeType::HostSigner);
-        let shown = written(|out| show::review(&review, by, &choices, is_unread, out));
+        let shown = written(|out| show::review(&review, by, &choices, out));
         let said = "not settled here. A server on a newer version can settle it";
         assert_eq!(shown.contains(said), is_said, "{shown}");
     }
@@ -490,6 +492,7 @@ fn review_of_nothing() -> Review {
     Review {
         review: "r".into(),
         node: node("n", None),
+        node_is_unread: false,
         unread: vec![],
         unread_unlisted: 0,
         admitted: vec![],
@@ -510,7 +513,7 @@ fn what_a_removal_does_depends_on_who_removes_what() {
             },
             ..review_of_nothing()
         };
-        written(|out| show::review(&review, Some(by), &Choices::default(), false, out))
+        written(|out| show::review(&review, Some(by), &Choices::default(), out))
     };
     let device = shown(NodeType::DeviceMember, NodeType::HostSigner);
     assert!(device.contains("from the whole mesh"), "{device}");

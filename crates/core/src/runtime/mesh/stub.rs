@@ -391,9 +391,12 @@ impl Pretence {
             trusted_after: undo.contains(&r.node.node_id),
         });
         let (admitted, removed) = (admitted.collect(), removed.collect());
+        let mut nodes = self.nodes.iter();
+        let node_is_unread = nodes.any(|n| n.unread && n.node.node_id == subject.node_id);
         Ok(Review {
             review: json!([subject.node_id, params.choices, self.removals.len()]).to_string(),
             node: subject,
+            node_is_unread,
             unread: Vec::new(),
             unread_unlisted: 0,
             admitted,

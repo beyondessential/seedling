@@ -289,6 +289,7 @@ The result is an object with these members:
 | --- | --- | --- |
 | `review` | string | a value that stands for the choices made and what this result shows |
 | `node` | object | a node summary of the node to be removed |
+| `node_is_unread` | boolean | whether that node is an [unread node](../mesh/trust.md#unread-node) to the host |
 | `admitted` | array | each node the host trusts that the signer [let in, however many admissions deep](../mesh/trust.md#revoking-a-signer), other than the host's own identities, as a node summary that also has `admitted_by`, a node summary, and `kept`, a boolean |
 | `admitted_unlisted` | integer | how many nodes `admitted` [leaves out](#long-lists) |
 | `unread` | array | a node summary of each [unread node](../mesh/trust.md#retired-and-revoked-signers) that would stop being one and would not be trusted instead |

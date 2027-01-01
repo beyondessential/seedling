@@ -768,6 +768,7 @@ function reviewed(params: unknown): MeshReview {
   return {
     review: JSON.stringify(params),
     node: phone,
+    node_is_unread: false,
     unread: [],
     unread_unlisted: 0,
     admitted_unlisted: 0,
@@ -925,7 +926,12 @@ describe("Removing", () => {
     const signer = { description: "Ward display", node_type: "device_signer", unread: true } as const;
     show(
       { nodes: [node("unknown", { unread: true, node_type: null }), node("display", signer), phone] },
-      { "/mesh/removals/review": reviewed },
+      {
+        "/mesh/removals/review": (params: unknown) => ({
+          ...reviewed(params),
+          node_is_unread: (params as { node: string }).node !== "phone",
+        }),
+      },
     );
     const said = /^What it let in and removed isn’t settled here\. A server on a newer version/;
     const removes = async (name: string) => {

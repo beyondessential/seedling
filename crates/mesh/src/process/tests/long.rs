@@ -142,6 +142,7 @@ async fn a_stolen_phone_that_made_up_nodes_is_seen_and_removed() {
     })
     .await;
     let review = is_answered(&host, made).await;
+    assert!(!review.node_is_unread);
     let met = made_up(made - 1);
     assert_eq!(review.admitted[0].node.node_id, met.to_string());
     assert_eq!(review.admitted.len() + review.admitted_unlisted, made);
@@ -186,6 +187,7 @@ async fn a_stolen_device_of_a_later_type_that_made_up_nodes_is_seen_and_removed(
     })
     .await;
     let review = is_answered(&host, made).await;
+    assert!(review.node_is_unread);
     assert!(review.admitted.is_empty() && review.removed.is_empty());
     assert_eq!(review.unread.len() + review.unread_unlisted, made);
     assert!(review.unread.len() > 5_000 && review.unread_unlisted > 0);

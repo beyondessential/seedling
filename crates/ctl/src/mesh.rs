@@ -8,9 +8,9 @@ use seedling_protocol::{
     mesh::{
         AddIdentityParams, AddressesParams, CancelInviteParams, Choices, DescribeParams,
         DismissParams, EndFormerResult, IdentityRef, Invite, IssueInviteParams, IssuedInvite,
-        JoinOutcome, JoinParams, JoinResult, LeaveResult, NamesParams, NodeSummary, NodeType,
-        NodesResult, Reason, RelayedPair, RelayingParams, RemovalParams, RemovalsResult,
-        RemoveParams, Review, StatusResult, TicketText,
+        JoinOutcome, JoinParams, JoinResult, LeaveResult, NamesParams, NodeType, NodesResult,
+        Reason, RelayedPair, RelayingParams, RemovalParams, RemovalsResult, RemoveParams, Review,
+        StatusResult, TicketText,
     },
 };
 use serde::Serialize;
@@ -466,15 +466,6 @@ async fn identities(client: &OiClient, command: IdentitiesCommand) -> Result<(),
     }
 }
 
-/// Whether the server lists the node as one that it cannot read, whose type can
-/// be known all the same.
-// spec: MSHM#listing-nodes
-async fn is_unread(client: &OiClient, node: &NodeSummary) -> Result<bool, String> {
-    let listed: NodesResult = request(client, "/mesh/nodes/list", json!({})).await?;
-    let mut listed = listed.nodes.iter();
-    Ok(listed.any(|listed| listed.unread && listed.node.node_id == node.node_id))
-}
-
 // spec: CLI#mesh
 async fn remove(client: &OiClient, args: RemoveArgs) -> Result<(), String> {
     let RemoveArgs {
@@ -513,14 +504,7 @@ async fn remove(client: &OiClient, args: RemoveArgs) -> Result<(), String> {
         now = ask(&removal).await?;
     }
     let by = status(client).await?.node_type;
-    let is_unread = is_unread(client, &now.node).await?;
-    shown(show::review(
-        &now,
-        by,
-        &removal.choices,
-        is_unread,
-        &mut io::stdout(),
-    ))?;
+    shown(show::review(&now, by, &removal.choices, &mut io::stdout()))?;
     let Some(review) = review.filter(|_| yes) else {
         refuse(&format!(
             "Nothing has changed. Run again with --yes --review {} to do it.",

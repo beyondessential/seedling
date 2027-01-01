@@ -223,6 +223,7 @@ mod tests {
         let written = serde_json::to_vec(&Review {
             review: "f".repeat(64),
             node: longest.clone(),
+            node_is_unread: false,
             unread: unread.listed,
             unread_unlisted: unread.unlisted,
             admitted: admitted.listed,

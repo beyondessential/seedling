@@ -453,6 +453,8 @@ pub struct RemovalParams {
 pub struct Review {
     pub review: String,
     pub node: NodeSummary,
+    /// Whether the server cannot read how the node was let in.
+    pub node_is_unread: bool,
     /// The unread nodes that would stop being ones.
     #[serde(default)]
     pub unread: Vec<NodeSummary>,

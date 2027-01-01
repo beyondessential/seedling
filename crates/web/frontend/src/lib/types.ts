@@ -730,6 +730,8 @@ export interface MeshRemoval {
 export interface MeshReview {
   review: string;
   node: MeshNodeSummary;
+  /** Whether the node was let in in a way that the host cannot read. */
+  node_is_unread: boolean;
   /** The unread nodes that would stop being ones. */
   unread: MeshNodeSummary[];
   unread_unlisted: number;

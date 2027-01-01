@@ -26,7 +26,7 @@ import { listOf, Mono, mono, nameOf } from "../components/mesh/nodes";
 import { RelayedTable } from "../components/mesh/RelayedTable";
 import { useRelayedRead } from "../components/mesh/RelayingDialog";
 import { InvitesTable, NodeTables } from "../components/mesh/NodeTables";
-import { RemoveDialog, type RemovedNode } from "../components/mesh/RemoveDialog";
+import { RemoveDialog } from "../components/mesh/RemoveDialog";
 import { OiErrorAlert } from "../components/OiErrorAlert";
 import { useDialogAction } from "../hooks/useDialogAction";
 import { useEventRefresh } from "../hooks/useEventRefresh";
@@ -38,6 +38,7 @@ import type {
   MeshInvite,
   MeshNode,
   MeshNodes,
+  MeshNodeSummary,
   MeshRelayedPair,
   MeshRemoval,
   MeshRemovals,
@@ -225,7 +226,7 @@ function Running({
   const joining = useJoin(refresh);
   const [inviting, setInviting] = useState(false);
   const [addressing, setAddressing] = useState<MeshNode | null>(null);
-  const [removing, setRemoving] = useState<RemovedNode | null>(null);
+  const [removing, setRemoving] = useState<MeshNodeSummary | null>(null);
 
   const undecided = (removals.data?.removals ?? []).filter(
     (r) => r.state === "pending" || r.state === "dismissed",

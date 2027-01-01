@@ -696,6 +696,7 @@ impl Process {
         Ok(Review {
             review: value,
             node: summary(node, review.node),
+            node_is_unread: node.is_unread(review.node),
             unread: unread.listed,
             unread_unlisted: unread.unlisted,
             admitted: admitted.listed,
