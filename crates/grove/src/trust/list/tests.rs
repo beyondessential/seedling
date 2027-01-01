@@ -952,6 +952,20 @@ fn an_unread_node_can_be_removed_and_shows_where_its_signer_is() {
     );
 }
 
+// spec: MSHM#reviewing-a-removal
+#[test]
+fn nobody_is_shown_to_go_with_a_member_whatever_it_has_signed() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY]);
+    let (tablet, made_up) = (node(21), node(22));
+    mesh.sign(FACILITY, admits_unread(tablet, 4));
+    mesh.sign(tablet, admits(made_up, NodeType::DEVICE_MEMBER));
+    let central = &mut servers[0];
+    mesh.tell(central);
+    assert_eq!(central.unread(), [tablet, made_up]);
+    let review = central.plan(tablet, &Choices::default()).unwrap().review;
+    assert_eq!(review.unread, []);
+}
+
 // spec: MWIR#membership-statements
 // spec: MTRU#taking-over
 #[test]

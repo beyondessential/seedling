@@ -138,12 +138,17 @@ impl Position<'_> {
             None => Membership::default(),
         };
         let said = taken.in_parts(removals);
+        // spec: MSHM#reviewing-a-removal
+        let unread = match is_member {
+            true => Vec::new(),
+            false => self.no_longer_unread(node, &self.after(&said)),
+        };
         Ok(Plan {
             review: Review {
                 node,
                 admitted: Vec::new(),
                 removed: Vec::new(),
-                unread: self.no_longer_unread(node, &self.after(&said)),
+                unread,
             },
             said,
         })
