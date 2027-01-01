@@ -273,11 +273,12 @@ impl Answer {
                 },
                 GivenType::Unknown(_) => Self::Refused(Refusal::TooOld),
             },
-            // spec: MWIR#admission-request
-            _ => {
+            answer::REFUSED => {
                 let reason = fields.unsigned(answer::REASON);
                 Self::Refused(reason.map_or(Refusal::Unexplained, Refusal::of))
             }
+            // spec: MWIR#admission-request
+            _ => Self::Refused(Refusal::Unexplained),
         })
     }
 }
@@ -515,6 +516,7 @@ mod tests {
         let decode = |text| Answer::decode(&hex::decode(text).unwrap());
         let unexplained = Ok(Answer::Refused(Refusal::Unexplained));
         assert_eq!(decode("a10109"), unexplained, "a verdict not known here");
+        assert_eq!(decode("a201030601"), unexplained, "one with a reason");
         assert_eq!(decode("a201020609"), unexplained, "a reason not known here");
         assert_eq!(decode("a10102"), unexplained, "no reason");
         let more = decode("a60101028003000480050218c800");
