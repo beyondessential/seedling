@@ -397,8 +397,10 @@ backup has the rest. Traffic goes on while the log cannot be written, with a
 
 A `mesh_port_blocked` fault names a server that can be reached but whose mesh port
 does not answer, which is nearly always a firewall. It can also be that the other
-server's mesh is stopped, that it removed this one, or that it runs a version too
-far from this one's. The other mesh faults say what to do in their descriptions.
+server's mesh is stopped, that it removed this one, that it runs a version too
+far from this one's, or that it no longer accepts the stealth secret this one
+uses. For the last, see "A server that missed a new stealth secret" above. The
+other mesh faults say what to do in their descriptions.
 
 ### Secret key
 
