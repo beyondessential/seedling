@@ -295,3 +295,27 @@ async fn no_more_large_packets_are_sent_to_an_end_that_knows_none() {
     let number = noq::VarInt::from(answers.id()).into_inner();
     assert_eq!(packet, Datagram::Packet(number, b"small").encode());
 }
+
+// spec: MWIR#streams
+// spec: MWIR#udp-connections
+#[tokio::test(start_paused = true)]
+async fn a_large_packet_refused_before_all_of_it_is_written_is_the_last() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let one = mesh.node(1);
+    // The second has room for its start alone while the first is not read.
+    let mut setup = mesh.setup(2);
+    setup.limits.stream_waiting = 1 << 16;
+    setup.limits.waiting = 1 << 16;
+    let two = mesh.start(setup);
+    let mut far = Far::connect(&two, &one).await;
+    settle().await;
+    let (near, _answers) = far.opens_udp(&one, &two).await;
+    near.sender().send(&[7; 50_000]);
+    near.sender().send(&[7; 60_000]);
+    let (_first, _) = far.next(kind::LARGE_PACKET).await.unwrap();
+    let (second, _) = far.next(kind::LARGE_PACKET).await.unwrap();
+    second.into_inner().stop(UNKNOWN_KIND).unwrap();
+    settle().await;
+    near.sender().send(&[7; 2000]);
+    assert!(far.next(kind::LARGE_PACKET).await.is_none());
+}

@@ -84,7 +84,7 @@ impl Connection {
     }
 
     /// Open a stream as [`Self::open`] does, for the caller to
-    /// [heed](Self::heed) once it has written all of it.
+    /// [heed](Self::heed) once it has written all that it can of it.
     pub(super) async fn open_unheeded(&self, kind: u64) -> io::Result<SendStream> {
         self.knows(kind)?;
         open(self.quic(), kind).await

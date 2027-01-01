@@ -805,11 +805,12 @@ impl Connection {
             let send = async {
                 let mut stream = connection.open_unheeded(kind::LARGE_PACKET).await?;
                 let _ = stream.set_priority(PRIORITY);
-                stream.write_all(&packet).await?;
+                let written = stream.write_all(&packet).await;
                 let _ = stream.finish();
                 drop((place, packet));
+                // It can have been refused before all of it was written.
                 connection.heed(kind::LARGE_PACKET, &stream).await;
-                io::Result::Ok(())
+                io::Result::Ok(written?)
             };
             if let Err(error) = send.await {
                 debug!("could not send a packet: {error}");
