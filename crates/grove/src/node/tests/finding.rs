@@ -263,9 +263,9 @@ async fn a_beacon_is_no_sign_of_anything_to_whoever_has_no_secret() {
     assert!(!beacons.is_empty());
     for beacon in beacons {
         assert_eq!(beacon.bytes.len(), Beacon::LEN);
-        let sealed = beacon.bytes.try_into().unwrap();
-        assert!(Beacon::open(&first_secret(), &sealed).is_some());
-        assert!(Beacon::open(&StealthSecret::generate(), &sealed).is_none());
+        let sealed = &beacon.bytes;
+        assert!(Beacon::open(&first_secret(), sealed).is_some());
+        assert!(Beacon::open(&StealthSecret::generate(), sealed).is_none());
     }
 }
 
@@ -330,7 +330,7 @@ async fn a_beacon_from_elsewhere_or_a_stray_answer_gets_nothing() {
     mesh.network.forget();
     one.is_on_a_wider_network(&mesh);
     settle().await;
-    let own = mesh.beacons().remove(0).bytes.try_into().unwrap();
+    let own = mesh.beacons().remove(0).bytes;
     let Some(Beacon::Call(value)) = Beacon::open(&first_secret(), &own) else {
         panic!("not a beacon");
     };

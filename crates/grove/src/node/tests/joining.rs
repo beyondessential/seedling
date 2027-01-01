@@ -8,10 +8,11 @@ use super::{
 };
 use crate::{
     address::Place,
-    node::Offer,
+    node::{Allowance, Offer},
     state::Happening,
     statement::{Environment, Removal},
     ticket::Ticket,
+    transport::{Closing, Endpoint, Transport},
 };
 
 const OPERATOR: Asker = Asker::NOBODY;
@@ -892,6 +893,109 @@ async fn only_an_admission_with_the_right_token_does_anything_under_a_tickets_se
     assert!(issuer.node.is_alone());
     assert!(issuer.node.connections().is_empty());
     other.redeem(&ticket).await.unwrap();
+}
+
+// spec: MWIR#admission-request
+// spec: MWIR#unknown-fields
+#[tokio::test(start_paused = true)]
+async fn a_request_with_something_not_known_here_is_refused_and_leaves_the_ticket() {
+    let network = Mesh::new(&[]);
+    let (issuer, other) = (alone(&network, 1), alone(&network, 2));
+    let ticket = issuer.ticket();
+    let token = hex::encode(ticket.token.as_bytes());
+    for said in [
+        format!("a5015820{token}0280030004802000"),
+        format!("a4015820{token}0281a003000480"),
+        format!("a4015820{token}02800300048105"),
+    ] {
+        let said = [&[5][..], &hex::decode(said).unwrap()].concat();
+        let (_, answer) = say(&other, &ticket, &said).await;
+        assert_eq!(hex::encode(answer), "a201020606");
+    }
+    assert!(issuer.node.is_alone());
+    other.redeem(&ticket).await.unwrap();
+}
+
+// spec: MWIR#admission
+// spec: MWIR#closing-connections
+#[tokio::test(start_paused = true)]
+async fn a_grant_with_something_not_known_here_ends_the_admission_as_of_another_version() {
+    let network = Mesh::new(&[]);
+    let (issuer, other) = (alone(&network, 1), alone(&network, 2));
+    let ticket = issuer.ticket();
+    let mut said = hex::decode("05a4015820").unwrap();
+    said.extend(ticket.token.as_bytes());
+    said.extend([2, 0x80, 3, 0, 4, 0x80]);
+    // The grant, with a field whose key is -1.
+    said.extend([0xa1, 0x20, 0]);
+    let (quic, _) = say(&other, &ticket, &said).await;
+    assert_eq!(End::of(&quic.closed().await), End::Incompatible);
+    assert!(issuer.node.is_alone());
+}
+
+/// Redeem a ticket where its issuer is played by a test, which answers with
+/// this or closes with a code. Gives how the connection ended for the issuer
+/// too, where the redeemer ended it.
+async fn answered_with(answer: Result<&str, Closing>) -> (JoinError, End) {
+    let network = Mesh::new(&[]);
+    let (issuer, other) = (alone(&network, 1), alone(&network, 2));
+    let mut ticket = issuer.ticket();
+    ticket.addresses = vec![address(9)];
+    let endpoint = Endpoint::new(network.network.socket(address(9)), None).unwrap();
+    let allowance = Allowance {
+        streams: 10_u32.into(),
+        stream_waiting: 1_000_000_u32.into(),
+        waiting: 1_000_000_u32.into(),
+    };
+    let nodes = vec![issuer.id()];
+    let played = Transport::new(Arc::new(endpoint), nodes.clone(), true, allowance, 10).unwrap();
+    played.accept_secrets(nodes, vec![ticket.secret.clone()]);
+    let plays = async {
+        let handshake = issuer.node.inner.handshake(issuer.id(), None);
+        let arrival = played.next().await.unwrap();
+        let quic = arrival.accept(handshake.server()).unwrap().await.unwrap();
+        let (mut send, _receive) = quic.accept_bi().await.unwrap();
+        match answer {
+            Ok(answer) => send.write_all(&hex::decode(answer).unwrap()).await.unwrap(),
+            Err(closing) => quic.close(closing.code(), b""),
+        }
+        End::of(&quic.closed().await)
+    };
+    let (joined, end) = tokio::join!(other.redeem(&ticket), plays);
+    (joined.unwrap_err(), end)
+}
+
+// spec: MWIR#admission
+// spec: MWIR#versions-that-do-not-work-together
+// spec: MSHM#joining
+#[tokio::test(start_paused = true)]
+async fn a_redeemer_says_when_the_issuer_runs_a_version_it_does_not_work_with() {
+    for limited in ["a60101028003000480050120f6", "a50101028105030004800501"] {
+        let (error, end) = answered_with(Ok(limited)).await;
+        assert!(matches!(error, JoinError::Incompatible), "{error:?}");
+        assert_eq!(end, End::Incompatible);
+    }
+    let (error, _) = answered_with(Err(Closing::Incompatible)).await;
+    assert!(matches!(error, JoinError::Incompatible), "{error:?}");
+    let (error, _) = answered_with(Err(Closing::Refused)).await;
+    assert!(matches!(error, JoinError::CutOff { .. }), "{error:?}");
+    let (error, _) = answered_with(Ok("a50101028003000480050a")).await;
+    let refusal = Refusal::TooOld;
+    assert!(
+        matches!(error, JoinError::RefusedByPeer { refusal: of } if of == refusal),
+        "{error:?}"
+    );
+
+    // The two can also fail to get as far as the admission.
+    let network = Mesh::new(&[]);
+    let other = alone(&network, 2);
+    let mut setup = network.setup(1);
+    setup.accepted = only_weaker();
+    setup.state = Arc::new(MemoryState::default());
+    begin(&*setup.state, id(1)).unwrap();
+    let issuer = network.start(setup);
+    let error = other.redeem(&issuer.ticket()).await.unwrap_err();
+    assert!(matches!(error, JoinError::Incompatible), "{error:?}");
 }
 
 // spec: MWIR#admission-grants

@@ -273,11 +273,15 @@ pub fn settle(db: &Db, standing: &Standing, so: &Conditions) -> rusqlite::Result
 
     refused(db, &so.refused)?;
 
+    // spec: MCON#blocked-port
     let blocked = so.blocked.iter().map(|Blocked { node, address }| {
         let port = address.rsplit(':').next().unwrap_or_default();
         let description = format!(
             "the server of {} can be reached, but nothing answers at its mesh port, {address}; a \
-             firewall on or between the two servers has to allow UDP port {port}",
+             firewall on or between the two servers may be blocking it, and has to allow UDP port \
+             {port}; or that server may have stopped its mesh, removed this one, stopped accepting \
+             the stealth secret that this one uses, or come to run a version that this one cannot \
+             connect with",
             node.called()
         );
         (node.node_id.clone(), description)

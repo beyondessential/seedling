@@ -332,6 +332,7 @@ async fn the_faults_are_as_the_mesh_process_says_and_stay_while_it_cannot() {
     says(2, "Clinic (far.mesh.internal)");
     says(2, "192.0.2.7:6374");
     says(2, "UDP port 6374");
+    says(2, "a version that this one cannot connect with");
     says(3, "Central (signer.mesh.internal)");
     says(3, "old.mesh.internal");
     says(3, "whatever it let in");

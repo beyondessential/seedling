@@ -42,7 +42,7 @@ pub(super) struct Sharing {
 /// A datagram that may be a beacon.
 #[derive(Clone)]
 pub(crate) struct Arrived {
-    pub(crate) sealed: [u8; Beacon::LEN],
+    pub(crate) sealed: Bytes,
     pub(crate) from: SocketAddr,
     /// The network interface it came in on, where the system says.
     pub(crate) interface: Option<u32>,
@@ -144,9 +144,10 @@ impl HiddenSocket {
             let interface = meta.interface_index;
             keep(buffer, meta, |datagram| {
                 if datagram[0] & QUIC_BIT == 0 {
-                    if let Ok(sealed) = datagram.try_into() {
+                    // spec: MWIR#beacon-answers
+                    if Beacon::LENGTHS.contains(&datagram.len()) {
                         self.door.beacon(&Arrived {
-                            sealed,
+                            sealed: Bytes::copy_from_slice(datagram),
                             from: canonical(from),
                             interface,
                         });

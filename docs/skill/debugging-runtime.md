@@ -68,7 +68,11 @@ it, and the socket the daemon directs it through.
 
 `seedling-ctl mesh nodes` shows each node as `connected` for a direct connection,
 `connected through` the relays in order from this host, `idle` where the last
-connection was closed for being out of use, or `unreachable`.
+connection was closed for being out of use, or `unreachable`. One marked
+`incompatible version` was last met running a version that does not work with this
+host's, so one of the two has to be upgraded. One that was let in by a newer version
+in a way this host cannot read is listed apart as unread. This host neither trusts it
+nor connects to it until this host is upgraded.
 
 `seedling-ctl mesh relaying` shows whether this host relays, its rate now against
 its limit where it has one, and each pair of nodes it is relaying for with the

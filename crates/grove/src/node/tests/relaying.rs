@@ -520,7 +520,7 @@ async fn what_a_relay_alters_is_dropped_and_sent_again() {
 
 // spec: MWIR#relayed-packets
 #[tokio::test(start_paused = true)]
-async fn a_packet_of_no_open_path_goes_nowhere() {
+async fn a_relay_passes_on_whatever_a_packet_begins_with_on_an_open_path_alone() {
     let (_mesh, one, two, three) = relayed_by_one().await;
     let hop = one.node.connections().into_iter().find(carries_a_path);
     let hop = hop.expect("the path is carried on a direct connection");
@@ -542,7 +542,7 @@ async fn a_packet_of_no_open_path_goes_nowhere() {
     settle().await;
     let passed = said.lock().unwrap().clone();
     let passed: Vec<_> = passed.iter().filter(|packet| packet.len() < 9).collect();
-    assert_eq!(passed, [&Bytes::from_static(&[0x40, 9, 9, 9])]);
+    assert_eq!(passed, [&[0x3f, 9, 9, 9][..], &[], &[0x40, 9, 9, 9]]);
     assert_eq!(three.route_to(1), through(&[2]));
 }
 

@@ -180,6 +180,11 @@ impl Candidate {
         }
     }
 
+    /// How the connection ended, if it has.
+    fn end(&self) -> Option<End> {
+        self.0.quic.close_reason().map(|error| End::of(&error))
+    }
+
     /// Wait for the other end to close the connection.
     async fn closed(&self) -> Option<End> {
         let closed = timeout(SILENCE, self.0.quic.closed()).await;
@@ -556,6 +561,11 @@ impl Inner {
                 tried: raced.places,
                 left_out: raced.left_out,
             };
+            // spec: MSHM#joining
+            if raced.outcome.is_err() && raced.is_incompatible == Some(true) {
+                self.note_versions(ticket.node, false);
+                return IncompatibleSnafu.fail();
+            }
             let candidate = raced.outcome?;
             match self.check_counter(&candidate.0).await {
                 Ok(()) => {}
@@ -571,6 +581,13 @@ impl Inner {
                 Ok(Tried::Done(redeemed)) => return Ok(redeemed),
                 Ok(Tried::CounterBehind) => {}
                 Err(error) => {
+                    let error = match candidate.end() {
+                        Some(End::Incompatible) => JoinError::Incompatible,
+                        _ => error,
+                    };
+                    if let JoinError::Incompatible = error {
+                        self.note_versions(candidate.peer(), false);
+                    }
                     candidate.close(error.closing());
                     return Err(error);
                 }
@@ -613,6 +630,8 @@ impl Inner {
             .ok()
             .flatten();
         let answer = Answer::decode(&answer.ok_or_else(JoinError::cut_off)?);
+        // spec: MWIR#versions-that-do-not-work-together
+        self.note_versions(peer, true);
         let (theirs, node_type) = match answer {
             Ok(Answer::Accepted { side, node_type }) => (side, node_type),
             Ok(Answer::Refused(refusal)) => {

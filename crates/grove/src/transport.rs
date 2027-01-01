@@ -41,7 +41,7 @@ use self::{
 };
 pub(crate) use self::{
     door::NoPlace,
-    relayed::{HOP_ROOM, Hop, RelayedPaths, is_carried, is_relayed},
+    relayed::{HOP_ROOM, Hop, RelayedPaths, is_relayed},
     socket::Arrived,
 };
 

@@ -44,17 +44,17 @@ Nothing has shipped, so no old form has to be read and no migration has to conve
 
 ### Streams, connections and beacons
 
-- [ ] Stream error codes 0, 1 and 2. After code 1 a node opens no more of that kind there. `send_statements` opens another stream after any other refusal, where today it ends for as long as the connection is open
-- [ ] A UDP connection stays open when something follows the answer on its stream (`UdpTraffic::receive`)
-- [ ] Unknown items of arrays are passed over, with the exceptions MWIR lists
-- [ ] The TLS alerts. rustls sends `access_denied` where `present` gives no certificate and for every refusal in `take`. For an acceptor `present` can give the node's first certificate, but an opener then sends an empty one, so it checks in `take` which algorithms the other end accepts. `take` can return an error other than `InvalidCertificate`, for which rustls sends `handshake_failure`. An alert can also end a connection that has already opened, which `End::of` takes for a lost one
-- [ ] Close code 4, also for a mesh key that isn't of the strongest algorithm, and for an admission given up over something unknown
-- [ ] Go on in another statement stream before 10,000 signers have appeared on one
-- [ ] The mark behind `incompatible` clears when the other end's statement stream comes, and not when a connection opens
-- [ ] `incompatible` and `unread` in the node list, the web interface and the CLI. `/mesh/join` says that the versions don't work together, or that this host has to be upgraded
-- [ ] The text of `mesh_port_blocked` names a version as a cause
-- [ ] Beacons of 46 to 1,200 bytes are read, and the answer stays at 46
-- [ ] A relay no longer looks at the first byte of a packet, and the end of a path still does
+- [x] Stream error codes 0, 1 and 2. After code 1 a node opens no more of that kind there. `send_statements` opens another stream after any other refusal, where today it ends for as long as the connection is open
+- [x] A UDP connection stays open when something follows the answer on its stream (`UdpTraffic::receive`)
+- [x] Unknown items of arrays are passed over, with the exceptions MWIR lists
+- [x] The TLS alerts. rustls sends `access_denied` where `present` gives no certificate and for every refusal in `take`. For an acceptor `present` can give the node's first certificate, but an opener then sends an empty one, so it checks in `take` which algorithms the other end accepts. `take` can return an error other than `InvalidCertificate`, for which rustls sends `handshake_failure`. An alert can also end a connection that has already opened, which `End::of` takes for a lost one
+- [x] Close code 4, also for a mesh key that isn't of the strongest algorithm, and for an admission given up over something unknown
+- [x] Go on in another statement stream before 10,000 signers have appeared on one
+- [x] The mark behind `incompatible` clears when the other end's statement stream comes, and not when a connection opens
+- [x] `incompatible` and `unread` in the node list, the web interface and the CLI. `/mesh/join` says that the versions don't work together, or that this host has to be upgraded
+- [x] The text of `mesh_port_blocked` names a version as a cause
+- [x] Beacons of 46 to 1,200 bytes are read, and the answer stays at 46
+- [x] A relay no longer looks at the first byte of a packet, and the end of a path still does
 - [x] Ports are more than 16 bits in requests and answers. One above 65,535 is answered with 1, left out of what a peer offers and of a search, and refused as an endpoint. The connection log records it: `TurnedAway`, `Subject` and `LoggedConnection` hold 16 bits, and the column needs no migration
 
 ### Tests
@@ -65,7 +65,7 @@ Nothing has shipped, so no old form has to be read and no migration has to conve
 - [ ] Two nodes that hold the same statements send nothing, checked by counting what is sent and not by what arrives
 - [ ] Four connected nodes, given more statements of an unknown kind than they keep, stop passing them on and keep the same ones, renewed statements included
 - [ ] A statement near the limit in length still reaches a third node, with its signer's key beside it
-- [ ] Each cause of a mismatch gives its alert, and another node at the address doesn't
+- [x] Each cause of a mismatch gives its alert, and another node at the address doesn't
 - [ ] A signer revoked in a statement that also has a limited admission isn't trusted
 - [ ] A node handed its own statement with a mesh key of an unknown algorithm raises its counter
 - [ ] The fuzz targets in `fuzzing.rs` read the new forms

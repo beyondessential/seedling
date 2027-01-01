@@ -167,9 +167,7 @@ pub fn typed(data: &[u8]) {
 }
 
 pub fn beacon(data: &[u8]) {
-    if let Ok(datagram) = data.try_into() {
-        let _ = Beacon::open(&StealthSecret::from_bytes([3; 32]), datagram);
-    }
+    let _ = Beacon::open(&StealthSecret::from_bytes([3; 32]), data);
 }
 
 pub fn first_packet(data: &[u8]) {

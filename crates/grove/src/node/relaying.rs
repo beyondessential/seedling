@@ -37,7 +37,7 @@ use crate::{
         routes::{Around, Path, Paths, Table},
         wire::{MAX_REQUEST, Outcome, PathAnswer, PathRequest, Refusal, decode_use},
     },
-    transport::{HOP_ROOM, Hop, is_carried},
+    transport::{HOP_ROOM, Hop},
 };
 
 mod queue;
@@ -275,7 +275,7 @@ pub(super) fn pass_on(inner: &Inner, connection: &Connection, number: u64, packe
     let onward = connection.onwards().lock().unwrap().get(&number).cloned();
     match onward {
         Some(Onward::Here(address)) => inner.transport.relayed().arrived(address, packet),
-        Some(Onward::To(pair, hop)) if is_carried(&packet) => {
+        Some(Onward::To(pair, hop)) => {
             #[cfg(test)]
             let packet = match inner.relaying.meddles.lock().unwrap().as_mut() {
                 Some(meddles) => meddles(packet),
@@ -283,7 +283,7 @@ pub(super) fn pass_on(inner: &Inner, connection: &Connection, number: u64, packe
             };
             inner.relaying.carrier.carry(pair, &hop, packet);
         }
-        Some(Onward::To(..)) | None => {}
+        None => {}
     }
 }
 

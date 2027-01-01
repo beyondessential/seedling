@@ -210,9 +210,9 @@ impl Paths {
     }
 }
 
-/// Whether a packet is one that a relay carries.
+/// Whether a packet can be for a connection, and isn't a beacon.
 // spec: MWIR#relayed-packets
-pub(crate) fn is_carried(packet: &[u8]) -> bool {
+pub(super) fn is_carried(packet: &[u8]) -> bool {
     packet.first().is_some_and(|first| first & QUIC_BIT != 0)
 }
 
