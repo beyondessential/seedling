@@ -91,6 +91,15 @@ impl<'a> Fields<'a> {
         Ok(names.into_iter().flatten().collect())
     }
 
+    pub(crate) fn can_read_every_address(&self, field: i64) -> bool {
+        self.list(field, decode_address).is_ok()
+    }
+
+    /// Whether every name is of a form known here, a DNS name or not.
+    pub(crate) fn can_read_every_name(&self, field: i64) -> bool {
+        self.list(field, decode_name).is_ok()
+    }
+
     fn get(&self, field: i64) -> Result<Decoder<'a>, Invalid> {
         self.0
             .get(&field.into())

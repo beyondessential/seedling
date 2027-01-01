@@ -159,11 +159,10 @@ impl Ticket {
         };
         let ticket = ticket().ok().context(ContentsSnafu)?;
         if ticket.addresses.is_empty() && ticket.names.is_empty() {
-            let given = fields
-                .items(field::ADDRESSES)
-                .map_or(0, |items| items.len());
-            let read = fields.addresses(field::ADDRESSES, usize::MAX);
-            ensure!(read.is_ok_and(|read| read.len() == given), TooNewSnafu);
+            // spec: MSHM#joining
+            let is_known = fields.can_read_every_address(field::ADDRESSES)
+                && fields.can_read_every_name(field::NAMES);
+            ensure!(is_known, TooNewSnafu);
             return NowhereToGoSnafu.fail();
         }
         Ok(ticket)
@@ -327,6 +326,31 @@ mod tests {
         let good = ticket().addresses;
         assert_eq!(with(&good).unwrap().addresses, good);
         assert_eq!(with(&[]), Err(ParseTicketError::TooNew));
+    }
+
+    // spec: MWIR#unknown-items
+    // spec: MSHM#joining
+    #[test]
+    fn a_ticket_with_only_names_that_cannot_be_read_is_too_new() {
+        let with = |name: &dyn Fn(&mut cbor::Writer<'_>) -> cbor::Encoding| {
+            let ticket = ticket();
+            let map = cbor::encode(|out| {
+                out.map(5)?;
+                out.i64(1)?.bytes(ticket.node.as_bytes())?;
+                encode_addresses(out.i64(2)?, &[])?;
+                out.i64(3)?.bytes(ticket.token.as_bytes())?;
+                out.i64(4)?.bytes(ticket.secret.as_bytes())?;
+                name(out.i64(5)?.array(1)?)
+            });
+            text_of(&map).parse::<Ticket>()
+        };
+        let later = with(&|out| {
+            let name = out.array(3)?.str("central.example.org")?;
+            name.u16(6374)?.u8(1).map(drop)
+        });
+        assert_eq!(later, Err(ParseTicketError::TooNew));
+        let no_name = with(&|out| out.array(2)?.str("not a name")?.u16(6374).map(drop));
+        assert_eq!(no_name, Err(ParseTicketError::NowhereToGo));
     }
 
     // spec: MSHM#events

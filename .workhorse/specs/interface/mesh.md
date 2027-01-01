@@ -227,7 +227,7 @@ Where `outcome` is `unconfirmed`, a client MUST show its operator the other host
 A client MUST show the operator the nodes in `removed`.
 It MUST refuse a ticket it [cannot read](../mesh/wire.md#tickets), or that names one of the host's own identities, with `requirements_invalid`.
 It MUST refuse the request with `mesh_refused` where the other host or this one [refuses the join](../mesh/wire.md#admission-request), and `message` MUST say which host refused and why.
-Where a ticket begins as a [ticket](../mesh/wire.md#tickets) does but with a higher number, has a field with a negative key that this host does not know, or has only addresses that it cannot read, and where the other host refuses because this one has to run a later version first, `message` MUST say that this host has to be upgraded before it can join.
+Where a ticket begins as a [ticket](../mesh/wire.md#tickets) does but with a higher number, has a field with a negative key that this host does not know, or has only addresses and names that it cannot read, and where the other host refuses because this one has to run a later version first, `message` MUST say that this host has to be upgraded before it can join.
 It MUST refuse the request with `mesh_refused` where the two hosts run [versions that do not work together](../mesh/wire.md#versions-that-do-not-work-together), and `message` MUST say so and MUST NOT speak of a firewall.
 A host member that trusts any other node MUST refuse to join a host unless the two already trust each other.
 It MUST refuse the request with `mesh_unreachable` where no address in the ticket answers, or the exchange is cut off.
