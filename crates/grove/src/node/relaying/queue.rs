@@ -236,7 +236,12 @@ impl<H> Carried<H> {
     /// share as the other.
     // spec: MRLY#relaying
     fn next_up(&mut self) -> Option<(bool, usize)> {
-        self.saying.retain(|saying| !saying.paid.is_closed());
+        // One further back that has been given up on is dropped once it gets here.
+        while self
+            .saying
+            .pop_front_if(|saying| saying.paid.is_closed())
+            .is_some()
+        {}
         let said = self.saying.front().map(|first| first.left.min(TURN));
         let packet = self.waiting.front().map(|first| first.packet.len());
         if said.is_none() || packet.is_none() {
@@ -724,6 +729,30 @@ mod tests {
         let _ = tokio::time::timeout(SECOND, carrier.run()).await;
         assert!(carrier.queues.lock().unwrap().pairs.is_empty());
         assert_eq!(carrier.take(), BTreeMap::new());
+    }
+
+    // spec: MSHM#listing-what-is-relayed
+    #[tokio::test(start_paused = true)]
+    async fn one_given_up_on_behind_another_is_not_counted() {
+        let carrier = Carrier::new(Some(1_000_000), Arc::new(Backlog::new(MOST)));
+        let pair = pair(1);
+        opened(&carrier, pair);
+        let says = async {
+            tokio::join!(
+                carrier.say(pair, 60_000),
+                tokio::time::timeout(Duration::ZERO, carrier.say(pair, 60_000)),
+                carrier.say(pair, 30_000),
+            )
+        };
+        tokio::select! {
+            biased;
+            _ = says => {}
+            () = carrier.run() => {}
+        }
+        assert_eq!(carrier.take(), BTreeMap::from([(pair, 90_000)]));
+        carrier.close(pair, PathUse::InUse);
+        let _ = tokio::time::timeout(SECOND, carrier.run()).await;
+        assert!(carrier.queues.lock().unwrap().pairs.is_empty());
     }
 
     // spec: MWIR#relayed-packets
