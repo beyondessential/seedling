@@ -9,6 +9,12 @@ use crate::{
     statement::{Admission, Environment, Membership, Reason, Removal, UnknownFields},
 };
 
+#[cfg(test)]
+thread_local! {
+    /// How many times a view has been worked out.
+    pub(crate) static WORKED_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Every membership statement a node holds that it can act on.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Statements {
@@ -126,13 +132,16 @@ impl Statements {
         self.view(me, true)
     }
 
-    /// What `me` would make of them if nothing had been removed.
+    /// What `me` would make of them if nothing had been removed. Of those that
+    /// would be unread, this finds only the ones that a signer admits.
     // spec: MWIR#kept-membership-statements
     pub(crate) fn vouched_for(&self, me: NodeId) -> View {
         self.view(me, false)
     }
 
     fn view(&self, me: NodeId, heeds_removals: bool) -> View {
+        #[cfg(test)]
+        WORKED_OUT.set(WORKED_OUT.get() + 1);
         let mut view = View::default();
         let removed_by = |signers: &[NodeId]| -> BTreeSet<NodeId> {
             let removals = signers.iter().flat_map(|signer| self.removals_by(*signer));
@@ -255,6 +264,10 @@ impl Statements {
             let mut removals = removals.get(&node).into_iter().flatten();
             if removals.any(|removed| view.counts(removed, me)) {
                 view.unread.remove(&node);
+                continue;
+            }
+            // It could have said more than is kept, and nothing asks for that.
+            if !heeds_removals {
                 continue;
             }
             let admitted = self.by(node).flat_map(|(_, said)| said.all_admitted());
@@ -413,7 +426,19 @@ impl Statements {
             }
             *view = self.seen_by(me);
         }
+        let mut is_behind = false;
         for (id, signer, said) in removing {
+            // Nobody goes by what it removes, and nothing that it says changes who
+            // is trusted, so the rest of what it comes to can wait.
+            // spec: MTRU#trusted-nodes
+            if !view.trusted.contains_key(&signer) {
+                self.insert(id, signer, said);
+                is_behind = true;
+                continue;
+            }
+            if std::mem::take(&mut is_behind) {
+                *view = self.seen_by(me);
+            }
             self.insert(id, signer, said);
             let mut after = self.seen_by(me);
             let is_host = after.standing(me).trusted().is_some_and(|own| own.host);
@@ -429,6 +454,9 @@ impl Statements {
                 after = self.seen_by(me);
             }
             *view = after;
+        }
+        if is_behind {
+            *view = self.seen_by(me);
         }
     }
 
@@ -557,15 +585,6 @@ impl View {
     // spec: MTRU#unread-node
     pub(crate) fn unread(&self) -> &BTreeMap<NodeId, Unread> {
         &self.unread
-    }
-
-    /// Whether a node is unread by the admission of a signer, and not only by that
-    /// of another unread node.
-    // spec: MWIR#kept-membership-statements
-    pub(crate) fn is_unread_by_signer(&self, node: NodeId) -> bool {
-        // A signer comes first among those that admit a node.
-        let admitted_by = self.unread.get(&node).map(|unread| unread.admitted_by);
-        admitted_by.is_some_and(|signer| self.trusted.contains_key(&signer))
     }
 
     pub(crate) fn standing(&self, node: NodeId) -> Standing {

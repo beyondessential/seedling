@@ -3,6 +3,7 @@ use crate::{
     book::limits::{MAX_BY_MEMBER, MAX_BY_UNREAD, MAX_UNKNOWN, MAX_UNKNOWN_EACH, MAX_UNVOUCHED},
     statement::{Admission, MAX_LIMITED_LEN, MAX_NAMED, UnknownFields},
     testing::{admits, renewed},
+    trust::WORKED_OUT,
 };
 
 fn admission_by(signer: &IdentityKey, node: u32) -> Signed {
@@ -78,6 +79,24 @@ fn only_so_much_is_kept_of_what_nothing_vouches_for() {
     assert_eq!(book.others().count(), 3 + held.len());
     book.hear_of(over.clone());
     assert_eq!(book.held_of(&over).len(), over.len());
+}
+
+// spec: MWIR#kept-membership-statements
+// spec: MWIR#admission-grants
+#[test]
+fn what_another_mesh_has_said_is_all_kept_by_a_node_that_joins_it() {
+    let mut book = book();
+    let all: Vec<_> = (0..MAX_UNVOUCHED as u32 + 10)
+        .map(|node| admission_by(&identity(50), node))
+        .collect();
+    let judging = Judging {
+        changes: book.new_among(all.clone()),
+        says: vec![admits(id(50), NodeType::HOST_SIGNER)],
+        ..Judging::default()
+    };
+    let proposal = book.judge(&identity(100), judging);
+    book.take(proposal);
+    assert_eq!(book.held_of(&all).len(), all.len());
 }
 
 // spec: MWIR#kept-membership-statements
@@ -426,6 +445,47 @@ fn only_so_many_nodes_can_be_named_at_once_by_what_an_unread_node_leads_to() {
     let all = [over.clone(), said.clone()];
     let book = Kept::hear_together_or_not(&all, trusting);
     assert_eq!(book.held_of(&all), BTreeSet::from([said.id()]));
+}
+
+/// However much is sent, by a node that could go on sending it for ever.
+// spec: MWIR#signed-statements
+// spec: MWIR#kept-membership-statements
+#[test]
+fn nothing_is_made_of_what_is_not_to_be_kept_and_little_of_what_cannot_count() {
+    let unread = identity(70);
+    let mut book = book_with_unread(&[70]);
+    let naming = |signer: &IdentityKey, batch: u8, count: u8| -> Vec<_> {
+        let said = (0..100).map(|number| Membership {
+            admits: (1..count)
+                .map(|byte| {
+                    let mut of = [byte; 32];
+                    of[..2].copy_from_slice(&[batch, number]);
+                    Admission::new(NodeId::from_bytes(of), NodeType::DEVICE_MEMBER)
+                })
+                .collect(),
+            removes: vec![Removal::new(id(90), NodeType::DEVICE_MEMBER)],
+            ..Membership::default()
+        });
+        said.map(|said| Signed::by(signer, Content::Membership(said)))
+            .collect()
+    };
+    let mut hear = |heard: &[Signed]| {
+        WORKED_OUT.set(0);
+        book.hear_of(heard.to_vec());
+        (book.held_of(heard).len(), WORKED_OUT.get())
+    };
+    let over = naming(&unread, 0, MAX_NAMED as u8 + 1);
+    for _ in 0..2 {
+        let (held, worked_out) = hear(&over);
+        assert_eq!(held, 0);
+        assert_eq!(worked_out, 1, "to find who is under which limit");
+    }
+    for (batch, signer) in [(1, &unread), (2, &identity(50))] {
+        let most = naming(signer, batch, MAX_NAMED as u8);
+        let (held, worked_out) = hear(&most);
+        assert_eq!(held, most.len());
+        assert!(worked_out <= 2);
+    }
 }
 
 // spec: MWIR#membership-statements

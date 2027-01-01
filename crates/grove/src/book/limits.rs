@@ -138,7 +138,7 @@ impl<'a> Signers<'a> {
             match vouched.standing(signer).trusted() {
                 Some(NodeType::DEVICE_MEMBER) => signers.members.push(said),
                 Some(_) => signers.trusted.push(said),
-                None if vouched.is_unread_by_signer(signer) => signers.unread.push(said),
+                None if vouched.unread().contains_key(&signer) => signers.unread.push(said),
                 None => {
                     signers.others.insert(signer, said);
                 }

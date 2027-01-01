@@ -1091,43 +1091,33 @@ impl Book {
             asked_by,
         } = judging;
         let me = primary.node_id();
-        let mut statements = self.statements.clone();
-        let mut view = match me == self.primary() {
-            true => self.view.clone(),
-            false => statements.seen_by(me),
-        };
-        let heard: Vec<_> = changes
-            .iter()
-            .filter_map(|change| match change {
-                Change::Statement(signed) if !self.holds(signed.id()) => {
-                    let said = signed.statement.membership()?.clone();
-                    Some((signed.id(), signed.statement.signer(), said))
-                }
-                _ => None,
-            })
+        let says = says.into_iter().filter(|said| !said.is_empty());
+        let says: Vec<_> = says
+            .map(|said| Signed::by(primary, Content::Membership(said)))
             .collect();
+        let heard = changes.iter().filter_map(|change| match change {
+            Change::Statement(signed) if !self.holds(signed.id()) => Some(signed),
+            _ => None,
+        });
+        let heard: Vec<_> = heard.collect();
+        // Nothing is made of what isn't to be kept, which could be a great deal and
+        // come again and again.
         // spec: MWIR#signed-statements
-        let mut sign = |said: &Membership| {
-            let signed = Signed::by(primary, Content::Membership(said.clone()));
-            let id = signed.id();
-            changes.push(Change::Statement(signed));
-            id
-        };
-        statements.hear(heard, me, &mut view, &mut sign);
-        for said in says.into_iter().filter(|said| !said.is_empty()) {
-            let id = sign(&said);
-            statements.hear([(id, me, said)], me, &mut view, &mut sign);
+        let mut over = self.over_limits(heard.iter().copied().chain(&says), me);
+        let (mut statements, mut view, mut signed) = self.hear(primary, &heard, &says, &over);
+        // What else it has signed on the way can have it vouch for others.
+        if signed.len() > says.len() {
+            let again = self.over_limits(heard.iter().copied().chain(&signed), me);
+            if again != over {
+                over = again;
+                (statements, view, signed) = self.hear(primary, &heard, &says, &over);
+            }
         }
-
-        let dropped = self.drop_over_limits(&changes, &mut statements, me);
-        if !dropped.is_empty() {
-            view = statements.seen_by(me);
-        }
-        // What is new and not kept is as if it had never come.
         changes.retain(
-            |change| !matches!(change, Change::Statement(signed) if dropped.contains(&signed.id())),
+            |change| !matches!(change, Change::Statement(signed) if over.contains(&signed.id())),
         );
-        let held = dropped.into_iter().filter(|id| self.holds(*id));
+        changes.extend(signed.into_iter().map(Change::Statement));
+        let held = over.into_iter().filter(|id| self.holds(*id));
         changes.extend(held.map(Change::Dropped));
         // spec: MTRU#nodes-not-heard-from
         let at = self.ran();
@@ -1148,26 +1138,73 @@ impl Book {
         }
     }
 
-    /// Let go of the statements that are more than a node keeps.
-    fn drop_over_limits(
+    /// What the node makes of what it holds once it has heard all of these and has
+    /// said what it `says`, apart from those that are `over` the limits. With it is
+    /// everything that the node signs, in the order that others are to have it.
+    fn hear(
         &self,
-        changes: &[Change],
-        statements: &mut Statements,
+        primary: &IdentityKey,
+        heard: &[&Signed],
+        says: &[Signed],
+        over: &BTreeSet<StatementId>,
+    ) -> (Statements, View, Vec<Signed>) {
+        let me = primary.node_id();
+        let mut statements = self.statements.clone();
+        let is_as_before =
+            me == self.primary() && !over.iter().any(|id| statements.signed(*id).is_some());
+        for id in over {
+            statements.remove(*id);
+        }
+        let mut view = match is_as_before {
+            true => self.view.clone(),
+            false => statements.seen_by(me),
+        };
+        let said = |signed: &Signed| {
+            let said = signed.statement.membership()?.clone();
+            Some((signed.id(), signed.statement.signer(), said))
+        };
+        let mut signed = Vec::new();
+        let mut hear = |heard: Vec<_>, signed: &mut Vec<Signed>| {
+            let mut sign = |said: &Membership| {
+                let said = Signed::by(primary, Content::Membership(said.clone()));
+                let id = said.id();
+                signed.push(said);
+                id
+            };
+            statements.hear(heard, me, &mut view, &mut sign);
+        };
+        let kept = heard.iter().filter(|signed| !over.contains(&signed.id()));
+        hear(
+            kept.filter_map(|signed| said(signed)).collect(),
+            &mut signed,
+        );
+        signed.extend_from_slice(says);
+        hear(says.iter().filter_map(said).collect(), &mut signed);
+        (statements, view, signed)
+    }
+
+    /// The statements that would be more than a node keeps once it holds `new`
+    /// ones as well.
+    fn over_limits<'a>(
+        &self,
+        new: impl Iterator<Item = &'a Signed> + Clone,
         me: NodeId,
     ) -> BTreeSet<StatementId> {
         let held = self.saved.statements.values().map(|(_, facts)| facts);
-        let new = changes.iter().filter_map(|change| match change {
-            Change::Statement(signed) => Some(signed.statement.facts()),
-            _ => None,
-        });
-        let all: BTreeMap<_, _> = held.chain(new).map(|facts| (facts.id(), facts)).collect();
-        let vouched = || statements.vouched_for(me);
+        let new = new.map(|signed| signed.statement.facts());
+        let all = held.chain(new.clone()).map(|facts| (facts.id(), facts));
+        let all: BTreeMap<_, _> = all.collect();
+        let vouched = || {
+            let mut statements = self.statements.clone();
+            for facts in new {
+                if let Some(said) = facts.membership() {
+                    statements.insert(facts.id(), facts.signer(), said.clone());
+                }
+            }
+            statements.vouched_for(me)
+        };
         let own = [self.identities(), &[me]].concat();
-        let dropped = limits::over_limits(all.into_values(), vouched, &own);
-        for id in &dropped {
-            statements.remove(*id);
-        }
-        dropped
+        limits::over_limits(all.into_values(), vouched, &own)
     }
 
     /// The first of some removals that this node held.

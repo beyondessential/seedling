@@ -3,6 +3,8 @@
 //! Nothing here reads a clock, a socket or a disk, so that a review of a change
 //! and the change itself come from the same functions.
 
+#[cfg(test)]
+pub(crate) use self::list::WORKED_OUT;
 pub use self::review::{Choices, Dropped, LetIn, Review, ReviewError};
 pub(crate) use self::{
     list::{Removed, Statements, UNSIGNED, View},

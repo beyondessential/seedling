@@ -79,6 +79,7 @@ impl Mesh {
         server
             .statements
             .hear([said], me, &mut server.view, &mut sign);
+        assert_eq!(server.view, server.statements.seen_by(me));
     }
 
     /// Have a server hear everything signed so far, and what it signs in turn.
@@ -734,6 +735,73 @@ fn a_node_is_vouched_for_whether_or_not_it_was_removed() {
         vouched.trusted().keys().copied().collect::<Vec<_>>(),
         [CENTRAL, PHONE, LAPTOP]
     );
+}
+
+// spec: MTRU#trusted-nodes
+// spec: MTRU#taking-over
+#[test]
+fn what_is_heard_at_once_comes_to_what_it_would_one_by_one() {
+    let unread = node(21);
+    let devices = [
+        (PHONE, NodeType::DEVICE_SIGNER),
+        (FRIEND, NodeType::DEVICE_SIGNER),
+        (LAPTOP, NodeType::DEVICE_MEMBER),
+    ];
+    let signers = [CENTRAL, FACILITY, CLINIC, PHONE, FRIEND, LAPTOP, unread];
+    let mut rng = rand::rng();
+    for _ in 0..1_000 {
+        let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY, CLINIC]);
+        mesh.sign(CLINIC, admits_unread(unread, 9));
+        for _ in 0..rng.random_range(1..12) {
+            let by = signers[rng.random_range(0..signers.len())];
+            let (device, node_type) = devices[rng.random_range(0..devices.len())];
+            let reason = [Reason::Retired, Reason::Revoked][rng.random_range(0..2)];
+            let reason = node_type.signer.then_some(reason);
+            mesh.sign(
+                by,
+                match rng.random_range(0..4) {
+                    0 => admits(device, node_type),
+                    1 => removes(device, node_type, reason),
+                    2 => Membership {
+                        admits: admits(LAPTOP, NodeType::DEVICE_MEMBER).admits,
+                        ..removes(PHONE, NodeType::DEVICE_SIGNER, Some(Reason::Retired))
+                    },
+                    _ => Membership::departure(by, NodeType::DEVICE_SIGNER),
+                },
+            );
+        }
+        let server = &mut servers[0];
+        let Server {
+            me,
+            statements,
+            view,
+        } = server;
+        let heard = mesh.0.clone().into_iter();
+        let heard = heard.filter(|(id, signer, _)| statements.get(*id).is_none() && signer != me);
+        let mut one_by_one = (statements.clone(), view.clone());
+        let mut signed = Vec::new();
+        // Those that remove nothing are taken in first when they come together.
+        let (removing, admitting): (Vec<_>, Vec<_>) =
+            heard.partition(|(_, _, said)| !said.removes.is_empty());
+        let heard: Vec<_> = admitting.into_iter().chain(removing).collect();
+        for said in heard.clone() {
+            let (statements, view) = &mut one_by_one;
+            let mut sign = |said: &Membership| {
+                signed.push(said.clone());
+                statement(1_000 + signed.len() as u64)
+            };
+            statements.hear([said], *me, view, &mut sign);
+        }
+        let expected = std::mem::take(&mut signed);
+        let mut sign = |said: &Membership| {
+            signed.push(said.clone());
+            statement(1_000 + signed.len() as u64)
+        };
+        statements.hear(heard, *me, view, &mut sign);
+        assert_eq!(signed, expected);
+        assert_eq!(*view, one_by_one.1);
+        assert_eq!(*view, statements.seen_by(*me));
+    }
 }
 
 /// A statement that admits a node in a way that can't be read here.
