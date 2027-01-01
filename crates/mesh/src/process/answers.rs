@@ -719,25 +719,23 @@ impl Process {
         let node = &live.node;
         let mut held = node.removals();
         listing::of_removals(node, &mut held);
-        let choices: Vec<_> = held.iter().map(|held| forms::choices(node, held)).collect();
-        let mut sizes: Vec<_> = choices
+        let mut sizes: Vec<_> = held
             .iter()
-            .map(|[undo, keep]| undo.size + keep.size)
+            .map(|held| listing::size_of_ids(forms::choices_len(held)))
             .collect();
-        let held = Long::of(held, |held| forms::removal(node, &held));
-        let [for_held, for_choices] = shares(ROOM, [held.size, sizes.iter().sum()]);
-        let mut held = held.within(for_held);
-        sizes.truncate(held.listed.len());
+        let removals = Long::of(held.iter().collect(), |held| forms::removal(node, held));
+        let [for_removals, for_choices] = shares(ROOM, [removals.size, sizes.iter().sum()]);
+        let mut removals = removals.within(for_removals);
+        sizes.truncate(removals.listed.len());
         let each = shares(for_choices, sizes);
-        for ((removal, [undo, keep]), room) in held.listed.iter_mut().zip(choices).zip(each) {
-            let [for_undo, for_keep] = shares(room, [undo.size, keep.size]);
-            let (undo, keep) = (undo.within(for_undo), keep.within(for_keep));
+        for ((removal, held), room) in removals.listed.iter_mut().zip(&held).zip(each) {
+            let [undo, keep] = forms::choices(node, held, room);
             removal.choices_unlisted = undo.unlisted + keep.unlisted;
             (removal.undo, removal.keep) = (undo.listed, keep.listed);
         }
         Ok(RemovalsResult {
-            removals: held.listed,
-            unlisted: held.unlisted,
+            removals: removals.listed,
+            unlisted: removals.unlisted,
         })
     }
 

@@ -20,7 +20,7 @@ use seedling_protocol::{
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::listing::{self, Long};
+use crate::listing::{self, Listed, shares};
 
 const _: () = assert!(MESH_PORT == mesh::MESH_PORT);
 
@@ -92,13 +92,21 @@ pub fn offered(service: &Offered) -> services::OfferedService {
 // spec: MSHM#listing-removals
 const MAX_SIGNERS: usize = 8;
 
-/// The nodes that confirming a removal starts from undoing and keeping.
+/// How many nodes confirming a removal starts from undoing or keeping.
+pub fn choices_len(held: &HeldRemoval) -> usize {
+    held.choices.undo.len() + held.choices.keep.len()
+}
+
+/// The nodes that confirming a removal starts from undoing and keeping, as far as
+/// there is room for them in so many bytes.
 // spec: MSHM#listing-removals
-pub fn choices(of: &Node, held: &HeldRemoval) -> [Long<String>; 2] {
-    [&held.choices.undo, &held.choices.keep].map(|nodes| {
-        let mut nodes: Vec<_> = nodes.iter().copied().collect();
+pub fn choices(of: &Node, held: &HeldRemoval, room: usize) -> [Listed<String>; 2] {
+    let both = [&held.choices.undo, &held.choices.keep];
+    let rooms = shares(room, both.map(|nodes| listing::size_of_ids(nodes.len())));
+    std::array::from_fn(|which| {
+        let mut nodes: Vec<_> = both[which].iter().copied().collect();
         listing::by_weight(of, &mut nodes, |node| *node);
-        Long::of(nodes, |node| node.to_string())
+        listing::ids_within(&nodes, rooms[which])
     })
 }
 
@@ -121,7 +129,7 @@ pub fn removal(of: &Node, held: &HeldRemoval) -> mesh::Removal {
             .collect(),
         signers_unlisted: held.signers.len().saturating_sub(MAX_SIGNERS),
         reason: held.reason.map(reason),
-        choices_unlisted: held.choices.keep.len() + held.choices.undo.len(),
+        choices_unlisted: choices_len(held),
         keep: Vec::new(),
         undo: Vec::new(),
     }

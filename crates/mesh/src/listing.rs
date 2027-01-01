@@ -93,6 +93,25 @@ impl<T: Serialize> Long<T> {
     }
 }
 
+/// How many bytes a node ID takes up in a list, whichever it is.
+const ID_SIZE: usize = 2 * NodeId::LEN + 2 + AROUND;
+
+/// How many bytes a list of so many node IDs takes up.
+pub fn size_of_ids(count: usize) -> usize {
+    count * ID_SIZE
+}
+
+/// What there is room for of some node IDs in so many bytes, with no more than
+/// that written. They come in order of what matters.
+// spec: MSHM#long-lists
+pub fn ids_within(nodes: &[NodeId], room: usize) -> Listed<String> {
+    let listed = &nodes[..nodes.len().min(room / ID_SIZE)];
+    Listed {
+        unlisted: nodes.len() - listed.len(),
+        listed: listed.iter().map(NodeId::to_string).collect(),
+    }
+}
+
 /// How many bytes each of these lists can have, given how many it takes up. None
 /// has less than that while another has more than an even share.
 // spec: MSHM#long-lists
@@ -181,6 +200,19 @@ mod tests {
         assert!((8..=11).contains(&cut.listed.len()));
         assert_eq!(cut.listed.len() + cut.unlisted, 50);
         assert_eq!(numbered(0).unlisted, 50);
+    }
+
+    // spec: MSHM#long-lists
+    #[test]
+    fn a_list_of_node_ids_has_all_that_there_is_room_for() {
+        let nodes = [0, 9, 0xff].map(|byte| NodeId::from_bytes([byte; NodeId::LEN]));
+        let whole = size_of_ids(nodes.len());
+        for room in 0..=whole {
+            let written = Long::of(nodes.to_vec(), |node| node.to_string());
+            assert_eq!(written.size, whole);
+            assert_eq!(ids_within(&nodes, room), written.within(room), "{room}");
+        }
+        assert_eq!(ids_within(&nodes, whole).unlisted, 0);
     }
 
     // spec: MSHM#long-lists
