@@ -111,6 +111,25 @@ fn a_node_that_another_version_keeps_apart_is_not_shown_as_out_of_reach() {
 }
 
 // spec: CLI#mesh
+#[test]
+fn a_node_that_another_version_keeps_apart_is_marked_while_idle_or_dormant() {
+    let shown = |route, change| written(|out| show::nodes(&[entry(route, change)], out));
+    let idle = shown("idle", json!({"incompatible": true}));
+    assert!(
+        idle.contains("idle, version does not work with this server's, last connected"),
+        "{idle}"
+    );
+    let dormant = shown("none", json!({"incompatible": true, "dormant": true}));
+    for said in ["does not work with", "30 days"] {
+        assert!(dormant.contains(said), "{dormant}");
+    }
+    assert!(!dormant.contains("unreachable"), "{dormant}");
+    let unread = shown("idle", json!({"unread": true, "node_type": null}));
+    assert!(unread.contains("has to be upgraded first"), "{unread}");
+    assert!(!unread.contains("idle"), "{unread}");
+}
+
+// spec: CLI#mesh
 // spec: MSHM#listing-nodes
 #[test]
 fn a_node_kept_off_a_network_comes_with_the_command_that_allows_it() {

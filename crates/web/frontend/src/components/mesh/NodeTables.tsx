@@ -30,30 +30,39 @@ function typeIn(node: MeshNode): string {
   return isSigner(node.node_type) ? "signer" : "member";
 }
 
-/** How a node is reached, or when it was last heard from where it is dormant.
- *  One with no connection because there is no use for one is not out of reach. */
+/** How a node is reached, or when it was last heard from where it is dormant,
+ *  and what keeps it apart. One with no connection because there is no use for
+ *  one is not out of reach. */
 // spec: UI#mesh
 function RouteCell({ node }: { node: MeshNode }) {
   if (node.unread) return <>after this server is upgraded</>;
-  if (node.dormant) return node.last_heard_at ? <At at={node.last_heard_at} /> : <>never</>;
-  if (node.route === "direct") return <>direct</>;
+  const noRoute = !node.dormant && node.route === "none";
   // spec: UI#mesh
-  if (node.route === "relayed") return <>via {listOf(node.relays)}</>;
+  const mark = node.incompatible ? "incompatible version" : noRoute ? "unreachable" : null;
+  const reached = () => {
+    if (node.dormant) return node.last_heard_at ? <At at={node.last_heard_at} /> : "never";
+    if (node.route === "direct") return "direct";
+    // spec: UI#mesh
+    if (node.route === "relayed") return `via ${listOf(node.relays)}`;
+    return node.route === "idle" ? "idle" : null;
+  };
   return (
     <>
-      {node.route === "idle" ? (
-        "idle"
-      ) : (
+      {reached()}
+      {mark && (
         <Chip
           size="small"
           variant="outlined"
           color="warning"
-          label={node.incompatible ? "incompatible version" : "unreachable"}
+          label={mark}
+          sx={{ display: "flex", width: "fit-content" }}
         />
       )}
-      <Typography variant="caption" sx={{ ...secondary, display: "block" }}>
-        {node.last_connected_at ? <At at={node.last_connected_at} /> : "never reached"}
-      </Typography>
+      {!node.dormant && (node.route === "idle" || noRoute) && (
+        <Typography variant="caption" sx={{ ...secondary, display: "block" }}>
+          {node.last_connected_at ? <At at={node.last_connected_at} /> : "never reached"}
+        </Typography>
+      )}
     </>
   );
 }

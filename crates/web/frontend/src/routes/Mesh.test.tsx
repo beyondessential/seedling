@@ -178,6 +178,18 @@ describe("Mesh", () => {
     expect(screen.queryByText("unreachable")).toBeNull();
   });
 
+  it("marks an incompatible version on a node that is idle or dormant", async () => {
+    show({
+      nodes: [
+        { ...backup, route: "idle", incompatible: true },
+        { ...facility, dormant: true, last_heard_at: ago(24 * 60), incompatible: true },
+      ],
+    });
+    const idle = await rowOf("Backup central");
+    expect(idle.textContent).toContain("idleincompatible version1h ago");
+    expect((await rowOf("Facility C")).textContent).toContain("60d agoincompatible version");
+  });
+
   it("puts nodes not heard from apart, and marks what a lost signer let in", async () => {
     show({
       nodes: [

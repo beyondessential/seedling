@@ -118,16 +118,16 @@ pub(super) fn nodes(nodes: &[Node], out: &mut impl Write) -> io::Result<()> {
             || "never connected".to_owned(),
             |at| format!("last connected {}", time(at)),
         );
+        let apart = "version does not work with this server's";
         let route = match node.route {
-            Route::Direct => "connected".to_owned(),
-            Route::Relayed => format!("connected through {}", names(&node.relays)),
-            Route::Idle => format!("idle, {last_connected}"),
-            Route::None if node.unread => {
+            _ if node.unread => {
                 "let in by a newer version, so this server has to be upgraded first".to_owned()
             }
-            Route::None if node.incompatible => {
-                format!("version does not work with this server's, {last_connected}")
-            }
+            Route::Direct => "connected".to_owned(),
+            Route::Relayed => format!("connected through {}", names(&node.relays)),
+            Route::Idle if node.incompatible => format!("idle, {apart}, {last_connected}"),
+            Route::Idle => format!("idle, {last_connected}"),
+            Route::None if node.incompatible => format!("{apart}, {last_connected}"),
             Route::None => format!("unreachable, {last_connected}"),
         };
         writeln!(
