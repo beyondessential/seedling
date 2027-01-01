@@ -489,7 +489,7 @@ impl Inner {
         }
 
         let connected = changing.directly_connected();
-        let hosts: Vec<_> = changing.book.other_hosts().collect();
+        let hosts: BTreeSet<_> = changing.book.other_hosts().collect();
         let reaches_none = !hosts.iter().any(|node| connected.contains(node));
         // One that has not been met for so long begins again.
         let now = Instant::now();
