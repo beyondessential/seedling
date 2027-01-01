@@ -1519,7 +1519,9 @@ and checks as a direct one. Each of its packets crosses each hop whole, as a QUI
 datagram on the direct connection between those two neighbours, and never through a
 further relay. A relay passes it on unchanged and cannot read it, nor tell which service
 it is for. A relay drops what it cannot send on in time or within its limit, which the
-ends see as a slow network.
+ends see as a slow network. Whatever is said about an open path on its own stream, such as
+whether it is in use, counts towards that limit too, but waits for room and is never
+dropped.
 
 A path's cost is the sum of the relay costs of the relays on it, together with what the
 delay and loss measured on its hops add, which is 1 for each 200 ms of round trip and 1

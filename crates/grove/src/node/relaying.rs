@@ -446,25 +446,34 @@ enum Passing {
     Cut,
 }
 
-/// Pass on everything said on one side of an open path to the other. `heard` is
-/// shown each of the maps first. Where the side finished, this ends once the
+/// Pass on everything said on one side of an open path to the other, each of the
+/// maps once `carrier` has room for it, and read no more until then. `heard` is
+/// shown each of them first. Where the side finished, this ends once the
 /// other has all of it. Otherwise it says why to reset the side.
 // spec: MWIR#paths-through-relays
 async fn pass_on_said(
     from: &mut Reader,
     to: &mut SendStream,
+    (carrier, pair): (&Carrier, Pair),
     mut heard: impl FnMut(&[u8]),
     passing: &watch::Sender<Passing>,
 ) -> Why {
     let why = loop {
+        let next = async {
+            let item = next_item(from, MAX_REQUEST).await?;
+            if let Some(item) = &item {
+                heard(item);
+                carrier.say(pair, item.len()).await;
+            }
+            io::Result::Ok(item)
+        };
         let item = tokio::select! {
             biased;
-            item = next_item(from, MAX_REQUEST) => item,
+            item = next => item,
             _ = to.stopped() => break Why::Other,
         };
         match item {
             Ok(Some(item)) => {
-                heard(&item);
                 if to.write_all(&item).await.is_err() {
                     break Why::Other;
                 }
@@ -1119,7 +1128,8 @@ impl Inner {
             quic: connection.quic().clone(),
             number,
         };
-        let relayed = Relayed::new(&self.relaying.carrier, pair, request.usage);
+        let carrier = &self.relaying.carrier;
+        let relayed = Relayed::new(carrier, pair, request.usage);
         let relayed = Mutex::new(Some(relayed));
         let joined = [
             Joined::new(
@@ -1150,11 +1160,11 @@ impl Inner {
             let mut over = passing.subscribe();
             let onward = async {
                 let (from, to) = (&mut near.receive, &mut far_stream.send);
-                near_why = pass_on_said(from, to, note_use, &passing).await;
+                near_why = pass_on_said(from, to, (carrier, pair), note_use, &passing).await;
             };
             let back = async {
                 let (from, to) = (&mut far_stream.receive, &mut near.send);
-                far_why = pass_on_said(from, to, |_| {}, &passing).await;
+                far_why = pass_on_said(from, to, (carrier, pair), |_| {}, &passing).await;
             };
             let both = async { tokio::join!(onward, back) };
             tokio::pin!(both);

@@ -32,7 +32,7 @@ An operator, or the holder of a device, MAY turn relaying off on their own node.
 A device node MUST NOT relay over a mobile data connection unless its holder has turned that on.
 
 Each node MAY limit the rate at which it relays, and MUST enforce its own limit.
-The limit MUST count the [relayed packets](wire.md#relayed-packets) that the node passes on, each of them once, and MUST NOT count the node's own traffic to its peers.
+The limit MUST count the [relayed packets](wire.md#relayed-packets) that the node passes on and whatever it passes on that is said on a [path](wire.md#paths-through-relays) already open, each of them once, and MUST NOT count the node's own traffic to its peers.
 A node at its limit MUST share it evenly between the pairs of nodes that have something to send through it, and MUST give what one pair leaves unused to the others.
 
 > [!NOTE]
@@ -42,7 +42,7 @@ A node at its limit MUST share it evenly between the pairs of nodes that have so
 
 ### Relay activity
 
-A relay MUST know which two nodes each path through it joins, and MUST record how much it carries for each such pair.
+A relay MUST know which two nodes each path through it joins, and MUST record how much it carries for each such pair, which is everything that its [limit](#relaying) would count.
 Two nodes that hold a path open MUST tell each relay on it whether they are using the path or holding it as a [backup](#changing-paths).
 The runtime MUST make available to operators each pair the host is relaying for, with the rate now, the amount over the last day, and whether the path is in use or a backup.
 It MUST also make available the total rate at which the host is relaying.

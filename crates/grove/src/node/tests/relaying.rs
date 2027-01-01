@@ -456,6 +456,71 @@ async fn what_a_relay_does_not_know_goes_through_it_in_both_directions() {
     }
 }
 
+// spec: MWIR#paths-through-relays
+// spec: MRLY#relaying
+// spec: MRLY#relay-activity
+#[tokio::test(start_paused = true)]
+async fn what_is_said_on_an_open_path_is_held_to_the_limit_and_shown() {
+    let between = Between::new().await;
+    let mesh = &between._others.0;
+    mesh.network.stop_recording();
+    mesh.link(1, 2, SLOW);
+    mesh.link(2, 3, SLOW);
+    between.two.node.set_relaying(limited(Some(MEGABIT)));
+    for from_start in [true, false] {
+        let [start, end] = between.open().await;
+        let ((mut says, _told), (_far_says, mut heard)) = match from_start {
+            true => (start, end),
+            false => (end, start),
+        };
+        let said = Arc::new(AtomicU64::new(0));
+        let saying = tokio::spawn({
+            let said = said.clone();
+            async move {
+                for nth in 0..u64::MAX {
+                    let map = crate::cbor::encode(|out| {
+                        out.map(2)?.u8(200)?.u64(nth)?;
+                        out.u8(201)?.bytes(&[7; 60_000])?;
+                        Ok(())
+                    });
+                    says.write_all(&map).await.unwrap();
+                    said.fetch_add(map.len() as u64, Ordering::Relaxed);
+                }
+            }
+        });
+        let (mut begun, mut passed, mut nth) = (Instant::now(), 0, 0);
+        let mut is_steady = false;
+        while !is_steady || begun.elapsed() < Duration::from_secs(20) {
+            // Each hop takes a while to find out how fast it is.
+            if !is_steady && begun.elapsed() > Duration::from_secs(20) {
+                between.two.node.take_relayed();
+                (begun, passed, is_steady) = (Instant::now(), 0, true);
+            }
+            let map = hears(&mut heard).await;
+            let mut read = minicbor::Decoder::new(&map);
+            read.map().unwrap();
+            read.u8().unwrap();
+            assert_eq!(read.u64().unwrap(), nth, "{from_start}: none is dropped");
+            nth += 1;
+            passed += map.len() as u64;
+        }
+        // The link delivers it in its own time once the relay has let it go.
+        let counted: u64 = between.two.node.take_relayed().values().sum();
+        let rate = (counted as f64 * 8.0 / begun.elapsed().as_secs_f64()) as u64;
+        assert!(rate.abs_diff(MEGABIT) < MEGABIT / 10, "{rate}");
+        assert!(passed.abs_diff(counted) < counted / 4, "{passed}");
+        let [pair] = between.two.node.relayed()[..] else {
+            panic!("one pair is relayed")
+        };
+        assert!(pair.rate.abs_diff(MEGABIT) < MEGABIT / 10, "{pair:?}");
+        // The sender is held back from saying more than can wait on the way.
+        let all = said.load(Ordering::Relaxed);
+        assert!(all < 2 * counted + 2_500_000, "{all}");
+        saying.abort();
+        settle().await;
+    }
+}
+
 /// What one end of a path does as the other says its last and finishes.
 #[derive(Clone, Copy, Debug)]
 enum Other {

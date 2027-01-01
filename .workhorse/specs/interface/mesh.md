@@ -153,7 +153,7 @@ A client MUST show the operator the pairs of nodes the host is [relaying for](#l
 | `rate` | integer | how fast the host has relayed for them over the last 10 seconds, in bits per second |
 | `carried` | integer | how many bytes it has relayed for them over the last 24 hours |
 
-`rate` and `carried` MUST count the [relayed packets](../mesh/wire.md#relayed-packets) that the host passed on, in both directions, each of them once.
+`rate` and `carried` MUST count everything that the host passed on for the pair and that its [limit](../mesh/relaying.md#relaying) would count, in both directions, each of them once.
 A pair MUST be listed once, however many paths it has through the host, and only while it has one open.
 
 > [!NOTE]
