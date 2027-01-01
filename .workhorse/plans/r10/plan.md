@@ -20,7 +20,10 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [ ] Servers vouching to each other for when they first held each statement, before the first release
 - [ ] Trust in a device that nobody has heard from for a year ends, before the first release
 - [ ] Figures on how the mesh's links do, in the reports to Canopy, before the first release
-- [ ] BES's own private enterprise number, as soon as Félix has registered it, out of order if need be
+- [ ] Connections no longer crawling when traffic starts at the wrong moment, or stopping for a minute on a lossy link, before the first release
+- [ ] A join also showing the operator the servers that the other side can't read, before the first release
+- [ ] The mesh keeping its speed on links that lose more than 2% of packets, before the first release
+- [ ] BES's own private enterprise number, before the first release, as soon as Félix has registered it
 - [x] Membership, and joining by ticket (#L11)
 - [x] Named migrations for the mesh state database, before another card changes it (#A12)
 - [x] Services linked between hosts, with the connection log (#F12)
@@ -36,7 +39,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [ ] Follow-ups: taking over hostnames and IP addresses, and research into replacing the mesh process with no connection dropped
 - [ ] Optional: try the finished mesh through a FortiGate, if we get one
 
-**The first release comes part way through.** Félix's plan, from 1 January 2027: the private enterprise number is expected in the week after, and once its card has merged here, along with those marked above as coming before the first release, what R10's branch holds goes to `main` and is released. Canopy's cards start then, and the rest of this list goes on after it, landing through later pull requests of R10's. From that release on there are nodes in use, so:
+**The first release comes part way through.** Félix uses the enterprise number's work card, PC-16, as the boundary: that card and every one above it on R10 have to land for the first release, and those below it don't. Félix's plan, from 1 January 2027: the private enterprise number is expected in the week after, and once its card has merged here, along with those marked above as coming before the first release, what R10's branch holds goes to `main` and is released. Canopy's cards start then, and the rest of this list goes on after it, landing through later pull requests of R10's. From that release on there are nodes in use, so:
 
 - A change to the wire formats has to work with nodes that don't have it, or say what happens with them. A message with fields is a map with numbered keys, and an array is only for a list or a plain pair, as Félix decided on 1 January 2027. MWIR leaves room for changes: unknown fields, items, kinds and results each have a rule, and a new field in the mesh key statement can tell a peer in the handshake what a node supports. Nothing should be worked out from what a peer leaves out, unless the first release leaves it out too and means the same by it.
 - `mesh.db` and `connections.db` hold real meshes, so a change to either is a migration.
