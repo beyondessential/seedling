@@ -474,9 +474,11 @@ impl Failure {
     fn is_of_versions(&self) -> Option<bool> {
         match self {
             Self::Incompatible => Some(true),
-            Self::Lost { .. } | Self::CounterBehind { .. } | Self::NotTrusted { .. } => Some(false),
+            // Each comes after a handshake that both have finished.
+            Self::CounterBehind { .. } | Self::NotTrusted { .. } => Some(false),
             Self::NoAnswer
             | Self::NoRoom
+            | Self::Lost { .. }
             | Self::Certificate { .. }
             | Self::Itself { .. }
             | Self::State { .. } => None,

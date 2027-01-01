@@ -4,7 +4,10 @@ use super::*;
 use crate::{
     certificate,
     key::MeshKey,
-    node::{connection::End, dial::ConnectError},
+    node::{
+        connection::{End, Failure},
+        dial::{ConnectError, Lead},
+    },
     testing::Link,
 };
 
@@ -245,6 +248,37 @@ async fn another_version_at_one_address_says_nothing_once_another_address_answer
     }
     asking.await.unwrap().unwrap();
     assert!(!is_apart(&one, &two));
+}
+
+// spec: MWIR#versions-that-do-not-work-together
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_is_lost_says_nothing_of_versions() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let one = mesh.node(1);
+    let met = |last: fn() -> Failure| {
+        let inner = one.node.inner.clone();
+        async move {
+            let leads = [2, 3].map(|host| Lead::found(Place::Address(address(host))));
+            let meets = move |at, _| async move {
+                if at == address(2) {
+                    return Err::<(), _>(Failure::Incompatible);
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                Err(last())
+            };
+            let secrets = [first_secret()];
+            let raced = inner.race(&secrets, Some(id(2)), &leads, meets);
+            raced.await.is_incompatible
+        }
+    };
+    let lost = || Failure::Lost {
+        source: noq::ConnectionError::Reset,
+    };
+    assert_eq!(met(lost).await, Some(true));
+    assert_eq!(met(|| Failure::NoAnswer).await, Some(true));
+    // One whose counter was refused had finished its handshake.
+    let behind = || Failure::CounterBehind { peer: id(2) };
+    assert_eq!(met(behind).await, Some(false));
 }
 
 // spec: MWIR#versions-that-do-not-work-together
