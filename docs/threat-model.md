@@ -621,21 +621,32 @@ others have signed. There is no server that decides, and no vote.
   servers, and chooses what of that stays. They are also shown each node that was let
   in by a newer version and would no longer count as one of the mesh here. This
   server has no way to keep those, so they stay only where another server lets them
-  in again. What the phone did that no one here had heard of stops counting
+  in again. What the phone did that no one here had heard of stops counting.
+  Nor can the phone say what a node that a newer version let in is. Where a server
+  has let one in as a type that this server does not know, calling it a phone changes
+  nothing here. This server goes by the phone's removal of such a node while it trusts
+  the phone, but signs it again as its own only where the operator who revokes the
+  phone leaves it standing. Newer servers could otherwise be made to go by a removal
+  that they refuse from a phone. A node that this server
+  has yet to hear was let in can still be passed off as a phone until it hears, and
+  whatever it has signed again in the phone's place by then stands
   ([MTRU#revoking-a-signer](../.workhorse/specs/mesh/trust.md#revoking-a-signer),
-  [MTRU#retired-and-revoked-signers](../.workhorse/specs/mesh/trust.md#retired-and-revoked-signers)).
+  [MTRU#retired-and-revoked-signers](../.workhorse/specs/mesh/trust.md#retired-and-revoked-signers),
+  [MTRU#taking-over](../.workhorse/specs/mesh/trust.md#taking-over),
+  [MWIR#membership-statements](../.workhorse/specs/mesh/wire.md#membership-statements)).
 - **A stolen device of a type that this server cannot read**, because a newer version
   let it in, was never trusted here and can use nothing on this server. The server
   goes by nothing that the device signs about other nodes, and only carries it to the
   servers that can read it. It lists the device as let in by a newer version, and an
-  operator can remove it from here without upgrading first. Removed as lost or stolen,
-  it takes no other node with it, whichever ones it has signed for. Every other server
+  operator can remove it from here without upgrading first. Whether it is removed as
+  lost or stolen or as replaced, it takes no other node with it, and this server signs
+  again nothing of what it said of others. Every other server
   goes by the removal as well. Until then the device can go on sending statements, its
   own and those of nodes it has made up. The server keeps only so many of them, and
   none that is very long or names more than 64 nodes. It drops the rest before it works
   anything out from them, so sending them over and over does not hold it up
   ([MTRU#removing-a-node](../.workhorse/specs/mesh/trust.md#removing-a-node),
-  [MTRU#revoking-a-signer](../.workhorse/specs/mesh/trust.md#revoking-a-signer),
+  [MTRU#retired-and-revoked-signers](../.workhorse/specs/mesh/trust.md#retired-and-revoked-signers),
   [MWIR#kept-membership-statements](../.workhorse/specs/mesh/wire.md#kept-membership-statements)).
 - **A compromised server** can let in any node, remove any device, and stop
   trusting any server. It cannot cut two other servers off from each other, since

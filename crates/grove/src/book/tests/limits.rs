@@ -153,6 +153,30 @@ fn a_host_that_is_unread_is_not_kept_to_few_statements_by_a_device() {
     Kept::hear_in_any_order(&all, all.len(), trusting);
 }
 
+/// Whatever a device signer calls it, and however long ago it was removed.
+// spec: MWIR#kept-membership-statements
+// spec: MWIR#membership-statements
+#[test]
+fn a_node_of_a_later_type_is_not_kept_to_few_statements_by_a_device() {
+    let node = identity(70);
+    let trusting = || {
+        let mut book = book();
+        book.hear_of(vec![
+            admission_of_later_type(&identity(1), 70),
+            admission(1, 60, NodeType::DEVICE_SIGNER),
+            admission(60, 70, NodeType::DEVICE_MEMBER),
+        ]);
+        book
+    };
+    let all: Vec<_> = (0..MAX_BY_UNREAD as u32 + 10)
+        .map(|other| admission_by(&node, other))
+        .collect();
+    let book = Kept::hear_in_any_order(&all, MAX_BY_UNREAD, trusting);
+    assert_eq!(book.standing(node.node_id()), Standing::Unknown);
+    assert_eq!(book.others().count(), 3, "the hosts and the device signer");
+    assert_eq!(book.unread_others().count(), 1 + MAX_BY_UNREAD);
+}
+
 /// This node's own removal of the first of the hosts.
 fn revocation_of_host() -> Signed {
     let removal = Removal {
@@ -249,6 +273,33 @@ fn a_removed_host_puts_no_limit_on_those_that_a_device_signer_let_in() {
             assert_eq!(book.held_of(&strangers), kept);
         }
     }
+}
+
+/// A host that has been removed can call a phone something that isn't known here.
+// spec: MWIR#kept-membership-statements
+#[test]
+fn a_removed_host_leaves_a_device_member_room_to_say_that_it_has_left() {
+    let phone = identity(61);
+    let trusting = || {
+        let mut book = book();
+        book.hear_of(vec![
+            admission(100, 60, NodeType::DEVICE_SIGNER),
+            admission(60, 61, NodeType::DEVICE_MEMBER),
+            admission_of_later_type(&identity(1), 61),
+            revocation_of_host(),
+        ]);
+        let standing = book.standing(phone.node_id());
+        assert_eq!(standing, Standing::Trusted(NodeType::DEVICE_MEMBER));
+        book
+    };
+    let all: Vec<_> = (0..MAX_BY_UNREAD as u32 + 10)
+        .map(|node| admission_by(&phone, node))
+        .collect();
+    let mut book = Kept::hear_in_any_order(&all, MAX_BY_UNREAD, trusting);
+    let departure = Membership::departure(phone.node_id(), NodeType::DEVICE_MEMBER);
+    let departure = Signed::by(&phone, Content::Membership(departure));
+    book.hear_of(vec![departure.clone()]);
+    assert!(book.holds(departure.id()));
 }
 
 /// What `signer` says to admit all of these.

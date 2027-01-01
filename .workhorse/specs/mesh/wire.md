@@ -426,6 +426,7 @@ Another node is an [unread node](trust.md#unread-node) to it where it does not t
 - another unread node, by any admission.
 
 Where a node cannot read an admission of another node, and that admission is its own or by a host signer that it trusts and gives a type that it knows, it MUST NOT take the other node for one of a later [step](trust.md#trusted-nodes) than that of the type, whatever any other admission says.
+Where such an admission gives a type that the node does not know, the node MUST disregard every admission of the other node by a device signer, and MUST still go by those by a host signer.
 
 A node MUST keep the latest announcement by each unread node and pass it on, and MUST act on it only to work out when a [former stealth secret](connections.md#rotation) is out of use, and to tell what it knows of that node.
 
@@ -435,7 +436,7 @@ Where that would be more than 16 removals of the one node, the host MUST instead
 A node MUST take a removed signer as revoked where the removal does not say that it is retired.
 
 Where the admissions that [count](trust.md#trusted-nodes) for a node in one step give it several types, the node MUST take it for a signer if any of them does.
-A node that [takes over](trust.md#taking-over) from a signer MUST go by the type in a removal only where no admission it goes by gives the removed node a type.
+A node MUST go by the type in a removal only where no admission that it goes by gives the removed node a type, and none makes that node an unread node or would if no unread node had been removed.
 
 > [!NOTE]
 > The removal of a phone can reach a host before any admission of it, and the host then has only the removal to tell it from a server, whose removal its own operator would have to confirm.
@@ -443,6 +444,8 @@ A node that [takes over](trust.md#taking-over) from a signer MUST go by the type
 > A node of a type that came later would otherwise have its announcements stop at every older host, and the nodes beyond would take it to have gone.
 >
 > A stolen device signer could otherwise admit a host that is unread to older ones as a device member, and have them go by its removal of that host.
+> What a device says never settles what a node of a later type is.
+> A later version can still have a host signer admit one node in an old form and in a new one, and older nodes then go by the old form.
 >
 > A host that removes a node because another has takes any reason but retired for revoked, and says so in its own removal.
 > A third reason would be lost there, while a field that the host does not know is carried over.
@@ -480,7 +483,7 @@ Under either of these two limits, it MUST NOT keep a statement that admits and r
 It MUST choose the statements under the second limit one at a time, each time taking the first in the same order of those whose signer is admitted by a statement that it keeps by the unread node or has already chosen.
 It MUST keep a statement that it chooses for any one unread node.
 It MUST work out which limit each signer is under only from the statements that it keeps.
-For these limits, a node that it or a host signer would admit as a device signer if nothing were removed MUST be taken for one, and what that node admits MUST be gone by, whatever type any other admission gives it and whether or not that one [can be read](#membership-statements).
+For these limits, a node that it or a host signer would admit as a device signer if nothing were removed MUST be taken for one, and what that node admits MUST be gone by as what any other device signer admits is, whatever type any other admission gives it and whether or not that one [can be read](#membership-statements).
 It MUST NOT count what such a node signs against any of them.
 A node MUST NOT keep one longer than 65,536 bytes that any of these limits counts.
 It MUST NOT count a statement by one of its own identities against any of them, whatever node type the statements that it keeps give it.
@@ -492,6 +495,7 @@ It MUST NOT count a statement by one of its own identities against any of them, 
 > An admission by a stolen device can have a host take itself for a device member, and no other node may hold what that host has signed.
 > A host that every other has removed can still sign that a device signer they trust is a host member, or is of some type that they cannot read.
 > They would otherwise let go of what that signer has signed, or of the departure of a phone that it let in.
+> A phone that such a host says is of a type they cannot read has the room of an unread node, in which its departure still comes first.
 >
 > An unread node can be a device of a later type, and just as easily stolen.
 > It can make up any number of others and admit them, so those share one limit.

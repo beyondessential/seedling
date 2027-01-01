@@ -42,23 +42,20 @@ impl NodeType {
         signer: false,
     };
 
+    /// Whether it may admit another, or isn't known not to where that is of a type
+    /// not known here.
     // spec: MESH#node-types
-    pub fn may_admit(self, other: Self) -> bool {
-        self.signer && (self.host || other == Self::DEVICE_MEMBER)
+    pub fn may_admit(self, other: impl Into<GivenType>) -> bool {
+        let other = other.into().known();
+        self.signer && (self.host || other.is_none_or(|other| other == Self::DEVICE_MEMBER))
     }
 
-    /// Whether it may remove another than itself. What a host member removes
-    /// counts for that host alone. Any that may remove some other may remove one
-    /// of a type not known here.
+    /// The same of removing another than itself. What a host member removes counts
+    /// for that host alone.
     // spec: MESH#node-types
     // spec: MTRU#removing-a-node
     pub fn may_remove(self, other: impl Into<GivenType>) -> bool {
-        self.host
-            || (self.signer
-                && match other.into() {
-                    GivenType::Known(other) => other == Self::DEVICE_MEMBER,
-                    GivenType::Unknown(_) => true,
-                })
+        self.host || self.may_admit(other)
     }
 
     /// The type of a node that some admissions give as this, and others as
@@ -136,26 +133,6 @@ impl GivenType {
     /// Whether it is that of a host, as far as can be told.
     pub(crate) fn is_host(self) -> bool {
         self.known().is_some_and(|known| known.host)
-    }
-
-    /// Whether it may admit a node of another type, unless it is known not to.
-    // spec: MTRU#taking-over
-    pub(crate) fn may_admit(self, other: impl Into<Self>) -> bool {
-        match (self, other.into()) {
-            (Self::Known(own), Self::Known(other)) => own.may_admit(other),
-            (Self::Known(own), Self::Unknown(_)) => own.signer,
-            (Self::Unknown(_), _) => true,
-        }
-    }
-
-    /// Whether its removal of a node of another type counts for other nodes,
-    /// unless it is known not to.
-    // spec: MTRU#taking-over
-    pub(crate) fn removal_counts_for_others(self, other: Self) -> bool {
-        match self {
-            Self::Known(own) => own.signer && own.may_remove(other),
-            Self::Unknown(_) => true,
-        }
     }
 }
 

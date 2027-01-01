@@ -66,6 +66,11 @@ pub(crate) struct View {
     // spec: MTRU#removing-a-host-node
     unconfirmed: BTreeMap<NodeId, Vec<Removed>>,
     unread: BTreeMap<NodeId, Unread>,
+    /// The type first given to each node that is unread, or would be if nothing had
+    /// been removed.
+    unread_types: BTreeMap<NodeId, GivenType>,
+    /// What hosts call each node that they admit in a way that can't be read.
+    called_by_hosts: BTreeMap<NodeId, BTreeSet<GivenType>>,
     /// Those that each trusted Canopy node gives.
     environments: BTreeMap<NodeId, Environment>,
 }
@@ -196,13 +201,9 @@ impl Statements {
         }
 
         let unread = hosts.iter().flat_map(|host| self.by(*host));
-        let unread = unread.flat_map(|(_, said)| &said.unread);
-        let mut unread_steps: BTreeMap<NodeId, u8> = BTreeMap::new();
-        for said in unread {
-            if let Some(known) = said.node_type.known() {
-                let first = unread_steps.entry(said.node).or_insert(known.step());
-                *first = known.step().min(*first);
-            }
+        for said in unread.flat_map(|(_, said)| &said.unread) {
+            let called = view.called_by_hosts.entry(said.node).or_default();
+            called.insert(said.node_type);
         }
 
         let mut signers = hosts.clone();
@@ -213,6 +214,7 @@ impl Statements {
             // spec: MWIR#kept-membership-statements
             let goes_by_any = step.signer && !heeds_removals;
             for signer in signers.clone() {
+                let is_host = hosts.contains(&signer);
                 for (_, said) in self.admissions_by(signer) {
                     if said.node_type != step {
                         continue;
@@ -224,9 +226,7 @@ impl Statements {
                     if known.is_some_and(|known| *known != step) {
                         continue;
                     }
-                    // spec: MWIR#membership-statements
-                    let first = unread_steps.get(&said.node);
-                    if !goes_by_any && first.is_some_and(|first| *first < step.step()) {
+                    if !goes_by_any && view.hosts_rule_out(said, is_host) {
                         continue;
                     }
                     view.note_type(said);
@@ -285,7 +285,6 @@ impl Statements {
             } else {
                 NodeType::DEVICE_SIGNER
             };
-            let own_type = GivenType::from(own_type);
             let unread = self.by(*signer).flat_map(|(_, said)| &said.unread);
             let counted = unread.filter(|said| *signer == me || own_type.may_admit(said.node_type));
             next.extend(counted.map(|said| (said.node, *signer, said.node_type)));
@@ -294,10 +293,14 @@ impl Statements {
             return;
         }
         // The first to come gives a node its type, which is never to be that of a
-        // later step than another says.
-        let step = |given: GivenType| given.known().unwrap_or(NodeType::DEVICE_MEMBER).step();
+        // later step than another says. No device has a say in it where a host does,
+        // and a host that gives a type not known here knows of more than others.
         next.make_contiguous()
-            .sort_by_key(|(_, _, node_type)| step(*node_type));
+            .sort_by_cached_key(|(_, signer, given)| {
+                let known = given.known();
+                let step = known.unwrap_or(NodeType::DEVICE_MEMBER).step();
+                (step, !hosts.contains(signer), known.is_some())
+            });
         let mut removals: BTreeMap<NodeId, Vec<Removed>> = BTreeMap::new();
         for signer in signers.iter().filter(|_| heeds_removals) {
             for removed in self.removals_by(*signer) {
@@ -307,28 +310,37 @@ impl Statements {
                     .push(removed);
             }
         }
-        while let Some((node, admitted_by, node_type)) = next.pop_front() {
-            if view.trusted.contains_key(&node)
-                || view.unread.contains_key(&node)
-                || view.departed.contains(&node)
-            {
+        // What only an unread node that is gone admits comes last, for its type.
+        // Whoever removed it could otherwise say of what type those nodes are.
+        // spec: MWIR#membership-statements
+        let mut by_gone = VecDeque::new();
+        loop {
+            let is_by_gone = next.is_empty();
+            let found = next.pop_front().or_else(|| by_gone.pop_front());
+            let Some((node, admitted_by, node_type)) = found else {
+                break;
+            };
+            if view.trusted.contains_key(&node) || view.unread_types.contains_key(&node) {
                 continue;
             }
-            let found = Unread {
-                node_type,
-                admitted_by,
-            };
-            view.unread.insert(node, found);
+            view.unread_types.insert(node, node_type);
             let mut removals = removals.get(&node).into_iter().flatten();
-            if removals.any(|removed| view.counts(removed, me)) {
-                view.unread.remove(&node);
-                continue;
+            let is_gone = is_by_gone
+                || view.departed.contains(&node)
+                || removals.any(|removed| view.counts(removed, me));
+            if !is_gone {
+                let found = Unread {
+                    node_type,
+                    admitted_by,
+                };
+                view.unread.insert(node, found);
             }
             // It could have said more than is kept, and nothing asks for that.
             if !heeds_removals {
                 continue;
             }
             let admitted = self.by(node).flat_map(|(_, said)| said.all_admitted());
+            let next = if is_gone { &mut by_gone } else { &mut next };
             next.extend(admitted.map(|(admitted, node_type)| (admitted, node, node_type)));
         }
     }
@@ -356,47 +368,31 @@ impl Statements {
         }
     }
 
-    /// The admissions by a node of others that are trusted, apart from those
-    /// known not to count for whoever this is the view of.
+    /// The admissions by a node of others that are trusted, which count for whoever
+    /// this is the view of.
     // spec: MTRU#taking-over
     pub(crate) fn counted_admissions(&self, view: &View, signer: NodeId) -> Vec<Admission> {
-        let Some(signer_type) = view.signer_type(signer) else {
-            return Vec::new();
-        };
         self.admissions_by(signer)
             .map(|(_, said)| *said)
-            .filter(|said| {
-                let same_step = view.trusted.get(&said.node).is_some_and(|known| {
-                    known.host == said.node_type.host
-                        && (known.host || known.signer == said.node_type.signer)
-                });
-                same_step && signer_type.may_admit(said.node_type) && said.node != signer
-            })
+            .filter(|said| said.node != signer && view.counts_admission(said, signer))
             .collect()
     }
 
-    /// The removals by a node of any not known to be hosts, apart from those
-    /// known not to count for whoever this is the view of.
+    /// The removals by a node that count for whoever this is the view of without
+    /// anyone having to confirm them.
     // spec: MTRU#taking-over
     pub(crate) fn counted_removals(&self, view: &View, signer: NodeId) -> Vec<Removal> {
-        let Some(signer_type) = view.signer_type(signer) else {
-            return Vec::new();
-        };
         self.removals_by(signer)
+            .filter(|removed| view.counts_for_others(removed))
             .map(|removed| Removal {
                 node_type: view.type_of(&removed.removal),
                 ..removed.removal
             })
-            .filter(|removal| {
-                !removal.node_type.is_host()
-                    && signer_type.removal_counts_for_others(removal.node_type)
-                    && removal.node != signer
-            })
             .collect()
     }
 
-    /// What `me` signs to have everything that a signer did, and that counted,
-    /// go on counting. What `me` has signed already is left out. A node is
+    /// What `me` signs to have what a signer did go on counting, as far as `me` went
+    /// by that and can judge it. What `me` has signed already is left out. A node is
     /// removed more than once where the others said different things of it, so
     /// this is to be signed [in parts](Membership::in_parts).
     // spec: MTRU#taking-over
@@ -415,7 +411,10 @@ impl Statements {
                         .or_insert(said);
                 }
             }
-            removals.extend(self.counted_removals(view, *signer));
+            let is_host = view.trusted.get(signer).is_some_and(|own| own.host);
+            let counted = self.counted_removals(view, *signer).into_iter();
+            removals
+                .extend(counted.filter(|removal| is_host || removal.node_type.known().is_some()));
         }
         Membership {
             admits: admits.into_values().collect(),
@@ -558,10 +557,10 @@ impl Statements {
         let mut shown = BTreeSet::from([node]);
         let mut next = vec![node];
         while let Some(node) = next.pop() {
-            for (signer, signer_type) in &view.trusted {
+            for signer in view.trusted.keys() {
                 let mut admits = self
                     .admissions_by(*signer)
-                    .filter(|(_, said)| said.node == node && signer_type.may_admit(said.node_type))
+                    .filter(|(_, said)| said.node == node && view.counts_admission(said, *signer))
                     .map(|(id, _)| id)
                     .peekable();
                 if admits.peek().is_some() && shown.insert(*signer) {
@@ -614,29 +613,50 @@ impl View {
         let known = self.types.get(&removal.node).copied();
         known
             .map(GivenType::Known)
-            .or_else(|| Some(self.unread.get(&removal.node)?.node_type))
+            .or_else(|| self.unread_types.get(&removal.node).copied())
             .unwrap_or(removal.node_type)
+    }
+
+    /// Whether the admissions by hosts that can't be read keep another from
+    /// counting, which is by a host or by a device.
+    // spec: MWIR#membership-statements
+    fn hosts_rule_out(&self, said: &Admission, is_by_host: bool) -> bool {
+        let called = self.called_by_hosts.get(&said.node);
+        called.into_iter().flatten().any(|called| match called {
+            GivenType::Known(known) => known.step() < said.node_type.step(),
+            GivenType::Unknown(_) => !is_by_host,
+        })
+    }
+
+    /// Whether the admission of a trusted node counts for other nodes than its
+    /// signer.
+    // spec: MTRU#trusted-nodes
+    fn counts_admission(&self, said: &Admission, signer: NodeId) -> bool {
+        let known = self.trusted.get(&said.node);
+        let own = self.trusted.get(&signer);
+        known.is_some_and(|known| known.step() == said.node_type.step())
+            && own.is_some_and(|own| {
+                own.may_admit(said.node_type) && !self.hosts_rule_out(said, own.host)
+            })
     }
 
     /// Whether `me`, whose view this is, goes by a removal. Its signer is to be
     /// one whose statements count.
     // spec: MTRU#trusted-nodes
     fn counts(&self, removed: &Removed, me: NodeId) -> bool {
-        let Removed {
-            signer, removal, ..
-        } = removed;
-        let counts_for_others = || {
-            let given = self.type_of(removal);
-            let own = self.trusted.get(signer);
-            !given.is_host() && own.is_some_and(|own| own.may_remove(given))
-        };
-        *signer != removal.node && (*signer == me || counts_for_others())
+        let is_own = removed.signer == me && removed.removal.node != me;
+        is_own || self.counts_for_others(removed)
     }
 
-    /// The type of a node that is trusted or [unread](Self::unread).
-    fn signer_type(&self, node: NodeId) -> Option<GivenType> {
-        let trusted = self.trusted.get(&node).copied().map(GivenType::Known);
-        trusted.or_else(|| Some(self.unread.get(&node)?.node_type))
+    /// Whether other nodes than its signer go by a removal, without an operator of
+    /// theirs having to confirm it.
+    // spec: MTRU#trusted-nodes
+    fn counts_for_others(&self, removed: &Removed) -> bool {
+        let given = self.type_of(&removed.removal);
+        let own = self.trusted.get(&removed.signer);
+        removed.signer != removed.removal.node
+            && !given.is_host()
+            && own.is_some_and(|own| own.signer && own.may_remove(given))
     }
 
     /// The nodes that would be trusted if every admission held could be read.
@@ -672,7 +692,7 @@ impl View {
         types
             .copied()
             .or_else(|| self.unread.get(&node)?.node_type.known())
-            .or_else(|| self.removed(node).first()?.removal.node_type.known())
+            .or_else(|| self.type_of(&self.removed(node).first()?.removal).known())
     }
 
     /// Every node that an admission gone by here is of, whether or not that can

@@ -127,7 +127,7 @@ impl Position<'_> {
         let is_member = node_type.known().is_some_and(|known| !known.signer);
         let is_retired = choices.reason == Some(Reason::Retired);
         // An unread node can name whomever it likes, and nobody here went by it.
-        // spec: MTRU#revoking-a-signer
+        // spec: MTRU#retired-and-revoked-signers
         let is_trusted = self.view.standing(node).trusted().is_some();
         if is_trusted && !is_retired && !is_member {
             return self.revoking(removals, choices);

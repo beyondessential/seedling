@@ -1056,6 +1056,119 @@ fn an_unread_node_is_never_taken_for_one_of_a_later_step() {
     assert!(servers[0].trusts(tablet), "it is of the same step");
 }
 
+/// A later version can have it admitted in an old form as well as in a new one.
+// spec: MWIR#membership-statements
+// spec: MTRU#taking-over
+#[test]
+fn no_device_says_what_a_node_of_a_later_type_is() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY]);
+    let (later, its_own) = (node(21), node(22));
+    mesh.sign(CENTRAL, admits(PHONE, NodeType::DEVICE_SIGNER));
+    mesh.sign(FACILITY, admits_unread(later, 9));
+    mesh.sign(PHONE, admits(later, NodeType::DEVICE_MEMBER));
+    mesh.sign(later, admits(its_own, NodeType::DEVICE_MEMBER));
+    let central = &mut servers[0];
+    mesh.tell(central);
+    assert_eq!(central.unread(), [later, its_own]);
+    assert_eq!(central.view.known_type(later), None);
+
+    // A host signer may say so, and then the device still has no part in it.
+    let in_old_form = mesh.sign(FACILITY, admits(later, NodeType::DEVICE_MEMBER));
+    mesh.tell(central);
+    assert!(central.trusts(later));
+    let shown = central.statements.admissions_of(&central.view, later);
+    assert!(shown.contains(&in_old_form));
+    let by_phone = |id: &StatementId| central.statements.signed(*id).unwrap().0 == PHONE;
+    assert!(!shown.iter().any(by_phone));
+    let review = central.plan(PHONE, &revoked(&[], &[])).unwrap().review;
+    assert_eq!(review.admitted, []);
+    let said = central.plan(PHONE, &retired()).unwrap().said;
+    assert!(said.iter().all(|said| said.admits.is_empty()));
+}
+
+/// Newer hosts refuse what a phone may not remove, and would go by it from a host.
+// spec: MTRU#taking-over
+#[test]
+fn a_devices_removal_of_a_node_of_a_later_type_is_not_signed_by_a_host() {
+    let (later, its_own, tablet) = (node(21), node(22), node(23));
+    let member = GivenType::from(NodeType::DEVICE_MEMBER);
+    let retires = removes(PHONE, NodeType::DEVICE_SIGNER, Some(Reason::Retired));
+    let leaves = Membership::departure(PHONE, NodeType::DEVICE_SIGNER);
+    for called in [GivenType::Unknown(9), member, NodeType::HOST_SIGNER.into()] {
+        let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY, CLINIC]);
+        for device in [LAPTOP, tablet] {
+            mesh.sign(CENTRAL, admits(device, NodeType::DEVICE_MEMBER));
+        }
+        mesh.sign(CENTRAL, admits(PHONE, NodeType::DEVICE_SIGNER));
+        mesh.sign(FACILITY, admits_unread(later, 4));
+        mesh.sign(CLINIC, admits_unread(later, 9));
+        // The phone may be lying, and only an unread node says what this one is.
+        mesh.sign(later, admits_unread(its_own, 9));
+        for node in [later, its_own] {
+            mesh.sign(PHONE, removes(node, called, None));
+        }
+        mesh.sign(PHONE, removes(LAPTOP, member, None));
+        let central = &mut servers[0];
+        mesh.tell(central);
+        for node in [later, its_own] {
+            assert_eq!(central.view.standing(node), Standing::Removed);
+        }
+
+        let removed_by_it = |mesh: &Mesh, from: usize| -> Vec<_> {
+            let said = mesh.0[from..].iter().filter(|(_, by, _)| *by == CENTRAL);
+            let removed = said.flat_map(|(_, _, said)| &said.removes);
+            removed.map(|said| (said.node, said.node_type)).collect()
+        };
+        let before = mesh.0.len();
+        for (signer, said) in [(FACILITY, &retires), (PHONE, &leaves)] {
+            let (mut mesh, mut central) = (Mesh(mesh.0.clone()), central.clone());
+            mesh.sign(signer, said.clone());
+            mesh.tell(&mut central);
+            assert_eq!(removed_by_it(&mesh, before), [(LAPTOP, member)]);
+            assert_eq!(central.unread(), [later, its_own]);
+        }
+        let phone = (PHONE, NodeType::DEVICE_SIGNER.into());
+        {
+            let (mut mesh, mut central) = (Mesh(mesh.0.clone()), central.clone());
+            mesh.remove(&mut central, PHONE, &retired()).unwrap();
+            assert_eq!(removed_by_it(&mesh, before), [(LAPTOP, member), phone]);
+        }
+        // Whoever revokes it is shown them, and has the last word.
+        for undo in [&[][..], &[later, its_own]] {
+            let (mut mesh, mut central) = (Mesh(mesh.0.clone()), central.clone());
+            let choices = revoked(&[], undo);
+            let (_, review) = mesh.remove(&mut central, PHONE, &choices).unwrap();
+            let shown = review.removed.iter().map(|dropped| dropped.node);
+            assert_eq!(shown.collect::<Vec<_>>(), [LAPTOP, later, its_own]);
+            let mut expected = vec![(LAPTOP, member), phone];
+            if undo.is_empty() {
+                let of_later_type = [later, its_own].map(|node| (node, GivenType::Unknown(9)));
+                expected.splice(1..1, of_later_type);
+            }
+            assert_eq!(removed_by_it(&mesh, before), expected);
+        }
+
+        // A host signer may remove a node of any type.
+        mesh.sign(CLINIC, removes(later, called, None));
+        mesh.tell(central);
+        let before = mesh.0.len();
+        mesh.sign(
+            FACILITY,
+            Membership {
+                removes: vec![Removal {
+                    reason: Some(Reason::Retired),
+                    ..Removal::new(CLINIC, NodeType::HOST_SIGNER)
+                }],
+                ..Membership::default()
+            },
+        );
+        mesh.tell(central);
+        mesh.remove(central, CLINIC, &retired()).unwrap();
+        let removed = removed_by_it(&mesh, before);
+        assert!(removed.contains(&(later, GivenType::Unknown(9))));
+    }
+}
+
 // spec: MTRU#retired-and-revoked-signers
 // spec: MTRU#removing-a-node
 // spec: MSHM#reviewing-a-removal
@@ -1098,19 +1211,21 @@ fn an_unread_node_can_be_removed_and_shows_where_its_signer_is() {
 }
 
 /// Whoever has its key could have it name any node there is.
-// spec: MTRU#revoking-a-signer
+// spec: MTRU#retired-and-revoked-signers
+// spec: MTRU#taking-over
 // spec: MSHM#reviewing-a-removal
 #[test]
-fn nobody_goes_with_an_unread_node_that_is_revoked_whomever_it_names() {
+fn an_unread_node_is_removed_alone_whomever_it_names() {
     let host = NodeType::HOST_SIGNER.number();
     for (given, needs_reason) in [(9, false), (host, true)] {
         let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY, CLINIC]);
-        let (later, tablet) = (node(21), node(22));
+        let (later, tablet, branch) = (node(21), node(22), node(23));
         mesh.sign(CENTRAL, admits(PHONE, NodeType::DEVICE_SIGNER));
+        mesh.sign(CENTRAL, admits(branch, NodeType::HOST_MEMBER));
         mesh.sign(PHONE, admits(LAPTOP, NodeType::DEVICE_MEMBER));
         mesh.sign(CLINIC, admits(tablet, NodeType::DEVICE_MEMBER));
         mesh.sign(FACILITY, admits_unread(later, given));
-        for host in [FACILITY, CLINIC] {
+        for host in [FACILITY, CLINIC, branch] {
             mesh.sign(later, admits(host, NodeType::HOST_SIGNER));
         }
         mesh.sign(later, admits(PHONE, NodeType::DEVICE_SIGNER));
@@ -1119,7 +1234,7 @@ fn nobody_goes_with_an_unread_node_that_is_revoked_whomever_it_names() {
         let central = &mut servers[0];
         mesh.tell(central);
         let everyone = central.others();
-        assert_eq!(everyone, [FACILITY, CLINIC, PHONE, LAPTOP, tablet]);
+        assert_eq!(everyone, [FACILITY, CLINIC, PHONE, LAPTOP, tablet, branch]);
 
         let refused = |choices| central.plan(later, &choices).unwrap_err();
         for choices in [revoked(&[FACILITY], &[]), revoked(&[], &[FACILITY])] {
@@ -1130,7 +1245,8 @@ fn nobody_goes_with_an_unread_node_that_is_revoked_whomever_it_names() {
         assert_eq!(refused(revoked(&[], &[tablet])), none);
 
         let no_reason = (!needs_reason).then(Choices::default);
-        for choices in no_reason.into_iter().chain([revoked(&[], &[])]) {
+        let with_reason = [retired(), revoked(&[], &[])];
+        for choices in no_reason.into_iter().chain(with_reason) {
             let (mut mesh, mut central) = (Mesh(mesh.0.clone()), central.clone());
             let before = mesh.0.len();
             let (_, review) = mesh.remove(&mut central, later, &choices).unwrap();
@@ -1141,6 +1257,8 @@ fn nobody_goes_with_an_unread_node_that_is_revoked_whomever_it_names() {
             let removed: Vec<_> = removed.map(|removal| removal.node).collect();
             assert_eq!(removed, [later]);
             assert_eq!(central.others(), everyone);
+            let branch = central.view.standing(branch);
+            assert_eq!(branch, Standing::Trusted(NodeType::HOST_MEMBER));
         }
     }
 }

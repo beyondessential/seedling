@@ -84,6 +84,7 @@ The person removing a signer MUST choose whether the signer is retired or revoke
 - A signer is revoked when somebody else may have had its key, or when the person who held it is no longer trusted.
 
 The removal of a [member](overview.md#signer-and-member) carries no such choice.
+A host that removes an [unread node](#unread-node), as retired or as revoked, MUST take it to have admitted and removed nobody, and so MUST remove that node alone.
 
 Before an operator removes a signer, either way, the runtime MUST show them each [unread node](#unread-node) that would stop being one and would not be trusted instead, and MUST say that such a node stays in the mesh only where another host lets it in again or, for a signer that is retired, can take it over.
 The host MUST NOT remove any of those along with the signer.
@@ -91,6 +92,10 @@ The host MUST NOT remove any of those along with the signer.
 > [!NOTE]
 > A replaced phone or a rebuilt server is retired, and nobody it let in notices.
 > A stolen one is revoked.
+>
+> Nothing that an unread node signed has counted for the host, so it can neither undo any of that nor vouch for it.
+> Whoever has stolen such a device could otherwise sign admissions and removals of any nodes they like, and have an operator remove the first along with it or sign all of them as a host signer.
+> The nodes that trust it take over from it once they hear that it is retired.
 
 ### Taking over
 
@@ -99,7 +104,12 @@ A host takes over from a signer by signing a membership statement that:
 - admits each node that the signer admitted, with the same type;
 - removes each node that the signer removed, other than one that the host knows to be a host node.
 
-It MUST leave out each admission and each removal that it knows not to have counted for it, and the admission of each node that it does not trust.
+It MUST leave out:
+
+- each admission and each removal that it knows not to have counted for it, which is everything that an [unread node](#unread-node) signed;
+- the admission of each node that it does not trust;
+- where the signer is a device signer, the removal of each node whose [node type](overview.md#node-type) it does not know.
+
 Where that would come to more than [one statement can hold](wire.md#membership-statements), the host MUST sign as many as it needs.
 It MUST then sign and pass on every admission ahead of any removal, and a removal of each [member](overview.md#signer-and-member) ahead of any of a signer, and of each device signer ahead of any of a host signer, except where the two are in one statement.
 
@@ -110,7 +120,12 @@ It MUST do so before it goes by that statement.
 > [!NOTE]
 > A node that has received only the first of several statements would otherwise stop going by a signer before it had another removal of whatever that signer had removed, and would trust it again.
 >
-> A field of an admission that the host does not know is not carried over, since the host cannot put its own name to what it cannot read.
+> A host puts its own name only to what it went by and is able to judge.
+> A field of an admission that it does not know is not carried over for that reason.
+> Nor is a phone's removal of a node of a later type, which may be one that a phone is not allowed to remove.
+> Newer hosts would refuse that from a stolen phone, and go by it once an older host had signed it.
+> The hosts that know the type take over what counted for them.
+>
 > Each host takes over what it knew of, so what one had not yet heard is kept by another that had.
 > A host that lost its latest statements to a restored snapshot takes over again once they come back to it from a peer.
 > A signer that is not itself named by any removal, and only lost whoever had admitted it, is taken over with the rest of what that one did.
@@ -123,7 +138,6 @@ Before an operator revokes a signer, or confirms doing so, the runtime MUST show
 - each node that the signer removed, other than one that the host knows to be a host node, or one that the host knows the signer's [node type](overview.md#node-types) does not let it remove.
 
 It MUST let them choose, all at once or one by one, which of those nodes to keep and which of those removals to undo.
-Where the signer is an [unread node](#unread-node), the runtime MUST take it to have admitted and removed nobody, so that revoking it removes that node alone.
 The host MUST then sign a membership statement that:
 
 - revokes the signer;
@@ -138,9 +152,6 @@ A node MUST go on showing which of the nodes it trusts were admitted by a signer
 > [!NOTE]
 > Whatever the revoked signer did that the operator had no way of knowing about stops counting.
 > A stolen phone can remove device members until it is itself removed, and what it did can then be undone.
->
-> Nothing that an unread node signed has counted for the host, so there is none of it to undo.
-> Whoever has stolen such a device could otherwise sign admissions of any nodes they like, and have an operator remove all of those along with it.
 
 ### Removing a host node
 
