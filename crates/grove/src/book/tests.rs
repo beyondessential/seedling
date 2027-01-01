@@ -845,6 +845,25 @@ async fn a_node_is_dormant_after_thirty_days_of_running_unheard() {
     assert_eq!(book.outdated(), []);
 }
 
+// spec: MTRU#dormant-node
+#[tokio::test(start_paused = true)]
+async fn a_node_is_not_dormant_once_it_is_removed() {
+    let mut book = book();
+    tokio::time::sleep(DORMANT_AFTER).await;
+    book.look_for_dormant();
+    assert!(book.is_dormant(id(1)));
+    let removal = Membership {
+        removes: vec![Removal {
+            reason: Some(Reason::Revoked),
+            ..Removal::new(id(1), NodeType::HOST_SIGNER)
+        }],
+        ..Membership::default()
+    };
+    let removal = Signed::by(&identity(100), Content::Membership(removal));
+    book.hear_of(vec![removal]);
+    assert!(!book.is_dormant(id(1)));
+}
+
 // spec: MIDN#counters
 #[test]
 fn a_book_catches_up_with_what_another_process_has_saved() {

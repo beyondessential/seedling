@@ -1090,10 +1090,8 @@ impl Inner {
                 heard.retain(|signed| {
                     let signer = signed.statement.signer();
                     // This node knows better where it is than any other does.
-                    let book = &changing.book;
                     changing.identity(signer).is_none()
-                        && (book.standing(signer).trusted().is_some()
-                            || book.view().unread().contains_key(&signer))
+                        && changing.book.is_trusted_or_unread(signer)
                 });
                 changing.book.hold_announcements(heard, from)
             })

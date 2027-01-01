@@ -371,11 +371,7 @@ impl Book {
     fn is_passed_on(&self, statement: &Facts) -> bool {
         let signer = statement.signer();
         match statement.unlimited() {
-            Content::Announcement(_) => {
-                self.is_own(signer)
-                    || self.standing(signer).trusted().is_some()
-                    || self.view.unread().contains_key(&signer)
-            }
+            Content::Announcement(_) => self.is_own(signer) || self.is_trusted_or_unread(signer),
             Content::SecretEnding(_) => {
                 self.is_own(signer)
                     || self.standing(signer) == Standing::Trusted(NodeType::HOST_SIGNER)
@@ -870,8 +866,12 @@ impl Book {
         self.saved.heard.get(&node).copied()
     }
 
+    /// Whether a node that this one trusts, or that is unread, is dormant. Those
+    /// found to be so are looked for only now and then, and some can have been
+    /// removed since.
+    // spec: MTRU#dormant-node
     pub(crate) fn is_dormant(&self, node: NodeId) -> bool {
-        self.dormant.contains(&node)
+        self.dormant.contains(&node) && !self.is_own(node) && self.is_trusted_or_unread(node)
     }
 
     // spec: MTRU#dormant-node
@@ -1142,6 +1142,11 @@ impl Book {
             .iter()
             .filter(|(node, _)| !self.is_own(**node))
             .map(|(node, node_type)| (*node, *node_type))
+    }
+
+    // spec: MTRU#unread-node
+    pub(crate) fn is_trusted_or_unread(&self, node: NodeId) -> bool {
+        self.standing(node).trusted().is_some() || self.view.unread().contains_key(&node)
     }
 
     /// Every other trusted node, and every one that would be if this node could

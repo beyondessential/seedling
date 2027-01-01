@@ -116,7 +116,7 @@ impl Node {
         About {
             description: said,
             node_type: book.view().known_type(node),
-            dormant: book.others_and_unread().any(|other| other == node) && book.is_dormant(node),
+            dormant: book.is_dormant(node),
         }
     }
 
