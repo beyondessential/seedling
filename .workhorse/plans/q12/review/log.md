@@ -22,3 +22,17 @@ Félix asked on 1 January 2027 for a review loop on how well the mesh protocol c
 - Round 2, the first of a new run at the same cap: 1 critical, 12 suggestions, 5 nits. Fixed in 3ca7c5823 and 004c698d8, one nit skipped.
 - Round 3: 1 critical, 8 suggestions, 2 nits. Fixed in 0651067bc and 91176e7b0, except the critical and one suggestion, which went to R10.
 - Round 4, the last under the cap: no critical, 5 suggestions, 10 nits, three of them from round 3's own wording. All fixed in the commit that has this line. The loop ends here, clean at Medium, and nobody has reviewed the fixes of this round.
+
+# Review of the code
+
+A review loop over the card's whole change, started 1 January 2027 at Medium: cap 3, clean is no critical. The diff is the branch against R10's, without lockfiles.
+
+**What was in the room:** no `.mcp.json`; `.claude/` holds only a `.gitignore`; the branch doesn't change `CLAUDE.md` or `AGENTS.md`. Review Hero's configuration on R10's branch names no custom reviewers, and there are no suppressions.
+
+**Reviewers:** bugs in two halves (statements, trust and the crates around grove; nodes, relaying and transport), performance, accessibility, and the repository's conventions, on Sonnet; security and design on Opus.
+
+## Rounds of the code review
+
+- Round 1, at 152cb269b: 2 critical, 12 suggestions, 5 nits, all fixed in 109a0d998 to 935ce8d96. The criticals were a task left behind by every two-way stream that this end resets, and limits on kept statements that an unread node could get past by admitting nodes it makes up. MWIR changed for the second: those nodes share one limit.
+  Left as they are: a small entry that noq 1.7.0 keeps for each stream waited on and then reset, which the base had too; a "heard" row kept for a node whose admission is later displaced, which takes ever more hashing to add to; and no limit on how many unread nodes' announcements are kept, since those come only from trusted nodes.
+- Round 2: in flight, with fresh reviewers for every lens, since each found something in round 1.

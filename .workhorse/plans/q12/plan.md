@@ -74,4 +74,4 @@ Nothing has shipped, so no old form has to be read and no migration has to conve
 
 - Hop connections and multipath are specified so that nodes with and without them work together. The first release offers neither and needs nothing for them.
 - The specs give a hop connection no statement stream. Whether it needs one, and whether one alone counts as a path kept open, is for the backup paths card (PC-34).
-- An upgraded node should take up statements that it kept and can now read. The version that reads them can do that.
+- An upgraded node should take up statements that it kept and can now read. The version that reads them can do that. Announcements and secrets that were kept as unknown statements are in the store's `statement` table, and that version has to move them to their own.
