@@ -151,6 +151,15 @@ impl Node {
         let unread = unread.map(|(node, unread)| (*node, unread.node_type.known(), true));
         let mut peers: Vec<_> = trusted.chain(unread).collect();
         peers.sort_by_key(|(node, ..)| *node);
+        let view = book.view();
+        let revoked = view.all_removed().iter().filter(|(_, removals)| {
+            removals.iter().any(|removed| {
+                removed.signer == book.primary() && removed.removal.reason == Some(Reason::Revoked)
+            })
+        });
+        let admitted_by_revoked: BTreeSet<_> = revoked
+            .flat_map(|(signer, _)| book.statements().all_admitted_by(*signer))
+            .collect();
         peers
             .into_iter()
             .map(|(node, node_type, unread)| {
@@ -166,14 +175,6 @@ impl Node {
                     Route::None
                 };
                 let direct = route == Route::Direct;
-                let view = book.view();
-                let is_revoked = |signer: &NodeId| {
-                    let mut removals = view.removed(*signer).iter();
-                    removals.any(|removed| {
-                        removed.signer == book.primary()
-                            && removed.removal.reason == Some(Reason::Revoked)
-                    })
-                };
                 Peer {
                     node,
                     node_type,
@@ -186,7 +187,7 @@ impl Node {
                         .admitted_by(node)
                         .or_else(|| Some(view.unread().get(&node)?.admitted_by))
                         .expect("a node is trusted by an admission"),
-                    admitted_by_revoked: book.statements().admitters(node).any(is_revoked),
+                    admitted_by_revoked: admitted_by_revoked.contains(&node),
                     left_out: match changing.left_out.get(&node) {
                         Some(left_out) if node_type.is_some_and(|of| of.host) && !direct => {
                             // One given since is tried from then on, but at

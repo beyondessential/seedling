@@ -97,13 +97,11 @@ impl Statements {
             .flat_map(|(id, said)| said.admits.iter().map(move |admission| (id, admission)))
     }
 
-    /// Every node that has signed an admission of this one.
-    pub(crate) fn admitters(&self, node: NodeId) -> impl Iterator<Item = &NodeId> {
-        self.by.keys().filter(move |signer| {
-            self.by(**signer)
-                .flat_map(|(_, said)| said.all_admitted())
-                .any(|(admitted, _)| admitted == node)
-        })
+    /// Every node that a signer admits, whether or not that can be gone by.
+    pub(crate) fn all_admitted_by(&self, signer: NodeId) -> impl Iterator<Item = NodeId> {
+        self.by(signer)
+            .flat_map(|(_, said)| said.all_admitted())
+            .map(|(node, _)| node)
     }
 
     pub(crate) fn removals_by(&self, signer: NodeId) -> impl Iterator<Item = Removed> {
