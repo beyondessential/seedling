@@ -615,8 +615,8 @@ others have signed. There is no server that decides, and no vote.
   that host alone ([MESH#node-types](../.workhorse/specs/mesh/overview.md#node-types),
   [MTRU#trusted-nodes](../.workhorse/specs/mesh/trust.md#trusted-nodes)).
 - **A stolen phone** that is a signer can let in further devices, and remove device
-  members, until a host signer removes it. It can do nothing to a server or to
-  another signer. The operator who removes it as lost or stolen is shown every node
+  members, until a host signer removes it. It can do nothing to another signer, or to
+  a server other than one of a later type as set out below. The operator who removes it as lost or stolen is shown every node
   it let in and every node it removed, other than those this server knows to be
   servers, and chooses what of that stays. Where it let in more nodes than an answer
   has room for, the ones left out are counted and go with it. The operator is also shown
@@ -624,12 +624,14 @@ others have signed. There is no server that decides, and no vote.
   mesh here. This server has no way to keep those, so they stay only where another
   server lets them in again. What the phone did that no one here had heard of stops
   counting.
-  Nor can the phone say what a node that a newer version let in is. Where a server
-  has let one in as a type that this server does not know, calling it a phone changes
-  nothing here. This server goes by the phone's removal of such a node while it trusts
-  the phone, but signs it again as its own only where the operator who revokes the
-  phone leaves it standing. Newer servers could otherwise be made to go by a removal
-  that they refuse from a phone. A node that this server
+  Where a server that this one trusts has let a node in as a type that this server does
+  not know, the phone calling it a device changes nothing here. This server goes by the
+  phone's removal of such a node while it trusts the phone, but signs it again as its own
+  only where the operator who revokes the phone leaves it standing. Newer servers could
+  otherwise be made to go by a removal that they refuse from a phone. That does not cover
+  a node that only a server of a later type has let in, which this server cannot read. The
+  phone can let that one in as a device and remove it, and this server signs the removal
+  again when the phone leaves or is replaced. A node that this server
   has yet to hear was let in can still be passed off as a phone until it hears, and
   whatever it has signed again in the phone's place by then stands
   ([MTRU#revoking-a-signer](../.workhorse/specs/mesh/trust.md#revoking-a-signer),
@@ -660,8 +662,11 @@ others have signed. There is no server that decides, and no vote.
   each server goes on trusting a host until its own operator confirms its removal
   ([MTRU#removing-a-host-node](../.workhorse/specs/mesh/trust.md#removing-a-host-node)).
   An older server goes by its removal of a server of a type that came later, as it
-  can't tell that it is one, but never signs that again as its own unless an operator
-  who revokes the compromised server leaves it standing
+  can't tell that it is one. When the compromised server leaves or is replaced, the older
+  one does not sign that removal again as its own where it does not know the type of the
+  server removed, and an operator who revokes it chooses. The compromised server can get round that by first letting the other in
+  as a device. The older one then signs the removal, goes on refusing that server once it
+  is upgraded, and has newer ones ask their operators whether to remove it too
   ([MTRU#taking-over](../.workhorse/specs/mesh/trust.md#taking-over)).
   Removing it takes an operator at every other server, and what it lets in counts
   at each until then.
