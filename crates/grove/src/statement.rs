@@ -401,36 +401,36 @@ pub enum Content {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unknown {
     pub(crate) kind: u64,
-    /// What it is about, where its signer can have several of the kind to say.
-    pub(crate) about: Option<Arc<[u8]>>,
-    /// Nothing where it takes the place of no other.
-    pub(crate) number: Option<AnnouncementNumber>,
+    /// Nothing where it has no number, and so takes the place of no other.
+    pub(crate) latest_of: Option<(Line, AnnouncementNumber)>,
 }
 
-/// The statements of an unknown kind of which only the latest is kept.
+/// The statements of an unknown kind by one signer about one thing, of which only
+/// the latest is kept. They are in the order of their digest, which stands for all
+/// three here, since what they are about can be long.
 // spec: MWIR#unknown-kinds
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Line<'a> {
-    signer: NodeId,
-    kind: u64,
-    about: &'a [u8],
-}
+pub(crate) struct Line([u8; 32]);
 
-impl Line<'_> {
-    /// What orders it among others.
-    pub(crate) fn place(&self) -> [u8; 32] {
-        let kind = cbor::encode(|out| out.u64(self.kind).map(drop));
-        let joined = [self.signer.as_bytes(), &*kind, self.about].concat();
+impl Line {
+    fn of(signer: NodeId, kind: u64, about: &[u8]) -> Self {
+        let kind = cbor::encode(|out| out.u64(kind).map(drop));
+        let joined = [signer.as_bytes(), &*kind, about].concat();
         let digest = digest::digest(&digest::SHA256, &joined);
-        digest.as_ref().try_into().expect("SHA-256 gives 32 bytes")
+        Self(digest.as_ref().try_into().expect("SHA-256 gives 32 bytes"))
+    }
+
+    pub(crate) fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
     }
 }
 
 /// What a statement says of how to hold it.
 // spec: MWIR#unknown-kinds
 #[derive(Default)]
-struct Holding {
-    about: Option<Arc<[u8]>>,
+struct Holding<'a> {
+    /// Empty where its signer has only one of the kind to say.
+    about: &'a [u8],
     number: Option<AnnouncementNumber>,
     device_need_not: bool,
 }
@@ -509,13 +509,9 @@ impl Facts {
     /// Which others of an unknown kind it takes the place of, or has its place
     /// taken by. Nothing where it has no number.
     // spec: MWIR#unknown-kinds
-    pub(crate) fn line(&self) -> Option<Line<'_>> {
+    pub(crate) fn line(&self) -> Option<Line> {
         match &self.content {
-            Content::Unknown(said) if said.number.is_some() => Some(Line {
-                signer: self.signer,
-                kind: said.kind,
-                about: said.about.as_deref().unwrap_or_default(),
-            }),
+            Content::Unknown(said) => said.latest_of.map(|(line, _)| line),
             _ => None,
         }
     }
@@ -527,7 +523,7 @@ impl Facts {
     pub(crate) fn rank(&self) -> Option<(AnnouncementNumber, Reverse<StatementId>)> {
         let number = match &self.content {
             Content::Announcement(said) => said.number,
-            Content::Unknown(said) => said.number?,
+            Content::Unknown(said) => said.latest_of?.1,
             _ => return None,
         };
         Some((number, Reverse(self.id)))
@@ -717,7 +713,7 @@ impl<'a> Unverified<'a> {
         if key.node_id() != self.signer {
             return Err(Invalid::WrongKey);
         }
-        let content = match self.fields.content() {
+        let content = match self.fields.content(self.signer) {
             // What is made of these depends on its being the signer's.
             Err(why @ (Invalid::Limited | Invalid::OtherAlgorithm)) => {
                 self.check(key)?;
@@ -745,7 +741,8 @@ impl<'a> Unverified<'a> {
                 return Err(Invalid::WrongKey);
             }
             SignerKey::Unknown(_) => {
-                let content = self.fields.unchecked().ok_or(Invalid::Algorithm)?;
+                let content = self.fields.unchecked(self.signer);
+                let content = content.ok_or(Invalid::Algorithm)?;
                 self.holding(content)
             }
         };
@@ -791,7 +788,7 @@ impl<'a> Unverified<'a> {
 }
 
 /// What only a statement's body holds.
-impl Fields<'_> {
+impl<'a> Fields<'a> {
     // spec: MWIR#membership-statements
     fn membership(&self) -> Result<Membership, Invalid> {
         // spec: MWIR#unknown-fields
@@ -864,7 +861,7 @@ impl Fields<'_> {
 
     /// What it says of how to hold it, which is nothing where that can't be read.
     // spec: MWIR#unknown-kinds
-    fn holding(&self) -> Holding {
+    fn holding(&self) -> Holding<'a> {
         let read = || {
             let fields = self.map(field::HOLDING)?;
             if fields.is_limited() {
@@ -873,7 +870,7 @@ impl Fields<'_> {
             let about = fields.if_given(field::ABOUT, Self::bytes)?;
             let device_need_not = fields.if_given(field::DEVICE_NEED_NOT, Self::unsigned)?;
             Ok(Holding {
-                about: about.filter(|about| !about.is_empty()).map(Arc::from),
+                about: about.unwrap_or_default(),
                 number: fields.if_given(field::NUMBER, Self::announcement_number)?,
                 device_need_not: device_need_not == Some(1),
             })
@@ -883,7 +880,7 @@ impl Fields<'_> {
 
     /// What to make of a statement that is only to be kept and passed on.
     // spec: MWIR#unknown-kinds
-    fn unknown(&self, kind: u64) -> Unknown {
+    fn unknown(&self, signer: NodeId, kind: u64) -> Unknown {
         let held = match kind {
             kind::ANNOUNCEMENT => Holding {
                 number: self.announcement_number(field::ANNOUNCEMENT_NUMBER).ok(),
@@ -892,18 +889,17 @@ impl Fields<'_> {
             ..=kind::LAST_KNOWN if kind > 0 => Holding::default(),
             _ => self.holding(),
         };
-        Unknown {
-            kind,
-            about: held.about,
-            number: held.number,
-        }
+        let latest_of = held
+            .number
+            .map(|number| (Line::of(signer, kind, held.about), number));
+        Unknown { kind, latest_of }
     }
 
     /// What to make of a statement whose signature can't be checked.
     // spec: MWIR#unknown-kinds
-    fn unchecked(&self) -> Option<Content> {
+    fn unchecked(&self, signer: NodeId) -> Option<Content> {
         let kind = self.unsigned(field::KIND).ok()?;
-        (kind != kind::MESH_KEY).then(|| Content::Unknown(self.unknown(kind)))
+        (kind != kind::MESH_KEY).then(|| Content::Unknown(self.unknown(signer, kind)))
     }
 
     /// The nodes that it is about, where a device that is none of them need not
@@ -956,9 +952,9 @@ impl Fields<'_> {
             .collect())
     }
 
-    fn content(&self) -> Result<Content, Invalid> {
+    fn content(&self, signer: NodeId) -> Result<Content, Invalid> {
         let kind = self.unsigned(field::KIND)?;
-        let read = self.content_of(kind);
+        let read = self.content_of(signer, kind);
         // spec: MWIR#unknown-kinds
         if read.is_ok() || !self.is_limited() {
             return read;
@@ -979,7 +975,7 @@ impl Fields<'_> {
                     id: SecretId::from_bytes([0; SecretId::LEN]),
                 },
             }),
-            _ => Content::Unknown(self.unknown(kind)),
+            _ => Content::Unknown(self.unknown(signer, kind)),
         })
     }
 
@@ -993,7 +989,7 @@ impl Fields<'_> {
         })
     }
 
-    fn content_of(&self, kind: u64) -> Result<Content, Invalid> {
+    fn content_of(&self, signer: NodeId, kind: u64) -> Result<Content, Invalid> {
         Ok(match kind {
             kind::MESH_KEY => Content::MeshKey(MeshKeyStatement {
                 counter: self.unsigned(field::COUNTER)?,
@@ -1024,7 +1020,7 @@ impl Fields<'_> {
                 })?,
             }),
             // spec: MWIR#unknown-kinds
-            _ => Content::Unknown(self.unknown(kind)),
+            _ => Content::Unknown(self.unknown(signer, kind)),
         })
     }
 }
@@ -1430,8 +1426,11 @@ mod tests {
             out.u8(2)?.array(2)?.u8(7)?.u8(8)?;
             out.u8(3)?.u8(1)?.u8(9)?.u8(0).map(drop)
         });
-        assert_eq!(unknown(&full).about.as_deref(), Some(&b"it"[..]));
-        assert_eq!(unknown(&full).number, Some(number));
+        let joined = [signer.as_bytes(), &[0x18, 99][..], b"it"].concat();
+        let digest = digest::digest(&digest::SHA256, &joined);
+        let (line, said) = unknown(&full).latest_of.unwrap();
+        assert_eq!(line.as_bytes()[..], *digest.as_ref());
+        assert_eq!(said, number);
         assert_eq!(full.concerns(), [signer]);
 
         // What can't be read of it counts as left out, and so does all of it where
@@ -1449,10 +1448,23 @@ mod tests {
             },
         ] {
             let statement = held(99, &holding);
-            let said = unknown(&statement);
-            assert_eq!((&said.about, said.number), (&None, None));
+            assert_eq!(unknown(&statement).latest_of, None);
             assert!(statement.concerns().is_empty());
         }
+
+        // To be about nothing is to be the signer's only one of the kind.
+        let about = |about: Option<&[u8]>| {
+            let statement = held(99, &|out| {
+                out.map(1 + u64::from(about.is_some()))?;
+                if let Some(about) = about {
+                    out.u8(1)?.bytes(about)?;
+                }
+                out.u8(2)?.array(2)?.u8(7)?.u8(8).map(drop)
+            });
+            statement.line().unwrap()
+        };
+        assert_eq!(about(Some(b"")), about(None));
+        assert_ne!(about(Some(b"it")), about(None));
     }
 
     // spec: MWIR#unknown-kinds
@@ -1465,7 +1477,7 @@ mod tests {
             assert_eq!(made(kind, 0, |_| Ok(())), Err(Invalid::Field));
         }
         assert_eq!(made(1, 1, limit), Err(Invalid::Limited));
-        assert_eq!(unknown(&made(3, 1, limit).unwrap()).number, None);
+        assert_eq!(unknown(&made(3, 1, limit).unwrap()).latest_of, None);
 
         // An announcement takes its place by its number, whatever it lacks.
         let announced = made(3, 2, |out| {
@@ -1651,7 +1663,7 @@ mod tests {
             let signed = read(&key, &encoded).unwrap();
             let said = unknown(&signed.statement);
             assert_eq!(said.kind, kind.into());
-            assert_eq!(said.number.is_some(), is_numbered);
+            assert_eq!(said.latest_of.is_some(), is_numbered);
             assert_eq!(signed.statement.encoded(), encoded);
             assert_eq!(Signed::decode(&signed.encode()), Ok(signed));
         }

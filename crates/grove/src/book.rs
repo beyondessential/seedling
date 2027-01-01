@@ -23,7 +23,9 @@ use crate::{
         Asker, Change, Contact, Happening, Heard, HeldAnnouncement, HeldSecret, Invite, Kept,
         LearnedAddress, Older, ReachedAddress, RunningTime, Saved, StateError,
     },
-    statement::{Announcement, Content, Facts, LatestSecret, Membership, Reason, Removal, Signed},
+    statement::{
+        Announcement, Content, Facts, LatestSecret, Line, Membership, Reason, Removal, Signed,
+    },
     trust::{NodeType, Position, Removed, Standing, Statements, UNSIGNED, View},
 };
 
@@ -1022,8 +1024,9 @@ fn place_of_membership(facts: &Facts) -> [u8; 33] {
 /// as later ones take its place.
 // spec: MWIR#unknown-kinds
 fn place_of_unknown(facts: &Facts) -> [u8; 33] {
-    let value = facts.line().map(|line| line.place());
-    first_by(false, value.as_ref().unwrap_or(facts.id().as_bytes()))
+    let line = facts.line();
+    let value = line.as_ref().map(Line::as_bytes);
+    first_by(false, value.unwrap_or(facts.id().as_bytes()))
 }
 
 /// The latest of those that take each other's place, and every one that takes that
