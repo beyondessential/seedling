@@ -1,5 +1,9 @@
 use super::*;
-use crate::{address::MeshName, testing::admission_of_later_type};
+use crate::{
+    address::MeshName,
+    cbor,
+    testing::{admission_of_later_type, signed_body},
+};
 
 fn seen(running: &Running, seed: u8) -> Peer {
     let peers = running.node.peers();
@@ -62,31 +66,68 @@ async fn a_peer_let_in_by_a_revoked_signer_is_marked() {
     assert!(!seen(&one, 3).admitted_by_revoked);
 }
 
-/// A node of a later type can be a signer, and is removed without anybody saying whether it is one.
+/// A stolen device of a later type could otherwise admit every server and have each of them marked.
 // spec: MTRU#revoking-a-signer
-// spec: MWIR#membership-statements
 #[tokio::test(start_paused = true)]
-async fn a_peer_let_in_by_a_removed_node_of_a_later_type_is_marked_unless_that_was_retired() {
-    for (reason, is_marked) in [
-        (None, true),
-        (Some(Reason::Revoked), true),
-        (Some(Reason::Retired), false),
+async fn a_peer_that_a_removed_unread_node_admitted_is_not_marked() {
+    // A device signer's, with a field that is not known here.
+    let limited = cbor::encode(|out| {
+        out.map(4)?.u8(1)?.u8(4)?;
+        out.u8(3)?.bytes(id(2).as_bytes())?;
+        out.u8(4)?
+            .array(1)?
+            .map(3)?
+            .u8(1)?
+            .bytes(id(5).as_bytes())?;
+        out.u8(2)?.u64(DEVICE_SIGNER.number())?.i8(-9)?.u8(1)?;
+        out.u8(5)?.array(0).map(drop)
+    });
+    let (revoked, retired) = (Some(Reason::Revoked), Some(Reason::Retired));
+    for (unread, reasons) in [
+        (
+            admission_of_later_type(&identity(2), 5),
+            &[None, revoked, retired][..],
+        ),
+        (signed_body(&identity(2), &limited), &[revoked, retired]),
     ] {
-        let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);
-        let mut saved = admitted(&[1], &mesh.nodes);
-        saved.apply(&Change::Statement(admission_of_later_type(&identity(2), 5)));
-        saved.apply(&Change::Statement(admission(5, 3, HOST_SIGNER)));
-        let one = mesh.restored(1, saved);
-        assert!(!seen(&one, 3).admitted_by_revoked);
-        let choices = Choices {
-            reason,
-            ..Choices::default()
-        };
-        let removed = one.node.remove(id(5), &choices, &Asker::NOBODY, |_| true);
-        removed.unwrap();
-        assert_eq!(seen(&one, 3).admitted_by_revoked, is_marked);
-        assert!(!seen(&one, 2).admitted_by_revoked);
+        for &reason in reasons {
+            let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER, HOST_SIGNER]);
+            let mut saved = admitted(&[1], &mesh.nodes);
+            saved.apply(&Change::Statement(unread.clone()));
+            saved.apply(&Change::Statement(admission(5, 3, HOST_SIGNER)));
+            let one = mesh.restored(1, saved);
+            assert!(seen(&one, 5).unread);
+            let choices = Choices {
+                reason,
+                ..Choices::default()
+            };
+            let removed = one.node.remove(id(5), &choices, &Asker::NOBODY, |_| true);
+            removed.unwrap();
+            assert!(!seen(&one, 3).admitted_by_revoked);
+            let again = mesh.restored(1, one.state.snapshot());
+            assert!(!seen(&again, 3).admitted_by_revoked);
+        }
     }
+}
+
+/// A later version can have a node admitted in an old form as well as in a new one.
+// spec: MTRU#revoking-a-signer
+#[tokio::test(start_paused = true)]
+async fn a_peer_let_in_by_a_revoked_signer_is_marked_though_another_admits_the_signer_unreadably() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let mut saved = admitted(&[1], &mesh.nodes);
+    saved.apply(&Change::Statement(admission(1, 5, DEVICE_SIGNER)));
+    saved.apply(&Change::Statement(admission_of_later_type(&identity(2), 5)));
+    saved.apply(&Change::Statement(admission(5, 6, DEVICE_MEMBER)));
+    let one = mesh.restored(1, saved);
+    let choices = Choices {
+        reason: Some(Reason::Revoked),
+        keep: [id(6)].into(),
+        ..Choices::default()
+    };
+    let removed = one.node.remove(id(5), &choices, &Asker::NOBODY, |_| true);
+    removed.unwrap();
+    assert!(seen(&one, 6).admitted_by_revoked);
 }
 
 // spec: MSHM#listing-removals

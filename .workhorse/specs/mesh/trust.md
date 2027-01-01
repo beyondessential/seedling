@@ -89,6 +89,8 @@ A host that removes an [unread node](#unread-node), as retired or as revoked, MU
 Before an operator removes a signer, either way, the runtime MUST show them each [unread node](#unread-node) that would stop being one and would not be trusted instead, and MUST say that such a node stays in the mesh only where another host lets it in again or, for a signer that is retired, can take it over.
 The host MUST NOT remove any of those along with the signer.
 
+Before an operator revokes an unread node, the runtime MUST say that this does not settle what that node admitted and removed, and that a host of a later version can settle it.
+
 > [!NOTE]
 > A replaced phone or a rebuilt server is retired, and nobody it let in notices.
 > A stolen one is revoked.
@@ -148,8 +150,11 @@ Where a node they do not keep is itself a signer, it MUST be revoked in the same
 Where all of that would come to more than [one statement can hold](wire.md#membership-statements), the host MUST sign as many as it needs, in the order that [taking over](#taking-over) has them in, and MUST sign the removal of the signer being revoked last.
 
 A node MUST go on showing which of the nodes it trusts were admitted by a signer it has revoked, including those it first hears of later.
+It MUST leave out each admission by a node that is an [unread node](#unread-node) to it, or would be if it had not been removed.
 
 > [!NOTE]
+> A stolen device of a later type could otherwise admit every server, and have each of them shown as let in by it.
+>
 > Whatever the revoked signer did that the operator had no way of knowing about stops counting.
 > A stolen phone can remove device members until it is itself removed, and what it did can then be undone.
 

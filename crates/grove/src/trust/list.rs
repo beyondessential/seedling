@@ -785,6 +785,12 @@ impl View {
             || self.unread_departed.contains(&node)
     }
 
+    /// Whether a node is unread, or would be if it hadn't been removed and hadn't
+    /// left.
+    pub(crate) fn would_be_unread(&self, node: NodeId) -> bool {
+        self.unread_types.contains_key(&node) && !self.types.contains_key(&node)
+    }
+
     /// Whether any admission gone by gives the node a type.
     pub(crate) fn has_type(&self, node: NodeId) -> bool {
         self.types.contains_key(&node)

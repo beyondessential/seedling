@@ -155,16 +155,15 @@ impl Node {
         let mut peers: Vec<_> = trusted.chain(unread).collect();
         peers.sort_by_key(|(node, ..)| *node);
         let view = book.view();
-        // One of a type not known here could have been a signer, and the removal
-        // need not say which it is taken for.
-        // spec: MWIR#membership-statements
-        let revoked = view.all_removed().iter().filter(|(_, removals)| {
-            removals.iter().any(|removed| {
+        // spec: MTRU#revoking-a-signer
+        let revoked = view.all_removed().iter().filter(|(node, removals)| {
+            let is_revoked = removals.iter().any(|removed| {
                 let known = view.type_of(&removed.removal).known();
                 removed.signer == book.primary()
                     && removed.removal.reason != Some(Reason::Retired)
-                    && known.is_none_or(|known| known.signer)
-            })
+                    && known.is_some_and(|known| known.signer)
+            });
+            is_revoked && !view.would_be_unread(**node)
         });
         let admitted_by_revoked: BTreeSet<_> = revoked
             .flat_map(|(signer, _)| book.statements().all_admitted_by(*signer))
