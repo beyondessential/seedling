@@ -179,6 +179,19 @@ describe("Mesh", () => {
     expect(screen.queryByText("unreachable")).toBeNull();
   });
 
+  it("does not call a never-connected incompatible node never reached", async () => {
+    const never = { incompatible: true, last_connected_at: null };
+    show({
+      nodes: [
+        { ...backup, ...never, route: "idle" },
+        { ...facility, ...never, route: "none" },
+      ],
+    });
+    expect((await rowOf("Backup central")).textContent).toContain("idleincompatible version");
+    expect((await rowOf("Facility C")).textContent).toContain("incompatible version");
+    expect(screen.queryByText("never reached")).toBeNull();
+  });
+
   it("marks an incompatible version on a node that is idle or dormant", async () => {
     show({
       nodes: [

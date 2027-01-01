@@ -511,6 +511,12 @@ describe("Links to a peer's service", () => {
     await added({ service_port: 123, protocol: "udp", remote_port: 123 });
   });
 
+  it("says when there is no other server it can use", async () => {
+    const newer = { ...central, node_type: null, unread: true };
+    const { dialog } = await adding({ "/mesh/nodes/list": [phone, newer] });
+    expect(await within(dialog).findByText("No other server to use yet.")).toBeTruthy();
+  });
+
   it("says when the node offers this server nothing", async () => {
     const { dialog } = await adding({
       "/mesh/nodes/list": [central],

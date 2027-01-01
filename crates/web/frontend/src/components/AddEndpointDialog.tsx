@@ -204,7 +204,7 @@ function LinkFields({ onChange }: { onChange: (link: SiteServiceEndpoint | null)
   if (!loading && hosts.length === 0) {
     return (
       <Typography variant="body2" sx={secondary}>
-        No other server in the mesh.
+        No other server to use yet.
       </Typography>
     );
   }

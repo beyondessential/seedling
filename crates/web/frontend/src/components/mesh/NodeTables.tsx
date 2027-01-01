@@ -39,6 +39,10 @@ function RouteCell({ node }: { node: MeshNode }) {
   const noRoute = !node.dormant && node.route === "none";
   // spec: UI#mesh
   const mark = node.incompatible ? "incompatible version" : noRoute ? "unreachable" : null;
+  // One kept apart by its version is not said to be out of reach.
+  // spec: UI#mesh
+  const never = node.incompatible ? null : "never reached";
+  const lastConnected = node.last_connected_at ? <At at={node.last_connected_at} /> : never;
   const reached = () => {
     if (node.dormant) return node.last_heard_at ? <At at={node.last_heard_at} /> : "never";
     if (node.route === "direct") return "direct";
@@ -58,9 +62,9 @@ function RouteCell({ node }: { node: MeshNode }) {
           sx={{ display: "flex", width: "fit-content" }}
         />
       )}
-      {!node.dormant && (node.route === "idle" || noRoute) && (
+      {!node.dormant && (node.route === "idle" || noRoute) && lastConnected && (
         <Typography variant="caption" sx={{ ...secondary, display: "block" }}>
-          {node.last_connected_at ? <At at={node.last_connected_at} /> : "never reached"}
+          {lastConnected}
         </Typography>
       )}
     </>
