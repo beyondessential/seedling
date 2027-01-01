@@ -7,7 +7,7 @@
 pub(crate) use self::list::WORKED_OUT;
 pub use self::review::{Choices, Dropped, LetIn, Review, ReviewError};
 pub(crate) use self::{
-    list::{Removed, Statements, UNSIGNED, View},
+    list::{Removed, Statements, UNSIGNED, View, Vouched},
     review::Position,
 };
 

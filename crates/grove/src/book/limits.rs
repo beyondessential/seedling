@@ -11,7 +11,7 @@ use std::{
 use crate::{
     id::{NodeId, StatementId},
     statement::{Content, Facts, Line, MAX_LIMITED_LEN, MAX_NAMED, Membership},
-    trust::{NodeType, View},
+    trust::{NodeType, Vouched},
 };
 
 /// How many statements of unknown kinds to keep from all other signers together.
@@ -46,7 +46,7 @@ pub(super) const MAX_BY_MEMBER: usize = 64;
 // spec: MWIR#signed-statements
 pub(super) fn over_limits<'a>(
     held: impl IntoIterator<Item = &'a Arc<Facts>>,
-    vouched: impl FnOnce() -> Arc<View>,
+    vouched: impl FnOnce() -> Arc<Vouched>,
     own: &[NodeId],
 ) -> BTreeSet<StatementId> {
     let mut over = BTreeSet::new();
@@ -132,13 +132,13 @@ struct Signers<'a> {
 
 impl<'a> Signers<'a> {
     // spec: MWIR#kept-membership-statements
-    fn sort(by: BTreeMap<NodeId, Said<'a>>, vouched: &View) -> Self {
+    fn sort(by: BTreeMap<NodeId, Said<'a>>, vouched: &Vouched) -> Self {
         let mut signers = Self::default();
         for (signer, said) in by {
-            match vouched.standing(signer).trusted() {
+            match vouched.trusted(signer) {
                 Some(NodeType::DEVICE_MEMBER) => signers.members.push(said),
                 Some(_) => signers.trusted.push(said),
-                None if vouched.unread().contains_key(&signer) => signers.unread.push(said),
+                None if vouched.is_unread(signer) => signers.unread.push(said),
                 None => {
                     signers.others.insert(signer, said);
                 }

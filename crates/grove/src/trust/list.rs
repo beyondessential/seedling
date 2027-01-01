@@ -24,8 +24,8 @@ pub(crate) struct Statements {
     by: BTreeMap<NodeId, BTreeSet<StatementId>>,
     /// Whom a node was last found to [vouch for](Self::vouched_for), and which node.
     /// It is forgotten with each statement that comes or goes by a signer that it
-    /// [went by](View::went_by).
-    vouched: RefCell<Option<(NodeId, Arc<View>)>>,
+    /// [went by](Vouched::went_by).
+    vouched: RefCell<Option<(NodeId, Arc<Vouched>)>>,
 }
 
 /// Stands for the ID of a statement that has yet to be signed. It is that of no
@@ -77,14 +77,32 @@ pub(crate) struct View {
     called_by_hosts: BTreeMap<NodeId, BTreeSet<GivenType>>,
     /// Those that each trusted Canopy node gives.
     environments: BTreeMap<NodeId, Environment>,
-    /// The signers that whom to trust was worked out from.
+}
+
+/// Whom one node would trust if nothing had been removed.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Vouched {
+    trusted: BTreeMap<NodeId, NodeType>,
+    /// Of those that would be unread, only the ones that a signer admits.
+    unread: BTreeMap<NodeId, Unread>,
+    /// The signers that this was worked out from.
     went_by: BTreeSet<NodeId>,
+}
+
+impl Vouched {
+    pub(crate) fn trusted(&self, node: NodeId) -> Option<NodeType> {
+        self.trusted.get(&node).copied()
+    }
+
+    pub(crate) fn is_unread(&self, node: NodeId) -> bool {
+        self.unread.contains_key(&node)
+    }
 }
 
 impl Statements {
     fn changed_by(&mut self, signer: NodeId) {
         let vouched = self.vouched.get_mut();
-        vouched.take_if(|(_, view)| view.went_by.contains(&signer));
+        vouched.take_if(|(_, vouched)| vouched.went_by.contains(&signer));
     }
 
     pub(crate) fn insert(&mut self, id: StatementId, signer: NodeId, said: Membership) {
@@ -166,42 +184,52 @@ impl Statements {
     /// Whom `me` trusts, and why.
     // spec: MTRU#trusted-nodes
     pub(crate) fn seen_by(&self, me: NodeId) -> View {
-        self.view(me, true)
+        self.view(me, true).0
     }
 
     /// What `me` would make of them and of the `new` ones if nothing had been
     /// removed, going by what each node admits that a host signer calls a device
-    /// signer, whatever another calls it. Of those that would be unread, this finds
-    /// only the ones that a signer admits.
+    /// signer, whatever another calls it.
     // spec: MWIR#kept-membership-statements
     pub(crate) fn vouched_for(
         &self,
         me: NodeId,
         new: &[(StatementId, NodeId, &Membership)],
-    ) -> Arc<View> {
+    ) -> Arc<Vouched> {
         // By anyone else, they change nothing, and could come again and again.
-        let goes_by_new = |view: &View| {
+        let goes_by_new = |vouched: &Vouched| {
             let mut signers = new.iter().map(|(_, signer, _)| signer);
-            signers.any(|signer| view.went_by.contains(signer))
+            signers.any(|signer| vouched.went_by.contains(signer))
         };
-        if let Some((node, view)) = &*self.vouched.borrow()
+        if let Some((node, vouched)) = &*self.vouched.borrow()
             && *node == me
-            && !goes_by_new(view)
+            && !goes_by_new(vouched)
         {
-            return view.clone();
+            return vouched.clone();
         }
         let mut all = Cow::Borrowed(self);
         for (id, signer, said) in new {
             all.to_mut().insert(*id, *signer, (*said).clone());
         }
-        let view = Arc::new(all.view(me, false));
-        if !goes_by_new(&view) {
-            self.vouched.replace(Some((me, view.clone())));
+        let vouched = Arc::new(all.vouched_by(me));
+        if !goes_by_new(&vouched) {
+            self.vouched.replace(Some((me, vouched.clone())));
         }
-        view
+        vouched
     }
 
-    fn view(&self, me: NodeId, heeds_removals: bool) -> View {
+    fn vouched_by(&self, me: NodeId) -> Vouched {
+        let (view, signers) = self.view(me, false);
+        Vouched {
+            trusted: view.trusted,
+            unread: view.unread,
+            went_by: signers.into_iter().collect(),
+        }
+    }
+
+    /// With it are the signers that whom to trust was worked out from. Nobody has been
+    /// removed or has departed in one that doesn't heed removals.
+    fn view(&self, me: NodeId, heeds_removals: bool) -> (View, Vec<NodeId>) {
         #[cfg(test)]
         WORKED_OUT.set(WORKED_OUT.get() + 1);
         let mut view = View::default();
@@ -302,8 +330,7 @@ impl Statements {
                 })
                 .collect();
         }
-        view.went_by = signers.into_iter().collect();
-        view
+        (view, signers)
     }
 
     /// Find the nodes that only something not known here keeps from being

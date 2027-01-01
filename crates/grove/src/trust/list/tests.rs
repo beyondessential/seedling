@@ -836,7 +836,7 @@ fn a_node_is_vouched_for_whether_or_not_it_was_removed() {
     mesh.tell(&mut servers[0]);
     let vouched = servers[0].statements.vouched_for(CENTRAL, &[]);
     assert_eq!(
-        vouched.trusted().keys().copied().collect::<Vec<_>>(),
+        vouched.trusted.keys().copied().collect::<Vec<_>>(),
         [CENTRAL, PHONE, LAPTOP]
     );
 }
@@ -897,7 +897,7 @@ fn whom_a_node_would_vouch_for_is_never_out_of_date() {
                 WORKED_OUT.set(0);
                 let found = [&[], &new[..], &[]].map(|new| statements.vouched_for(me, new));
                 found_again += usize::from(WORKED_OUT.get() == 0);
-                let [anew, with_new] = [&anew, &with_new].map(|all| all.view(me, false));
+                let [anew, with_new] = [&anew, &with_new].map(|all| all.vouched_by(me));
                 assert_eq!(
                     found.each_ref().map(|found| &**found),
                     [&anew, &with_new, &anew]
