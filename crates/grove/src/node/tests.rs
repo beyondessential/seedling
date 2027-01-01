@@ -543,7 +543,7 @@ fn only_weaker() -> Accepted {
 fn presented_by(node: &Running, peer: NodeId) -> Algorithm {
     let changing = node.node.inner.changing.lock().unwrap();
     let (_, seen) = changing.book.highest_seen(peer).unwrap();
-    match seen.unlimited() {
+    match seen.regardless_of_limits() {
         Content::MeshKey(said) => said.key.algorithm(),
         _ => unreachable!(),
     }

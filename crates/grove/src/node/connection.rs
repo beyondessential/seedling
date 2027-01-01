@@ -299,7 +299,7 @@ impl Connection {
     /// The counter that the other end presented.
     // spec: MIDN#counters
     pub(super) fn peer_counter(&self) -> u64 {
-        match self.0.presented.statement.unlimited() {
+        match self.0.presented.statement.regardless_of_limits() {
             Content::MeshKey(said) => said.counter,
             _ => 0,
         }

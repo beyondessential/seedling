@@ -282,6 +282,20 @@ fn a_limited_announcement_is_passed_on_and_not_acted_on() {
             assert_eq!(book.announced(one.node_id()).unwrap().number.sequence, 1);
         }
     }
+
+    // So is one of which no more than the number can be read.
+    let body = cbor::encode(|out| {
+        out.map(4)?.u8(1)?.u8(3)?;
+        out.u8(3)?.bytes(one.node_id().as_bytes())?;
+        out.u8(4)?.array(2)?.u8(1)?.u8(4)?;
+        out.i8(-1)?.bool(true).map(drop)
+    });
+    let bare = signed_body(&one, &body);
+    assert!(book.hear_one(bare.clone()));
+    for book in [&book, &book.again()] {
+        assert_eq!(book.passing(0), [bare.id()]);
+        assert_eq!(book.announced(one.node_id()).unwrap().number.sequence, 1);
+    }
 }
 
 // spec: MWIR#mesh-key-statements

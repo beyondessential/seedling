@@ -390,6 +390,9 @@ pub enum Content {
     MeshKey(MeshKeyStatement),
     Secret(SecretStatement),
     Announcement(Announcement),
+    /// One that is limited, and of which only the number can be read.
+    // spec: MWIR#unknown-kinds
+    UnreadAnnouncement(AnnouncementNumber),
     Membership(Membership),
     SecretEnding(SecretEnding),
     /// One that is only to be kept and passed on.
@@ -468,7 +471,7 @@ impl Facts {
     /// What the statement says apart from any limit on it, for deciding which
     /// statements to keep. It is not to be acted on.
     // spec: MWIR#unknown-fields
-    pub(crate) fn unlimited(&self) -> &Content {
+    pub(crate) fn regardless_of_limits(&self) -> &Content {
         &self.content
     }
 
@@ -502,6 +505,7 @@ impl Facts {
     pub(crate) fn announcement_number(&self) -> Option<AnnouncementNumber> {
         match &self.content {
             Content::Announcement(said) => Some(said.number),
+            Content::UnreadAnnouncement(number) => Some(*number),
             _ => None,
         }
     }
@@ -523,6 +527,7 @@ impl Facts {
     pub(crate) fn rank(&self) -> Option<(AnnouncementNumber, Reverse<StatementId>)> {
         let number = match &self.content {
             Content::Announcement(said) => said.number,
+            Content::UnreadAnnouncement(number) => *number,
             Content::Unknown(said) => said.latest_of?.1,
             _ => return None,
         };
@@ -961,17 +966,7 @@ impl<'a> Fields<'a> {
         }
         let number = self.announcement_number(field::ANNOUNCEMENT_NUMBER);
         Ok(match (kind, number) {
-            (kind::ANNOUNCEMENT, Ok(number)) => Content::Announcement(Announcement {
-                number,
-                addresses: Vec::new(),
-                learned: Vec::new(),
-                names: Vec::new(),
-                description: None,
-                latest_secret: LatestSecret {
-                    number: 0,
-                    id: SecretId::from_bytes([0; SecretId::LEN]),
-                },
-            }),
+            (kind::ANNOUNCEMENT, Ok(number)) => Content::UnreadAnnouncement(number),
             _ => Content::Unknown(self.unknown(signer, kind)),
         })
     }
@@ -1073,7 +1068,9 @@ fn encode_body(signer: NodeId, content: &Content) -> Vec<u8> {
         ),
         Content::Membership(said) => (kind::MEMBERSHIP, 2 + u64::from(said.environment.is_some())),
         Content::SecretEnding(_) => (kind::SECRET_ENDING, 1),
-        Content::Unknown(_) => unreachable!("a node signs no kind that it does not know"),
+        Content::UnreadAnnouncement(_) | Content::Unknown(_) => {
+            unreachable!("a node signs nothing that it can't read")
+        }
     };
     cbor::encode(|out| {
         out.map(2 + own_fields)?;
@@ -1130,7 +1127,7 @@ fn encode_body(signer: NodeId, content: &Content) -> Vec<u8> {
                     out.bytes(secret.as_bytes())?;
                 }
             }
-            Content::Unknown(_) => {}
+            Content::UnreadAnnouncement(_) | Content::Unknown(_) => {}
         }
         Ok(())
     })
@@ -1342,7 +1339,7 @@ mod tests {
 
         let limited = odd(None, 1, |out| out.i64(-1)?.bool(true).map(drop)).unwrap();
         assert_eq!(limited.understood(), None);
-        assert_eq!(limited.unlimited(), plain.unlimited());
+        assert_eq!(limited.regardless_of_limits(), plain.regardless_of_limits());
     }
 
     // spec: MWIR#signed-statements
@@ -1391,11 +1388,13 @@ mod tests {
     fn a_kind_not_known_here_can_only_be_passed_on() {
         let statement = made(99, 0, |_| Ok(())).unwrap();
         assert_eq!(statement.understood(), None);
-        assert!(matches!(statement.unlimited(), Content::Unknown(said) if said.kind == 99));
+        assert!(
+            matches!(statement.regardless_of_limits(), Content::Unknown(said) if said.kind == 99)
+        );
     }
 
     fn unknown(statement: &Facts) -> &Unknown {
-        match statement.unlimited() {
+        match statement.regardless_of_limits() {
             Content::Unknown(said) => said,
             other => panic!("one of an unknown kind, not {other:?}"),
         }
@@ -1482,7 +1481,14 @@ mod tests {
             limit(out)
         })
         .unwrap();
-        assert!(announced.announcement_number().is_some() && announced.understood().is_none());
+        let number = AnnouncementNumber {
+            counter: 1,
+            sequence: 2,
+        };
+        let read = announced.regardless_of_limits();
+        assert_eq!(*read, Content::UnreadAnnouncement(number));
+        assert_eq!(announced.announcement_number(), Some(number));
+        assert!(announced.understood().is_none());
 
         // The removals of a membership statement are acted on.
         assert_eq!(unknown(&made(4, 1, limit).unwrap()).kind, 4);
@@ -1715,10 +1721,12 @@ mod tests {
     // spec: MWIR#membership-statements
     #[test]
     fn what_is_not_known_here_of_a_node_leaves_the_rest_or_limits_it_all() {
-        let said = |statement: Result<Statement, Invalid>| match statement.unwrap().unlimited() {
-            Content::Membership(said) => said.clone(),
-            other => panic!("a membership statement, not {other:?}"),
-        };
+        let said =
+            |statement: Result<Statement, Invalid>| match statement.unwrap().regardless_of_limits()
+            {
+                Content::Membership(said) => said.clone(),
+                other => panic!("a membership statement, not {other:?}"),
+            };
 
         let known = said(admitting(4, 1, [50, 50]));
         assert_eq!(known.admits.len(), 1);

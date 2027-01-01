@@ -83,15 +83,19 @@ pub fn statement(data: &[u8]) {
         assert_eq!(statement.encoded(), signed);
         assert_eq!(statement.signer(), IDENTITY.node_id());
         if statement.understood().is_some() {
-            let mut content = statement.unlimited().clone();
+            let mut content = statement.regardless_of_limits().clone();
             // A node writes only what it can read.
             if let Content::Membership(said) = &mut content {
                 said.unread.clear();
             }
             let again = Statement::sign(&IDENTITY, content.clone());
-            assert_eq!(*again.unlimited(), content);
+            assert_eq!(*again.regardless_of_limits(), content);
             let read = Statement::verify(again.encoded(), IDENTITY.public()).unwrap();
-            assert_eq!(*read.unlimited(), content, "what is written reads the same");
+            assert_eq!(
+                *read.regardless_of_limits(),
+                content,
+                "what is written reads the same"
+            );
         }
     }
 }

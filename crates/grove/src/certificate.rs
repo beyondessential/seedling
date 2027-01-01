@@ -134,7 +134,7 @@ pub(crate) fn read(certificate: &[u8], node: Option<NodeId>) -> Result<Shown, Ce
     };
 
     let statement = Statement::verify(statement, &identity).context(StatementSnafu)?;
-    let Content::MeshKey(mesh_key) = statement.unlimited() else {
+    let Content::MeshKey(mesh_key) = statement.regardless_of_limits() else {
         return KindSnafu.fail();
     };
     if statement.understood().is_none() {

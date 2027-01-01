@@ -247,7 +247,7 @@ impl Book {
             return Err(StateError::load("no mesh has been begun"));
         }
         for seen in saved.seen.values() {
-            if !matches!(seen.unlimited(), Content::MeshKey(_)) {
+            if !matches!(seen.regardless_of_limits(), Content::MeshKey(_)) {
                 return Err(StateError::load("not a mesh key statement"));
             }
         }
@@ -370,8 +370,10 @@ impl Book {
     // spec: MWIR#held-statements
     fn is_passed_on(&self, statement: &Facts) -> bool {
         let signer = statement.signer();
-        match statement.unlimited() {
-            Content::Announcement(_) => self.is_own(signer) || self.is_trusted_or_unread(signer),
+        match statement.regardless_of_limits() {
+            Content::Announcement(_) | Content::UnreadAnnouncement(_) => {
+                self.is_own(signer) || self.is_trusted_or_unread(signer)
+            }
             Content::SecretEnding(_) => {
                 self.is_own(signer)
                     || self.standing(signer) == Standing::Trusted(NodeType::HOST_SIGNER)
@@ -488,7 +490,7 @@ impl Book {
                 // What this node signs over something a peer has passed on is
                 // news to that peer too.
                 let own = self.saved.identities.contains(&signed.statement.signer());
-                let statement = match signed.statement.unlimited() {
+                let statement = match signed.statement.regardless_of_limits() {
                     // It may have to be passed on once it is no longer saved.
                     Content::SecretEnding(_) => signed.into(),
                     _ => signed.statement.facts().into(),
@@ -600,7 +602,7 @@ impl Book {
     /// The statement with the highest counter seen from a peer.
     pub(crate) fn highest_seen(&self, peer: NodeId) -> Option<(u64, &Arc<Facts>)> {
         let seen = self.saved.seen.get(&peer)?;
-        match seen.unlimited() {
+        match seen.regardless_of_limits() {
             Content::MeshKey(said) => Some((said.counter, seen)),
             _ => None,
         }
@@ -662,7 +664,7 @@ impl Book {
         }
         // spec: MWIR#stealth-secret-statements
         let order = |signed: &Signed| {
-            let number = match signed.statement.unlimited() {
+            let number = match signed.statement.regardless_of_limits() {
                 Content::Secret(said) => Some(said.number),
                 _ => None,
             };
@@ -1116,7 +1118,7 @@ fn led_to_by<'a>(
 
 /// The secrets that a statement names, where it ends any.
 fn secrets_ended_by(facts: &Facts) -> Option<&Vec<SecretId>> {
-    match facts.unlimited() {
+    match facts.regardless_of_limits() {
         Content::SecretEnding(said) => Some(&said.secrets),
         _ => None,
     }
@@ -1285,7 +1287,7 @@ impl Book {
         });
         let mut all: BTreeMap<_, _> = held.chain(new).map(|facts| (facts.id(), facts)).collect();
         all.retain(|_, facts| {
-            facts.is_membership() || matches!(facts.unlimited(), Content::Unknown(_))
+            facts.is_membership() || matches!(facts.regardless_of_limits(), Content::Unknown(_))
         });
         let dropped = self.over_limits(all.into_values(), statements, me);
         for id in &dropped {

@@ -979,7 +979,8 @@ impl Inner {
         let from = Some(connection.number());
         let (membership, others): (Vec<_>, Vec<_>) = heard.into_iter().partition(|signed| {
             let statement = &signed.statement;
-            statement.is_membership() || matches!(statement.unlimited(), Content::Unknown(_))
+            statement.is_membership()
+                || matches!(statement.regardless_of_limits(), Content::Unknown(_))
         });
         self.hear_of_membership(membership, connection);
         // spec: MWIR#untrusted-nodes
@@ -990,7 +991,7 @@ impl Inner {
         let mut announcements = Vec::new();
         for signed in others {
             let signer = signed.statement.signer();
-            match signed.statement.unlimited().clone() {
+            match signed.statement.regardless_of_limits().clone() {
                 // spec: MCON#rotation
                 Content::Secret(said) => {
                     if self.standing(signer) == Standing::Trusted(NodeType::HOST_SIGNER) {
@@ -1002,7 +1003,9 @@ impl Inner {
                         self.hear_ending(signed, from);
                     }
                 }
-                Content::Announcement(_) => announcements.push(signed),
+                Content::Announcement(_) | Content::UnreadAnnouncement(_) => {
+                    announcements.push(signed);
+                }
                 // It travels in certificates.
                 Content::MeshKey(_) | Content::Membership(_) | Content::Unknown(_) => {}
             }

@@ -399,7 +399,7 @@ impl Grant {
                 }
             }
             let Some(signed) = signed else { continue };
-            match (signed.statement.unlimited(), &mut secret) {
+            match (signed.statement.regardless_of_limits(), &mut secret) {
                 (Content::Secret(said), Some(held))
                     if said.number == held.number && said.secret == held.secret =>
                 {
@@ -429,7 +429,7 @@ fn admission_of(statement: &Facts, node: NodeId) -> Option<Admission> {
 /// Whether it may admit a node, in a way that can't be read here.
 // spec: MWIR#membership-statements
 fn is_unread_of(statement: &Facts, node: NodeId) -> bool {
-    match statement.unlimited() {
+    match statement.regardless_of_limits() {
         Content::Membership(said) => said.unread.iter().any(|said| said.node == node),
         Content::Unknown(_) => true,
         _ => false,

@@ -352,9 +352,9 @@ impl From<&Facts> for Wanted {
         Self {
             id: facts.id(),
             signer: facts.signer(),
-            kind: match facts.unlimited() {
+            kind: match facts.regardless_of_limits() {
                 Content::MeshKey(_) => Kind::MeshKey,
-                Content::Announcement(_) => Kind::Announcement,
+                Content::Announcement(_) | Content::UnreadAnnouncement(_) => Kind::Announcement,
                 _ => Kind::Other,
             },
         }
