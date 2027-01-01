@@ -31,9 +31,22 @@ const CONTEXT: &[u8] = b"bes.grove/1 statement\0";
 // spec: MWIR#signed-statements
 const MAX_STATEMENT: usize = 1_000_000;
 
+/// The most nodes that a membership statement is to admit and remove in all. Some
+/// nodes keep none that names more.
+// spec: MWIR#membership-statements
+// spec: MWIR#kept-membership-statements
+pub(crate) const MAX_NAMED: usize = 64;
+
+/// The longest that a membership statement is to be, and the longest statement to
+/// keep that any limit on how many to keep counts.
+// spec: MWIR#membership-statements
+// spec: MWIR#kept-membership-statements
+// spec: MWIR#unknown-kinds
+pub(crate) const MAX_LIMITED_LEN: usize = 65_536;
+
 /// How long what several items of a statement come to can be, which leaves room
 /// for the signature and for everything around them.
-const MAX_ITEMS: usize = MAX_STATEMENT - 8_192;
+const MAX_ITEMS: usize = MAX_LIMITED_LEN - 8_192;
 
 /// The most that the fields of a removal which aren't known here can come to,
 /// for a node to sign them over.
@@ -245,16 +258,19 @@ impl Membership {
             (len, Item::Removes(removal))
         });
         let mut parts = Vec::new();
-        let (mut size, mut removed, mut part) = (0, BTreeSet::new(), empty());
+        let (mut size, mut named) = (0, 0);
+        let (mut removed, mut part) = (BTreeSet::new(), empty());
         for (len, item) in admits.chain(removes) {
             let is_twice =
                 matches!(&item, Item::Removes(removal) if removed.contains(&removal.node));
-            if size + len > most && size > 0 || is_twice {
+            let is_full = named == MAX_NAMED || size + len > most && named > 0;
+            if is_full || is_twice {
                 parts.push(std::mem::replace(&mut part, empty()));
-                size = 0;
+                (size, named) = (0, 0);
                 removed.clear();
             }
             size += len;
+            named += 1;
             match item {
                 Item::Admits(admission) => part.admits.push(admission),
                 Item::Removes(removal) => {
@@ -1708,6 +1724,38 @@ mod tests {
         }
         // The second removal of a node needs another, and so does that of the last.
         assert_eq!(all.in_parts(last).len(), 3);
+    }
+
+    // spec: MWIR#membership-statements
+    // spec: MSHM#removing-a-node
+    #[test]
+    fn a_statement_names_at_most_sixty_four_nodes() {
+        let node = |number: u8| NodeId::from_bytes([number; 32]);
+        let removal = |number| Removal::new(node(number), NodeType::DEVICE_MEMBER);
+        let parts = |admitted: u8, removed: u8, last: u8| {
+            let admits = 0..admitted;
+            let removes = admitted..admitted + removed;
+            let all = Membership {
+                admits: admits
+                    .map(|number| Admission::new(node(number), NodeType::DEVICE_MEMBER))
+                    .collect(),
+                removes: removes.map(removal).collect(),
+                ..Membership::default()
+            };
+            let parts = all.in_parts((200..200 + last).map(removal).collect());
+            let named = |part: &Membership| {
+                let signed = Statement::sign(&identity(), Content::Membership(part.clone()));
+                assert_eq!(signed.named(), part.admits.len() + part.removes.len());
+                signed.named()
+            };
+            parts.iter().map(named).collect::<Vec<_>>()
+        };
+        assert_eq!(parts(64, 0, 0), [64]);
+        assert_eq!(parts(65, 0, 0), [64, 1]);
+        assert_eq!(parts(0, 64, 0), [64]);
+        assert_eq!(parts(40, 23, 1), [64]);
+        assert_eq!(parts(40, 24, 1), [64, 1]);
+        assert_eq!(parts(100, 30, 1), [64, 64, 3]);
     }
 
     // spec: MWIR#signed-statements

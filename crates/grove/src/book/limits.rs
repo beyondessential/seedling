@@ -10,7 +10,7 @@ use std::{
 
 use crate::{
     id::{NodeId, StatementId},
-    statement::{Content, Facts, Line, Membership},
+    statement::{Content, Facts, Line, MAX_LIMITED_LEN, MAX_NAMED, Membership},
     trust::{NodeType, View},
 };
 
@@ -38,16 +38,6 @@ pub(super) const MAX_BY_UNREAD: usize = 1_024;
 /// How many membership statements to keep from each device member.
 // spec: MWIR#kept-membership-statements
 pub(super) const MAX_BY_MEMBER: usize = 64;
-
-/// The longest statement to keep that any of these limits counts.
-// spec: MWIR#kept-membership-statements
-// spec: MWIR#unknown-kinds
-pub(super) const MAX_LIMITED_LEN: usize = 65_536;
-
-/// The most nodes that a membership statement can admit and remove in all, to be
-/// kept under the limits for an unread node and for those it leads to.
-// spec: MWIR#kept-membership-statements
-pub(super) const MAX_NAMED: usize = 64;
 
 /// Which of these statements are more than a node keeps. `vouched` gives what the
 /// node makes of them [if nothing is removed](crate::trust::Statements::vouched_for),

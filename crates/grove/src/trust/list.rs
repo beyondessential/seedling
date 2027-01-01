@@ -77,8 +77,14 @@ impl Statements {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn get(&self, id: StatementId) -> Option<&Membership> {
-        self.said.get(&id).map(|(_, said)| &**said)
+        self.signed(id).map(|(_, said)| said)
+    }
+
+    /// Who signed a statement, and what it says.
+    pub(crate) fn signed(&self, id: StatementId) -> Option<(NodeId, &Membership)> {
+        self.said.get(&id).map(|(signer, said)| (*signer, &**said))
     }
 
     fn by(&self, signer: NodeId) -> impl Iterator<Item = (StatementId, &Membership)> {

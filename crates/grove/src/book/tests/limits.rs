@@ -1,10 +1,7 @@
 use super::*;
 use crate::{
-    book::limits::{
-        MAX_BY_MEMBER, MAX_BY_UNREAD, MAX_LIMITED_LEN, MAX_NAMED, MAX_UNKNOWN, MAX_UNKNOWN_EACH,
-        MAX_UNVOUCHED,
-    },
-    statement::Admission,
+    book::limits::{MAX_BY_MEMBER, MAX_BY_UNREAD, MAX_UNKNOWN, MAX_UNKNOWN_EACH, MAX_UNVOUCHED},
+    statement::{Admission, MAX_LIMITED_LEN, MAX_NAMED, UnknownFields},
     testing::{admits, renewed},
 };
 
@@ -429,4 +426,69 @@ fn only_so_many_nodes_can_be_named_at_once_by_what_an_unread_node_leads_to() {
     let all = [over.clone(), said.clone()];
     let book = Kept::hear_together_or_not(&all, trusting);
     assert_eq!(book.held_of(&all), BTreeSet::from([said.id()]));
+}
+
+// spec: MWIR#membership-statements
+// spec: MWIR#kept-membership-statements
+// spec: MTRU#taking-over
+#[test]
+fn what_a_host_signs_in_taking_over_is_kept_where_the_host_is_unread() {
+    let (own, phone) = (identity(70), identity(60));
+    let mut saved = Saved::default();
+    saved.apply(&Change::Identities(vec![own.node_id()]));
+    let book = opened(&saved).unwrap();
+    let mut book = Kept { saved, book };
+    let mut hear = |heard| {
+        let judging = Judging {
+            changes: book.new_among(heard),
+            ..Judging::default()
+        };
+        let proposal = book.judge(&own, judging);
+        let changes = proposal.changes().to_vec();
+        book.take(proposal);
+        changes
+    };
+
+    let made_up = |kind: u8, number: u16| {
+        let mut of = [kind; 32];
+        of[..2].copy_from_slice(&number.to_be_bytes());
+        NodeId::from_bytes(of)
+    };
+    let removes = |removes| Membership {
+        removes,
+        ..Membership::default()
+    };
+    // What a later version says of each can be long.
+    let removed = (0..130).map(|number| Removal {
+        unknown: UnknownFields::made(&[4], &[&[0x59, 3, 232][..], &[7; 1_000]].concat()),
+        ..Removal::new(made_up(9, number), NodeType::DEVICE_MEMBER)
+    });
+    let retired = Removal {
+        reason: Some(Reason::Retired),
+        ..Removal::new(phone.node_id(), NodeType::DEVICE_SIGNER)
+    };
+    hear(vec![
+        admission(70, 1, NodeType::HOST_SIGNER),
+        admission(1, 60, NodeType::DEVICE_SIGNER),
+        admission_of_all(&phone, (0..300).map(|number| made_up(8, number))),
+        Signed::by(&phone, Content::Membership(removes(removed.collect()))),
+    ]);
+    let changes = hear(vec![Signed::by(
+        &identity(1),
+        Content::Membership(removes(vec![retired])),
+    )]);
+    let signed: Vec<_> = changes
+        .into_iter()
+        .filter_map(|change| match change {
+            Change::Statement(signed) => Some(signed),
+            _ => None,
+        })
+        .filter(|signed| signed.statement.signer() == own.node_id())
+        .collect();
+    let named: usize = signed.iter().map(|signed| signed.statement.named()).sum();
+    assert_eq!(named, 430);
+
+    let mut other = book_with_unread(&[70]);
+    other.hear_of(signed.clone());
+    assert_eq!(other.held_of(&signed).len(), signed.len());
 }

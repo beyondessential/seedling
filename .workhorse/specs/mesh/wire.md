@@ -411,6 +411,7 @@ The node types are:
 
 A membership statement MUST NOT admit or remove the same node twice, admit a node that it removes, or admit the node that signs it.
 A [departure](trust.md#departure) MUST remove the node that signs it, and MUST NOT admit or remove any other.
+A node MUST NOT sign a membership statement that admits and removes more than 64 nodes in all, or that is longer than 65,536 bytes.
 A node MUST act on a statement that breaks one of these rules as it would on any other.
 
 A node MUST disregard an admission of a type it does not know, and MUST still act on the rest of the statement.
@@ -439,6 +440,10 @@ A node that [takes over](trust.md#taking-over) from a signer MUST go by the type
 > A later version may have removals that are less than for good.
 > An older host acts on one as on any other, and a copy without the limit would make it so for every node.
 > A stolen phone could remove one node any number of times, each with another such field, and have every host sign as many copies.
+>
+> A node that has more to say than one statement can hold says it in several.
+> It cannot tell to which others it is an unread node, and those [do not keep](#kept-membership-statements) a larger one.
+> A host can be unread even to one of its own version, where a later version has admitted it.
 
 ### Secret endings
 
@@ -475,8 +480,8 @@ It MUST NOT count a statement by one of its own identities against any of them, 
 > An admission by a stolen device can have a host take itself for a device member, and no other node may hold what that host has signed.
 > An unread node can be a device of a later type, and just as easily stolen.
 > It can make up any number of others and admit them, so those share one limit.
-> One statement can admit well over a thousand nodes, and a node has to keep and go through each of them.
-> A node of a later type that has more than 64 to admit or remove can say as much in several statements.
+> One statement can be made to admit tens of thousands of nodes, and a node has to keep and go through each of them.
+> Nothing is lost by letting go of such a statement, since no node [signs one](#membership-statements) for what it has to say.
 > A node that several unread ones admit has room under the limit for each, so none of them can crowd it out.
 > The statements under the shared limit are chosen one at a time because letting go of an admission takes away from the limit whatever the admitted node has said.
 > One that is not kept is sent again by the next peer that holds it.

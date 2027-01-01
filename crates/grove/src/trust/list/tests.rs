@@ -613,6 +613,36 @@ fn an_operator_who_confirms_starts_from_what_the_first_one_chose() {
     assert_eq!(position.starting_choices(CLINIC, id), Some(choices));
 }
 
+// spec: MSHM#listing-removals
+// spec: MTRU#removing-a-host-node
+#[test]
+fn what_the_first_one_chose_is_found_in_every_statement_that_it_took() {
+    let (mut mesh, mut servers) = Mesh::of(&[CENTRAL, FACILITY, CLINIC]);
+    let (let_in, dropped) = ((100..170).map(node), (170..240).map(node));
+    for device in let_in.clone().chain(dropped.clone()) {
+        mesh.sign(CLINIC, admits(device, NodeType::DEVICE_MEMBER));
+    }
+    for device in dropped {
+        mesh.sign(CLINIC, removes(device, NodeType::DEVICE_MEMBER, None));
+    }
+    for server in &mut servers {
+        mesh.tell(server);
+    }
+    let before = mesh.0.len();
+    let choices = revoked(&[FACILITY, node(101)], &[node(171)]);
+    let (id, _) = mesh.remove(&mut servers[0], CLINIC, &choices).unwrap();
+    assert_eq!(mesh.0.len(), before + 3);
+    let facility = &mut servers[1];
+    mesh.tell(facility);
+    let position = Position {
+        statements: &facility.statements,
+        view: &facility.view,
+        own: &[FACILITY],
+    };
+    let expected = revoked(&[CENTRAL, node(101)], &[node(171)]);
+    assert_eq!(position.starting_choices(CLINIC, id), Some(expected));
+}
+
 // spec: MSHM#reviewing-a-removal
 #[test]
 fn a_removal_that_makes_no_sense_is_refused() {

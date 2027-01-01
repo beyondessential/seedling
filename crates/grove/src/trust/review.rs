@@ -300,10 +300,10 @@ impl Position<'_> {
     /// removed.
     // spec: MSHM#listing-removals
     pub(crate) fn starting_choices(&self, node: NodeId, first: StatementId) -> Option<Choices> {
-        let removes = &self.statements.get(first)?.removes;
+        let (signer, said) = self.statements.signed(first)?;
         let reason = match self.view.standing(node).trusted()? {
             NodeType { signer: true, .. } => {
-                let removal = removes.iter().find(|removal| removal.node == node)?;
+                let removal = said.removes.iter().find(|removal| removal.node == node)?;
                 Some(removal.reason.unwrap_or(Reason::Revoked))
             }
             _ => None,
@@ -313,7 +313,10 @@ impl Position<'_> {
             ..Choices::default()
         };
         if reason == Some(Reason::Revoked) {
-            let stays = |node: &NodeId| !removes.iter().any(|removal| removal.node == *node);
+            // It can have taken that host more statements than one.
+            let removals = self.statements.removals_by(signer);
+            let gone: BTreeSet<_> = removals.map(|removed| removed.removal.node).collect();
+            let stays = |node: &NodeId| !gone.contains(node);
             let review = self.plan(node, &choices).ok()?.review;
             let admitted = review.admitted.iter().map(|let_in| let_in.node);
             choices.keep = admitted.filter(stays).collect();

@@ -100,7 +100,7 @@ A host takes over from a signer by signing a membership statement that:
 - removes each node that the signer removed, other than one that the host knows to be a host node.
 
 It MUST leave out each admission and each removal that it knows not to have counted for it, and the admission of each node that it does not trust.
-Where that would come to more than [one statement can hold](wire.md#signed-statements), the host MUST sign as many as it needs.
+Where that would come to more than [one statement can hold](wire.md#membership-statements), the host MUST sign as many as it needs.
 
 A host that removes a signer as retired MUST take over from it in the same statement, or in ones that it signs and passes on ahead of it where one is not enough.
 Every other host MUST take over from a signer, without anyone asking, when a statement naming that signer has it stop trusting the signer, and that statement either retires the signer or is the signer's own [departure](#departure).
