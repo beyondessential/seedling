@@ -19,6 +19,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [ ] What a stolen signer removed can still be undone after it signs its own departure, before the first release
 - [ ] Servers vouching to each other for when they first held each statement, before the first release
 - [ ] Trust in a device that nobody has heard from for a year ends, before the first release
+- [ ] Figures on how the mesh's links do, in the reports to Canopy, before the first release
 - [ ] BES's own private enterprise number, as soon as Félix has registered it, out of order if need be
 - [x] Membership, and joining by ticket (#L11)
 - [x] Named migrations for the mesh state database, before another card changes it (#A12)
@@ -128,11 +129,64 @@ What #G12 found measuring BBR3 on a simulated network, which the mesh works arou
 
 Two of the 12 runs over two links with the limit raised carried nothing, which hasn't been looked into. A raised limit also takes more from others on the same line: somebody testing pull request 936 found a Cubic connection left with 90 KB/s beside it, against 700 beside an unchanged one. `noq` has no setting for the limit, and that person has asked for one there.
 
+**The mesh stays on BBR3 as it is,** as Félix settled on 1 January 2027. Changing the controller or its loss limit waits for figures from real sites, which [Figures for Canopy](#figures-for-canopy) is there to collect.
+
+One thing to look for in them is delay under load. `rayfish`, which also runs on `noq`, measured its BBR3 as slower than Cubic on a 100 Mbit/s link with a 40 ms round trip and up to 2% loss, with round trips of up to a second under load from a full queue. It carries TCP inside datagrams and ran a different build, so its speeds don't carry over to the mesh, and ours had BBR3 well ahead on lossy links. The mesh's delay under load hasn't been measured.
+
 What #F11 found building grove, which later cards have to keep true:
 
 - **Never call `noq`'s `rebind`** with a new socket wrapper. `noq` takes the sender it answers strangers with from the socket when the endpoint is made, and a new wrapper would hand it one that sends. Swap the socket underneath the wrapper instead, which matters to whatever handles a host's network changing.
 - **`grease_quic_bit` stays off,** since a beacon is told from QUIC by that bit being clear.
 - **Connection IDs are never validated,** so `noq` can't send a stateless reset in answer to a packet recorded and sent again.
+
+## Figures for Canopy
+
+Félix asked on 1 January 2027 for data about the mesh to reach Canopy, so that later choices rest on real sites. This goes in the first release, since nothing can be learnt about the time before it.
+
+**Canopy needs no change for it.** It keeps the detail of every Seedling report whole, in a history stored by week that nothing deletes. The Seedling report already has a `mesh` member. Showing the figures is for #canopy/A9, and until then they are there to query.
+
+What the figures have to answer:
+
+| question | what answers it |
+| --- | --- |
+| Do sites lose more than 2% of packets, where BBR3 slows down? | packets sent and lost to each server, and how many minutes were above 2% |
+| Is that loss random, or a full link? | loss while busy apart from loss while quiet, and the lowest and highest round trips |
+| Does heavy traffic make everything else slow? | the lowest, middle and highest round trips |
+| How often are relays used, and for whom? | how each server is reached, and by way of which others |
+| Is UDP 6374 open where it should be? | the servers out of reach, and why |
+| Do links carry large enough packets? | the largest packet found for each link, and how often it shrank |
+| Does IPv6 get used? | the kind of address each connection uses |
+| Do connections last? | connections opened and lost, and restarts of the mesh process |
+
+- **Totals, not rates,** since the mesh process started, with when that was. A report that never arrives then loses detail and not the count.
+- **Every 15 minutes rather than every minute.** At about 250 bytes for each other server, a host in a mesh of 20 would otherwise add about 7 MB a day to Canopy's history. Every 15 minutes it is under half a megabyte.
+- **Nothing about a phone or laptop but how many there are.** Where and when one connects says where a person is. No address of any node goes in either, only its kind.
+- **Only direct connections are measured,** as grove already does for its route costs. The servers at each end of a relayed path report their own hops.
+- **A server that can't reach Canopy** is still covered from the other side by the servers that reach it.
+
+## Compared with rayfish
+
+[rayfish](https://github.com/rayfish/rayfish) 0.5.25 was read on 1 January 2027, from its source. It is a peer-to-peer VPN for people's own computers, phones and servers, written in Rust on iroh, and calls itself experimental. It and grove share `noq` underneath.
+
+| | grove | rayfish |
+| --- | --- | --- |
+| who admits and removes | any signer, each judged by its own history | whoever holds the network's one private key, which is copied to each coordinator |
+| taking that right away | remove the signer, and undo what it did | no way found: a coordinator can't be kicked, and the key is never replaced |
+| how changes spread | signed statements between any nodes | a signed list, found through the BitTorrent DHT or passed on by a peer |
+| with no internet | everything works | members already connected go on, and it finds others on the same network |
+| no direct route | other servers relay, over several steps | iroh's relay servers, and never another member |
+| hidden from scans | yes | no, and the DHT record lists some members |
+| keys | post-quantum identity and key exchange | Ed25519 and ordinary key exchange |
+| what it carries | services that an operator offers and links | IP packets between computers, behind a firewall on each |
+| message formats | maps, so fields can be added | arrays, so a new field needs a new protocol version |
+| a computer that runs nothing else | not yet | yes, including without root |
+
+Nothing in it is a reason to change the design. What it solves that the mesh doesn't is mostly for people's own devices, so it is worth reading again for the phones and laptops card:
+
+- It closes a phone's connections after two quiet minutes but leaves the VPN and DNS up, so the next packet reconnects.
+- It asks encrypted public DNS before the local network's, since a hotel's or airport's can answer every name with its own page. It does the reverse for names an operator configured, which may only exist locally.
+- It stops Tailscale on the same computer from sending its own traffic through the mesh. That can't happen on a server, where mesh addresses never reach the host's own network, but could on a laptop.
+- It needs no root where it offers a proxy rather than a network interface, which could suit a locked-down laptop.
 
 ## Cryptography
 
