@@ -94,10 +94,10 @@ A node MUST connect under the current secret, and MUST also try each former secr
 A node MUST tell its peers which is the latest secret it holds, by its number and its [secret ID](wire.md#secret-id), and nodes MUST pass this on with its [addresses](#finding-peers).
 A signer MUST stop accepting a former secret, without an operator asking, once every node it trusts, and every [unread node](trust.md#unread-node), other than those that are [dormant](trust.md#dormant-node), is known to hold a later one.
 The signer MUST then tell the members it connects to, and they MUST stop accepting it too.
-The runtime MUST show the operator which nodes are not known to hold the current secret.
+The runtime MUST show the operator which nodes are not known to hold the current secret, or how many more there are where it [has no room to list them all](../interface/mesh.md#long-lists).
 
 An operator of a host signer MAY end the former secrets before then.
-Before they do, the runtime MUST show them each node not known to hold the current secret, and say that one which has not received it by then can return only with a new invite.
+Before they do, the runtime MUST show them those nodes in the same way, and say that one which has not received it by then can return only with a new invite.
 That host signer MUST sign a statement naming the secrets it ends, and nodes MUST pass it on as they do [membership statements](trust.md#passing-on-statements).
 A node MUST stop accepting each secret named as soon as it holds a later one.
 

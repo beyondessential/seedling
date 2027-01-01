@@ -86,10 +86,10 @@ The person removing a signer MUST choose whether the signer is retired or revoke
 The removal of a [member](overview.md#signer-and-member) carries no such choice.
 A host that removes an [unread node](#unread-node), as retired or as revoked, MUST take it to have admitted and removed nobody, and so MUST remove that node alone.
 
-Before an operator removes a signer, either way, the runtime MUST show them each [unread node](#unread-node) that would stop being one and would not be trusted instead, and MUST say that such a node stays in the mesh only where another host lets it in again or, for a signer that is retired, can take it over.
+Before an operator removes a signer, either way, the runtime MUST show them each [unread node](#unread-node) that would stop being one and would not be trusted instead, or how many more of them there are where it [has no room to list them all](../interface/mesh.md#long-lists), and MUST say that such a node stays in the mesh only where another host lets it in again or, for a signer that is retired, can take it over.
 The host MUST NOT remove any of those along with the signer.
 
-Before an operator revokes an unread node, the runtime MUST say that this does not settle what that node admitted and removed, and that a host of a later version can settle it.
+Before an operator removes an unread node that is not known to be a [member](overview.md#signer-and-member), other than as retired, the runtime MUST say that this does not settle what that node admitted and removed, and that a host of a later version can settle it.
 
 > [!NOTE]
 > A replaced phone or a rebuilt server is retired, and nobody it let in notices.
@@ -139,6 +139,7 @@ Before an operator revokes a signer, or confirms doing so, the runtime MUST show
 - each node that the signer admitted, or that was admitted by one it had admitted, however many admissions deep;
 - each node that the signer removed, other than one that the host knows to be a host node, or one that the host knows the signer's [node type](overview.md#node-types) does not let it remove.
 
+Where it [has no room to list them all](../interface/mesh.md#long-lists), it MUST show how many more of either there are.
 It MUST let them choose, all at once or one by one, which of those nodes to keep and which of those removals to undo.
 The host MUST then sign a membership statement that:
 
@@ -168,8 +169,8 @@ An operator MAY instead dismiss it, and MAY confirm it later.
 The runtime MUST have an operator who confirms a removal start from the choices of the other node that removed it, or of the one whose removal this host held first where several did.
 For a signer, those are whether it is retired or revoked and, where it is [revoked](#revoking-a-signer):
 
-- to keep each node that the host would show them as admitted, other than one that the other node has also removed;
-- to undo each removal that the host would show them, other than of a node that the other node has also removed.
+- to keep each node that the host would show or count for them as admitted, other than one that the other node has also removed;
+- to undo each removal that the host would show or count for them, other than of a node that the other node has also removed.
 
 The runtime MUST go by every statement of the other node that the host holds in working these out, and MUST have the operator start from keeping each host node whose removal an operator of this host has dismissed.
 
