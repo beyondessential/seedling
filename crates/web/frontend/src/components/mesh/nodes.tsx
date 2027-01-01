@@ -74,7 +74,7 @@ export function SubpageTitle({ children }: { children: string }) {
 }
 
 /** A titled table with what can be done to all of it, whose last column holds
- *  what can be done to each row. */
+ *  what can be done to each row. A `lastWidth` of null leaves that column out. */
 export function TableSection({
   title,
   action,
@@ -86,7 +86,7 @@ export function TableSection({
   title: string;
   action?: ReactNode;
   columns: string[];
-  lastWidth?: number | "auto";
+  lastWidth?: number | "auto" | null;
   /** What is said in place of a table with no rows. */
   empty?: string;
   children: ReactNode;
@@ -111,7 +111,7 @@ export function TableSection({
                 {columns.map((column) => (
                   <TableCell key={column}>{column}</TableCell>
                 ))}
-                <TableCell sx={{ width: lastWidth }} />
+                {lastWidth !== null && <TableCell sx={{ width: lastWidth }} />}
               </TableRow>
             </TableHead>
             <TableBody>{children}</TableBody>

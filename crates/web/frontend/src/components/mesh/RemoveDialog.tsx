@@ -72,8 +72,14 @@ interface ResultRow {
 }
 
 function Results({ title, all, rows }: { title: string; all: ReactNode; rows: ResultRow[] }) {
+  const acts = rows.some((row) => row.action !== null);
   return (
-    <TableSection title={title} action={all} columns={["Node", "Result"]} lastWidth="auto">
+    <TableSection
+      title={title}
+      action={all}
+      columns={["Node", "Result"]}
+      lastWidth={acts ? "auto" : null}
+    >
       {rows.map(({ node, by, result, action }) => (
         <TableRow key={node.node_id}>
           <TableCell>
@@ -87,7 +93,7 @@ function Results({ title, all, rows }: { title: string; all: ReactNode; rows: Re
               </Typography>
             )}
           </TableCell>
-          <TableCell align="right">{action}</TableCell>
+          {acts && <TableCell align="right">{action}</TableCell>}
         </TableRow>
       ))}
     </TableSection>

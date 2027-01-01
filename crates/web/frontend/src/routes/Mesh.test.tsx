@@ -782,6 +782,8 @@ describe("Removing", () => {
     });
     expect(within(newer).getByText("Ward display")).toBeTruthy();
     expect(within(newer).getByText(/or takes it over/)).toBeTruthy();
+    expect(within(newer).getAllByRole("columnheader")).toHaveLength(2);
+    expect(within(newer).getAllByRole("cell")).toHaveLength(2);
     fireEvent.click(dialog().getByRole("radio", { name: "Lost or stolen" }));
     await waitFor(() => expect(within(newer).queryByText(/or takes it over/)).toBeNull());
   });
