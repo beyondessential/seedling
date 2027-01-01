@@ -63,6 +63,13 @@ fn exposed(told: &ToldService) -> Result<Exposed, Problem> {
     })
 }
 
+/// The type of a node doesn't tell, since an unread node can have one that is
+/// known here, and a removed one keeps its own.
+// spec: MTRU#trusted-nodes
+fn is_trusted(live: &Live, node: NodeId) -> bool {
+    live.node.standing(node).trusted().is_some()
+}
+
 impl Process {
     /// Have the node expose what the runtime last said. Gives how many
     /// connections that closed to each service.
@@ -347,12 +354,12 @@ impl Process {
         let refused = self.refused.lock().unwrap();
         let still = refused.iter().filter(|link| links.contains(link));
         still
+            .filter(|link| is_trusted(live, link.node))
             .map(|link| RefusedLink {
                 node: forms::summary(&live.node, link.node),
                 port: link.port,
                 protocol: forms::protocol_name(link.protocol),
             })
-            .filter(|link| link.node.node_type.is_some())
             .collect()
     }
 
@@ -360,10 +367,9 @@ impl Process {
     // spec: SITE#endpoint-addressing
     pub(super) fn untrusted_links(&self, live: &Live) -> BTreeSet<String> {
         let nodes = self.links().into_iter().map(|link| link.node);
-        let nodes = nodes.map(|node| forms::summary(&live.node, node));
         nodes
-            .filter(|node| node.node_type.is_none())
-            .map(|node| node.node_id)
+            .filter(|node| !is_trusted(live, *node))
+            .map(|node| node.to_string())
             .collect()
     }
 
