@@ -515,7 +515,7 @@ Félix proposed the fix the same day, and the models bear it out: **what a serve
 | `checks.als` | the earlier checks on reach, agreement and joining | 5 nodes, 4 or 5 statements |
 | `Spreading.tla` | the same with statements arriving in any order, and after a snapshot is restored. Every device that an honest server let in, and nobody honest removed, is trusted again once the thief is revoked | 2 or 3 servers, 1 to 3 devices, 3 or 4 statements |
 
-Two attacks in `holes.als` and two TLC runs, `Spreading-unmarked` and `Spreading-puppet-kept`, leave a part of this out and are meant to fail, and do.
+Two attacks in `holes.als` and two TLC runs, `Spreading-unmarked` and `Spreading-puppet-kept`, leave a part of this out and are meant to fail, and do. `Spreading-stolen-server` passes but took over seven minutes with three workers on a busy machine, so it needs making smaller before it runs on every pull request.
 
 **When each statement was first held (Félix, 1 January 2027).** The second half of the proposal has servers vouch for what they have already seen, so that an operator revoking a signer can tell last year's admissions from last night's. It guides the operator and never decides who is trusted, so clocks can't make servers disagree, and there was nothing in it to model.
 
