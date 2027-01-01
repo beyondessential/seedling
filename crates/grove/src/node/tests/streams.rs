@@ -10,13 +10,16 @@ use super::{
 };
 use crate::{
     cbor::read_item,
-    node::streams::{Reader, Signers, encode_kind, kind, read_kind},
+    node::streams::{
+        Reader, Signers, accept_admission, encode_kind, kind, read_kind, receive_refusal,
+    },
     service::{Datagram, Protocol},
     testing::Link,
 };
 
 const OTHER: VarInt = VarInt::from_u32(0);
 const UNKNOWN_KIND: VarInt = VarInt::from_u32(1);
+const UNDECODABLE: VarInt = VarInt::from_u32(2);
 
 /// The far end of a connection, which says nothing of its own accord.
 pub(super) struct Far {
@@ -60,6 +63,19 @@ impl Far {
         let none = cbor::encode(|out| out.array(2)?.bytes(&[])?.bytes(&[]).map(drop));
         let said = [encode_kind(kind::HELD_STATEMENTS), summary, none].concat();
         held.write_all(&said).await.unwrap();
+    }
+
+    /// Have a node connect to a UDP service here, and give what it then has with
+    /// the stream that it was answered on.
+    async fn opens_udp(&self, node: &Running, here: &Running) -> (UdpTraffic, noq::SendStream) {
+        let asking = node.asks(here, TIME, Protocol::Udp);
+        let (mut answers, _asked) = self.quic.accept_bi().await.unwrap();
+        let open = hex::decode("a20100026474696d65").unwrap();
+        answers.write_all(&open).await.unwrap();
+        match asking.await.unwrap().unwrap().open {
+            Open::Udp(near) => (near, answers),
+            _ => panic!("not UDP"),
+        }
     }
 }
 
@@ -163,6 +179,44 @@ async fn more_signers_than_a_stream_may_name_go_on_another() {
 
 // spec: MWIR#streams
 #[tokio::test(start_paused = true)]
+async fn what_cannot_be_read_ahead_of_a_refusal_or_an_admission_is_refused() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
+    let (one, two) = (mesh.node(1), mesh.node(2));
+    let far = Far::connect(&two, &one).await;
+    settle().await;
+    let connection = one.node.connections().remove(0);
+
+    let refusals = async {
+        for begun in [&[0x6a][..], &[0xff], &[0x01, 0xff]] {
+            let mut stream = connection.quic().open_uni().await.unwrap();
+            stream.write_all(begun).await.unwrap();
+            let stopped = timeout(Duration::from_secs(5), stream.stopped()).await;
+            assert_eq!(stopped.unwrap().unwrap(), Some(UNDECODABLE), "{begun:x?}");
+        }
+        let mut stream = connection.quic().open_uni().await.unwrap();
+        stream.write_all(&[0x01, 0x41, 7]).await.unwrap();
+        stream
+    };
+    let (statement, _stream) = tokio::join!(receive_refusal(&far.quic), refusals);
+    assert_eq!(statement, [0x41, 7]);
+
+    let admissions = async {
+        let (mut send, mut receive) = connection.quic().open_bi().await.unwrap();
+        send.write_all(&[0x6a]).await.unwrap();
+        let stopped = timeout(Duration::from_secs(5), send.stopped()).await;
+        assert_eq!(stopped.unwrap().unwrap(), Some(UNDECODABLE));
+        let reset = receive.received_reset().await.unwrap();
+        assert_eq!(reset, Some(UNDECODABLE));
+        let (mut send, receive) = connection.quic().open_bi().await.unwrap();
+        send.write_all(&encode_kind(kind::ADMISSION)).await.unwrap();
+        (send, receive)
+    };
+    let (accepted, _stream) = tokio::join!(accept_admission(&far.quic), admissions);
+    accepted.unwrap();
+}
+
+// spec: MWIR#streams
+#[tokio::test(start_paused = true)]
 async fn a_query_refused_for_its_kind_is_not_asked_again_there() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
     let (one, two) = (mesh.node(1), mesh.node(2));
@@ -223,13 +277,7 @@ async fn no_more_large_packets_are_sent_to_an_end_that_knows_none() {
     let (one, two) = (mesh.node(1), mesh.node(2));
     let mut far = Far::connect(&two, &one).await;
     settle().await;
-    let asking = one.asks(&two, TIME, Protocol::Udp);
-    let (mut answers, _asked) = far.quic.accept_bi().await.unwrap();
-    let open = hex::decode("a20100026474696d65").unwrap();
-    answers.write_all(&open).await.unwrap();
-    let Open::Udp(near) = asking.await.unwrap().unwrap().open else {
-        panic!("not UDP");
-    };
+    let (near, answers) = far.opens_udp(&one, &two).await;
     // All of it is written at once, and it is refused before the rest comes.
     let slow = Link {
         rate: Some(1_000_000),

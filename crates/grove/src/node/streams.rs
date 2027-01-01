@@ -45,7 +45,7 @@ pub(super) mod kind {
     pub(in super::super) const STATEMENTS: u64 = 2;
     pub(super) const RETIRED_SECRETS: u64 = 3;
     pub(in super::super) const HELD_STATEMENTS: u64 = 4;
-    pub(super) const ADMISSION: u64 = 5;
+    pub(in super::super) const ADMISSION: u64 = 5;
     pub(in super::super) const TCP: u64 = 6;
     pub(in super::super) const UDP: u64 = 7;
     pub(in super::super) const LARGE_PACKET: u64 = 8;
@@ -117,18 +117,36 @@ pub(super) async fn open(quic: &noq::Connection, kind: u64) -> io::Result<SendSt
 
 pub(super) type Reader = BufReader<RecvStream>;
 
-/// Read the kind that a stream begins with.
+/// Read the kind that a stream begins with, refusing one where that fails.
 ///
 /// Reading by chunks from here on, and never with `noq`'s `read_to_end`: in
 /// 1.7.0 that fails on a stream whose end an earlier read has reached.
 // spec: MWIR#streams
 pub(super) async fn read_kind(stream: RecvStream) -> io::Result<(Option<u64>, Reader)> {
     let mut stream = BufReader::new(stream);
-    let item = cbor::read_item(&mut stream, 9).await?;
+    let item = match cbor::read_item(&mut stream, 9).await {
+        Ok(item) => item,
+        Err(error) => {
+            refuse(stream, Why::of(&error));
+            return Err(error);
+        }
+    };
     let kind = item
         .filter(|item| cbor::is_deterministic(item))
         .and_then(|item| minicbor::Decoder::new(&item).u64().ok());
     Ok((kind, stream))
+}
+
+/// [Read the kind](read_kind) of a stream of both directions, refusing the two
+/// of them where that fails.
+// spec: MWIR#streams
+async fn read_two_way_kind(
+    send: &mut SendStream,
+    receive: RecvStream,
+) -> io::Result<(Option<u64>, Reader)> {
+    read_kind(receive).await.inspect_err(|error| {
+        let _ = send.reset(Why::of(error).code());
+    })
 }
 
 pub(super) fn refuse(stream: Reader, why: Why) {
@@ -151,8 +169,10 @@ pub(super) async fn receive_refusal(quic: &noq::Connection) -> Vec<u8> {
     while let Ok(stream) = quic.accept_uni().await {
         match read_kind(stream).await {
             Ok((Some(kind::COUNTER_REFUSAL), mut stream)) => {
-                if let Ok(Some(statement)) = cbor::read_item(&mut stream, MAX_MESSAGE).await {
-                    return statement;
+                match cbor::read_item(&mut stream, MAX_MESSAGE).await {
+                    Ok(Some(statement)) => return statement,
+                    Ok(None) => refuse(stream, Why::Undecodable),
+                    Err(error) => refuse(stream, Why::of(&error)),
                 }
             }
             Ok((kind, stream)) => refuse(stream, Why::for_kind(kind)),
@@ -172,10 +192,11 @@ pub(super) async fn open_admission(quic: &noq::Connection) -> io::Result<(Passed
 // spec: MWIR#admission
 pub(super) async fn accept_admission(quic: &noq::Connection) -> io::Result<(Passed, Reader)> {
     loop {
-        let (send, receive) = quic.accept_bi().await?;
-        match read_kind(receive).await? {
-            (Some(kind::ADMISSION), receive) => return Ok((Passed::on(send), receive)),
-            (kind, receive) => TwoWay::accepted(send, receive).cut_as(Why::for_kind(kind)),
+        let (mut send, receive) = quic.accept_bi().await?;
+        match read_two_way_kind(&mut send, receive).await {
+            Ok((Some(kind::ADMISSION), receive)) => return Ok((Passed::on(send), receive)),
+            Ok((kind, receive)) => TwoWay::accepted(send, receive).cut_as(Why::for_kind(kind)),
+            Err(error) => debug!("a stream did not begin: {error}"),
         }
     }
 }
@@ -693,11 +714,10 @@ impl Inner {
         mut send: SendStream,
         receive: RecvStream,
     ) {
-        let (kind, receive) = match read_kind(receive).await {
+        let (kind, receive) = match read_two_way_kind(&mut send, receive).await {
             Ok(begun) => begun,
             Err(error) => {
                 debug!(peer = %connection.peer(), "a stream did not begin: {error}");
-                let _ = send.reset(Why::of(&error).code());
                 return;
             }
         };

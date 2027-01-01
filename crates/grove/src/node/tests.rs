@@ -1155,6 +1155,8 @@ async fn a_stream_that_cannot_be_read_is_refused_and_the_connection_goes_on() {
         ("a kind of two directions", 0, vec![vec![9], vec![0xa0]]),
         ("a kind that isn't a number", 2, vec![vec![0x41, 1]]),
         ("a kind in a longer form", 2, vec![vec![0x18, 2]]),
+        ("a kind longer than any", 2, vec![vec![0x6a]]),
+        ("a kind that isn't CBOR", 2, vec![vec![0xff]]),
         ("an indefinite array", 2, vec![vec![2], vec![0x9f]]),
         ("routes that are no map", 2, vec![vec![11], vec![0x80]]),
         ("routes without a relay cost", 2, vec![vec![11], vec![0xa0]]),
@@ -1180,6 +1182,7 @@ async fn a_stream_that_cannot_be_read_is_refused_and_the_connection_goes_on() {
     for (what, code, begun) in [
         ("a kind of one direction", 0, &b"\x01"[..]),
         ("an unknown kind", 1, b"\x17"),
+        ("a kind longer than any", 2, b"\x6a"),
         ("a request to connect that lacks a port", 2, b"\x06\xa0"),
         ("a query that is no map", 2, b"\x09\x80"),
         ("a request for a path that is no map", 2, b"\x0a\x80"),
