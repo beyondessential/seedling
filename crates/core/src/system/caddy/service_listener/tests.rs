@@ -420,3 +420,155 @@ fn requests_reach_their_route_with_their_forwarding_fields_in_the_proxy_image() 
         answers["v4"].0
     );
 }
+
+/// When the pod below says it answers.
+const POD_DATE: &str = "Sun, 06 Nov 1994 08:49:37 GMT";
+
+/// A pod that answers with each line of the request's fields in `names`, and
+/// with two lines of its own in `X-Multi`.
+fn pod_showing_lines(port: u16, names: &[&str]) -> Value {
+    let lines: String = names
+        .iter()
+        .map(|name| {
+            format!("{name}={{{{range index .Req.Header \"{name}\"}}}}[{{{{.}}}}]{{{{end}}}}\n")
+        })
+        .collect();
+    json!({
+        "listen": [format!("tcp6/:{port}")],
+        "automatic_https": { "disable": true },
+        "routes": [{ "handle": [
+            { "handler": "templates" },
+            {
+                "handler": "static_response",
+                "headers": { "Content-Type": ["text/plain"], "X-Multi": ["pod", "pod2"], "Date": [POD_DATE] },
+                "body": lines,
+            },
+        ]}],
+    })
+}
+
+// spec: PRX#header-operations
+#[test]
+#[ignore = "needs a container runtime and the proxy image; run by the caddy-config workflow"]
+fn header_operations_reach_the_other_side_as_declared_in_the_proxy_image() {
+    let several = |fields: &[&str]| RouteHeaderOps {
+        replace: fields
+            .iter()
+            .map(|field| ((*field).to_owned(), vec!["a".to_owned(), "b".to_owned()]))
+            .collect(),
+        ..Default::default()
+    };
+    let replaced = ["X-Multi", "X-Forwarded-For", "X-Forwarded-Port", "Via"];
+    let mut multi = proxied("/", &["[::1]:9001"], several(&replaced));
+    let ProxyRouteHandler::ReverseProxy { proxy, .. } = &mut multi.handler else {
+        unreachable!("built as a proxied route")
+    };
+    proxy.headers.response = several(&["X-Multi"]);
+    // Fields the proxy's HTTP client would supply where there are none.
+    let supplied = ["User-Agent", "Accept-Encoding"];
+    let removed = RouteHeaderOps {
+        remove: supplied.map(str::to_owned).into(),
+        ..Default::default()
+    };
+    let mut removing_both = proxied("/removed", &["[::1]:9001"], removed);
+    let ProxyRouteHandler::ReverseProxy { proxy, .. } = &mut removing_both.handler else {
+        unreachable!("built as a proxied route")
+    };
+    proxy.headers.response.remove = ["Date", "Server", "Via", "X-Multi"]
+        .map(str::to_owned)
+        .into();
+    let routes = vec![
+        multi,
+        removing_both,
+        ProxyRoute {
+            prefix: "/old".to_owned(),
+            handler: ProxyRouteHandler::RouteRedirect {
+                target: vec![RedirectSegment::Literal("/new".into())],
+                code: 308,
+                headers: several(&["X-Multi"]),
+            },
+        },
+    ];
+
+    let mut config = build_caddy_config(&ProxyConfig {
+        listeners: vec![ProxyListener {
+            port: 8,
+            proto: ProxyListenerProto::Http,
+        }],
+        virtual_hosts: vec![VirtualHost {
+            hostname: "any.example".to_owned(),
+            port: 8,
+            tls_acme: false,
+            redirect: None,
+            routes: routes.clone(),
+        }],
+        service_listeners: vec![ServiceListener {
+            service: web(),
+            port: 61000,
+            service_port: 80,
+            routes,
+        }],
+        ..Default::default()
+    });
+    config["apps"]["http"]["servers"]["pod"] =
+        pod_showing_lines(9001, &[&replaced[..], &supplied].concat());
+
+    let sent = ["X-Multi: client", "X-Forwarded-For: 198.51.100.7"];
+    // The proxy drops the fields a client names here before it forwards.
+    let dropping = ["Connection: X-Multi"];
+    let removing = ["User-Agent: client", "Accept-Encoding: br"];
+    let answers = ask(
+        &config,
+        &[
+            ("direct", request("::1", 61000, "/", &sent)),
+            ("direct-old", request("::1", 61000, "/old", &[])),
+            ("ingress", request("127.0.0.1", 8, "/", &sent)),
+            ("ingress-old", request("127.0.0.1", 8, "/old", &[])),
+            ("dropping", request("127.0.0.1", 8, "/", &dropping)),
+            ("removed", request("127.0.0.1", 8, "/removed", &removing)),
+            ("removed-none", request("::1", 61000, "/removed", &[])),
+        ],
+    );
+
+    for name in ["removed", "removed-none"] {
+        for field in supplied {
+            assert_eq!(answers[name].line(field), "", "{name}: {field}");
+        }
+        let received = &answers[name].0;
+        for field in ["Server: ", "Via: ", "X-Multi: "] {
+            assert!(
+                !received.lines().any(|line| line.starts_with(field)),
+                "{name}: {received}"
+            );
+        }
+        let dates: Vec<&str> = received
+            .lines()
+            .filter_map(|line| line.strip_prefix("Date: "))
+            .collect();
+        assert!(
+            dates.len() == 1 && dates[0] != POD_DATE,
+            "the proxy's own, in {name}: {received}"
+        );
+    }
+    for (name, answer) in answers.iter().filter(|(n, _)| !n.starts_with("removed")) {
+        let received: Vec<&str> = answer
+            .0
+            .lines()
+            .filter(|line| line.starts_with("X-Multi: "))
+            .collect();
+        assert_eq!(
+            received,
+            ["X-Multi: a", "X-Multi: b"],
+            "{name}: {}",
+            answer.0
+        );
+    }
+    for name in ["direct", "ingress", "dropping"] {
+        let answer = &answers[name];
+        assert_eq!(answer.line("X-Multi"), "[a][b]", "{name}");
+        assert_eq!(answer.line("X-Forwarded-Port"), "[a][b]", "{name}");
+        // The proxy writes these itself, so their values are joined.
+        assert_eq!(answer.line("X-Forwarded-For"), "[a,b]", "{name}");
+        assert_eq!(answer.line("Via"), "[a,b]", "{name}");
+    }
+}

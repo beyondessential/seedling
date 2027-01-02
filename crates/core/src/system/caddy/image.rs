@@ -86,6 +86,13 @@ fn referenced_modules(config: &serde_json::Value) -> std::collections::BTreeSet<
                         "{namespace}.reverse_proxy.selection_policies.{name}"
                     ));
                 }
+                // A transport is named by the inline `protocol` key of the
+                // `transport` object.
+                if let Some(serde_json::Value::Object(transport)) = map.get("transport")
+                    && let Some(serde_json::Value::String(name)) = transport.get("protocol")
+                {
+                    out.insert(format!("{namespace}.reverse_proxy.transport.{name}"));
+                }
                 // A listener wrapper is a module of its own namespace, and the
                 // routes of a layer 4 one are the layer 4 app's, whichever app
                 // the server holding them belongs to.
@@ -205,9 +212,15 @@ mod tests {
 
     fn header_ops() -> RouteHeaderOps {
         RouteHeaderOps {
-            replace: BTreeMap::from([("Cache-Control".to_owned(), vec!["no-store".to_owned()])]),
+            replace: BTreeMap::from([
+                ("Cache-Control".to_owned(), vec!["no-store".to_owned()]),
+                (
+                    "Link".to_owned(),
+                    vec!["</a>".to_owned(), "</b>".to_owned()],
+                ),
+            ]),
             add: BTreeMap::from([("Vary".to_owned(), vec!["Accept".to_owned()])]),
-            remove: vec!["Server".to_owned()],
+            remove: vec!["Server".to_owned(), "Accept-Encoding".to_owned()],
         }
     }
 

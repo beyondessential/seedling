@@ -41,6 +41,10 @@ http.reverse_proxy.selection_policies.least_conn
 http.reverse_proxy.selection_policies.random
 http.reverse_proxy.selection_policies.first
 
+# Named where a route has the proxy's HTTP client keep its own
+# `Accept-Encoding` off the requests it forwards.
+http.reverse_proxy.transport.http
+
 layer4
 layer4.handlers.proxy
 # A TLS ingress is terminated by the proxy before its stream is forwarded, and

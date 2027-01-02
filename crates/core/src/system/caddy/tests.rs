@@ -1848,6 +1848,125 @@ fn each_operation_is_emitted_in_the_proxys_own_vocabulary() {
 
 // spec: PRX#header-operations
 #[test]
+fn a_replacement_with_several_values_is_discarded_and_then_added() {
+    // The proxy joins several values it is given to `set` into one line, and
+    // writes one line for each it is given to `add`.
+    let several = ops(
+        &[("X-Multi", &["a", "b"]), ("X-Single", &["c"])],
+        &[("X-Added", &["d", "e"])],
+        &["X-Gone"],
+    );
+    let config = vhost_with(
+        "app.example.com",
+        vec![headed_route(
+            "/",
+            crate::system::types::RouteHeaders {
+                request: several.clone(),
+                response: several,
+            },
+            None,
+        )],
+    );
+    let handle = handle_for(&config);
+    let applied = serde_json::json!({
+        "set": { "X-Single": ["c"] },
+        "add": { "X-Multi": ["a", "b"], "X-Added": ["d", "e"] },
+        "delete": ["X-Gone"],
+    });
+
+    // Deferred operations are applied from the last handler to the first.
+    let mut deferred = applied.clone();
+    deferred["deferred"] = serde_json::json!(true);
+    assert_eq!(handle[0]["response"], deferred);
+    assert_eq!(
+        handle[1],
+        serde_json::json!({
+            "handler": "headers",
+            "response": { "delete": ["X-Multi"], "deferred": true },
+        })
+    );
+
+    let [.., discard, proxy] = &handle[..] else {
+        panic!("a handler ahead of the proxy")
+    };
+    assert_eq!(
+        *discard,
+        serde_json::json!({
+            "handler": "headers",
+            "request": { "delete": ["X-Multi"] },
+        })
+    );
+    assert_eq!(proxy["headers"]["request"], applied);
+}
+
+// spec: PRX#header-operations
+#[test]
+fn a_request_field_the_proxy_writes_is_still_set_when_given_several_values() {
+    // Discarding one ahead of the proxy would leave what the proxy then wrote
+    // beside what the app declared, and a `Host` set ahead of it would change
+    // the host the proxy reports as the client's.
+    let values: &[&str] = &["a", "b"];
+    let config = vhost_with(
+        "app.example.com",
+        vec![headed_route(
+            "/",
+            crate::system::types::RouteHeaders {
+                request: ops(&[("host", values), ("x-forwarded-for", values)], &[], &[]),
+                response: ops(&[("Via", values)], &[], &[]),
+            },
+            None,
+        )],
+    );
+    let handle = handle_for(&config);
+    assert_eq!(
+        handler(&handle, "reverse_proxy")["headers"]["request"],
+        serde_json::json!({ "set": { "host": values, "x-forwarded-for": values } })
+    );
+    // Only on a request: nothing is written to a response after its operations.
+    assert_eq!(
+        handle[0]["response"]["add"]["Via"],
+        serde_json::json!(values)
+    );
+}
+
+// spec: PRX#header-operations
+#[test]
+fn a_removed_request_field_the_proxy_would_supply_is_kept_from_coming_back() {
+    let handle = |request| {
+        handle_for(&vhost_with(
+            "app.example.com",
+            vec![headed_route(
+                "/",
+                crate::system::types::RouteHeaders {
+                    request,
+                    response: ops(&[], &[], &["User-Agent"]),
+                },
+                None,
+            )],
+        ))
+    };
+    let removed = handle(ops(&[], &[], &["user-agent", "accept-encoding"]));
+    let proxy = handler(&removed, "reverse_proxy");
+    assert_eq!(
+        proxy["headers"]["request"],
+        serde_json::json!({ "set": { "user-agent": [""] }, "delete": ["accept-encoding"] })
+    );
+    assert_eq!(
+        proxy["transport"],
+        serde_json::json!({ "protocol": "http", "compression": false })
+    );
+    // A response has no such default.
+    assert_eq!(
+        removed[0]["response"]["delete"],
+        serde_json::json!(["User-Agent"])
+    );
+
+    let other = handle(ops(&[], &[], &["X-Internal"]));
+    assert!(handler(&other, "reverse_proxy").get("transport").is_none());
+}
+
+// spec: PRX#header-operations
+#[test]
 fn response_operations_are_deferred_and_ordered_ahead_of_the_limiter() {
     // A route declaring that nothing under it may be cached must have that
     // hold for the responses the proxy produces in the upstream's place —
