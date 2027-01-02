@@ -613,22 +613,27 @@ fn an_empty_array_is_refused_rather_than_read_as_a_removal() {
 
 // spec: HTTP#header-operations
 #[test]
-fn several_values_for_a_request_field_that_takes_one_are_refused() {
+fn a_second_value_for_a_request_field_that_takes_one_is_refused() {
     let declared = |direction: &str, op: &str, name: &str, value: &str| {
         format!(r#"#{{ {direction}: #{{ {op}: #{{ "{name}": {value} }} }} }}"#)
     };
     for name in ["Host", "host", "User-Agent", "Early-Data"] {
-        for op in ["replace", "add"] {
-            let e = headers_err(&declared("request", op, name, r#"["a", "b"]"#));
-            assert!(e.contains("carries only one"), "{name}: {e}");
+        let e = headers_err(&declared("request", "replace", name, r#"["a", "b"]"#));
+        assert!(e.contains("carries only one"), "{name}: {e}");
+        // Adding asks for a value beside the one the request may carry.
+        for value in [r#""a""#, r#"["a", "b"]"#] {
+            let e = headers_err(&declared("request", "add", name, value));
+            assert!(e.contains("use `replace`"), "{name}: {e}");
         }
         headers(&declared("request", "replace", name, r#"["a"]"#));
         headers(&declared("request", "replace", name, r#""a""#));
         // A response gives these names no meaning of their own.
         headers(&declared("response", "replace", name, r#"["a", "b"]"#));
+        headers(&declared("response", "add", name, r#""a""#));
     }
     for name in ["X-Forwarded-For", "Forwarded", "Via"] {
         headers(&declared("request", "replace", name, r#"["a", "b"]"#));
+        headers(&declared("request", "add", name, r#""a""#));
     }
 }
 

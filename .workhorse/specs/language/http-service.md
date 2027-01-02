@@ -286,7 +286,7 @@ A value of any other type MUST throw, and so MUST an empty array.
 > [!NOTE]
 > `Set-Cookie` needs the array form, since several cookies cannot be folded into one header.
 
-A `request` operation giving `Host`, `User-Agent` or `Early-Data`, in any case, an array of more than one value MUST throw.
+In `request`, an `add` naming `Host`, `User-Agent` or `Early-Data`, in any case, MUST throw, and so MUST a `replace` giving one of them an array of more than one value.
 
 > [!NOTE]
 > Each of these is defined to carry a single value, and a request with several `Host` lines is malformed ([RFC 9112 §3.2](https://www.rfc-editor.org/rfc/rfc9112#section-3.2)).

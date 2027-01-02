@@ -1003,15 +1003,29 @@ fn collect_valued(
     for (name, value) in map {
         let name = HeaderName::parse(&name)?;
         let values = parse_values(value, direction, op, &name)?;
-        if direction == "request" && values.len() > 1 && takes_one_value(&name) {
-            return Err(format!(
-                "headers `{direction}.{op}` gives `{}` {} values, and a request carries only one",
-                name.as_str(),
-                values.len()
-            )
-            .into());
+        let one_value = direction == "request" && takes_one_value(&name);
+        let op = build(values);
+        match &op {
+            HeaderOp::Add(_) if one_value => {
+                return Err(format!(
+                    "headers `{direction}.add` names `{}`, of which a request carries only one; \
+                     use `replace` to set it",
+                    name.as_str()
+                )
+                .into());
+            }
+            HeaderOp::Replace(values) if one_value && values.len() > 1 => {
+                return Err(format!(
+                    "headers `{direction}.replace` gives `{}` {} values, and a request carries \
+                     only one",
+                    name.as_str(),
+                    values.len()
+                )
+                .into());
+            }
+            _ => {}
         }
-        into.set_unique(name, build(values), direction)?;
+        into.set_unique(name, op, direction)?;
     }
     Ok(())
 }
