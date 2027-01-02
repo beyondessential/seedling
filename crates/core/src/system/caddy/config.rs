@@ -587,10 +587,19 @@ impl Arrival<'_> {
     /// ahead of the proxy for them.
     // spec: PRX#forwarding-fields
     fn request_operations(&self, ops: &RouteHeaderOps) -> (Vec<Value>, Value) {
-        match self {
-            Self::Ingress { .. } => (forwarding::ingress_handlers().to_vec(), header_ops(ops)),
+        let (mut ahead, mut ops) = match self {
+            Self::Ingress { .. } => (forwarding::ingress_handlers().to_vec(), ops.clone()),
             Self::Service => service_listener::request_operations(ops),
+        };
+        // spec: PRX#header-operations
+        let discarded = replacements_as_additions(&mut ops, &PROXY_WRITTEN_FIELDS);
+        if !discarded.is_empty() {
+            ahead.push(json!({
+                "handler": "headers",
+                "request": { "delete": discarded },
+            }));
         }
+        (ahead, header_ops(&ops))
     }
 }
 
@@ -636,7 +645,7 @@ fn proxy_routes(routes: &[ProxyRoute], arrival: &Arrival<'_>) -> Vec<Value> {
                         })
                         .collect();
 
-                    let mut chain: Vec<Value> = Vec::with_capacity(7);
+                    let mut chain: Vec<Value> = Vec::with_capacity(9);
                     // spec: PRX#header-operations
                     // Ahead of everything else, because its operations are
                     // deferred to when the response headers are written.
@@ -645,7 +654,7 @@ fn proxy_routes(routes: &[ProxyRoute], arrival: &Arrival<'_>) -> Vec<Value> {
                     // rejection, or a failure to reach any upstream — as well
                     // as on one an upstream returned.
                     if !proxy.headers.response.is_empty() {
-                        chain.push(response_headers_handler(&proxy.headers.response));
+                        chain.extend(response_headers_handlers(&proxy.headers.response));
                     }
                     // spec: PRX#route-selection
                     // Answered at once rather than left to the proxy, which
@@ -712,13 +721,13 @@ fn proxy_routes(routes: &[ProxyRoute], arrival: &Arrival<'_>) -> Vec<Value> {
                 } => {
                     let (location, needs_request_parts) = redirect_location(target);
 
-                    let mut chain: Vec<Value> = Vec::with_capacity(3);
+                    let mut chain: Vec<Value> = Vec::with_capacity(4);
                     // spec: PRX#header-operations
                     // First, as on a proxied route: its response operations
                     // are deferred to when the headers are written, which is
                     // what puts them on the response this route serves.
                     if !headers.is_empty() {
-                        chain.push(response_headers_handler(headers));
+                        chain.extend(response_headers_handlers(headers));
                     }
                     if needs_request_parts {
                         chain.push(request_parts_handler(&route.prefix));
@@ -760,13 +769,60 @@ fn proxy_routes(routes: &[ProxyRoute], arrival: &Arrival<'_>) -> Vec<Value> {
 }
 
 // spec: PRX#header-operations
-fn response_headers_handler(ops: &RouteHeaderOps) -> Value {
-    let mut response = header_ops(ops);
+fn response_headers_handlers(ops: &RouteHeaderOps) -> Vec<Value> {
     // Applied when the response headers are written rather than on the way
     // in, so they reach whatever response the route ends up serving rather
     // than only one that came back from an upstream.
-    response["deferred"] = json!(true);
-    json!({ "handler": "headers", "response": response })
+    let deferred = |mut response: Value| {
+        response["deferred"] = json!(true);
+        json!({ "handler": "headers", "response": response })
+    };
+    let mut ops = ops.clone();
+    let discarded = replacements_as_additions(&mut ops, &[]);
+    let mut handlers = vec![deferred(header_ops(&ops))];
+    // After the other in the chain, because deferred operations are applied
+    // from the last handler to the first.
+    if !discarded.is_empty() {
+        handlers.push(deferred(json!({ "delete": discarded })));
+    }
+    handlers
+}
+
+/// The request fields the proxy writes for itself as it forwards, after every
+/// handler ahead of it, or sends one line of whatever it is given.
+///
+/// One of these cannot be discarded ahead of the proxy and then added to: what
+/// the proxy wrote would be there beside what the app declared, or in place of
+/// it. The forwarding fields missing here are ones the proxy leaves alone.
+// spec: PRX#header-operations
+const PROXY_WRITTEN_FIELDS: [&str; 7] = [
+    "X-Forwarded-For",
+    "X-Forwarded-Proto",
+    "X-Forwarded-Host",
+    "Host",
+    "Via",
+    "User-Agent",
+    "Early-Data",
+];
+
+/// Turn each replacement with several values into an addition of them, and
+/// return the names to discard before `ops` are applied.
+///
+/// The proxy joins the values it is given to set into one line, and writes
+/// those it is given to add as one line each. It adds before it deletes, so
+/// the discarding takes a handler of its own. Fields in `joined` are left as
+/// they are.
+// spec: PRX#header-operations
+fn replacements_as_additions(ops: &mut RouteHeaderOps, joined: &[&str]) -> Vec<String> {
+    let several = ops
+        .replace
+        .extract_if(.., |name, values| {
+            values.len() > 1 && !joined.iter().any(|j| j.eq_ignore_ascii_case(name))
+        })
+        .collect::<Vec<_>>();
+    let names = several.iter().map(|(name, _)| name.clone()).collect();
+    ops.add.extend(several);
+    names
 }
 
 /// One direction's operations in the proxy's own vocabulary.
@@ -776,7 +832,7 @@ fn response_headers_handler(ops: &RouteHeaderOps) -> Value {
 /// existing value and means something else entirely; emitting it here would
 /// turn every assignment into a search-and-replace that silently does nothing
 /// when the value is not already present.
-pub(super) fn header_ops(ops: &RouteHeaderOps) -> Value {
+fn header_ops(ops: &RouteHeaderOps) -> Value {
     let mut out = serde_json::Map::new();
     if !ops.replace.is_empty() {
         out.insert("set".into(), json!(ops.replace));

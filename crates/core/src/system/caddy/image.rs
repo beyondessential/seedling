@@ -205,7 +205,13 @@ mod tests {
 
     fn header_ops() -> RouteHeaderOps {
         RouteHeaderOps {
-            replace: BTreeMap::from([("Cache-Control".to_owned(), vec!["no-store".to_owned()])]),
+            replace: BTreeMap::from([
+                ("Cache-Control".to_owned(), vec!["no-store".to_owned()]),
+                (
+                    "Link".to_owned(),
+                    vec!["</a>".to_owned(), "</b>".to_owned()],
+                ),
+            ]),
             add: BTreeMap::from([("Vary".to_owned(), vec!["Accept".to_owned()])]),
             remove: vec!["Server".to_owned()],
         }

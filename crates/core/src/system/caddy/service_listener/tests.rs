@@ -420,3 +420,114 @@ fn requests_reach_their_route_with_their_forwarding_fields_in_the_proxy_image() 
         answers["v4"].0
     );
 }
+
+/// A pod that answers with each line of the request's fields in `names`, and
+/// with two lines of its own in `X-Multi`.
+fn pod_showing_lines(port: u16, names: &[&str]) -> Value {
+    let lines: String = names
+        .iter()
+        .map(|name| {
+            format!("{name}={{{{range index .Req.Header \"{name}\"}}}}[{{{{.}}}}]{{{{end}}}}\n")
+        })
+        .collect();
+    json!({
+        "listen": [format!("tcp6/:{port}")],
+        "automatic_https": { "disable": true },
+        "routes": [{ "handle": [
+            { "handler": "templates" },
+            {
+                "handler": "static_response",
+                "headers": { "Content-Type": ["text/plain"], "X-Multi": ["pod", "pod2"] },
+                "body": lines,
+            },
+        ]}],
+    })
+}
+
+// spec: PRX#header-operations
+#[test]
+#[ignore = "needs a container runtime and the proxy image; run by the caddy-config workflow"]
+fn each_value_of_a_replaced_header_is_a_line_of_its_own_in_the_proxy_image() {
+    let several = |fields: &[&str]| RouteHeaderOps {
+        replace: fields
+            .iter()
+            .map(|field| ((*field).to_owned(), vec!["a".to_owned(), "b".to_owned()]))
+            .collect(),
+        ..Default::default()
+    };
+    let shown = ["X-Multi", "X-Forwarded-For", "X-Forwarded-Port", "Via"];
+    let mut multi = proxied("/", &["[::1]:9001"], several(&shown));
+    let ProxyRouteHandler::ReverseProxy { proxy, .. } = &mut multi.handler else {
+        unreachable!("built as a proxied route")
+    };
+    proxy.headers.response = several(&["X-Multi"]);
+    let routes = vec![
+        multi,
+        ProxyRoute {
+            prefix: "/old".to_owned(),
+            handler: ProxyRouteHandler::RouteRedirect {
+                target: vec![RedirectSegment::Literal("/new".into())],
+                code: 308,
+                headers: several(&["X-Multi"]),
+            },
+        },
+    ];
+
+    let mut config = build_caddy_config(&ProxyConfig {
+        listeners: vec![ProxyListener {
+            port: 8,
+            proto: ProxyListenerProto::Http,
+        }],
+        virtual_hosts: vec![VirtualHost {
+            hostname: "any.example".to_owned(),
+            port: 8,
+            tls_acme: false,
+            redirect: None,
+            routes: routes.clone(),
+        }],
+        service_listeners: vec![ServiceListener {
+            service: web(),
+            port: 61000,
+            service_port: 80,
+            routes,
+        }],
+        ..Default::default()
+    });
+    config["apps"]["http"]["servers"]["pod"] = pod_showing_lines(9001, &shown);
+
+    let sent = ["X-Multi: client", "X-Forwarded-For: 198.51.100.7"];
+    // The proxy drops the fields a client names here before it forwards.
+    let dropping = ["Connection: X-Multi"];
+    let answers = ask(
+        &config,
+        &[
+            ("direct", request("::1", 61000, "/", &sent)),
+            ("direct-old", request("::1", 61000, "/old", &[])),
+            ("ingress", request("127.0.0.1", 8, "/", &sent)),
+            ("ingress-old", request("127.0.0.1", 8, "/old", &[])),
+            ("dropping", request("127.0.0.1", 8, "/", &dropping)),
+        ],
+    );
+
+    for (name, answer) in &answers {
+        let received: Vec<&str> = answer
+            .0
+            .lines()
+            .filter(|line| line.starts_with("X-Multi: "))
+            .collect();
+        assert_eq!(
+            received,
+            ["X-Multi: a", "X-Multi: b"],
+            "{name}: {}",
+            answer.0
+        );
+    }
+    for name in ["direct", "ingress", "dropping"] {
+        let answer = &answers[name];
+        assert_eq!(answer.line("X-Multi"), "[a][b]", "{name}");
+        assert_eq!(answer.line("X-Forwarded-Port"), "[a][b]", "{name}");
+        // The proxy writes these itself, so their values are joined.
+        assert_eq!(answer.line("X-Forwarded-For"), "[a,b]", "{name}");
+        assert_eq!(answer.line("Via"), "[a,b]", "{name}");
+    }
+}

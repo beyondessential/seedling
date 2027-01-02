@@ -336,7 +336,12 @@ A request operation replacing `Host` MUST change the host the upstream receives 
 A response operation MUST be applied to every response the route serves, including a response the proxy produces in the upstream's place, such as a rate-limit rejection or a failure to reach any upstream.
 
 The proxy MUST apply each operation's values literally, without substituting anything into them.
-A header carrying several values MUST reach the other side as several field lines, not folded into one.
+A header carrying several values MUST reach the other side as several field lines, not folded into one, unless it is a request field the proxy also writes.
+The request fields the proxy also writes are the [forwarding fields](#forwarding-fields), `Host`, `Via`, `User-Agent` and `Early-Data`.
+Several values of one of these MAY reach the upstream as one field line, which MUST then hold them in order, separated by commas.
+
+> [!NOTE]
+> Of these fields, those defined as lists mean the same on one line as on several ([RFC 9110 §5.3](https://www.rfc-editor.org/rfc/rfc9110#section-5.3)), and the rest are defined to take a single value.
 
 The runtime MUST NOT apply to a redirect route a response operation naming `Location` that the route inherits from its service.
 A redirect route's `Location` MUST be the one computed from its target.

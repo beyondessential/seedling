@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 
-use super::{config::header_ops, forwarding};
+use super::forwarding;
 use crate::system::types::{RouteHeaderOps, ServiceListener};
 
 /// The port the client connected to, as the service's pods are told it.
@@ -150,7 +150,7 @@ fn forwarding_routes(listener: &ServiceListener, tls_ports: &BTreeSet<u16>) -> V
 /// and applies these after.
 // spec: PRX#forwarding-fields
 // spec: PRX#header-operations
-pub(super) fn request_operations(ops: &RouteHeaderOps) -> (Vec<Value>, Value) {
+pub(super) fn request_operations(ops: &RouteHeaderOps) -> (Vec<Value>, RouteHeaderOps) {
     let named = |names: &BTreeMap<String, Vec<String>>, field: &str| {
         names.keys().any(|name| name.eq_ignore_ascii_case(field))
     };
@@ -187,7 +187,7 @@ pub(super) fn request_operations(ops: &RouteHeaderOps) -> (Vec<Value>, Value) {
             .insert(field.to_owned(), vec![held_var(field)]);
         merged.remove.push(absent_var(field));
     }
-    (ahead, header_ops(&merged))
+    (ahead, merged)
 }
 
 #[cfg(test)]
