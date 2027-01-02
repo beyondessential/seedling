@@ -793,14 +793,16 @@ fn response_headers_handlers(ops: &RouteHeaderOps) -> Vec<Value> {
 ///
 /// One of these cannot be discarded ahead of the proxy and then added to: what
 /// the proxy wrote would be there beside what the app declared, or in place of
-/// it. The forwarding fields missing here are ones the proxy leaves alone.
+/// it. The forwarding fields missing here are ones the proxy leaves alone. An
+/// app cannot declare several values for the last three, but a configuration
+/// cached before that was refused may hold them.
 // spec: PRX#header-operations
 const PROXY_WRITTEN_FIELDS: [&str; 7] = [
     "X-Forwarded-For",
     "X-Forwarded-Proto",
     "X-Forwarded-Host",
-    "Host",
     "Via",
+    "Host",
     "User-Agent",
     "Early-Data",
 ];

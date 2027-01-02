@@ -1003,9 +1003,26 @@ fn collect_valued(
     for (name, value) in map {
         let name = HeaderName::parse(&name)?;
         let values = parse_values(value, direction, op, &name)?;
+        if direction == "request" && values.len() > 1 && takes_one_value(&name) {
+            return Err(format!(
+                "headers `{direction}.{op}` gives `{}` {} values, and a request carries only one",
+                name.as_str(),
+                values.len()
+            )
+            .into());
+        }
         into.set_unique(name, build(values), direction)?;
     }
     Ok(())
+}
+
+/// Whether a request field is defined to carry a single value, so that several
+/// would make the request malformed or be dropped on the way.
+// spec: HTTP#header-operations
+fn takes_one_value(name: &HeaderName) -> bool {
+    ["host", "user-agent", "early-data"]
+        .iter()
+        .any(|field| name.as_str().eq_ignore_ascii_case(field))
 }
 
 /// A value is a string, or an array of strings where the header is to carry
