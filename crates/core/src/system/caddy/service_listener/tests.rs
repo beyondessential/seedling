@@ -447,7 +447,7 @@ fn pod_showing_lines(port: u16, names: &[&str]) -> Value {
 // spec: PRX#header-operations
 #[test]
 #[ignore = "needs a container runtime and the proxy image; run by the caddy-config workflow"]
-fn each_value_of_a_replaced_header_is_a_line_of_its_own_in_the_proxy_image() {
+fn header_operations_reach_the_other_side_as_declared_in_the_proxy_image() {
     let several = |fields: &[&str]| RouteHeaderOps {
         replace: fields
             .iter()
@@ -455,14 +455,21 @@ fn each_value_of_a_replaced_header_is_a_line_of_its_own_in_the_proxy_image() {
             .collect(),
         ..Default::default()
     };
-    let shown = ["X-Multi", "X-Forwarded-For", "X-Forwarded-Port", "Via"];
-    let mut multi = proxied("/", &["[::1]:9001"], several(&shown));
+    let replaced = ["X-Multi", "X-Forwarded-For", "X-Forwarded-Port", "Via"];
+    let mut multi = proxied("/", &["[::1]:9001"], several(&replaced));
     let ProxyRouteHandler::ReverseProxy { proxy, .. } = &mut multi.handler else {
         unreachable!("built as a proxied route")
     };
     proxy.headers.response = several(&["X-Multi"]);
+    // Fields the proxy's HTTP client would supply where there are none.
+    let supplied = ["User-Agent", "Accept-Encoding"];
+    let removed = RouteHeaderOps {
+        remove: supplied.map(str::to_owned).into(),
+        ..Default::default()
+    };
     let routes = vec![
         multi,
+        proxied("/removed", &["[::1]:9001"], removed),
         ProxyRoute {
             prefix: "/old".to_owned(),
             handler: ProxyRouteHandler::RouteRedirect {
@@ -493,11 +500,13 @@ fn each_value_of_a_replaced_header_is_a_line_of_its_own_in_the_proxy_image() {
         }],
         ..Default::default()
     });
-    config["apps"]["http"]["servers"]["pod"] = pod_showing_lines(9001, &shown);
+    config["apps"]["http"]["servers"]["pod"] =
+        pod_showing_lines(9001, &[&replaced[..], &supplied].concat());
 
     let sent = ["X-Multi: client", "X-Forwarded-For: 198.51.100.7"];
     // The proxy drops the fields a client names here before it forwards.
     let dropping = ["Connection: X-Multi"];
+    let removing = ["User-Agent: client", "Accept-Encoding: br"];
     let answers = ask(
         &config,
         &[
@@ -506,10 +515,17 @@ fn each_value_of_a_replaced_header_is_a_line_of_its_own_in_the_proxy_image() {
             ("ingress", request("127.0.0.1", 8, "/", &sent)),
             ("ingress-old", request("127.0.0.1", 8, "/old", &[])),
             ("dropping", request("127.0.0.1", 8, "/", &dropping)),
+            ("removed", request("127.0.0.1", 8, "/removed", &removing)),
+            ("removed-none", request("::1", 61000, "/removed", &[])),
         ],
     );
 
-    for (name, answer) in &answers {
+    for name in ["removed", "removed-none"] {
+        for field in supplied {
+            assert_eq!(answers[name].line(field), "", "{name}: {field}");
+        }
+    }
+    for (name, answer) in answers.iter().filter(|(n, _)| !n.starts_with("removed")) {
         let received: Vec<&str> = answer
             .0
             .lines()

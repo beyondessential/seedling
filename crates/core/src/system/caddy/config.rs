@@ -599,6 +599,7 @@ impl Arrival<'_> {
                 "request": { "delete": discarded },
             }));
         }
+        blank_removed_user_agent(&mut ops);
         (ahead, header_ops(&ops))
     }
 }
@@ -709,6 +710,16 @@ fn proxy_routes(routes: &[ProxyRoute], arrival: &Arrival<'_>) -> Vec<Value> {
                     // them prevails.
                     if request.as_object().is_some_and(|ops| !ops.is_empty()) {
                         reverse_proxy["headers"] = json!({ "request": request });
+                    }
+                    // spec: PRX#header-operations
+                    // The proxy otherwise asks an upstream for gzip on a
+                    // request that has no `Accept-Encoding`, which would put
+                    // back one the app removed.
+                    if names_field(&proxy.headers.request, "Accept-Encoding") {
+                        reverse_proxy["transport"] = json!({
+                            "protocol": "http",
+                            "compression": false,
+                        });
                     }
                     chain.push(reverse_proxy);
                     chain
@@ -825,6 +836,29 @@ fn replacements_as_additions(ops: &mut RouteHeaderOps, joined: &[&str]) -> Vec<S
     let names = several.iter().map(|(name, _)| name.clone()).collect();
     ops.add.extend(several);
     names
+}
+
+/// Turn the removal of a request's `User-Agent` into setting it blank.
+///
+/// The proxy sends no `User-Agent` when it is blank, and one naming its own
+/// HTTP library when it is missing.
+// spec: PRX#header-operations
+fn blank_removed_user_agent(ops: &mut RouteHeaderOps) {
+    let removed = ops
+        .remove
+        .extract_if(.., |name| name.eq_ignore_ascii_case("User-Agent"))
+        .map(|name| (name, vec![String::new()]))
+        .collect::<Vec<_>>();
+    ops.replace.extend(removed);
+}
+
+/// Whether any of `ops` is on `field`.
+fn names_field(ops: &RouteHeaderOps, field: &str) -> bool {
+    ops.replace
+        .keys()
+        .chain(ops.add.keys())
+        .chain(&ops.remove)
+        .any(|name| name.eq_ignore_ascii_case(field))
 }
 
 /// One direction's operations in the proxy's own vocabulary.

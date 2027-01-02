@@ -1931,6 +1931,42 @@ fn a_request_field_the_proxy_writes_is_still_set_when_given_several_values() {
 
 // spec: PRX#header-operations
 #[test]
+fn a_removed_request_field_the_proxy_would_supply_is_kept_from_coming_back() {
+    let handle = |request| {
+        handle_for(&vhost_with(
+            "app.example.com",
+            vec![headed_route(
+                "/",
+                crate::system::types::RouteHeaders {
+                    request,
+                    response: ops(&[], &[], &["User-Agent"]),
+                },
+                None,
+            )],
+        ))
+    };
+    let removed = handle(ops(&[], &[], &["user-agent", "accept-encoding"]));
+    let proxy = handler(&removed, "reverse_proxy");
+    assert_eq!(
+        proxy["headers"]["request"],
+        serde_json::json!({ "set": { "user-agent": [""] }, "delete": ["accept-encoding"] })
+    );
+    assert_eq!(
+        proxy["transport"],
+        serde_json::json!({ "protocol": "http", "compression": false })
+    );
+    // A response has no such default.
+    assert_eq!(
+        removed[0]["response"]["delete"],
+        serde_json::json!(["User-Agent"])
+    );
+
+    let other = handle(ops(&[], &[], &["X-Internal"]));
+    assert!(handler(&other, "reverse_proxy").get("transport").is_none());
+}
+
+// spec: PRX#header-operations
+#[test]
 fn response_operations_are_deferred_and_ordered_ahead_of_the_limiter() {
     // A route declaring that nothing under it may be cached must have that
     // hold for the responses the proxy produces in the upstream's place —
