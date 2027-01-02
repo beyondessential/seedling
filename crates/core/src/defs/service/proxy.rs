@@ -1023,6 +1023,18 @@ fn collect_valued(
                 )
                 .into());
             }
+            HeaderOp::Replace(values)
+                if direction == "request"
+                    && name.as_str().eq_ignore_ascii_case("host")
+                    && values.iter().all(|value| value.trim().is_empty()) =>
+            {
+                return Err(format!(
+                    "headers `{direction}.replace` gives `{}` no value, and a request always \
+                     carries one, so the pod would be sent one the app did not choose",
+                    name.as_str()
+                )
+                .into());
+            }
             _ => {}
         }
         into.set_unique(name, op, direction)?;
@@ -1037,6 +1049,19 @@ fn takes_one_value(name: &HeaderName) -> bool {
     ["host", "user-agent", "early-data"]
         .iter()
         .any(|field| name.as_str().eq_ignore_ascii_case(field))
+}
+
+/// Whether the proxy gives a message this field where it has none, with a value
+/// that would mislead whoever reads it.
+///
+/// A response's `Date` is supplied too, and is the right one.
+// spec: HTTP#header-operations
+fn made_up_when_missing(direction: &str, name: &HeaderName) -> bool {
+    let field = match direction {
+        "request" => "host",
+        _ => "content-type",
+    };
+    name.as_str().eq_ignore_ascii_case(field)
 }
 
 /// A value is a string, or an array of strings where the header is to carry
@@ -1154,6 +1179,15 @@ fn collect_removals(
             format!("headers `{direction}.remove` must be an array of header names, got {t}").into()
         })?;
         let name = HeaderName::parse(&name)?;
+        if made_up_when_missing(direction, &name) {
+            return Err(format!(
+                "headers `{direction}.remove` names `{}`, which the proxy supplies where there is \
+                 none, so the other side would receive a value the app did not choose; use \
+                 `replace` to choose it",
+                name.as_str()
+            )
+            .into());
+        }
         into.set_unique(name, HeaderOp::Remove, direction)?;
     }
     Ok(())

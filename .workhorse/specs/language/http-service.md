@@ -291,7 +291,14 @@ In `request`, an `add` naming `Host`, `User-Agent` or `Early-Data`, in any case,
 > [!NOTE]
 > Each of these is defined to carry a single value, and a request with several `Host` lines is malformed ([RFC 9112 §3.2](https://www.rfc-editor.org/rfc/rfc9112#section-3.2)).
 
-Removing a header the message does not carry, and replacing one it does not yet carry, are both well-formed.
+In `request`, a `remove` naming `Host`, in any case, MUST throw, and so MUST a `replace` giving it a value that is empty or only whitespace.
+In `response`, a `remove` naming `Content-Type`, in any case, MUST throw.
+
+> [!NOTE]
+> Every HTTP/1.1 request carries a `Host` ([RFC 9112 §3.2](https://www.rfc-editor.org/rfc/rfc9112#section-3.2)), so a pod would be sent one the app did not choose.
+> A proxy may supply a missing `Content-Type` by guessing from the body, and a client would act on the guess.
+
+Removing any other header the message does not carry, and replacing one it does not yet carry, are both well-formed.
 
 ### Header names
 

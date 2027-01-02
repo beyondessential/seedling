@@ -421,6 +421,9 @@ fn requests_reach_their_route_with_their_forwarding_fields_in_the_proxy_image() 
     );
 }
 
+/// When the pod below says it answers.
+const POD_DATE: &str = "Sun, 06 Nov 1994 08:49:37 GMT";
+
 /// A pod that answers with each line of the request's fields in `names`, and
 /// with two lines of its own in `X-Multi`.
 fn pod_showing_lines(port: u16, names: &[&str]) -> Value {
@@ -437,7 +440,7 @@ fn pod_showing_lines(port: u16, names: &[&str]) -> Value {
             { "handler": "templates" },
             {
                 "handler": "static_response",
-                "headers": { "Content-Type": ["text/plain"], "X-Multi": ["pod", "pod2"] },
+                "headers": { "Content-Type": ["text/plain"], "X-Multi": ["pod", "pod2"], "Date": [POD_DATE] },
                 "body": lines,
             },
         ]}],
@@ -467,9 +470,16 @@ fn header_operations_reach_the_other_side_as_declared_in_the_proxy_image() {
         remove: supplied.map(str::to_owned).into(),
         ..Default::default()
     };
+    let mut removing_both = proxied("/removed", &["[::1]:9001"], removed);
+    let ProxyRouteHandler::ReverseProxy { proxy, .. } = &mut removing_both.handler else {
+        unreachable!("built as a proxied route")
+    };
+    proxy.headers.response.remove = ["Date", "Server", "Via", "X-Multi"]
+        .map(str::to_owned)
+        .into();
     let routes = vec![
         multi,
-        proxied("/removed", &["[::1]:9001"], removed),
+        removing_both,
         ProxyRoute {
             prefix: "/old".to_owned(),
             handler: ProxyRouteHandler::RouteRedirect {
@@ -524,6 +534,21 @@ fn header_operations_reach_the_other_side_as_declared_in_the_proxy_image() {
         for field in supplied {
             assert_eq!(answers[name].line(field), "", "{name}: {field}");
         }
+        let received = &answers[name].0;
+        for field in ["Server: ", "Via: ", "X-Multi: "] {
+            assert!(
+                !received.lines().any(|line| line.starts_with(field)),
+                "{name}: {received}"
+            );
+        }
+        let dates: Vec<&str> = received
+            .lines()
+            .filter_map(|line| line.strip_prefix("Date: "))
+            .collect();
+        assert!(
+            dates.len() == 1 && dates[0] != POD_DATE,
+            "the proxy's own, in {name}: {received}"
+        );
     }
     for (name, answer) in answers.iter().filter(|(n, _)| !n.starts_with("removed")) {
         let received: Vec<&str> = answer

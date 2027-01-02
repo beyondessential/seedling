@@ -335,6 +335,11 @@ A request operation replacing `Host` MUST change the host the upstream receives 
 
 A response operation MUST be applied to every response the route serves, including a response the proxy produces in the upstream's place, such as a rate-limit rejection or a failure to reach any upstream.
 
+A response whose `Date` an operation removes MUST reach the client with the time the proxy sent it as its `Date`, in place of the upstream's.
+
+> [!NOTE]
+> [RFC 9110 §6.6.1](https://www.rfc-editor.org/rfc/rfc9110#section-6.6.1) has a recipient that forwards a response with no `Date` add one.
+
 The proxy MUST apply each operation's values literally, without substituting anything into them.
 A header carrying several values MUST reach the other side as several field lines, not folded into one, unless it is a request's `Via` or one of its [forwarding fields](#forwarding-fields).
 Several values of one of these MAY reach the upstream as one field line, which MUST then hold them in order, separated by commas.

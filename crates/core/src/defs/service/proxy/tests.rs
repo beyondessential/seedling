@@ -639,6 +639,37 @@ fn a_second_value_for_a_request_field_that_takes_one_is_refused() {
 
 // spec: HTTP#header-operations
 #[test]
+fn leaving_out_a_field_the_proxy_would_make_up_is_refused() {
+    let removing =
+        |direction: &str, name: &str| format!(r#"#{{ {direction}: #{{ remove: ["{name}"] }} }}"#);
+    for (direction, name) in [
+        ("request", "Host"),
+        ("request", "host"),
+        ("response", "Content-Type"),
+        ("response", "content-type"),
+    ] {
+        let e = headers_err(&removing(direction, name));
+        assert!(e.contains("use `replace`"), "{direction} {name}: {e}");
+    }
+    for value in ["", " "] {
+        let e = headers_err(&format!(
+            r#"#{{ request: #{{ replace: #{{ "Host": "{value}" }} }} }}"#
+        ));
+        assert!(e.contains("no value"), "{value:?}: {e}");
+    }
+    // Each is the other direction's to supply, or is supplied rightly.
+    for (direction, name) in [
+        ("request", "Content-Type"),
+        ("response", "Host"),
+        ("response", "Date"),
+        ("request", "User-Agent"),
+    ] {
+        headers(&removing(direction, name));
+    }
+}
+
+// spec: HTTP#header-operations
+#[test]
 fn a_value_carrying_a_line_ending_is_refused() {
     // Otherwise the value ends its own header and begins another of the
     // declaration's choosing, which is header injection by declaration.
