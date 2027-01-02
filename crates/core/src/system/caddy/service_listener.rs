@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 
-use super::config::{forwarded_for_handler, forwarded_value, header_ops};
+use super::{config::header_ops, forwarding};
 use crate::system::types::{RouteHeaderOps, ServiceListener};
 
 /// The port the client connected to, as the service's pods are told it.
@@ -14,18 +14,11 @@ const PORT_VAR: &str = "{seedling.forwarded.port}";
 /// The scheme the client connected with.
 const PROTO_VAR: &str = "{seedling.forwarded.proto}";
 
-/// The forwarding fields, each with the value the proxy sets for it. An empty
-/// one is removed.
+/// The forwarding fields as the listener sets them, for a request that did not
+/// bring its own.
 // spec: PRX#forwarding-fields
 fn forwarding_fields() -> [(&'static str, String); 6] {
-    [
-        ("X-Forwarded-For", "{http.request.remote.host}".to_owned()),
-        ("X-Forwarded-Proto", PROTO_VAR.to_owned()),
-        ("X-Forwarded-Host", "{http.request.hostport}".to_owned()),
-        ("X-Forwarded-Port", PORT_VAR.to_owned()),
-        ("X-Real-IP", String::new()),
-        ("Forwarded", forwarded_value(PROTO_VAR)),
-    ]
+    forwarding::fields(PORT_VAR, PROTO_VAR)
 }
 
 fn key(field: &str) -> String {
@@ -109,7 +102,7 @@ fn forwarding_routes(listener: &ServiceListener, tls_ports: &BTreeSet<u16>) -> V
             "mappings": mappings,
             "defaults": [local_port, "http"],
         },
-        forwarded_for_handler(),
+        forwarding::for_parameter_handler(),
         own,
     ] })];
 

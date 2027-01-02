@@ -2902,7 +2902,7 @@ fn handler<'a>(handle: &'a [serde_json::Value], name: &str) -> &'a serde_json::V
 
 // spec: PRX#forwarding-fields
 #[test]
-fn a_proxied_route_sets_the_forwarding_fields_the_proxy_does_not_set_itself() {
+fn a_proxied_route_of_an_ingress_sets_every_forwarding_field() {
     let handle = handle_for(&vhost_with(
         "app.example.com",
         vec![limited_route("/", None)],
@@ -2916,23 +2916,21 @@ fn a_proxied_route_sets_the_forwarding_fields_the_proxy_does_not_set_itself() {
         serde_json::json!(["{seedling.forwarded.for}"])
     );
 
-    let request = &handler(&handle, "headers")["request"];
     assert_eq!(
-        request["set"]["Forwarded"],
-        serde_json::json!([
-            "for={seedling.forwarded.for};proto=\"{http.request.scheme}\";host=\"{http.request.hostport}\""
-        ])
+        handler(&handle, "headers")["request"],
+        serde_json::json!({
+            "set": {
+                "X-Forwarded-For": ["{http.request.remote.host}"],
+                "X-Forwarded-Proto": ["{http.request.scheme}"],
+                "X-Forwarded-Host": ["{http.request.hostport}"],
+                "X-Forwarded-Port": ["{http.request.local.port}"],
+                "Forwarded": [
+                    "for={seedling.forwarded.for};proto=\"{http.request.scheme}\";host=\"{http.request.hostport}\""
+                ],
+            },
+            "delete": ["X-Real-IP"],
+        })
     );
-    assert_eq!(
-        request["set"]["X-Forwarded-Port"],
-        serde_json::json!(["{http.request.local.port}"])
-    );
-    assert_eq!(request["delete"], serde_json::json!(["X-Real-IP"]));
-    // The proxy sets these three itself as it forwards, over whatever the
-    // client sent, so they are not set again here.
-    for field in ["X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host"] {
-        assert!(request["set"].get(field).is_none(), "{field}");
-    }
 }
 
 // spec: PRX#forwarding-fields

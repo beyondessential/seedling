@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use super::service_listener;
+use super::{forwarding, service_listener};
 use crate::{
     runtime::tls::names::is_caddy_internal,
     system::types::{
@@ -588,7 +588,7 @@ impl Arrival<'_> {
     // spec: PRX#forwarding-fields
     fn request_operations(&self, ops: &RouteHeaderOps) -> (Vec<Value>, Value) {
         match self {
-            Self::Ingress { .. } => (forwarding_handlers().to_vec(), header_ops(ops)),
+            Self::Ingress { .. } => (forwarding::ingress_handlers().to_vec(), header_ops(ops)),
             Self::Service => service_listener::request_operations(ops),
         }
     }
@@ -767,63 +767,6 @@ fn response_headers_handler(ops: &RouteHeaderOps) -> Value {
     // than only one that came back from an upstream.
     response["deferred"] = json!(true);
     json!({ "handler": "headers", "response": response })
-}
-
-/// The placeholder holding the `for` parameter of `Forwarded`, quoted.
-const FORWARDED_FOR_VAR: &str = "{seedling.forwarded.for}";
-
-/// The forwarding fields the proxy does not set for itself as it forwards.
-///
-/// The proxy sets `X-Forwarded-For`, `-Proto` and `-Host` itself, from the
-/// connection's peer, over whatever the client sent, as it trusts no proxy in
-/// front of it. These handlers add the rest, ahead of the proxy so that an
-/// app's request operations, which the proxy applies last, still prevail.
-// spec: PRX#forwarding-fields
-fn forwarding_handlers() -> [Value; 2] {
-    [
-        forwarded_for_handler(),
-        json!({
-            "handler": "headers",
-            "request": {
-                "set": {
-                    "Forwarded": [forwarded_value("{http.request.scheme}")],
-                    // Ingress redirection keeps the port a request was sent
-                    // to, so the port it reached the proxy on is the
-                    // ingress's.
-                    "X-Forwarded-Port": ["{http.request.local.port}"],
-                },
-                "delete": ["X-Real-IP"],
-            },
-        }),
-    ]
-}
-
-/// The value of `Forwarded`, with the scheme taken from the placeholder
-/// `scheme`, for handlers after [`forwarded_for_handler`].
-// spec: PRX#forwarding-fields
-pub(super) fn forwarded_value(scheme: &str) -> String {
-    // The authority goes in raw: the proxy refuses a request whose authority
-    // holds a character a quoted string would need escaped, and a route of an
-    // ingress matches only its own hostname besides.
-    format!("for={FORWARDED_FOR_VAR};proto=\"{scheme}\";host=\"{{http.request.hostport}}\"")
-}
-
-/// Define [`FORWARDED_FOR_VAR`] for the handlers after it.
-// spec: PRX#forwarding-fields
-pub(super) fn forwarded_for_handler() -> Value {
-    let peer = "{http.request.remote.host}";
-    // An IPv6 address is bracketed, and every value quoted, which RFC 7239
-    // allows of a token as well as requiring it of the rest.
-    json!({
-        "handler": "map",
-        "source": peer,
-        "destinations": [FORWARDED_FOR_VAR],
-        "mappings": [{
-            "input_regexp": "^(.*:.*)$",
-            "outputs": ["\"[${1}]\""],
-        }],
-        "defaults": [format!("\"{peer}\"")],
-    })
 }
 
 /// One direction's operations in the proxy's own vocabulary.
